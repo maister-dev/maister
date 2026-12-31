@@ -310,6 +310,7 @@ export function TaskReturnAction({
 
   const canSubmit =
     Boolean(preview?.seedReady) &&
+    (!continueExistingBranch || Boolean(preview?.existingBranchOption?.eligible && preview.branchContinuation)) &&
     !loadingPreview &&
     previewForKey === currentInputKey &&
     !submitting &&
@@ -482,31 +483,30 @@ export function TaskReturnAction({
                 }}
               />
 
-              {preview.existingBranchOption ? (
+              {preview.existingBranchOption || continueExistingBranch ? (
                 <div
                   className="flex flex-col gap-1.5 rounded border border-line-soft bg-ivory/40 px-2.5 py-2 text-[11.5px]"
                   data-testid="task-return-existing-branch-section"
                 >
                   <CheckboxField
                     disabled={
-                      submitting || invalidInstructions || !preview.existingBranchOption.eligible
+                      submitting || invalidInstructions ||
+                      (!continueExistingBranch && !preview.existingBranchOption?.eligible)
                     }
-                    isSelected={
-                      continueExistingBranch &&
-                      preview.existingBranchOption.eligible
-                    }
+                    isSelected={continueExistingBranch}
                     testId="task-return-continue-existing-branch"
                     onChange={(checked) => {
+                      setConfirmedDigest(null);
                       setContinueExistingBranch(checked);
                       requestPreview(checked);
                     }}
                   >
-                    {(labels.continueExistingBranch ?? "{branch}").replace(
+                    {preview.existingBranchOption ? (labels.continueExistingBranch ?? "{branch}").replace(
                       "{branch}",
                       `${preview.existingBranchOption.remote}/${preview.existingBranchOption.remoteBranch}`,
-                    )}
+                    ) : labels.branchUnavailable}
                   </CheckboxField>
-                  {preview.existingBranchOption.prNumber ? (
+                  {preview.existingBranchOption?.prNumber ? (
                     <span
                       className="font-mono text-[10.5px] text-ink-2"
                       data-testid="task-return-existing-pr"
@@ -525,8 +525,8 @@ export function TaskReturnAction({
                         : ""}
                     </span>
                   ) : null}
-                  {!preview.existingBranchOption.eligible &&
-                  preview.existingBranchOption.unavailableReason ? (
+                  {!preview.existingBranchOption?.eligible &&
+                  preview.existingBranchOption?.unavailableReason ? (
                     <span className="font-mono text-[10.5px] text-attention">
                       {(labels.continueExistingBranchUnavailable ?? "{reason}").replace(
                         "{reason}",

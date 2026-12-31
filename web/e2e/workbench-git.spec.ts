@@ -294,7 +294,40 @@ test.describe("run git panel (ADR-181)", () => {
     await page
       .getByTestId("task-return-instructions")
       .fill("Apply review fixes on existing PR branch");
+    const checkout = await singleValue<string>(
+      "SELECT worktree_path AS value FROM workspaces WHERE run_id=$1", [predecessorRunId],
+    );
+
+    if (!checkout) throw new Error("Predecessor checkout is missing");
+    git(["-C", checkout, "commit", "--allow-empty", "-m", "Private review correction"]);
+    const privateHead = git(["-C", checkout, "rev-parse", "HEAD"]);
+    const drift = responseTo(page, predecessorRunId, "return-preview");
+
     await page.getByTestId("task-return-refresh").click();
+    const driftPreview = await (await drift).json();
+
+    expect(driftPreview.existingBranchOption).toMatchObject({ eligible: false, unavailableReason: "seed_unpreserved" });
+    await expect(page.getByTestId("task-return-confirm")).toBeDisabled();
+    const branch = page.getByTestId("task-return-continue-existing-branch");
+    const fresh = responseTo(page, predecessorRunId, "return-preview");
+
+    await branch.click();
+    const freshResponse = await fresh;
+
+    expect(freshResponse.request().postDataJSON()).toEqual({ instructions: "Apply review fixes on existing PR branch" });
+    expect(await freshResponse.json()).toMatchObject({
+      seedReady: true, verifiedSeedSha: privateHead, previewDigest: expect.not.stringMatching(driftPreview.previewDigest),
+    });
+    await expect(page.getByTestId("task-return-confirm")).toBeEnabled();
+    await expect(page.getByTestId("task-return-instructions")).toHaveValue("Apply review fixes on existing PR branch");
+
+    // Restore the fixture only if the disposable checkout still has our commit.
+    git(["-C", checkout, "update-ref", "HEAD", priorHead, privateHead]);
+    const restored = responseTo(page, predecessorRunId, "return-preview");
+
+    await page.getByTestId("task-return-refresh").click();
+    expect((await restored).status()).toBe(200);
+    await branch.click();
 
     const submittedReturn = responseTo(
       page,
