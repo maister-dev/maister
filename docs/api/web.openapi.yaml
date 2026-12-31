@@ -25294,7 +25294,7 @@ paths:
       parameters:
         - in: query
           name: helper
-          description: Use 1 or true with agentId for auxiliary context. This does not change the assigned target.
+          description: Use 1 or true with agentId for an auxiliary preview. Without agentId, request both lifecycle and JSON media types to track an existing helper even when its attachment is unavailable. This does not change the assigned target.
           schema: { type: string, enum: ["1", "true"] }
         - in: query
           name: taskId
@@ -25350,7 +25350,10 @@ paths:
           description: Current source-free options; Cache-Control is no-store.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/TaskLaunchOptions" }
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/TaskLaunchOptions"
+                  - $ref: "#/components/schemas/TaskHelperTracking"
             application/vnd.maister.task-launch.v2+json:
               schema:
                 $ref: "#/components/schemas/TaskLaunchOptionsV2"
@@ -42401,6 +42404,23 @@ components:
         - $ref: "#/components/schemas/AgentVaultRenameTreeCommand"
         - $ref: "#/components/schemas/AgentVaultClearCommand"
         - $ref: "#/components/schemas/AgentVaultRevertCommand"
+    TaskHelperTracking:
+      type: object
+      description: Authorized tracking without a settings token. Returned for helper discovery or when an existing helper cannot be previewed for another launch.
+      additionalProperties: false
+      required: [taskId, trackingOnly, activeLaunch]
+      properties:
+        taskId: { type: string, minLength: 1, maxLength: 256 }
+        trackingOnly: { type: boolean, enum: [true] }
+        activeLaunch:
+          oneOf:
+            - $ref: "#/components/schemas/TaskLaunchReceipt"
+            - { type: object, nullable: true, enum: [null] }
+        activeVersionedLaunch:
+          $ref: "#/components/schemas/TaskLaunchLifecycleV1"
+        activeLaunchPlacement:
+          $ref: "#/components/schemas/TaskLaunchPlacementV2"
+        competingLaunch: { type: boolean, enum: [true] }
     TaskLaunchOptions:
       type: object
       additionalProperties: false
@@ -42419,6 +42439,10 @@ components:
           minLength: 1
         placementV2:
           $ref: "#/components/schemas/TaskLaunchPlacementV2"
+        activeLaunchPlacement:
+          description: The existing request's placement, including when its held receipt omits placement.
+          allOf:
+            - $ref: "#/components/schemas/TaskLaunchPlacementV2"
         competingLaunch:
           description: The ordinary reservation belongs to the other launch purpose (primary or helper). Only its own dialog can discover the receipt.
           type: boolean

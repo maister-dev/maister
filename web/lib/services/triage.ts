@@ -339,6 +339,8 @@ export async function applyTriageVerdict(
       launchArmedAt: sql`CASE WHEN ${armWhenAllowed} THEN
         date_trunc('milliseconds', greatest(clock_timestamp(), ${tasks.launchArmedAt}))
           + interval '1 millisecond' ELSE NULL END`,
+      // The outstanding scheduler claim belongs to the previous arm.
+      queueClaimedAt: null,
       updatedAt: now,
     })
     .where(
@@ -467,6 +469,7 @@ export async function applyTriageFlag(
     revision: sql`${tasks.revision}+1`,
     launchMode: null,
     launchArmedAt: null,
+    queueClaimedAt: null,
     updatedAt: new Date(),
   };
 
@@ -787,6 +790,7 @@ export async function sendTaskToTriageInTransaction(
       triageFlagOrigin: sql`CASE WHEN ${manualTriageHoldPredicate()} THEN ${tasks.triageFlagOrigin} ELSE NULL END`,
       launchMode: null,
       launchArmedAt: null,
+      queueClaimedAt: null,
       ...(input.launchIntent === undefined
         ? {}
         : { launchIntent: input.launchIntent }),

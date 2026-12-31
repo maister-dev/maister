@@ -58,6 +58,7 @@ import {
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
 import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
+import { replaceInteractiveTaskLaunch } from "@/lib/tasks/launch-replace";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import { tokenTaskLaunchPrincipal } from "@/lib/tasks/launch-token";
@@ -4073,6 +4074,27 @@ it("serializes first dispatch with an assignment opt-out before any model comman
     await db.update(agentProjectLinks).set({ taskParticipation: link.taskParticipation })
       .where(eq(agentProjectLinks.id, link.id));
   }
+});
+
+it("retains the resolved helper role when an ordinary replacement selects a Flow-backed agent", async () => {
+  const db = database.db;
+  const principal = await interactiveTaskLaunchPrincipal();
+  const { taskId } = await request("worktree");
+  const selection = { taskId, agentId: "launch-agents:facade" };
+  const preview = await taskLaunchOptionsSnapshot(db, fixture.projectId, selection);
+  const body = {
+    ...selection, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken,
+  };
+  const accepted = await acceptInteractiveTaskLaunch(db, principal, body, randomUUID());
+  const replaced = await replaceInteractiveTaskLaunch(db, principal, accepted.intentId, {
+    ...body, expectedStateVersion: accepted.stateVersion,
+  }, randomUUID());
+  const [successor] = await db.select().from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, replaced.intentId));
+
+  expect(successor.executionWitness).toMatchObject({
+    role: "auxiliary", targetKind: "flow", flowId: fixture.flowId,
+  });
 });
 
 it("rejects cross-purpose replay and replaces an auxiliary helper only at its original revision", async () => {

@@ -9,6 +9,7 @@ import type { TaskLaunchHostSelection } from "@/lib/execution-host/project-prefe
 import { and, eq, inArray, sql } from "drizzle-orm";
 
 import { readTaskLaunchReceipt } from "./launch-receipt";
+import { launchIntentRole } from "./launch-role";
 import { taskLaunchSettingsPreview } from "./launch-resolution";
 import { getTaskQualificationSummaries } from "./qualification-queries";
 import { previewTaskIsolation, type TaskIsolationPreview } from "./launch-isolation";
@@ -87,8 +88,7 @@ export async function taskLaunchPreviewState(
       .limit(1),
   ]);
   const intent = intents[0]?.intent;
-  const helper = intent?.executionWitness?.role === "auxiliary" ||
-    (intent?.settingsSnapshot.version === 2 && intent.settingsSnapshot.serverExecution?.kind === "agent_trigger");
+  const helper = intent && launchIntentRole(intent) === "auxiliary";
 
   if (intent && purpose !== "any" && helper !== (purpose === "helper"))
     return { qualification: qualifications.get(taskId) ?? null, activeLaunch: null, competingLaunch: true };

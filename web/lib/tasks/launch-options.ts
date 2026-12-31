@@ -131,20 +131,26 @@ export type TaskLaunchOptionsTarget = Readonly<{
     notice: string | null;
   }>;
 }>;
-export type TaskLaunchOptionsSnapshot = Readonly<{
+export type TaskLaunchDiscovery = Readonly<{
   taskId: string;
+  activeLaunch: TaskLaunchReceipt | null;
+  activeVersionedLaunch?: TaskLaunchLifecycle | null;
+  activeLaunchPlacement?: TaskLaunchPlacementPolicy;
+  competingLaunch?: true;
+}>;
+
+export type TaskHelperTracking = TaskLaunchDiscovery & Readonly<{ trackingOnly: true }>;
+
+export type TaskLaunchOptionsSnapshot = TaskLaunchDiscovery & Readonly<{
   taskRevision: number;
   settingsToken: string;
   qualification: TaskQualificationSummary | null;
-  activeLaunch: TaskLaunchReceipt | null;
   target: TaskLaunchOptionsTarget | null;
   executionHostSelection?: TaskLaunchHostSelection;
   executionHostOptions?: TaskLaunchHostOptions;
   enrolledChoices?: ReadonlyArray<Readonly<{ id: string; displayName: string }>>;
   enrolledChoicesCursor?: string;
   placementV2?: TaskLaunchPlacementPolicy;
-  activeVersionedLaunch?: TaskLaunchLifecycle | null;
-  competingLaunch?: true;
   isolation: TaskIsolationPreview;
 }>;
 

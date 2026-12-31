@@ -29,6 +29,7 @@ import {
   lockTaskLaunchBoundRun,
 } from "./launch-locks";
 import { cancelLockedTaskLaunch } from "./launch-cancel";
+import { launchIntentRole } from "./launch-role";
 import { taskLaunchForUser, taskLaunchForTokenWrite } from "./launch-access";
 import { assertTaskLaunchTokenAuthentication } from "./launch-token";
 
@@ -78,7 +79,7 @@ export async function replaceInteractiveTaskLaunch(
   );
 }
 
-/** Only the authenticated helper endpoint can issue an auxiliary replacement. */
+/** This endpoint explicitly requests a helper even when the task has an assignment. */
 export async function replaceInteractiveHelperTaskLaunch(
   db: Db,
   principal: InteractiveTaskLaunchPrincipal,
@@ -127,10 +128,6 @@ async function replaceTaskLaunch(
   await authority.assert(db, initial.projectId, actions);
   if (initial.taskId !== launch.taskId)
     throw launchRefusal("launch_request_invalid", "CONFIG");
-  const agentFlow = initial.settingsSnapshot.version === 2 &&
-    initial.settingsSnapshot.serverExecution?.kind === "agent_trigger";
-  if (Boolean(authority.helperAuxiliary) !== (initial.executionWitness?.role === "auxiliary" || agentFlow))
-    throw launchRefusal("launch_state_changed");
   const payloadDigest = taskLaunchPayloadDigest(authority, launch);
   const prepared = await prepareTaskLaunchRequest(
     db,
@@ -169,6 +166,14 @@ async function replaceTaskLaunch(
       .for("update");
 
     if (!intent) throw launchRefusal("launch_not_found", "PRECONDITION");
+    // applyPreparedTaskLaunch rechecks the resolved assignment under the task
+    // lock. The endpoint alone does not determine an explicit agent's role.
+    const successorRole = prepared.authority.helperAuxiliary ||
+      prepared.authority.serverSource?.snapshot.kind === "agent_trigger" ||
+      (prepared.resolved.kind === "agent" && !prepared.isAssignedPrimaryAgent)
+      ? "auxiliary" : "primary";
+    if (launchIntentRole(intent) !== successorRole)
+      throw launchRefusal("launch_state_changed");
     await cancelLockedTaskLaunch(tx, intent, {
       expectedStateVersion,
       receipt: null,

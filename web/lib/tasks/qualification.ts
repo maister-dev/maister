@@ -1190,8 +1190,7 @@ async function acceptTaskQualification(
       launchArmedAt: willArm
         ? sql`CASE WHEN ${arm} THEN ${new Date()}::timestamptz ELSE NULL END`
         : null,
-      queueClaimedAt:
-        reservationLocked && !hasActiveLaunch ? null : current.queueClaimedAt,
+      queueClaimedAt: null,
     })
     .where(eq(tasks.id, assessment.taskId));
 

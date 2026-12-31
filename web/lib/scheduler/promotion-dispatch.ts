@@ -181,6 +181,7 @@ export async function promoteNextPending(
         const intent = await enqueueQualifiedAutomaticTaskLaunch(
           db,
           candidate.taskId,
+          claimGuard,
         );
 
         queued = intent?.state === "queued";

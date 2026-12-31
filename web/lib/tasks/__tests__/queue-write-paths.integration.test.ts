@@ -3,7 +3,7 @@
 // service and the agent triage service, plus the Backlog gate / pause exemption.
 
 import { randomUUID } from "node:crypto";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { and, eq } from "drizzle-orm";
@@ -12,6 +12,7 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { GET as launchOptions } from "@/app/api/runs/launch-options/route";
+import { GET as helperOptions } from "@/app/api/task-launch-intents/options/route";
 import { readBindingImpact } from "@/lib/agents/binding-review";
 import { attachAgent, updateAgentLink } from "@/lib/agents/project-links";
 import { registerPackageAgents } from "@/lib/agents/registry";
@@ -28,7 +29,9 @@ import { runAutoLaunchTriagedJob } from "@/lib/scheduler/handlers/auto-launch-tr
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
-import { loadC2CandidateRows } from "@/lib/scheduler/c2-eligibility";
+import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
+import { clearC2Claim, countLiveAutoFlowRuns, loadC2CandidateRows } from "@/lib/scheduler/c2-eligibility";
+import { claimNextPromotionInTx } from "@/lib/scheduler/promotion-claim";
 import { createTask, updateTask } from "@/lib/services/tasks";
 import {
   applyTriageFlag,
@@ -78,7 +81,7 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { qualificationFixture } from "@/test-support/task-qualification";
-import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
+import { seedTaskLaunchFixture, seedTaskLaunchFlow } from "@/test-support/task-launch-admission";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 const schema = fullSchema as unknown as Record<string, any>;
@@ -1058,9 +1061,8 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     }
   }, 60_000);
 
-  it.each([1, 2])("keeps V%i launch tracking and cancellation after selected skill drift", async (version) => {
+  async function prepareSkillDrift(fixture: Awaited<ReturnType<typeof seedAutomaticAgentFixture>>) {
     const client = testDatabase.db;
-    const fixture = await seedAutomaticAgentFixture({ edgeDrain: true });
     const { projectId, agentId, linkId, packageInstallId } = fixture;
     const [install] = await client.select().from(fullSchema.packageInstalls)
       .where(eq(fullSchema.packageInstalls.id, packageInstallId));
@@ -1086,6 +1088,39 @@ describe("joint authorization gate for automatic direct-agent work", () => {
         expectedLinkRevision: await readLinkRevision(linkId),
       },
     }, client);
+
+    return () => writeFile(skillPath, "# Changed\n");
+  }
+
+  async function prepareMcpDisconnect(fixture: Awaited<ReturnType<typeof seedAutomaticAgentFixture>>) {
+    const client = testDatabase.db;
+    const { projectId, packageInstallId } = fixture;
+    const [install] = await client.select().from(fullSchema.packageInstalls)
+      .where(eq(fullSchema.packageInstalls.id, packageInstallId));
+    const agentPath = path.join(install.installedPath, "maister-agents", "dev.md");
+    const original = await readFile(agentPath, "utf8");
+    await writeFile(agentPath, original.replace(/^---\n/, "---\ncapability_profile: {mcps: [design]}\n"));
+    const id = randomUUID();
+    await client.insert(fullSchema.capabilityRecords).values({
+      id, projectId, capabilityRefId: "design", kind: "mcp", source: "project",
+      label: "Design", agents: ["claude"], enforceability: "enforced",
+      material: { transport: "http", url: "https://example.test/mcp" },
+    });
+
+    return () => client.update(fullSchema.capabilityRecords).set({ disabledAt: new Date() })
+      .where(eq(fullSchema.capabilityRecords.id, id));
+  }
+
+  it.each([
+    [1, "selected skill drift", prepareSkillDrift],
+    [2, "selected skill drift", prepareSkillDrift],
+    [1, "required MCP disconnect", prepareMcpDisconnect],
+    [2, "required MCP disconnect", prepareMcpDisconnect],
+  ] as const)("keeps V%i launch tracking and cancellation after %s", async (version, _scenario, prepareDrift) => {
+    const client = testDatabase.db;
+    const fixture = await seedAutomaticAgentFixture({ edgeDrain: true });
+    const { projectId, linkId } = fixture;
+    const changeDependency = await prepareDrift(fixture);
     const { taskId } = await createTask({
       title: "Assigned", prompt: "Assigned", executionTarget: { kind: "agent", attachmentId: linkId },
     }, { projectId }, client);
@@ -1112,7 +1147,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
 
     expect(before.status).toBe(200);
     expect(await before.json()).toMatchObject({ ...tracking, settingsToken: expect.any(String) });
-    await writeFile(skillPath, "# Changed\n");
+    await changeDependency();
     const after = await fetchOptions();
 
     expect(after.status).toBe(200);
@@ -1130,6 +1165,176 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       );
       expect(cancelled.state).toBe("cancelled");
     }
+  }, 60_000);
+
+  async function seedArmedFlow() {
+    const client = testDatabase.db;
+    const fixture = await seedAutomaticAgentFixture({ edgeDrain: true, maxInFlightAuto: 1 });
+    const { projectId, runnerId } = fixture;
+    const flowId = await seedTaskLaunchFlow(testDatabase, path.join(tempRoot, projectId), projectId);
+    const taskId = randomUUID();
+
+    await client.insert(fullSchema.tasks).values({
+      id: taskId, projectId, number: ++seq, title: "Flow", prompt: "Flow", flowId, runnerId,
+      launchIntent: "triage_then_launch",
+    });
+    const qualification = await prepareTaskQualification(client, {
+      projectId, taskId, author: { kind: "user", identity: userId, userId },
+      request: {
+        requestKey: randomUUID(), expectedInputRevision: 1, expectedQualificationRevision: null,
+        qualification: qualificationFixture(), enqueue: true, flowId,
+      },
+    });
+    await client.transaction(qualification.apply);
+
+    return { ...fixture, taskId, flowId };
+  }
+
+  it("keeps helper tracking and cancellation after a required MCP disconnect", async () => {
+    const client = testDatabase.db;
+    const fixture = await seedAutomaticAgentFixture({ edgeDrain: true });
+    const { agentId, projectId } = fixture;
+    const { taskId } = await createTask({ title: "Helper", prompt: "Helper" }, { projectId }, client);
+    const disconnect = await prepareMcpDisconnect(fixture);
+    await using cleanup = new AsyncDisposableStack();
+    await setUpV2(fixture, cleanup);
+    const principal = await interactiveTaskLaunchPrincipal();
+    const placement = { kind: "pinned" as const, executionHostId: supervisor.host.id };
+    const selection = { taskId, agentId, workspace: "worktree" as const };
+    const fetchOptions = (params: URLSearchParams) => helperOptions(new Request(
+      `http://localhost/api/task-launch-intents/options?${params}`,
+      { headers: { Accept: `${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json` } },
+    ));
+    const params = new URLSearchParams({ ...selection, helper: "1", placement: "pinned", executionHostId: supervisor.host.id });
+    const preview = await fetchOptions(params);
+    expect(preview.status).toBe(200);
+    const { settingsToken, taskRevision } = await preview.json();
+    const accepted = await acceptVersionedInteractiveHelperTaskLaunch(client, principal, {
+      ...selection, placement, expectedSettingsToken: settingsToken,
+      expectedTaskRevision: taskRevision,
+    }, randomUUID());
+
+    await disconnect();
+    for (const query of [params, new URLSearchParams({ taskId, helper: "1" })]) {
+      const response = await fetchOptions(query);
+      expect(response.status).toBe(200);
+      const tracking = await response.json();
+      expect(tracking).toMatchObject({
+        trackingOnly: true, activeVersionedLaunch: { receipt: accepted }, activeLaunchPlacement: placement,
+      });
+      expect(tracking).not.toHaveProperty("settingsToken");
+    }
+    const cancelled = await cancelVersionedInteractiveTaskLaunch(
+      client, principal, accepted.requestId, accepted.stateVersion, randomUUID(),
+    );
+    expect(cancelled?.kind).toBe("cancelled");
+    expect((await fetchOptions(params)).status).toBe(409);
+  }, 60_000);
+
+  it.each([1, 2])("V%i replacement preserves the resolved role of a standalone helper on a Flow task", async (version) => {
+    const client: Db = testDatabase.db;
+    const fixture = await seedArmedFlow();
+    const { projectId, agentId, taskId, flowId } = fixture;
+    await using cleanup = new AsyncDisposableStack();
+    if (version === 2) await setUpV2(fixture, cleanup);
+    const human = await interactiveTaskLaunchPrincipal();
+    const token = await issueToken({
+      projectId, name: "Replace helper", tokenKind: "user", ownerUserId: userId, scopes: ["runs:launch"],
+    }, client);
+    const principal = await tokenTaskLaunchPrincipal(client, token.secret);
+    const placement = { kind: "pinned" as const, executionHostId: supervisor.host.id };
+    const selection = { agentId, workspace: "worktree" as const };
+    const role = async (id: string) => {
+      const [row] = await client.select().from(fullSchema.taskLaunchRequests)
+        .where(eq(fullSchema.taskLaunchRequests.id, id));
+
+      return row.executionWitness?.role;
+    };
+
+    for (const actor of ["token", "session"]) {
+      if (actor === "session") await client.transaction((tx) => applyTriageVerdict(tx, {
+        projectId, taskId, actor: ACTOR(userId), verdict: { flowId }, enqueue: true,
+      }));
+      const [task] = await client.select().from(fullSchema.tasks).where(eq(fullSchema.tasks.id, taskId));
+      const request = async (target: Partial<typeof selection>) => ({
+        ...target, taskId, expectedTaskRevision: task.revision, expectedTargetRevision: task.targetRevision,
+        expectedSettingsToken: version === 1
+          ? await taskLaunchSettingsToken(client, taskId, target)
+          : (await taskLaunchV2Preview(client, taskId, { ...target, placement })).settingsToken,
+      });
+      const helper = await request(selection);
+      const replace = (requestId: string, expectedStateVersion: number) => {
+        if (actor === "session")
+          return version === 1
+            ? replaceInteractiveTaskLaunch(client, human, requestId, { ...helper, expectedStateVersion }, randomUUID())
+            : acceptVersionedInteractiveTaskLaunch(client, human, { ...helper, placement }, randomUUID(),
+              { requestId, expectedStateVersion });
+        return version === 1
+          ? replaceTokenTaskLaunch(client, principal, requestId, { ...helper, expectedStateVersion }, randomUUID())
+          : acceptVersionedTokenTaskLaunch(client, principal, { ...helper, placement }, randomUUID(), async () => {},
+            { requestId, expectedStateVersion });
+      };
+      type Receipt = Awaited<ReturnType<typeof replace>>;
+      const id = (receipt: Receipt) => "requestId" in receipt ? receipt.requestId : receipt.intentId;
+      const cancel = async (receipt: Receipt) => {
+        if ("requestId" in receipt)
+          await cancelVersionedInteractiveTaskLaunch(client, human, receipt.requestId, receipt.stateVersion, randomUUID());
+        else await cancelInteractiveTaskLaunch(client, human, receipt.intentId,
+          { expectedStateVersion: receipt.stateVersion }, randomUUID());
+      };
+      const initial = version === 1
+        ? await acceptTokenTaskLaunch(client, principal, helper, randomUUID())
+        : await acceptVersionedTokenTaskLaunch(client, principal, { ...helper, placement }, randomUUID(), async () => {});
+
+      expect(await role(id(initial))).toBe("auxiliary");
+      const successor = await replace(id(initial), initial.stateVersion);
+      expect(id(successor)).not.toBe(id(initial));
+      expect(await role(id(successor))).toBe("auxiliary");
+      await cancel(successor);
+
+      const flow = await request({});
+      const primary = version === 1
+        ? await acceptTokenTaskLaunch(client, principal, flow, randomUUID())
+        : await acceptVersionedTokenTaskLaunch(client, principal, { ...flow, placement }, randomUUID(), async () => {});
+
+      expect(await role(id(primary))).toBe("primary");
+      await expect(replace(id(primary), primary.stateVersion))
+        .rejects.toMatchObject({ details: { reason: "launch_state_changed" } });
+      await cancel(primary);
+    }
+  }, 60_000);
+
+  it("retires a superseded C2 claim and fences its acceptance before the next Flow arm", async () => {
+    const client: Db = testDatabase.db;
+    const { projectId, taskId, flowId } = await seedArmedFlow();
+    const { decision } = await claimNextPromotionInTx(client, "flow");
+
+    expect(decision).toMatchObject({ kind: "c2", candidate: { taskId } });
+    if (decision?.kind !== "c2") throw new Error("Expected a C2 claim");
+    await client.transaction((tx) => applyTriageVerdict(tx, {
+      projectId, taskId, actor: ACTOR(userId), verdict: { flowId }, enqueue: true,
+    }));
+
+    expect(await countLiveAutoFlowRuns(client, projectId)).toBe(0);
+    expect(await enqueueQualifiedAutomaticTaskLaunch(client, taskId, decision.claimGuard)).toBeNull();
+    expect(await clearC2Claim(client, taskId, decision.claimGuard)).toBe(false);
+    const fresh = await claimNextPromotionInTx(client, "flow");
+
+    expect(fresh.decision).toMatchObject({ kind: "c2", candidate: { taskId } });
+    if (fresh.decision?.kind !== "c2") throw new Error("Expected a new claim");
+    expect(await clearC2Claim(client, taskId, decision.claimGuard)).toBe(false);
+    const next = await enqueueQualifiedAutomaticTaskLaunch(client, taskId, fresh.decision.claimGuard);
+
+    expect(next?.state).toBe("queued");
+    expect(await clearC2Claim(client, taskId, fresh.decision.claimGuard)).toBe(true);
+    const promoted = await claimNextPromotionInTx(client, "flow");
+
+    expect(promoted.decision).toMatchObject({ kind: "task_intent", claim: { intentId: next?.intentId } });
+    if (!next) throw new Error("Expected a queued intent");
+    const [intent] = await client.select().from(fullSchema.taskLaunchIntents)
+      .where(eq(fullSchema.taskLaunchIntents.id, next.intentId));
+    await cancelInteractiveTaskLaunch(client, await interactiveTaskLaunchPrincipal(), next.intentId,
+      { expectedStateVersion: intent.stateVersion }, randomUUID());
   }, 60_000);
 
   it("rearms a cancelled Flow before first claim without changing qualification, target or attempt", async () => {

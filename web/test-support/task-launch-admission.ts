@@ -149,15 +149,9 @@ export async function seedTaskLaunchFixture(
   remoteOrigin?: string,
 ): Promise<TaskLaunchFixture> {
   const repo = await initRepo(path.join(root, "repo"));
-  const flowInstallPath = path.join(root, "flow");
-
-  await mkdir(flowInstallPath, { recursive: true });
-
   const userId = randomUUID();
   const projectId = randomUUID();
-  const flowId = randomUUID();
   const runnerId = randomUUID();
-  const revisionId = randomUUID();
 
   await database.pool.query(
     "INSERT INTO users(id,email,role,account_status,must_change_password) VALUES($1,$2,'admin','active',false)",
@@ -183,6 +177,22 @@ export async function seedTaskLaunchFixture(
      ON CONFLICT (id) DO UPDATE SET default_runner_id = EXCLUDED.default_runner_id`,
     [runnerId],
   );
+  const flowId = await seedTaskLaunchFlow(database, root, projectId, command);
+
+  return { userId, projectId, flowId, runnerId, repo };
+}
+
+export async function seedTaskLaunchFlow(
+  database: StartedPostgresTestDb,
+  root: string,
+  projectId: string,
+  command = "true",
+): Promise<string> {
+  const flowId = randomUUID();
+  const revisionId = randomUUID();
+  const flowInstallPath = path.join(root, "flow");
+
+  await mkdir(flowInstallPath, { recursive: true });
   const manifest = {
     schemaVersion: 1,
     name: "Launch fixture",
@@ -224,5 +234,5 @@ export async function seedTaskLaunchFixture(
     trustStatus: "trusted",
   });
 
-  return { userId, projectId, flowId, runnerId, repo };
+  return flowId;
 }

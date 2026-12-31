@@ -6,6 +6,7 @@ import type { TaskLaunchServerSource } from "./launch-server-source";
 import type { ProjectAction } from "@/lib/authz";
 import type { DomainEventActor } from "@/lib/domain-events/outbox";
 import type { Db } from "@/lib/execution-host/db";
+import type { C2ClaimGuard } from "@/lib/scheduler/c2-eligibility";
 import type { TaskLaunchAuditContext } from "./launch-receipt-types";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type {
@@ -158,6 +159,7 @@ async function scopedTask(db: Db, taskId: string) {
 
 export type LaunchAcceptanceAuthority = Readonly<{
   [launchAuthority]: true;
+  schedulerClaim?: C2ClaimGuard;
   [sourceHandoffAuthority]?: true;
   helperAuxiliary?: true;
   handoffOriginalRun?: Run;
@@ -1292,7 +1294,7 @@ export async function applyPreparedTaskLaunch(
     });
   if (authority.principalKind === "system" && authority.principalId === "scheduler" &&
       requestKey.startsWith("qualification:"))
-    assertAutomaticRequestKey(locked, requestKey);
+    assertAutomaticRequestKey(locked, requestKey, authority.schedulerClaim);
   if (
     (prepared.verifiedSource?.qualificationId &&
       locked.currentQualificationId !== prepared.verifiedSource.qualificationId) ||
@@ -2222,8 +2224,9 @@ export async function acceptAutomaticTaskLaunch(
   db: Db,
   request: TaskLaunchRequest,
   requestKey: string,
+  schedulerClaim?: C2ClaimGuard,
 ): Promise<TaskLaunchReceipt> {
-  return acceptTaskLaunch(db, schedulerTaskLaunchAuthority(), request, requestKey);
+  return acceptTaskLaunch(db, { ...schedulerTaskLaunchAuthority(), schedulerClaim }, request, requestKey);
 }
 
 export function schedulerTaskLaunchAuthority(): LaunchAcceptanceAuthority {

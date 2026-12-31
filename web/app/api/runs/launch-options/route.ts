@@ -65,6 +65,7 @@ import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-packag
 import * as schemaModule from "@/lib/db/schema";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { agentSettingsPreviewRefusal, type AssignedPreviewRefusal } from "@/lib/tasks/launch-preview-refusal";
 import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
 import { isNonCodeReportRunEvidence } from "@/lib/tasks/completion-evidence";
 import { automaticArmStateSql } from "@/lib/tasks/qualification-predicates";
@@ -463,25 +464,19 @@ async function loadLaunchOptions(user: LaunchViewer, selection: LaunchSelection)
   return finalizeLaunchOptions(db, snapshot, { userId: user.id, taskId: selection.taskId });
 }
 
-type AssignedPreviewRefusal = "delivery_policy_inconsistent" | "target_ineligible";
-
-/** Only known assignment refusals can suppress a new token. Keep failures of
- * authorization, storage and unrelated preview operations visible. */
 function assignedPreviewRefusal(
   error: unknown,
   task: Readonly<{ id: string; projectId: string }>,
 ): AssignedPreviewRefusal {
-  const reason = isMaisterError(error) ? error.details?.reason : undefined;
-  const policy = reason === "delivery_policy_inconsistent" || reason === "delivery_policy_restricted";
-  if (!policy && reason !== "invalid_selected_skill_pins" &&
-      !(typeof reason === "string" && reason.startsWith("selected_skill_"))) throw error;
-  const refusal = policy ? "delivery_policy_inconsistent" : "target_ineligible";
+  const failure = agentSettingsPreviewRefusal(error);
+
+  if (!failure) throw error;
 
   log.warn(
-    { projectId: task.projectId, taskId: task.id, reason, refusal },
+    { projectId: task.projectId, taskId: task.id, ...failure },
     "Assigned settings unavailable, returning editable options and authorized launch tracking",
   );
-  return refusal;
+  return failure.refusal;
 }
 
 async function readLaunchOptions(

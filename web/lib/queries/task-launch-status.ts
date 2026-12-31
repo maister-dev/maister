@@ -33,8 +33,12 @@ export async function activeTaskLaunches(
 
   const rows = await db.select({
     taskId: request.taskId,
-    auxiliary: sql<boolean>`coalesce(${request.executionWitness}->>'role' = 'auxiliary', false)
-      OR coalesce(${intent.settingsSnapshot} #>> '{serverExecution,kind}' = 'agent_trigger', false)`,
+    // Mirror launch-role.ts for pre-assignment requests and accepted intents.
+    auxiliary: sql<boolean>`coalesce(${request.executionWitness}->>'role' = 'auxiliary',
+      ${intent.settingsSnapshot}->>'kind' = 'agent'
+      OR ${intent.settingsSnapshot} #>> '{serverExecution,kind}' = 'agent_trigger'
+      OR ${request.requestWitness} #>> '{request,agentId}' IS NOT NULL
+      OR ${request.requestWitness} #>> '{serverSource,kind}' = 'agent_trigger', false)`,
     state: sql<ActiveTaskLaunch["state"]>`coalesce(${intent.state}, ${request.state})`,
     basisKind: sql<ActiveTaskLaunch["basisKind"]>`CASE
       WHEN ${intent.id} IS NOT NULL THEN ${intent.basis}->>'kind'

@@ -7,7 +7,9 @@ import { inArray } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 
 import * as schema from "@/lib/db/schema";
+import { activeTaskLaunches } from "@/lib/queries/task-launch-status";
 import { isDispatchedPrimaryIntent, lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
+import { activeVersionedTaskLaunch, versionedLaunchPayloadDigest } from "@/lib/tasks/launch-v2";
 import { isPrimaryExecutionRun } from "@/lib/tasks/primary-execution";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import {
@@ -34,6 +36,8 @@ describe("direct task assignment upgrade from populated master (0552 -> 0567)", 
     const taskId = randomUUID();
     const runId = randomUUID();
     const helperId = randomUUID();
+    const helperTaskId = randomUUID();
+    const helperRequestId = randomUUID();
     const capRecordId = randomUUID();
 
     // Seed realistic pre-upgrade master rows at 0552_company_flow_namespace.
@@ -77,14 +81,35 @@ describe("direct task assignment upgrade from populated master (0552 -> 0567)", 
     );
     await database.pool.query(
       `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id)
-       VALUES ($1, $2, 1, 'Existing Flow Task', 'Preserve this task', $3)`,
-      [taskId, projectId, flowId],
+       VALUES ($1, $2, 1, 'Existing Flow Task', 'Preserve this task', $3),
+              ($4, $2, 3, 'Queued helper', 'Preserve this helper', $3)`,
+      [taskId, projectId, flowId, helperTaskId],
     );
     const preClient = await database.pool.connect();
 
     try {
       await preClient.query("BEGIN");
       await preClient.query("SET LOCAL maister.task_launch_writer = 'v3'");
+      await preClient.query("SET LOCAL maister.stage_d_placement_writer = 'v1'");
+      // Master's implicit helper had request.agentId but no execution witness.
+      const request = {
+        taskId: helperTaskId, agentId, workspace: "worktree", expectedTaskRevision: 0,
+        expectedSettingsToken: "a".repeat(64), placement: { kind: "anyEligible" },
+      };
+      await preClient.query(
+        `INSERT INTO task_launch_requests (
+           id, project_id, task_id, principal_kind, principal_id, operation, request_key,
+           payload_digest, state, state_version, reservation_lane, policy_version, policy_kind,
+           requested_at, source_deadline, request_witness
+         ) VALUES ($1, $2, $3, 'session_user', $4, 'launch', $5, $6, 'pending_source', 1,
+                   'ordinary', 2, 'anyEligible', now(), now() + interval '1 hour', $7::jsonb)`,
+        [
+          helperRequestId, projectId, helperTaskId, randomUUID(), randomUUID(),
+          versionedLaunchPayloadDigest(request, "ordinary"), JSON.stringify({
+            request, requestedRef: "main", sourceRevision: "1", preferenceRevision: 0, metadataToken: "b".repeat(64),
+          }),
+        ],
+      );
       await preClient.query(
         `INSERT INTO runs (id, project_id, task_id, flow_id, flow_version, run_kind, status)
          VALUES ($1, $2, $3, $4, '1.0.0', 'flow', 'Done')`,
@@ -183,6 +208,13 @@ describe("direct task assignment upgrade from populated master (0552 -> 0567)", 
     });
 
     const upgraded = drizzle(database.pool, { schema });
+    expect(await activeVersionedTaskLaunch(upgraded, projectId, helperTaskId, "primary")).toBe("competing");
+    expect(await activeVersionedTaskLaunch(upgraded, projectId, helperTaskId, "helper")).toMatchObject({
+      lifecycle: { receipt: { kind: "pendingSource", requestId: helperRequestId } },
+    });
+    expect((await activeTaskLaunches(upgraded, [helperTaskId])).get(helperTaskId)).toMatchObject({
+      auxiliary: true, state: "pending_source",
+    });
     const legacy = await upgraded.select().from(schema.runs).where(inArray(schema.runs.id, [runId, helperId]));
     const primaryIds = legacy.filter(isPrimaryExecutionRun).map((run) => run.id);
     expect(primaryIds).toEqual([runId]);

@@ -2,6 +2,7 @@ import "server-only";
 
 import { prepareTaskAgentFiles, type TaskAgentFiles } from "./launch-agent-files";
 import type { Db } from "@/lib/execution-host/db";
+import type { C2ClaimGuard } from "@/lib/scheduler/c2-eligibility";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type { TaskLaunchPlacementPolicy, TaskLaunchRequest, TaskLaunchV2Request } from "./launch-schema";
 import type { TokenTaskLaunchPrincipal } from "./launch-token";
@@ -39,6 +40,7 @@ import {
 import { assertNoPendingSourceReservation, lockTaskLaunchBoundRun, lockTaskLaunchReservation } from "./launch-locks";
 import { assertNoReopenedPrimaryReviewRun } from "./primary-execution";
 import { launchRefusal } from "./launch-refusal";
+import { launchRequestRole } from "./launch-role";
 import { lockTaskLaunchIsolationSettings, previewTaskIsolation } from "./launch-isolation";
 import { lockedTaskIsolationWitness } from "./launch-isolation-capture";
 import {
@@ -93,6 +95,7 @@ type LaunchActor = Readonly<{
 }> | Readonly<{
   kind: "system";
   principalId: "scheduler";
+  schedulerClaim?: C2ClaimGuard;
 }> | Readonly<{
   kind: "system";
   principalId: `scheduled_task:${string}`;
@@ -425,7 +428,7 @@ export async function activeVersionedTaskLaunch(
   placement: TaskLaunchPlacementPolicy;
 } | "competing" | null> {
   const [row] = await db.select({
-    ...receiptColumns, execution: taskLaunchRequests.executionWitness,
+    ...receiptColumns, executionWitness: taskLaunchRequests.executionWitness,
   }).from(taskLaunchRequests)
     .leftJoin(taskLaunchIntents, eq(taskLaunchIntents.id, taskLaunchRequests.id))
     .where(and(
@@ -435,7 +438,7 @@ export async function activeVersionedTaskLaunch(
         AND ${taskLaunchIntents.state} IN ('queued','preparing','run_bound','held'))`,
     )).limit(1);
   if (!row) return null;
-  if ((row.execution?.role === "auxiliary") !== (purpose === "helper")) return "competing";
+  if ((launchRequestRole(row) === "auxiliary") !== (purpose === "helper")) return "competing";
 
   return { lifecycle: await requestLifecycle(db, row), placement: storedPlacement(row) };
 }
@@ -542,12 +545,14 @@ async function assertVersionedLaunchActor(db: Db, actor: LaunchActor, projectId:
 /** Keep the verified source receipt immutable and cancel the accepted intent in the successor transaction. */
 async function replaceVersionedRequest(
   tx: Db, actor: LaunchActor, task: typeof tasks.$inferSelect, replacement: Replacement, requestId: string,
+  successorWitness: LaunchEnvelope["executionWitness"],
 ): Promise<void> {
   const [prior] = await tx.select().from(taskLaunchRequests).where(and(
     eq(taskLaunchRequests.id, replacement.requestId), eq(taskLaunchRequests.taskId, task.id),
     eq(taskLaunchRequests.projectId, task.projectId), eq(taskLaunchRequests.policyVersion, 2),
   )).for("update");
-  if (!prior) throw launchRefusal("launch_state_changed");
+  if (!prior || launchRequestRole(prior) !== (successorWitness?.role ?? "primary"))
+    throw launchRefusal("launch_state_changed");
   if (prior.state === "accepted") {
     if (actor.kind === "system") throw launchRefusal("launch_state_changed");
     const authority = actor.kind === "session_user"
@@ -569,9 +574,11 @@ async function replaceVersionedRequest(
   }).where(eq(taskLaunchRequests.id, prior.id));
 }
 
-export async function acceptVersionedSchedulerTaskLaunch(db: Db, taskId: string, requestKey: string) {
+export async function acceptVersionedSchedulerTaskLaunch(
+  db: Db, taskId: string, requestKey: string, schedulerClaim?: C2ClaimGuard,
+) {
   const preview = await prepareTaskLaunchV2Preview(db, taskId, {});
-  return acceptVersionedTaskLaunch(db, { kind: "system", principalId: "scheduler" }, {
+  return acceptVersionedTaskLaunch(db, { kind: "system", principalId: "scheduler", schedulerClaim }, {
     taskId,
     expectedTaskRevision: preview.taskRevision,
     expectedTargetRevision: preview.targetRevision,
@@ -717,13 +724,10 @@ async function acceptVersionedTaskLaunch(
   if (replacement) {
     const [predecessor] = await db.select({
       lane: taskLaunchRequests.reservationLane,
-      execution: taskLaunchRequests.executionWitness,
     }).from(taskLaunchRequests)
       .where(and(eq(taskLaunchRequests.id, replacement.requestId), eq(taskLaunchRequests.taskId, request.taskId),
         eq(taskLaunchRequests.projectId, scope.projectId), eq(taskLaunchRequests.policyVersion, 2)));
     if (!predecessor || predecessor.lane === "concurrent" && actor.kind !== "session_user")
-      throw launchRefusal("launch_state_changed");
-    if (helperAuxiliary !== (predecessor.execution?.role === "auxiliary"))
       throw launchRefusal("launch_state_changed");
     reservationLane = predecessor.lane;
   }
@@ -827,7 +831,7 @@ async function acceptVersionedTaskLaunch(
       actor.kind === "project_token" ||
       (actor.kind === "system" && actor.principalId === "scheduler");
     if (actor.kind === "system" && actor.principalId === "scheduler")
-      assertAutomaticRequestKey(task, requestKey);
+      assertAutomaticRequestKey(task, requestKey, actor.schedulerClaim);
     const targetResolution = await resolveAssignedTaskLaunchSelection(
       tx,
       task,
@@ -943,7 +947,7 @@ async function acceptVersionedTaskLaunch(
     await assertPinnedPolicyScope(tx, project, policy);
     await declareStageDPlacementWriter(tx);
     const requestId = randomUUID();
-    if (replacement) await replaceVersionedRequest(tx, actor, task, replacement, requestId);
+    if (replacement) await replaceVersionedRequest(tx, actor, task, replacement, requestId, executionWitness);
     if (automaticRoot && !previewServerSource)
       await assertAutomaticArmAvailable(tx, task.id, replacement?.requestId ?? null);
     const envelope = await pendingLaunchEnvelope(tx, policy, {

@@ -1,13 +1,14 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
+import type { C2ClaimGuard } from "@/lib/scheduler/c2-eligibility";
 import type { TaskLaunchReceipt } from "./launch-types";
 import type { TaskLaunchV2Receipt } from "./launch-v2-receipt";
 
 import { and, eq, inArray, not } from "drizzle-orm";
 import pino from "pino";
 
-import { automaticQualificationRequestKey } from "./launch-automatic";
+import { automaticQualificationRequestKey, ownsAutomaticClaim } from "./launch-automatic";
 import { acceptAutomaticTaskLaunch, requiresVersionedTaskLaunchPlacement } from "./launch-intent";
 import { acceptVersionedSchedulerTaskLaunch } from "./launch-v2";
 import { taskLaunchSettingsToken } from "./launch-resolution";
@@ -38,10 +39,15 @@ export { automaticQualificationRequestKey };
 export async function enqueueQualifiedAutomaticTaskLaunch(
   db: Db,
   taskId: string,
+  claim?: C2ClaimGuard,
 ): Promise<AutomaticTaskLaunchEnqueueResult | null> {
   const [task] = await db.select().from(tasks)
     .where(and(eq(tasks.id, taskId), not(cancelledAutomaticArmPredicate())));
 
+  if (task && claim && !ownsAutomaticClaim(task, claim)) {
+    log.debug({ taskId, generation: claim.generation }, "[FIX:c2-claim] skipped superseded automatic claim");
+    return null;
+  }
   if (
     !task ||
     task.status === "Done" ||
@@ -107,6 +113,7 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
         db,
         task.id,
         requestKey,
+        claim,
       );
       const intentId = v2.requestId;
       const runId = null;
@@ -146,6 +153,7 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
         expectedSettingsToken: await taskLaunchSettingsToken(db, task.id),
       },
       requestKey,
+      claim,
     );
 
     log.info(

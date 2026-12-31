@@ -3,6 +3,7 @@ import "server-only";
 import type { TaskAgentFiles } from "./launch-agent-files";
 import type { TaskLaunchPlacementPolicy } from "./launch-schema";
 import type { Db } from "@/lib/execution-host/db";
+import type { C2ClaimGuard } from "@/lib/scheduler/c2-eligibility";
 import type { AttachmentEligibilityBlocker } from "./execution-target-schema";
 import type {
   TaskLaunchBasis,
@@ -51,11 +52,25 @@ export function automaticQualificationRequestKey(
   return input.launchArmedAt ? `${key}:arm:${input.launchArmedAt.getTime()}` : key;
 }
 
-/** Recheck under the task lock, including when deferred source resolution completes. */
+/** A claim is short-lived scheduler ownership, not part of the durable request key. */
+export function ownsAutomaticClaim(task: typeof tasks.$inferSelect, claim: C2ClaimGuard): boolean {
+  return task.queueClaimGeneration === claim.generation &&
+    task.queueClaimedAt?.getTime() === claim.claimedAt.getTime() &&
+    task.launchArmedAt?.getTime() === claim.launchArmedAt?.getTime() &&
+    task.targetRevision === claim.targetRevision &&
+    task.flowId === claim.flowId &&
+    task.assignedAgentLinkId === claim.assignedAgentLinkId;
+}
+
+/** Recheck under the task lock. Deferred source resolution retains the key
+ * after acceptance has released the short-lived claim. */
 export function assertAutomaticRequestKey(
-  task: Pick<typeof tasks.$inferSelect, "currentQualificationId" | "attemptNumber" | "targetRevision" | "launchArmedAt">,
+  task: typeof tasks.$inferSelect,
   requestKey: string,
+  claim?: C2ClaimGuard,
 ): void {
+  if (claim && !ownsAutomaticClaim(task, claim))
+    throw launchRefusal("launch_state_changed");
   const qualificationId = task.currentQualificationId;
   if (!qualificationId || (
     requestKey !== automaticQualificationRequestKey({ qualificationId, ...task }) &&
