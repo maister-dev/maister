@@ -106,6 +106,29 @@ import { visibleScratchQuestion } from "./hitl-visibility";
 
 export { visibleScratchQuestion };
 
+/** A saved decision remains actionable while the source is parked without a
+ * Resume grant. A new open question takes precedence over that decision. */
+export function openOrRecoverableHitl(runStatus: typeof runs.status | schema.Run["status"]) {
+  return or(
+    isNull(hitlRequests.respondedAt),
+    and(
+      eq(hitlRequests.kind, "agent_question"),
+      isNotNull(hitlRequests.assignedQuestionVersion),
+      eq(hitlRequests.activationState, "active"),
+      isNull(hitlRequests.supersededAt),
+      sql`${runStatus} = 'NeedsInputIdle'`,
+      inArray(hitlRequests.continuationOutcome, ["refused", "pending", "skipped", "queued"]),
+      sql`${hitlRequests.response}->'_agentResume' IS NULL`,
+      sql`NOT EXISTS (
+        SELECT 1 FROM hitl_requests newer_open
+        WHERE newer_open.run_id = ${hitlRequests.runId}
+          AND newer_open.responded_at IS NULL
+          AND newer_open.superseded_at IS NULL
+      )`,
+    ),
+  );
+}
+
 function db(): NodePgDatabase<typeof schema> {
   return getDb();
 }
@@ -652,29 +675,7 @@ export async function getHitlInbox(
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .where(
       and(
-        or(
-          isNull(hitlRequests.respondedAt),
-          and(
-            eq(hitlRequests.kind, "agent_question"),
-            isNotNull(hitlRequests.assignedQuestionVersion),
-            eq(hitlRequests.activationState, "active"),
-            isNull(hitlRequests.supersededAt),
-            eq(runs.status, "NeedsInputIdle"),
-            inArray(hitlRequests.continuationOutcome, [
-              "refused",
-              "pending",
-              "skipped",
-              "queued",
-            ]),
-            sql`${hitlRequests.response}->'_agentResume' IS NULL`,
-            sql`NOT EXISTS (
-              SELECT 1 FROM hitl_requests newer_open
-              WHERE newer_open.run_id = ${hitlRequests.runId}
-                AND newer_open.responded_at IS NULL
-                AND newer_open.superseded_at IS NULL
-            )`,
-          ),
-        ),
+        openOrRecoverableHitl(runs.status),
         visibleFlowNodeQuestion(),
         visibleScratchQuestion(viewerUserId),
         eq(runs.projectId, projectId),

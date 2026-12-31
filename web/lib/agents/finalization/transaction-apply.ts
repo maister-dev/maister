@@ -678,7 +678,9 @@ export async function applyAgentFinalizationInTx(args: {
 
   await revokeAgentRunTokensForRun(runId, tx);
 
-  if (locked.executionRole === "primary" && terminalStatus !== "Crashed")
+  // A crashed primary can retain its checkout, but cannot deliver a queued answer.
+  // Reconcile any admitted prompt under the source lock before refusing the rest.
+  if (locked.executionRole === "primary")
     await settleSourceQuestionContinuations(tx, runId);
 
   if (opts.closeOpenHitl) {

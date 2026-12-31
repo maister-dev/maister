@@ -13,6 +13,7 @@ import { objectDigest } from "../../../../runtime/object-integrity";
 import { buildCompiledMcp, connectCompiledMcp } from "../../../../mcp/test-support/compiled-client";
 
 import { lockAgentEventClaim } from "@/lib/agents/event-claims";
+import { consumeAgentSession } from "@/lib/agents/session-consumer";
 import { recordOwnedAgentPermission } from "@/lib/agents/permission";
 import { markCheckpointed } from "@/lib/runs/state-transitions";
 import { tryStartRun } from "@/lib/scheduler";
@@ -80,6 +81,7 @@ import {
   createFakeExecutionHost,
   fakeExecutionHosts,
   fencedError,
+  memoryAdminClient,
   type FakeExecutionHost,
 } from "@/test-support/fake-execution-host";
 import {
@@ -2251,6 +2253,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
   });
 
   type AssignedSessionOptions = {
+    workspace?: "none" | "repo_read" | "worktree";
     dirtyWorktree?: boolean;
     withResumeGrants?: boolean;
     helperQuestion?: string;
@@ -2309,6 +2312,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
   }
 
   async function seedLiveAssignedSession(options: AssignedSessionOptions) {
+    const workspace = options.workspace ?? "worktree";
     const ownsTmp = !options.reuse;
     const tmpRoot = options.reuse?.tmpRoot ?? (await mkdtempReal("dac04-"));
     const worktreesDir = path.join(tmpRoot, "worktrees");
@@ -2356,7 +2360,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         await mkdir(devDir, { recursive: true });
         await writeFile(
           devPath,
-          `---\nname: Assigned Primary Dev\n${options.withResumeGrants ? "capability_profile: {mcps: [review]}\n" : ""}description: delivery\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nImplement the task.\n`,
+          `---\nname: Assigned Primary Dev\n${options.withResumeGrants ? "capability_profile: {mcps: [review]}\n" : ""}description: delivery\nkind: code_delivery\nworkspace: ${workspace}\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nImplement the task.\n`,
         );
         const installId = randomUUID();
         agentId = `${pkgName}:dev`;
@@ -2370,8 +2374,8 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
           [randomUUID(), launchFix.projectId, installId, pkgName],
         );
         await testDatabase.pool.query(
-          "INSERT INTO agents(id,package_name,version_label,origin,name,description,kind,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES($1,$2,'v1','authored','Assigned Primary Dev','delivery','code_delivery','worktree','session','[\"manual\"]','read_only',$3,true)",
-          [agentId, pkgName, devPath],
+          "INSERT INTO agents(id,package_name,version_label,origin,name,description,kind,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES($1,$2,'v1','authored','Assigned Primary Dev','delivery','code_delivery',$4,'session','[\"manual\"]','read_only',$3,true)",
+          [agentId, pkgName, devPath, workspace],
         );
         await db.insert(schema.agentProjectLinks).values({
           id: linkId,
@@ -2567,8 +2571,9 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         });
       }
 
-      const existingWorkspace = await materializeAssignedWorktree(runId);
+      const existingWorkspace = workspace === "worktree" ? await materializeAssignedWorktree(runId) : null;
       if (options.dirtyWorktree) {
+        if (!existingWorkspace) throw new Error("A dirty checkout requires an assigned worktree");
         await writeFile(
           path.join(existingWorkspace.worktreePath, "uncommitted.txt"),
           "dirty-work",
@@ -2940,6 +2945,64 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
 
     return projects.find((project) => project.id === projectId);
   }
+
+  it.each([
+    { workspace: "none", disposition: "record_only" },
+    { workspace: "repo_read", disposition: "new_attempt" },
+    { workspace: "worktree", disposition: "record_only" },
+  ] as const)("shows $workspace assigned questions on the project card through $disposition recovery", async ({ workspace, disposition }) => {
+    const ctx = await seedParkedAssignedPrimaryQuestion({ workspace, requestedDisposition: disposition });
+    const { runId, projectId } = ctx.seeded;
+    const { hitlRequestId } = ctx.question;
+    const { userId } = ctx.launchFix;
+    const expectVisible = async () => {
+      expect((await getHitlInbox(projectId, { db, viewerUserId: userId })).count).toBe(1);
+      expect(await portfolioProject(userId, projectId)).toMatchObject({ pendingHitlCount: 1, need: { runId } });
+    };
+
+    try {
+      expect(ctx.question.activationState).toBe("active");
+      await expectVisible();
+      await respondToHitl({
+        runId, hitlRequestId, body: { response: { target: "production" }, chosenDisposition: disposition },
+      }, { kind: "user", userId, label: "Admin", preauthorizedProjectId: projectId }, { db, executionHosts: ctx.hosts });
+      await expectVisible();
+      await endPausedAssignedQuestion(db, { runId, projectId, hitlRequestId, actorUserId: userId });
+      expect(await portfolioProject(userId, projectId)).toMatchObject({ pendingHitlCount: 0, need: null });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it("settles an assigned Resume when the new session crashes before prompt acceptance", async () => {
+    const ctx = await seedParkedAssignedPrimaryQuestion({ requestedDisposition: "resume" });
+    const { runId, projectId } = ctx.seeded;
+    const { hitlRequestId } = ctx.question;
+    const { userId } = ctx.launchFix;
+
+    try {
+      await respondToHitl({
+        runId, hitlRequestId, body: { response: { target: "production" }, chosenDisposition: "resume" },
+      }, { kind: "user", userId, label: "Admin", preauthorizedProjectId: projectId }, { db, executionHosts: ctx.hosts });
+      const read = await assignedAnswerReader(userId, runId, hitlRequestId);
+      const claim = await claimAgentResumeSlot(db, runId, ctx.hosts);
+      if (claim.outcome !== "claimed" || !claim.assignmentId) throw new Error("Missing assigned Resume claim");
+      expect(await read()).toMatchObject({ state: "accepted", continuation: "queued", nextAction: "wait" });
+      const client = await ctx.hosts.forAssignment({ id: claim.assignmentId });
+      const execution = { client, admin: memoryAdminClient(fake) };
+      const sessionId = randomUUID();
+
+      fake.pushEvent(sessionId, { type: "session.crashed", sessionId, monotonicId: 1 });
+      await consumeAgentSession({ db, execution, runId, sessionId });
+      const [run] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
+      expect(run.status).toBe("Crashed");
+      expect(await read()).toMatchObject({
+        state: "accepted", continuation: "refused", reason: "session_ended", nextAction: "none",
+      });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
 
   it("replays an assigned REST ask after a checkpointed checkout read fails without exposing a premature question", async () => {
     const ctx = await seedLiveAssignedSession({});

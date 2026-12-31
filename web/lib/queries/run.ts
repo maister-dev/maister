@@ -123,6 +123,7 @@ import { buildSettingsView } from "@/lib/flows/settings-view";
 import { gcAgeDays, gcWarningDays } from "@/lib/instance-config";
 import {
   extractOptions,
+  openOrRecoverableHitl,
   projectQuestionForm,
   visibleFlowNodeQuestion,
 } from "@/lib/queries/hitl";
@@ -1049,30 +1050,7 @@ export const getRunDetail = cache(async function getRunDetail(
     .where(
       and(
         eq(hitlRequests.runId, runId),
-        or(
-          isNull(hitlRequests.respondedAt),
-          row.status === "NeedsInputIdle"
-            ? and(
-                eq(hitlRequests.kind, "agent_question"),
-                isNotNull(hitlRequests.assignedQuestionVersion),
-                eq(hitlRequests.activationState, "active"),
-                isNull(hitlRequests.supersededAt),
-                inArray(hitlRequests.continuationOutcome, [
-                  "refused",
-                  "pending",
-                  "skipped",
-                  "queued",
-                ]),
-                sql`${hitlRequests.response}->'_agentResume' IS NULL`,
-                sql`NOT EXISTS (
-                  SELECT 1 FROM hitl_requests newer_open
-                  WHERE newer_open.run_id = ${hitlRequests.runId}
-                    AND newer_open.responded_at IS NULL
-                    AND newer_open.superseded_at IS NULL
-                )`,
-              )
-            : sql`false`,
-        ),
+        openOrRecoverableHitl(row.status),
         visibleFlowNodeQuestion(),
       ),
     )

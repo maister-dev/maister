@@ -63,6 +63,7 @@ import {
 import {
   isInboxVisibleHitlRow,
   mapRowsToHitlItems,
+  openOrRecoverableHitl,
   visibleFlowNodeQuestion,
   visibleScratchQuestion,
 } from "@/lib/queries/hitl";
@@ -141,6 +142,22 @@ const ACTIONABLE_ASSIGNMENT_RUN_STATUSES = [
   "HumanWorking",
   "Review",
 ] as const;
+
+/** Local read-only and workspace-free task agents have no workspace row.
+ * Preserve the live-workspace requirement for other project card entries. */
+function visibleNeedWorkspace() {
+  return and(
+    isNull(workspaces.removedAt),
+    or(
+      isNotNull(workspaces.id),
+      and(
+        isNotNull(hitlRequests.assignedQuestionVersion),
+        eq(runs.executionRole, "primary"),
+        inArray(runs.agentWorkspace, ["none", "repo_read"]),
+      ),
+    ),
+  );
+}
 
 // ADR-209: terminal run statuses the project's retained surface lists while
 // their surviving workspace carries a GC removal date (the rail no longer does).
@@ -536,17 +553,22 @@ export async function getPortfolio(
         eq(hitlRequests.id, assignments.hitlRequestId),
         eq(hitlRequests.runId, runs.id),
       ))
-      .innerJoin(workspaces, eq(workspaces.runId, runs.id))
+      .leftJoin(workspaces, eq(workspaces.runId, runs.id))
       .where(
         and(
           inArray(assignments.projectId, projectIds),
           inArray(assignments.status, ["open", "claimed"]),
           or(
             isNull(assignments.hitlRequestId),
-            and(isNotNull(hitlRequests.id), visibleFlowNodeQuestion(), visibleScratchQuestion(userId)),
+            and(
+              isNotNull(hitlRequests.id),
+              or(isNull(hitlRequests.assignedQuestionVersion), openOrRecoverableHitl(runs.status)),
+              visibleFlowNodeQuestion(),
+              visibleScratchQuestion(userId),
+            ),
           ),
           inArray(runs.status, [...ACTIONABLE_ASSIGNMENT_RUN_STATUSES]),
-          isNull(workspaces.removedAt),
+          visibleNeedWorkspace(),
           runIdVisibleToViewerSql(runs.id, userId),
         ),
       )
@@ -568,15 +590,15 @@ export async function getPortfolio(
       })
       .from(hitlRequests)
       .innerJoin(runs, eq(runs.id, hitlRequests.runId))
-      .innerJoin(workspaces, eq(workspaces.runId, runs.id))
+      .leftJoin(workspaces, eq(workspaces.runId, runs.id))
       .where(
         and(
           inArray(runs.projectId, projectIds),
           inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
-          isNull(hitlRequests.respondedAt),
+          openOrRecoverableHitl(runs.status),
           visibleFlowNodeQuestion(),
           visibleScratchQuestion(userId),
-          isNull(workspaces.removedAt),
+          visibleNeedWorkspace(),
           runIdVisibleToViewerSql(runs.id, userId),
         ),
       )
@@ -1495,29 +1517,7 @@ export async function getCrossProjectHitlInbox(
             : inArray(runs.projectId, projectIds),
           companyScope,
         ),
-        or(
-          isNull(hitlRequests.respondedAt),
-          and(
-            eq(hitlRequests.kind, "agent_question"),
-            isNotNull(hitlRequests.assignedQuestionVersion),
-            eq(hitlRequests.activationState, "active"),
-            isNull(hitlRequests.supersededAt),
-            eq(runs.status, "NeedsInputIdle"),
-            inArray(hitlRequests.continuationOutcome, [
-              "refused",
-              "pending",
-              "skipped",
-              "queued",
-            ]),
-            sql`${hitlRequests.response}->'_agentResume' IS NULL`,
-            sql`NOT EXISTS (
-              SELECT 1 FROM hitl_requests newer_open
-              WHERE newer_open.run_id = ${hitlRequests.runId}
-                AND newer_open.responded_at IS NULL
-                AND newer_open.superseded_at IS NULL
-            )`,
-          ),
-        ),
+        openOrRecoverableHitl(runs.status),
         visibleFlowNodeQuestion(),
         runIdVisibleToViewerSql(runs.id, userId),
         visibleScratchQuestion(recipient.kind === "user" ? userId : scope.scratchAuthorId),
