@@ -1189,7 +1189,12 @@ async function enableOutboundPlacement(resources: AsyncDisposableStack, omitOper
   resources.defer(() => { vi.unstubAllEnvs(); });
   const pair = await startRemoteOperationalHostPair({
     db, pool: database.pool, databaseUrl: database.databaseUrl, actorId: fixture.userId, mode: "wss",
-    workspaceRepositories: { [fixture.projectId]: fixture.repo },
+    // Return end_turn normally and keep the ACP process alive until session
+    // teardown. The fixture's default 10 ms exit can race prompt settlement.
+    fixtureArgs: ["--hang"],
+    workspaceRepositories: omitOperations.includes("resolveWorkspaceRevision")
+      ? undefined
+      : { [fixture.projectId]: fixture.repo },
     omitOperations,
   });
   resources.defer(() => pair.close());
@@ -1223,6 +1228,8 @@ async function assertRetryPromptAcknowledged(runId: string, pair: RemoteOperatio
   expect(compiled.operations).not.toContain("resolveWorkspaceRevision");
   await assertRemotePromptAcknowledged(runId, pair);
   expect(pair.forwardedCounts.get("resolveWorkspaceRevision") ?? 0).toBe(0);
+  const [retry] = await database.db.select({ status: runs.status }).from(runs).where(eq(runs.id, runId));
+  expect(retry.status).toBe("Done");
 }
 
 async function assertRemotePromptAcknowledged(runId: string, pair: RemoteOperationalHostPair): Promise<void> {
