@@ -1,5 +1,6 @@
 import type { ResolvedRoute } from "./types";
 
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { z } from "zod";
 
 import { isSpaceRepositoryTool } from "../../../runtime/space-repository-tools";
@@ -19,6 +20,7 @@ import {
   compiledInputValidator,
   installationPageInputs,
   isInstallationPageTool,
+  toolSpecForToolset,
 } from "../specs";
 import { agentMemoryInput } from "../specs/memory-specs";
 import { operationSelector } from "../specs/stand-and-ops-specs";
@@ -62,6 +64,22 @@ function isDelegationAdmissionTool(
 function configError(message: string): DispatchError {
   return { isError: true, status: 422, code: "CONFIG", message };
 }
+
+// Compile the advertised object including its anyOf and not constraints.
+// Projecting an invalid input onto a PATCH body could silently change the edit.
+const taskValidator = new AjvJsonSchemaValidator();
+function taskInputs(toolset?: "librarian") {
+  const compile = (name: string) =>
+    taskValidator.getValidator(toolSpecForToolset(name, toolset).inputSchema);
+
+  return {
+    task_create: compile("task_create"),
+    task_creation_preview: compile("task_creation_preview"),
+    task_update: compile("task_update"),
+  };
+}
+const publicTaskInputs = taskInputs();
+const librarianTaskInputs = taskInputs("librarian");
 
 export function validateDispatchArguments(opts: {
   name: string;
@@ -280,6 +298,13 @@ export function validateDispatchArguments(opts: {
           ("sources" in args || "destination" in args))))
   )
     return configError("Unexpected task selection");
+
+  if (name === "task_create" || name === "task_creation_preview" || name === "task_update") {
+    const validate = (librarian ? librarianTaskInputs : publicTaskInputs)[name];
+
+    if (!validate(args).valid)
+      return configError(`Invalid ${name} input. Check the required fields and routing selection.`);
+  }
 
   const confirmation =
     name === "agent_vault_propose_edit"

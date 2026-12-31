@@ -25286,16 +25286,15 @@ components:
     ExtCreateTaskBody:
       x-designed-librarian-only:
         selection: { $ref: "#/components/schemas/AssistantCreateSelection" }
+        description: Native creation requires a statement in place of the public prompt and excludes source and executionTarget.
       type: object
       additionalProperties: false
       not: { required: [flowId, executionTarget] }
-      anyOf:
-        - required: [prompt]
-        - required: [statement]
       description: |
-        Public callers supply prompt. A native Librarian turn supplies a
-        statement without source. Only that turn can add the private selection.
-      required: [title]
+        Public creation and preview both require a title and prompt.
+        Only native Librarian creation accepts a statement in place of
+        the prompt and permits a private selection.
+      required: [title, prompt]
       properties:
         title:
           type: string
@@ -25313,12 +25312,12 @@ components:
           type: string
           minLength: 1
           description: |
-            ID of a `flows` row belonging to the project identified by the URL
-            `slug`. Any other flow ID returns 422. (M34 — Implemented) OPTIONAL:
-            a task created without `flowId` is a simple-intent task — it
-            classifies as `unconfigured` (not launchable) until a triage
-            verdict (`POST .../triage`) or a human fills the flow. Mutually
-            exclusive with `executionTarget`.
+            Project Flow UUID or resolvable Flow reference. An invalid or
+            ambiguous reference returns 422. Mutually exclusive with
+            `executionTarget`, which can select a Flow, select a project
+            agent attachment or explicitly clear routing. A public task
+            without either target remains unconfigured until triage or
+            a human selects one.
         executionTarget:
           $ref: "#/components/schemas/ExecutionTarget"
         source:

@@ -340,10 +340,9 @@ describe("TOOL_SPECS registry", () => {
     }
   });
 
-  it("task_create supports prompt or statement and does not require flowId", () => {
-    expect(
-      (TOOL_SPECS.task_create.inputSchema as { required: string[] }).required,
-    ).toEqual(["slug", "title"]);
+  it("public task creation and preview require a prompt and leave routing optional", () => {
+    for (const name of ["task_create", "task_creation_preview"])
+      expect(TOOL_SPECS[name].inputSchema.required).toEqual(["slug", "title", "prompt"]);
   });
 
   it("documents that hitl_respond can answer human gates only with exact personal-token scope", () => {
@@ -753,21 +752,17 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
     expect(new Headers(init.headers).get("Idempotency-Key")).toBe("accept-1");
   });
 
-  it("task_create → POST /api/v1/ext/projects/{slug}/tasks (strips executorOverrideId — the strict route refuses it)", async () => {
-    mockOnce({ taskId: "t1" }, 201);
+  it("task_create refuses executorOverrideId before POST and forwards an explicit Flow", async () => {
+    const args = { slug: "demo", title: "Fix bug", prompt: "Do the thing", flowId: "bugfix" };
+    const request = { name: "task_create", ctx: httpCtx, baseUrl: BASE_URL };
 
-    await dispatchTool({
-      name: "task_create",
-      args: {
-        slug: "demo",
-        title: "Fix bug",
-        prompt: "Do the thing",
-        flowId: "bugfix",
-        executorOverrideId: "exec-1",
-      },
-      ctx: httpCtx,
-      baseUrl: BASE_URL,
-    });
+    expect(await dispatchTool({
+      ...request,
+      args: { ...args, executorOverrideId: "exec-1" },
+    })).toMatchObject({ isError: true, status: 422 });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    mockOnce({ taskId: "t1" }, 201);
+    await dispatchTool({ ...request, args });
 
     const { url, init } = lastRequest();
 
@@ -1107,22 +1102,19 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
     expect(parsedBody(init)).toBeUndefined();
   });
 
-  it("task_update forwards the revision guard and strips unsupported executorOverrideId", async () => {
-    mockOnce({ id: "task-1" }, 200);
+  it("task_update refuses executorOverrideId before PATCH and forwards the revision guard", async () => {
+    const args = {
+      slug: "demo", taskId: "task-1", title: "New title", prompt: "New prompt", expectedRevision: 0,
+    };
+    const request = { name: "task_update", ctx: httpCtx, baseUrl: BASE_URL };
 
-    await dispatchTool({
-      name: "task_update",
-      args: {
-        slug: "demo",
-        taskId: "task-1",
-        title: "New title",
-        prompt: "New prompt",
-        expectedRevision: 0,
-        executorOverrideId: null,
-      },
-      ctx: httpCtx,
-      baseUrl: BASE_URL,
-    });
+    expect(await dispatchTool({
+      ...request,
+      args: { ...args, executorOverrideId: null },
+    })).toMatchObject({ isError: true, status: 422 });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    mockOnce({ id: "task-1" }, 200);
+    await dispatchTool({ ...request, args });
 
     const { url, init } = lastRequest();
 

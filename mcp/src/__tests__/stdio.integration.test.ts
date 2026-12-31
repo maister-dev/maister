@@ -1442,8 +1442,13 @@ describe("MCP stdio wire contract", () => {
     });
   });
 
-  it("advertises mutually exclusive task targets and requires an edit in the compiled catalog", async () => {
-    const peer = await connectClient({ token: "owner", toolset: "personal-assistant" });
+  const statement = {
+    context: "Review", goal: "Record documents", acceptance: ["Documents received"],
+    constraints: [], outOfScope: [], links: [], openQuestions: [],
+  };
+
+  it.each(["personal-assistant", "project-integration"])("validates %s task writes against the compiled catalog before HTTP dispatch", async (toolset) => {
+    const peer = await connectClient({ token: "owner", toolset });
     try {
       const { tools } = await peer.listTools();
       const validator = new AjvJsonSchemaValidator();
@@ -1455,27 +1460,53 @@ describe("MCP stdio wire contract", () => {
       };
       const task = { slug: "demo", title: "Task", prompt: "Implement" };
       const executionTarget = { kind: "agent", attachmentId: "f85ec952-b854-470d-9152-36a043a74251" };
+      const before = requests.length;
 
       for (const name of ["task_create", "task_creation_preview"]) {
         const validate = validateInput(name);
+        const missingPrompt = { slug: task.slug, title: task.title, statement };
         expect(validate({ ...task, flowId: "core:dev" }).valid).toBe(true);
         expect(validate({ ...task, executionTarget }).valid).toBe(true);
         expect(validate({ ...task, flowId: "core:dev", executionTarget }).valid).toBe(false);
+        expect(validate(missingPrompt).valid).toBe(false);
+        expect((await peer.callTool({ name, arguments: missingPrompt })).isError).toBe(true);
       }
       const validateUpdate = validateInput("task_update");
       const guarded = { slug: "demo", taskId: "task", expectedTargetRevision: 0 };
       expect(validateUpdate(guarded).valid).toBe(false);
       expect(validateUpdate({ ...guarded, title: "Edited" }).valid).toBe(true);
       expect(validateUpdate({ ...guarded, executionTarget }).valid).toBe(true);
+      const clear = { ...guarded, title: "Edited", executionTarget: { kind: "unassigned" } };
+      const mixed = { ...clear, flowId: "core:dev" };
+      expect(validateUpdate(mixed).valid).toBe(false);
+      expect((await peer.callTool({ name: "task_update", arguments: mixed })).isError).toBe(true);
+      expect(requests).toHaveLength(before);
+      await peer.callTool({ name: "task_update", arguments: clear });
+      expect(requests).toHaveLength(before + 1);
+      expect(requests.at(-1)).toMatchObject({
+        method: "PATCH", url: "/api/v1/ext/projects/demo/tasks/task",
+        body: { title: clear.title, expectedTargetRevision: 0, executionTarget: clear.executionTarget },
+      });
     } finally {
       await closeClient(peer);
     }
+  });
+
+  it("keeps statement-only creation and attach-only edits restricted to the native Librarian", async () => {
     const native = await connectClient({ token: "native", toolset: "librarian" });
     try {
-      const update = (await native.listTools()).tools.find((tool) => tool.name === "task_update");
+      const { tools } = await native.listTools();
+      const create = tools.find((tool) => tool.name === "task_create");
+      const update = tools.find((tool) => tool.name === "task_update");
 
+      if (!create) throw new Error("Native task_create is missing from the compiled catalog");
       if (!update) throw new Error("Native task_update is missing from the compiled catalog");
-      const validate = new AjvJsonSchemaValidator().getValidator(update.inputSchema);
+      const validator = new AjvJsonSchemaValidator();
+      const creation = { slug: "demo", title: "Task", statement, operationKey: "create" };
+      expect(validator.getValidator(create.inputSchema)(creation).valid).toBe(true);
+      await native.callTool({ name: "task_create", arguments: creation });
+      expect(requests.at(-1)).toMatchObject({ operationKey: "create", body: { statement, title: "Task" } });
+      const validate = validator.getValidator(update.inputSchema);
       const task = { slug: "demo", taskId: "task", operationKey: "attach" };
       const selection = {
         turnId: "turn", selectionId: "selection", expectedRevision: 0,
@@ -1483,7 +1514,11 @@ describe("MCP stdio wire contract", () => {
       };
 
       expect(validate({ ...task, selection }).valid).toBe(true);
-      expect(validate({ ...task, selection, executionTarget: { kind: "unassigned" } }).valid).toBe(false);
+      const invalid = { ...task, selection, executionTarget: { kind: "unassigned" } };
+      expect(validate(invalid).valid).toBe(false);
+      const before = requests.length;
+      expect((await native.callTool({ name: "task_update", arguments: invalid })).isError).toBe(true);
+      expect(requests).toHaveLength(before);
     } finally {
       await closeClient(native);
     }

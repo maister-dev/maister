@@ -222,9 +222,9 @@ const taskCreation: ToolSpec = {
   inputSchema: {
     type: "object",
     properties: taskCreationProperties,
-    required: ["slug", "title"],
+    additionalProperties: false,
+    required: ["slug", "title", "prompt"],
     not: { required: ["flowId", "executionTarget"] },
-    anyOf: [{ required: ["prompt"] }, { required: ["statement"] }],
   },
 };
 
@@ -457,6 +457,7 @@ export const TASK_UPDATE_TOOL_SPECS: Record<string, ToolSpec> = {
         },
       },
       required: ["slug", "taskId"],
+      additionalProperties: false,
       anyOf: [{ required: ["title"] }, { required: ["prompt"] }, { required: ["executionTarget"] }],
     },
   },

@@ -247,7 +247,7 @@ export function toolSpecForToolset(
       inputSchema: {
         type: "object",
         additionalProperties: false,
-        required: [...required, "statement", "operationKey"],
+        required: ["slug", "title", "statement", "operationKey"],
         properties: { ...fields, statement: librarianStatement, selection },
       },
     };
