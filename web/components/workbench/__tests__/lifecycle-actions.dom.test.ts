@@ -885,6 +885,57 @@ describe("ADR-181 — unpushed-work guard on archive", () => {
     });
   });
 
+  it.each(["archive", "drop"] as const)(
+    "snapshots a dirty correction separately and reviews its new head before %s",
+    async (action) => {
+      let committed = false;
+      const fetchMock = vi.fn<FetchLike>(async (input) => {
+        if (String(input).endsWith("/git-state")) {
+          return jsonResponse({
+            ...(await unpushedState().json()),
+            publicBranch: null,
+            publishedRemote: null,
+            upstream: null,
+            head: (committed ? "d" : "a").repeat(40),
+            dirty: { tracked: committed ? 0 : 1, untracked: 0 },
+            publicationReviews: [{ remote: "origin", token: (committed ? "e" : "c").repeat(64) }],
+          });
+        }
+        if (String(input).endsWith("/snapshot-commit")) committed = true;
+        return jsonResponse({ ok: true });
+      });
+
+      vi.stubGlobal("fetch", fetchMock);
+      renderActions([action, "snapshotCommit", "exportBranch"]);
+      await click(findButton(document.body, `workbenchLifecycle.action.${action}`));
+      await flushPromises();
+      expect(document.querySelector('[data-testid="lifecycle-publish-then-remove"]')).toBeNull();
+      await click(byTestId(document.body, "lifecycle-review-snapshot"));
+      await flushPromises();
+      const posts = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+
+      expect(posts().map(([url]) => url)).toEqual(["/api/runs/run-1/snapshot-commit"]);
+      const review = byTestId(document.body, "lifecycle-publication-review");
+
+      expect(textOf(review)).toContain("origin/feature/KEY-7-x");
+      expect(textOf(review)).toContain("d".repeat(12));
+      await click(byTestId(document.body, "lifecycle-publish-then-remove"));
+      await flushPromises();
+      expect(posts().map(([url]) => url)).toEqual([
+        "/api/runs/run-1/snapshot-commit",
+        "/api/runs/run-1/export-branch",
+        `/api/runs/run-1/${action}`,
+      ]);
+      expect(JSON.parse(String(posts()[1]?.[1]?.body))).toMatchObject({
+        remote: "origin",
+        branchName: "feature/KEY-7-x",
+        publicationReview: "e".repeat(64),
+        snapshotDirty: false,
+        force: false,
+      });
+    },
+  );
+
   it("does not archive when the publish is refused", async () => {
     const fetchMock = vi.fn<FetchLike>(async (input) => {
       const url = String(input);

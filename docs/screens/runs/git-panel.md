@@ -174,7 +174,12 @@ rendered.
 The Archive and Drop confirmations (still owned by `lifecycle-actions.tsx`)
 fetch `git-state` on open and show the unpushed commits and dirty files that
 exist on no remote. They offer **Publish, then archive/drop** (the destructive
-op runs only after the publish succeeded) or **Archive/drop anyway**.
+operation runs only after a successful publish) or **Archive/drop anyway**.
+For a fresh correction, commit dirty changes separately. Review the refreshed
+commit and remote branch before confirming publication and removal. A changed
+source or destination requires a new review and leaves the workspace in place.
+Interrupted creation and existing-branch updates use the Publish panel for
+their separate confirmation steps.
 
 ## States
 

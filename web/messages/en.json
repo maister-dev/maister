@@ -6905,6 +6905,9 @@
     },
     "guard": {
       "unpushed": "{commits} commits and {files} changed files exist on no remote.",
+      "snapshot": "Commit changes for review",
+      "openPublish": "Review publication",
+      "review": "Publish this commit before removal",
       "publishThen": {
         "archive": "Publish, then archive",
         "drop": "Publish, then drop"

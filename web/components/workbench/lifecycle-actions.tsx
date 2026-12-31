@@ -1,5 +1,6 @@
 "use client";
 
+import type { GitState } from "@/components/workbench/git-panel-kit";
 import type { RunKind } from "@/lib/db/schema";
 import type { WorkbenchLifecycleActionId } from "@/lib/workbench-lifecycle/policy";
 import type { CSSProperties, ReactElement, ReactNode } from "react";
@@ -98,16 +99,32 @@ const MENU_ICON: Partial<Record<UiActionId, typeof TrashIcon>> = {
 };
 
 // ADR-181 D17: the slice of git-state the archive/drop guard renders.
-type GuardState = {
-  publishedRemote: string | null;
-  publicBranch: string | null;
-  dirty: { tracked: number; untracked: number } | null;
-  unpushedCommits: number | null;
-  aheadBehind: {
-    base: { ahead: number } | null;
-    target: { ahead: number } | null;
+type GuardState = Pick<GitState,
+  | "publishedRemote" | "publicBranch" | "suggestedPublicBranch" | "remotes"
+  | "dirty" | "unpushedCommits" | "aheadBehind" | "head"
+  | "publicationReviews" | "pendingCreation" | "branchContinuation"
+>;
+
+type GuardPublication =
+  | { kind: "ordinary" | "snapshot" | "panel" }
+  | { kind: "review"; remote: string; branchName: string; head: string; token: string };
+
+function guardPublication(state: GuardState, files: number): GuardPublication {
+  // Interrupted writes and existing-branch corrections have their own confirmation flow.
+  if (state.pendingCreation || state.branchContinuation) return { kind: "panel" };
+  if (!state.publicationReviews) return { kind: "ordinary" };
+  if (files > 0) return { kind: "snapshot" };
+  const remote = state.publishedRemote ??
+    (state.remotes.includes("origin") ? "origin" : state.remotes[0]);
+  const review = state.publicationReviews.find((entry) => entry.remote === remote);
+
+  if (!review || !state.head || !state.suggestedPublicBranch) return { kind: "panel" };
+
+  return {
+    kind: "review", remote: review.remote, branchName: state.suggestedPublicBranch,
+    head: state.head, token: review.token,
   };
-};
+}
 
 type LifecycleErrorBody = {
   code?: string;
@@ -578,9 +595,32 @@ export function WorkbenchLifecycleActions({
     setErrorState(null);
   }
 
+  async function snapshotForReview(): Promise<void> {
+    setBusyAction("snapshotCommit");
+    setErrorState(null);
+    try {
+      const res = await fetch(`/api/runs/${runId}/snapshot-commit`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ commitMessage: t("defaultCommitMessage", { runId }) }),
+      });
+
+      if (!res.ok) {
+        setErrorState(errorStateFromBody(await readJson<LifecycleErrorBody>(res)));
+        return;
+      }
+      await loadGuard();
+    } catch {
+      setErrorState(networkErrorState());
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   // D17 "Publish, then archive/drop": the destructive op runs only after the
   // publish answered 200 — a refused publish leaves the worktree untouched.
   async function publishThenRemove(action: "archive" | "drop"): Promise<void> {
+    if (!publication || (publication.kind !== "ordinary" && publication.kind !== "review")) return;
     const { files } = unpushedCounts(guard);
 
     setBusyAction("exportBranch");
@@ -591,19 +631,27 @@ export function WorkbenchLifecycleActions({
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
-          remote: guard?.publishedRemote ?? "origin",
-          snapshotDirty: files > 0,
-          commitMessage:
-            files > 0 ? t("defaultCommitMessage", { runId }) : null,
+          ...(publication.kind === "review"
+            ? {
+                remote: publication.remote,
+                branchName: publication.branchName,
+                publicationReview: publication.token,
+                snapshotDirty: false,
+              }
+            : {
+                remote: guard?.publishedRemote ?? "origin",
+                snapshotDirty: files > 0,
+                commitMessage: files > 0 ? t("defaultCommitMessage", { runId }) : null,
+              }),
           force: false,
         }),
       });
 
       if (!res.ok) {
-        setErrorState(
-          errorStateFromBody(await readJson<LifecycleErrorBody>(res)),
-        );
+        const failure = errorStateFromBody(await readJson<LifecycleErrorBody>(res));
 
+        setErrorState(failure);
+        if (failure.reason === "review_source_changed") await loadGuard();
         return;
       }
     } catch {
@@ -697,9 +745,18 @@ export function WorkbenchLifecycleActions({
       (variant !== "compact" || !compactHiddenGitActions?.includes(id)),
   );
   const menuItems = railMenuItems(actions, runKind, workspaceAvailable);
-  const error = compactErrorText(t, errorState);
+  const error = errorState?.reason === "review_source_changed"
+    ? tg("errors.review_source_changed")
+    : compactErrorText(t, errorState);
   const unpushed = unpushedCounts(guard);
   const guardShown = unpushed.commits > 0 || unpushed.files > 0;
+  const publication = guard && guardShown && actions.includes("exportBranch") &&
+    (dialogAction === "archive" || dialogAction === "drop")
+    ? guardPublication(guard, unpushed.files)
+    : null;
+  const panelHref = publication?.kind === "panel"
+    ? gitPanelHref({ runId, runKind, actionId: "exportBranch" })
+    : null;
 
   return (
     <div
@@ -816,9 +873,24 @@ export function WorkbenchLifecycleActions({
               >
                 {t("dialog.cancel")}
               </button>
+              {panelHref ? (
+                <Link className="text-sm font-semibold underline" href={panelHref} onClick={closeDialog}>
+                  {tg("guard.openPublish")}
+                </Link>
+              ) : null}
+              {publication?.kind === "snapshot" && actions.includes("snapshotCommit") ? (
+                <button
+                  className={clsx(buttonBase, "border-line bg-paper px-3 py-1.5 text-ink-2")}
+                  data-testid="lifecycle-review-snapshot"
+                  disabled={busyAction !== null}
+                  type="button"
+                  onClick={() => void snapshotForReview()}
+                >
+                  {tg("guard.snapshot")}
+                </button>
+              ) : null}
               {(dialogAction === "archive" || dialogAction === "drop") &&
-              guardShown &&
-              actions.includes("exportBranch") ? (
+              (publication?.kind === "review" || publication?.kind === "ordinary") ? (
                 <button
                   className="rounded-md border border-amber bg-amber px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-on-amber hover:bg-amber-2 disabled:opacity-60"
                   data-testid="lifecycle-publish-then-remove"
@@ -876,13 +948,19 @@ export function WorkbenchLifecycleActions({
             {(dialogAction === "archive" || dialogAction === "drop") &&
             guardShown ? (
               <p
-                className="rounded-md border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[10px] text-amber"
+                className="rounded-md border border-attention/40 bg-attention-soft px-3 py-2 font-mono text-[10px] text-attention"
                 data-testid="lifecycle-unpushed"
               >
                 {tg("guard.unpushed", {
                   commits: unpushed.commits,
                   files: unpushed.files,
                 })}
+              </p>
+            ) : null}
+            {publication?.kind === "review" ? (
+              <p className="break-all" data-testid="lifecycle-publication-review">
+                {tg("guard.review")}{" "}
+                <code>{publication.remote}/{publication.branchName} @ {publication.head.slice(0, 12)}</code>
               </p>
             ) : null}
             {dialogAction === "menu" ? (
