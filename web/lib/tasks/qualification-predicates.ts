@@ -151,9 +151,10 @@ export function boardTaskPredicate(): SQL {
 /** A cancelled automatic primary spends the arm across issuers, even when a
  * helper or a preparation has advanced the shared attempt counter. A later
  * arm, qualification or target is independent of the old cancellation. */
-export function cancelledAutomaticArmPredicate(): SQL<boolean> {
+export function cancelledAutomaticArmPredicate(predecessorId?: string): SQL<boolean> {
   return sql<boolean>`(EXISTS (
     SELECT 1 FROM task_launch_requests req WHERE req.task_id = ${tasks.id}
+      ${predecessorId ? sql`AND req.id = ${predecessorId}` : sql.empty()}
       AND req.state IN ('cancelled', 'replaced')
       AND req.request_witness->>'qualificationId' = ${tasks.currentQualificationId}
       AND req.execution_witness->>'role' = 'primary'
@@ -161,6 +162,7 @@ export function cancelledAutomaticArmPredicate(): SQL<boolean> {
       AND (${tasks.launchArmedAt} IS NULL OR req.requested_at >= ${tasks.launchArmedAt})
   ) OR EXISTS (
     SELECT 1 FROM task_launch_intents i WHERE i.task_id = ${tasks.id}
+      ${predecessorId ? sql`AND i.id = ${predecessorId}` : sql.empty()}
       AND i.state = 'cancelled'
       AND i.basis->>'kind' = 'automatic'
       AND i.basis->>'qualificationId' = ${tasks.currentQualificationId}

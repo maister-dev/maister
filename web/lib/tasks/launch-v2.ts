@@ -32,7 +32,7 @@ import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
 import { assertTaskLaunchReadAuthority, assertTaskLaunchUserAuthority } from "./launch-authority";
 import { assertAutomaticRequestKey, assertPendingSourceAutomaticReadiness } from "./launch-automatic";
 import { cancelInteractiveTaskLaunch, cancelLockedTaskLaunch, cancelTokenTaskLaunch } from "./launch-cancel";
-import { assertAutomaticArmNotCancelled, interactiveTaskLaunchAuthority, schedulerTaskLaunchAuthority, tokenTaskLaunchAuthority } from "./launch-intent";
+import { assertAutomaticArmAvailable, interactiveTaskLaunchAuthority, schedulerTaskLaunchAuthority, tokenTaskLaunchAuthority } from "./launch-intent";
 import {
   assertTaskLaunchTokenAuthentication, assertTaskLaunchTokenAuthority, assertTaskLaunchTokenReadAuthority,
 } from "./launch-token";
@@ -710,10 +710,7 @@ async function acceptVersionedTaskLaunch(
         eq(taskLaunchRequests.projectId, scope.projectId), eq(taskLaunchRequests.policyVersion, 2)));
     if (!predecessor || predecessor.lane === "concurrent" && actor.kind !== "session_user")
       throw launchRefusal("launch_state_changed");
-    if (actor.kind === "session_user" &&
-        helperAuxiliary !== (predecessor.execution?.role === "auxiliary" &&
-          (predecessor.execution.targetKind === "agent" ||
-            predecessor.execution.targetKind === "flow")))
+    if (helperAuxiliary !== (predecessor.execution?.role === "auxiliary"))
       throw launchRefusal("launch_state_changed");
     reservationLane = predecessor.lane;
   }
@@ -835,7 +832,6 @@ async function acceptVersionedTaskLaunch(
       if (task.status === "Done" || task.status === "Abandoned")
         throw launchRefusal("target_terminal", "PRECONDITION");
       await assertPendingSourceAutomaticReadiness(tx, task, agentFiles.recheck, policy);
-      if (!replacement) await assertAutomaticArmNotCancelled(tx, task.id);
     }
     const isolationSettings = await lockTaskLaunchIsolationSettings(tx, project.id);
     if (
@@ -935,6 +931,8 @@ async function acceptVersionedTaskLaunch(
     await declareStageDPlacementWriter(tx);
     const requestId = randomUUID();
     if (replacement) await replaceVersionedRequest(tx, actor, task, replacement, requestId);
+    if (automaticRoot && !previewServerSource)
+      await assertAutomaticArmAvailable(tx, task.id, replacement?.requestId ?? null);
     const envelope = await pendingLaunchEnvelope(tx, policy, {
       id: requestId, taskId: task.id, projectId: task.projectId, principalKind: actor.kind,
       principalId, operation, requestKey, payloadDigest,

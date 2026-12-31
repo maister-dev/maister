@@ -127,12 +127,9 @@ async function replaceTaskLaunch(
   await authority.assert(db, initial.projectId, actions);
   if (initial.taskId !== launch.taskId)
     throw launchRefusal("launch_request_invalid", "CONFIG");
-  const auxiliaryAgent = initial.executionWitness?.role === "auxiliary" &&
-    initial.executionWitness.targetKind === "agent";
   const agentFlow = initial.settingsSnapshot.version === 2 &&
     initial.settingsSnapshot.serverExecution?.kind === "agent_trigger";
-  if (authority.principalKind === "session_user" &&
-      Boolean(authority.helperAuxiliary) !== (auxiliaryAgent || agentFlow))
+  if (Boolean(authority.helperAuxiliary) !== (initial.executionWitness?.role === "auxiliary" || agentFlow))
     throw launchRefusal("launch_state_changed");
   const payloadDigest = taskLaunchPayloadDigest(authority, launch);
   const prepared = await prepareTaskLaunchRequest(

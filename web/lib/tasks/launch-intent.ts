@@ -28,7 +28,7 @@ import type { BranchContinuationWitnessV1 } from "@/lib/workbench-git/branch-con
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray, not, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
@@ -1138,13 +1138,23 @@ export async function commitPreparedTaskLaunch(
   });
 }
 
-/** Called after replay and locking the task. Existing owners and explicit
- * transfers revalidate their own authority without requesting a fresh arm. */
-export async function assertAutomaticArmNotCancelled(tx: Db, taskId: string): Promise<void> {
+/** Check the locked task after replay and any atomic predecessor cancellation.
+ * Only the automatic primary just retired by this transaction can transfer
+ * its own arm, including across successive replacements. */
+export async function assertAutomaticArmAvailable(
+  tx: Db, taskId: string, predecessorId: string | null,
+): Promise<void> {
   const [cancelled] = await tx.select({ id: tasks.id }).from(tasks)
-    .where(and(eq(tasks.id, taskId), cancelledAutomaticArmPredicate()));
+    .where(and(
+      eq(tasks.id, taskId),
+      cancelledAutomaticArmPredicate(),
+      predecessorId ? not(cancelledAutomaticArmPredicate(predecessorId)) : undefined,
+    ));
 
-  if (cancelled) throw launchRefusal("launch_automation_not_armed", "PRECONDITION");
+  if (cancelled) {
+    log.warn({ taskId, predecessorId }, "task-launch-automatic-arm-consumed");
+    throw launchRefusal("launch_automation_not_armed", "PRECONDITION");
+  }
 }
 
 /** Caller owns scoped key and task reservation, then any predecessor run/assignment/intent rows. */
@@ -1292,9 +1302,9 @@ export async function applyPreparedTaskLaunch(
     throw launchRefusal("qualification_stale", "PRECONDITION");
   if (locked.revision !== request.expectedTaskRevision)
     throw launchRefusal("launch_input_changed");
-  if (authority.basisKind === "automatic" && authority.operation === "launch" &&
+  if (authority.basisKind === "automatic" && authority.operation !== "retry" &&
       !authority.serverSource && !prepared.verifiedSource)
-    await assertAutomaticArmNotCancelled(tx, locked.id);
+    await assertAutomaticArmAvailable(tx, locked.id, authority.replacesIntentId);
   if (
     authority.basisKind !== "manual" &&
     ["Done", "Abandoned"].includes(locked.status)
