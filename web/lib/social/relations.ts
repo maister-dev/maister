@@ -521,110 +521,57 @@ export type TaskRelationView = {
   };
 };
 
+type RelationReader = Pick<ReturnType<typeof getDb>, "select">;
+
 export async function getTaskRelations(
   taskId: string,
-  db?: Db,
+  db?: RelationReader,
   visibleProject?: SQL,
 ): Promise<TaskRelationView[]> {
-  const _db = (db ?? getDb()) as unknown as { select: any };
+  const relations = await getTaskRelationsByTaskIds([taskId], db, visibleProject);
 
-  const outgoing = (await _db
-    .select({
-      id: taskRelations.id,
-      kind: taskRelations.kind,
-      otherId: tasks.id,
-      otherProjectId: tasks.projectId,
-      number: tasks.number,
-      key: projects.taskKey,
-      title: tasks.title,
-      status: tasks.status,
-    })
-    .from(taskRelations)
-    .innerJoin(tasks, eq(taskRelations.toTaskId, tasks.id))
-    .innerJoin(projects, eq(tasks.projectId, projects.id))
-    .where(and(eq(taskRelations.fromTaskId, taskId), visibleProject))) as Array<any>;
-
-  const incoming = (await _db
-    .select({
-      id: taskRelations.id,
-      kind: taskRelations.kind,
-      otherId: tasks.id,
-      otherProjectId: tasks.projectId,
-      number: tasks.number,
-      key: projects.taskKey,
-      title: tasks.title,
-      status: tasks.status,
-    })
-    .from(taskRelations)
-    .innerJoin(tasks, eq(taskRelations.fromTaskId, tasks.id))
-    .innerJoin(projects, eq(tasks.projectId, projects.id))
-    .where(and(eq(taskRelations.toTaskId, taskId), visibleProject))) as Array<any>;
-
-  const view =
-    (direction: "out" | "in") =>
-    (row: any): TaskRelationView => ({
-      id: row.id,
-      direction,
-      kind: row.kind,
-      other: {
-        taskId: row.otherId,
-        projectId: row.otherProjectId,
-        key: row.key,
-        number: row.number,
-        title: row.title,
-        status: row.status,
-      },
-    });
-
-  return [...outgoing.map(view("out")), ...incoming.map(view("in"))];
+  return relations.get(taskId) ?? [];
 }
 
 export async function getTaskRelationsByTaskIds(
-  taskIds: string[],
-  db?: Db,
+  taskIds: readonly string[],
+  db?: RelationReader,
+  visibleProject?: SQL,
 ): Promise<Map<string, TaskRelationView[]>> {
   const relationsByTask = new Map<string, TaskRelationView[]>();
 
   if (taskIds.length === 0) return relationsByTask;
 
-  const _db = (db ?? getDb()) as unknown as { select: any };
+  const client = db ?? getDb();
+  const edge = schemaModule.taskRelations;
+  const other = schemaModule.tasks;
+  const project = schemaModule.projects;
+  const fields = {
+    id: edge.id,
+    kind: edge.kind,
+    otherId: other.id,
+    otherProjectId: other.projectId,
+    number: other.number,
+    key: project.taskKey,
+    title: other.title,
+    status: other.status,
+  };
+  const outgoing = await client
+    .select({ taskId: edge.fromTaskId, ...fields })
+    .from(edge)
+    .innerJoin(other, eq(edge.toTaskId, other.id))
+    .innerJoin(project, eq(other.projectId, project.id))
+    .where(and(inArray(edge.fromTaskId, taskIds), visibleProject));
 
-  const outgoing = (await _db
-    .select({
-      taskId: taskRelations.fromTaskId,
-      id: taskRelations.id,
-      kind: taskRelations.kind,
-      otherId: tasks.id,
-      otherProjectId: tasks.projectId,
-      number: tasks.number,
-      key: projects.taskKey,
-      title: tasks.title,
-      status: tasks.status,
-    })
-    .from(taskRelations)
-    .innerJoin(tasks, eq(taskRelations.toTaskId, tasks.id))
-    .innerJoin(projects, eq(tasks.projectId, projects.id))
-    .where(inArray(taskRelations.fromTaskId, taskIds))) as Array<any>;
-
-  const incoming = (await _db
-    .select({
-      taskId: taskRelations.toTaskId,
-      id: taskRelations.id,
-      kind: taskRelations.kind,
-      otherId: tasks.id,
-      otherProjectId: tasks.projectId,
-      number: tasks.number,
-      key: projects.taskKey,
-      title: tasks.title,
-      status: tasks.status,
-    })
-    .from(taskRelations)
-    .innerJoin(tasks, eq(taskRelations.fromTaskId, tasks.id))
-    .innerJoin(projects, eq(tasks.projectId, projects.id))
-    .where(inArray(taskRelations.toTaskId, taskIds))) as Array<any>;
+  const incoming = await client
+    .select({ taskId: edge.toTaskId, ...fields })
+    .from(edge)
+    .innerJoin(other, eq(edge.fromTaskId, other.id))
+    .innerJoin(project, eq(other.projectId, project.id))
+    .where(and(inArray(edge.toTaskId, taskIds), visibleProject));
 
   function pushRelation(
-    row: any,
+    row: (typeof outgoing)[number],
     direction: TaskRelationView["direction"],
   ): void {
     const list = relationsByTask.get(row.taskId) ?? [];
