@@ -821,18 +821,19 @@ paths:
         without `source`. The designed public variant checks its integration
         receipt first. Distinct keys never bypass source uniqueness.
 
-        (Designed — ADR-188) The body carries exactly one of `prompt` or
-        `statement`. A `statement` (`TaskStatement`) is stored as the task's
-        first immutable statement revision and rendered deterministically into
-        `tasks.prompt` (`renderStatementPrompt`), so an executor never needs the
-        conversation it came from.
+        Public callers supply `prompt` and receive `taskId`, plus `source`
+        when they bound a source. An explicit `executionTarget` requires
+        a user-backed credential with exact `tasks:create` and live project
+        authority. Read the task to obtain its revisions and target metadata.
 
-        (Designed — ADR-186/185) Also admits a `librarianTurnToken`: the owner's
+        A native Librarian turn supplies a `statement` (`TaskStatement`).
+        The server stores the first immutable statement revision and renders
+        it into `tasks.prompt` with `renderStatementPrompt`. The owner's
         live role must allow `createTask` in the slug's project on every
         request, and `Idempotency-Key` is required. The task is written with
         `launch_intent='none'` (creating work never arms auto-launch),
         `created_via_operation_id`, and a `created_from` conversation link, in
-        the same transaction as the operation finalize. A body without `flowId`
+        the same transaction as the operation finalize. A Librarian request without `flowId`
         in a project with exactly one launchable flow gets that flow; otherwise
         the response's `launchability` (e.g. `unconfigured`) says the task
         cannot launch yet, never implying that it can.
@@ -869,38 +870,22 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [taskId]
-                properties:
-                  taskId:
-                    type: string
-                    format: uuid
-                  revision:
-                    type: integer
-                    minimum: 0
-                    description: (Designed — ADR-188) The new task's `tasks.revision`.
-                  statementRevision:
-                    type: integer
-                    minimum: 1
-                    nullable: true
-                    description: (Designed — ADR-188) `1` when the body carried a `statement`, else null.
-                  launchIntent:
-                    allOf:
-                      - $ref: "#/components/schemas/TaskLaunchIntent"
-                    nullable: true
-                    description: (Designed — ADR-187) `none` for a task created with a librarian turn token; null otherwise.
-                  source:
-                    allOf:
-                      - $ref: "#/components/schemas/TaskSource"
-                    nullable: true
-                    description: (Implemented — ADR-206) The binding created with the task, or null.
-                  launchability:
-                    allOf:
-                      - $ref: "#/components/schemas/TaskLaunchability"
-                    description: |
-                      (Designed — ADR-187) The server launchability
-                      classification right after create, so a caller never
-                      reports an `unconfigured` task as launchable.
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [taskId]
+                    properties:
+                      taskId: { type: string, format: uuid }
+                      source: { $ref: "#/components/schemas/TaskSource" }
+                  - type: object
+                    description: Native Librarian creation receipt.
+                    additionalProperties: false
+                    required: [taskId, revision, launchability, nextStep]
+                    properties:
+                      taskId: { type: string, format: uuid }
+                      revision: { type: integer, enum: [1] }
+                      launchability: { type: string, enum: [requires_admission_check, unconfigured] }
+                      nextStep: { type: string, enum: [check_launch_options, send_to_triage_or_choose_flow] }
         "401":
           $ref: "#/components/responses/TokenUnauthorized"
         "403":
@@ -25259,6 +25244,11 @@ components:
       x-designed-librarian-only:
         selection: { $ref: "#/components/schemas/AssistantCreateSelection" }
       type: object
+      additionalProperties: false
+      not: { required: [flowId, executionTarget] }
+      anyOf:
+        - required: [prompt]
+        - required: [statement]
       description: |
         Public callers supply prompt. A native Librarian turn supplies a
         statement without source. Only that turn can add the private selection.
@@ -25274,7 +25264,7 @@ components:
           allOf:
             - $ref: "#/components/schemas/TaskStatement"
           description: |
-            (Designed — ADR-188) The agreed statement; the server renders
+            (Implemented — ADR-188) The agreed Librarian statement. The server renders
             `tasks.prompt` from it and stores it as statement revision 1.
         flowId:
           type: string
@@ -25300,8 +25290,13 @@ components:
     ExtUpdateTaskBody:
       x-designed-librarian-only:
         selection: { $ref: "#/components/schemas/AssistantUpdateSelection" }
-        description: A bound native turn can submit selection alone to attach files without a text edit.
+        description: A native turn with unpublished private files receives a publication refusal.
       type: object
+      additionalProperties: false
+      anyOf:
+        - required: [title]
+        - required: [prompt]
+        - required: [executionTarget]
       description: |
         Supply at least one editable field. Revision checks alone do not
         constitute an edit. Omitted fields stay unchanged.

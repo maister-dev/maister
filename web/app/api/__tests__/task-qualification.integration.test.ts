@@ -10,9 +10,11 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { GET as GET_LAUNCH_OPTIONS } from "@/app/api/runs/launch-options/route";
 import { PATCH as PATCH_SETTINGS } from "@/app/api/projects/[slug]/settings/route";
+import { POST as CREATE_TASK } from "@/app/api/projects/[slug]/tasks/route";
 import { POST } from "@/app/api/projects/[slug]/tasks/[number]/qualification/route";
 import { GET } from "@/app/api/projects/[slug]/tasks/[number]/qualifications/route";
 import { GET as GET_TASK_TARGETS } from "@/app/api/v1/ext/projects/[slug]/task-targets/route";
+import { POST as EXTERNAL_CREATE_TASK } from "@/app/api/v1/ext/projects/[slug]/tasks/route";
 import { POST as POST_TRIAGE } from "@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/triage/route";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { buildOperationalContract } from "@/lib/agents/launch-contract";
@@ -42,6 +44,12 @@ let root: string;
 let actingUserId: string | null = null;
 let schemas: Record<string, AnySchema>;
 let extSchemas: Record<string, AnySchema>;
+type TaskContracts = {
+  components: { schemas: Record<string, AnySchema> };
+  paths: Record<string, { post: { responses: { "201": { content: { "application/json": { schema: AnySchema } } } } } }>;
+};
+let createdSchema: AnySchema;
+let externalCreatedSchema: AnySchema;
 const previousSecret = process.env.AUTH_SECRET;
 const ajv = new Ajv({ strict: false, validateFormats: false });
 
@@ -59,17 +67,15 @@ beforeAll(async () => {
   await fakeExecutionHosts(database.db as never);
   const api = await SwaggerParser.dereference(
     path.resolve("../docs/api/web.openapi.yaml"),
-  );
+  ) as unknown as TaskContracts;
   const extApi = await SwaggerParser.dereference(
     path.resolve("../docs/api/external/operations.openapi.yaml"),
-  );
+  ) as unknown as TaskContracts;
 
-  schemas = (
-    api as unknown as { components: { schemas: Record<string, AnySchema> } }
-  ).components.schemas;
-  extSchemas = (
-    extApi as unknown as { components: { schemas: Record<string, AnySchema> } }
-  ).components.schemas;
+  schemas = api.components.schemas;
+  extSchemas = extApi.components.schemas;
+  createdSchema = api.paths["/api/projects/{slug}/tasks"].post.responses["201"].content["application/json"].schema;
+  externalCreatedSchema = extApi.paths["/api/v1/ext/projects/{slug}/tasks"].post.responses["201"].content["application/json"].schema;
 }, 180_000);
 afterAll(async () => {
   if (previousSecret === undefined) delete process.env.AUTH_SECRET;
@@ -134,6 +140,7 @@ it("IT-UX-19 uses current grants and exact receipt/history contracts, preserves 
   const first = await response.json();
 
   expect(response.status).toBe(200);
+  contract("TaskQualificationWrite", request);
   contract("TaskQualificationReceipt", first);
   const held = {
     ...qualificationFixture(),
@@ -141,14 +148,18 @@ it("IT-UX-19 uses current grants and exact receipt/history contracts, preserves 
     reasonCodes: ["runtime_evidence_missing"],
     nextActions: ["Provide an observed reproduction result"],
   };
-  const second = await (
-    await send({
-      ...request,
-      requestKey: randomUUID(),
-      expectedQualificationRevision: first.qualificationRevision,
-      qualification: held,
-    })
-  ).json();
+  const holdRequest = {
+    ...request,
+    requestKey: randomUUID(),
+    expectedQualificationRevision: first.qualificationRevision,
+    qualification: held,
+    routing: { targetKind: "none" },
+  };
+  const invalidRoute = { ...holdRequest, routing: { targetKind: "flow", flowId: randomUUID() } };
+  expect((await send(invalidRoute)).status).toBe(400);
+  expect(ajv.compile(schemas.TaskQualificationWrite)(invalidRoute)).toBe(false);
+  contract("TaskQualificationWrite", holdRequest);
+  const second = await (await send(holdRequest)).json();
 
   expect(second).toMatchObject({
     decision: "needs_review",
@@ -736,6 +747,45 @@ it("requires an exact triage grant for structured submissions and receipt replay
   expect((await submit(personal.secret)).status).toBe(403);
 });
 
+it("keeps the session and external task create contracts distinct from revision-guarded edits", async () => {
+  const fx = await seedTaskTargetsFixture("create");
+  actingUserId = fx.memberId;
+  const token = await fx.insertToken({
+    projectId: null, tokenKind: "user", ownerUserId: fx.memberId, scopes: ["tasks:create"],
+  });
+  const body = {
+    title: "Direct assignment",
+    prompt: "Accept one assignment",
+    executionTarget: { kind: "agent", attachmentId: fx.manualLink.linkId },
+  };
+  const params = { params: Promise.resolve({ slug: fx.slug }) };
+  for (const [create, prefix, headers, input, output] of [
+    [CREATE_TASK, "", { origin: "http://test" }, schemas.PostTaskBody, createdSchema],
+    [EXTERNAL_CREATE_TASK, "/v1/ext", { authorization: `Bearer ${token.secret}` }, extSchemas.ExtCreateTaskBody, externalCreatedSchema],
+  ] as const) {
+    const post = (value: unknown) => create(new NextRequest(`http://test/api${prefix}/projects/${fx.slug}/tasks`, {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(value),
+    }), params);
+    const response = await post(body);
+    const receipt = await response.json();
+    expect(response.status, JSON.stringify(receipt)).toBe(201);
+    expect(receipt).toEqual(prefix
+      ? { taskId: expect.any(String) }
+      : { taskId: expect.any(String), number: 2, taskKey: expect.any(String) });
+    const validateResponse = ajv.compile(output);
+    expect(validateResponse(receipt), JSON.stringify(validateResponse.errors)).toBe(true);
+    expect(validateResponse({ ...receipt, targetRevision: 0 })).toBe(false);
+    const validateInput = ajv.compile(input);
+    expect(validateInput(body), JSON.stringify(validateInput.errors)).toBe(true);
+    for (const rejected of [
+      { ...body, expectedRevision: 1 }, { ...body, expectedTargetRevision: 0 }, { ...body, flowId: fx.launchableFlowId },
+    ]) {
+      expect((await post(rejected)).status).toBe(422);
+      expect(validateInput(rejected)).toBe(false);
+    }
+  }
+});
+
 it("disarms lingering agent work even when the settings pre-read already saw opt-out", async () => {
   const fx = await seedTaskTargetsFixture("optout");
 
@@ -744,26 +794,44 @@ it("disarms lingering agent work even when the settings pre-read already saw opt
     "UPDATE project_members SET role='owner' WHERE project_id=$1 AND user_id=$2",
     [fx.projectId, fx.memberId],
   );
-  const qualification = await POST(
+  const body = {
+    requestKey: randomUUID(), expectedInputRevision: 1,
+    expectedQualificationRevision: null, expectedTargetRevision: 0,
+    qualification: qualificationFixture(),
+    routing: {
+      targetKind: "agent", attachmentId: fx.autoLink.linkId,
+      expectedLinkRevision: 1, enqueue: true,
+    },
+  };
+  const submit = (value: unknown) => POST(
     new Request("http://test/qualification", { headers: { origin: "http://test", "Content-Type": "application/json" },
       method: "POST",
-      body: JSON.stringify({
-        requestKey: randomUUID(),
-        expectedInputRevision: 1,
-        expectedQualificationRevision: null,
-        qualification: qualificationFixture(),
-        routing: {
-          targetKind: "agent",
-          attachmentId: fx.autoLink.linkId,
-          expectedLinkRevision: 1,
-          enqueue: true,
-        },
-      }),
+      body: JSON.stringify(value),
     }),
     { params: Promise.resolve({ slug: fx.slug, number: fx.taskId }) },
   );
 
+  const validate = ajv.compile(schemas.TaskQualificationWrite);
+  const { routing, ...withoutRouting } = body;
+  contract("TaskQualificationWrite", { ...withoutRouting, flowId: fx.launchableFlowId, enqueue: false });
+  contract("TaskQualificationWrite", {
+    ...withoutRouting, routing: { targetKind: "flow", flowId: fx.launchableFlowId }, baseBranch: "main",
+  });
+  for (const rejected of [
+    { ...body, flowId: fx.launchableFlowId },
+    { ...body, runnerId: "injected" },
+    { ...body, enqueue: false },
+    { ...body, routing: { ...routing, runnerId: "injected" } },
+    { ...body, routing: { targetKind: "none", enqueue: true } },
+    { ...body, expectedTargetRevision: -1 },
+  ]) {
+    expect((await submit(rejected)).status).toBe(400);
+    expect(validate(rejected)).toBe(false);
+  }
+  const qualification = await submit(body);
   expect(qualification.status).toBe(200);
+  contract("TaskQualificationWrite", body);
+  contract("TaskQualificationReceipt", await qualification.json());
   // Reproduce the state left by a previously racing publication.
   await database.pool.query(
     `UPDATE tasks SET status='InFlight', launch_mode='auto',
