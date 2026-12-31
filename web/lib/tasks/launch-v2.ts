@@ -732,20 +732,18 @@ async function acceptVersionedTaskLaunch(
     reservationLane = predecessor.lane;
   }
   const scheduledSource = "source" in actor ? scheduledTaskLaunchWitness(actor.source) : undefined;
-  const serverSource =
-    "serverSource" in actor && actor.serverSource
-      ? actor.serverSource.snapshot
-      : helperAuxiliary
-        ? await manualHelperSource(db, scope.projectId, request.taskId, request)
-        : undefined;
-  const original = scheduledSource
-    ? { request, scheduledSource }
-    : serverSource
-      ? { request, serverSource }
-      : replacement
-        ? { request, replacement }
-        : request;
-  const payloadDigest = versionedLaunchPayloadDigest(original, reservationLane, { helperAuxiliary });
+  const explicitSource = "serverSource" in actor ? actor.serverSource?.snapshot : undefined;
+  const digestForSource = (serverSource: unknown): string => {
+    const original = scheduledSource
+      ? { request, scheduledSource }
+      : serverSource
+        ? { request, serverSource }
+        : replacement
+          ? { request, replacement }
+          : request;
+
+    return versionedLaunchPayloadDigest(original, reservationLane, { helperAuxiliary });
+  };
   const existing = (connection: Db) => connection.select().from(taskLaunchRequests).where(and(
     eq(taskLaunchRequests.projectId, scope.projectId),
     eq(taskLaunchRequests.principalKind, actor.kind),
@@ -759,12 +757,16 @@ async function acceptVersionedTaskLaunch(
       await actor.recordAudit(tx);
   };
   const replay = async (tx: Db, row: LaunchEnvelope) => {
+    // The helper's Flow source is derived at acceptance. Its retained bytes
+    // participate in the digest even if the live attachment is now absent.
+    const payloadDigest = digestForSource(helperAuxiliary ? row.requestWitness?.serverSource : explicitSource);
     // Source-backed envelopes predate replacement support. Keep their digest
     // stable and bind replay to the separate immutable replacement witness.
     if (row.policyVersion !== 2 || row.reservationLane !== reservationLane || row.payloadDigest !== payloadDigest ||
         workspaceEvidenceDigest(row.requestWitness?.replacement ?? null) !== workspaceEvidenceDigest(replacement ?? null))
       throw launchRefusal("launch_request_key_conflict");
     await recordActorAudit(tx);
+    log.debug({ requestId: row.id, taskId: row.taskId, helperAuxiliary }, "[FIX:Z10] versioned task launch replayed");
     return initialRequestReceipt(row);
   };
   const [prior] = await existing(db);
@@ -772,6 +774,10 @@ async function acceptVersionedTaskLaunch(
     await assertVersionedLaunchActor(tx, actor, scope.projectId);
     return replay(tx, prior);
   });
+  const serverSource = helperAuxiliary
+    ? await manualHelperSource(db, scope.projectId, request.taskId, request)
+    : explicitSource;
+  const payloadDigest = digestForSource(serverSource);
   const previewServerSource =
     serverSource ?? ("source" in actor ? actor.source.snapshot : undefined);
   const agentFiles = prepareTaskAgentFiles();

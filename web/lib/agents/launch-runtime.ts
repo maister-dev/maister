@@ -112,6 +112,25 @@ async function loadProjectAgentLink(
   return { agent, link };
 }
 
+/** Bind a routed task to its project independently of current launch eligibility. */
+export async function assertAgentTaskProject(
+  db: RuntimeSelectDb,
+  projectId: string,
+  taskId: string,
+): Promise<void> {
+  const [task] = await db
+    .select({ id: tasks.id })
+    .from(tasks)
+    .where(and(eq(tasks.id, taskId), eq(tasks.projectId, projectId)));
+
+  if (!task)
+    throw new AgentLaunchError(
+      "task_mismatch",
+      "PRECONDITION",
+      `task ${taskId} is not in project ${projectId}`,
+    );
+}
+
 export async function loadAgentContext(
   dbHandle: ExecutionDb | NodePgDatabase | SqlTransaction,
   input: LaunchAgentRunInput,
@@ -196,22 +215,8 @@ export async function loadAgentContext(
       { details: { reason: "qualification_policy_required" } },
     );
 
-  if (input.taskId) {
-    const taskRows = await db
-      .select({ id: tasks.id })
-      .from(tasks)
-      .where(
-        and(eq(tasks.id, input.taskId), eq(tasks.projectId, input.projectId)),
-      );
-
-    if (!taskRows[0]) {
-      throw new AgentLaunchError(
-        "task_mismatch",
-        "PRECONDITION",
-        `task ${input.taskId} is not in project ${input.projectId}`,
-      );
-    }
-  }
+  if (input.taskId)
+    await assertAgentTaskProject(db, input.projectId, input.taskId);
 
   assertQualifierSkillSelection(effective, link.selectedSkillPins);
   assertAgentToolAuthority(

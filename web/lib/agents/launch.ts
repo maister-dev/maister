@@ -34,6 +34,7 @@ export {
   type SendAgentMessageResult,
 } from "./launch-types";
 export {
+  assertAgentTaskProject,
   loadAgentContext,
   resolveAgentContextExecutionPolicy,
   resolveAgentLaunchRuntime,

@@ -5,10 +5,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
 import { agentsErrorResponse } from "@/lib/agents/admin-shared";
-import { launchAgentRun, loadAgentContext } from "@/lib/agents/launch";
+import { assertAgentTaskProject, launchAgentRun, loadAgentContext } from "@/lib/agents/launch";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
 import { decodeRouteParam } from "@/lib/route-params";
@@ -32,8 +32,6 @@ import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import { privateJson } from "@/lib/api/private-json";
 import { projectRoutedManualAssignmentRequestSchema } from "@/lib/specialist-assignments/intake-types";
 import { submitProjectRoutedManualAssignment } from "@/lib/specialist-assignments/project-routed-manual-intake";
-
-const { projects } = schemaModule as unknown as Record<string, any>;
 
 const legacyBodySchema = z
   .object({
@@ -132,22 +130,11 @@ export async function POST(
     if (body.replacement && !body.taskId)
       throw new MaisterError("CONFIG", "A helper replacement requires the original task");
     if (body.taskId) {
-      const context = await loadAgentContext(db, input);
-
-      if (body.replacement && context.effective.parsed.kind !== "code_delivery")
-        throw new MaisterError("CONFIG", "Only task launch requests can be replaced");
-      if (context.effective.parsed.kind === "code_delivery") {
+      // Preview-backed submissions can be retries after the attachment changed.
+      // Admission verifies live agent eligibility only for a new decision.
+      if (body.expectedTaskRevision !== undefined && body.expectedSettingsToken) {
+        await assertAgentTaskProject(db, project.id, body.taskId);
         const principal = await interactiveTaskLaunchPrincipal();
-
-        if (
-          body.expectedTaskRevision === undefined ||
-          !body.expectedSettingsToken
-        )
-          throw new MaisterError(
-            "CONFIG",
-            "Read the task launch preview before launching this agent",
-            { details: { reason: "launch_request_upgrade_required" } },
-          );
         const metadata = {
           taskId: body.taskId,
           agentId,
@@ -207,6 +194,16 @@ export async function POST(
           },
         });
       }
+      const context = await loadAgentContext(db, input);
+
+      if (context.effective.parsed.kind === "code_delivery")
+        throw new MaisterError(
+          "CONFIG",
+          "Read the task launch preview before launching this agent",
+          { details: { reason: "launch_request_upgrade_required" } },
+        );
+      if (body.replacement)
+        throw new MaisterError("CONFIG", "Only task launch requests can be replaced");
     }
     const result = await launchAgentRun(input);
 
