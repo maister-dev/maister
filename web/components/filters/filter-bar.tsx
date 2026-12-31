@@ -55,6 +55,7 @@ export function FilterBar({
           <ClearFiltersButton
             active={hasActiveFilters}
             href={clearHref}
+            isDisabled={isPending}
             label={clearLabel}
             size="sm"
             onClear={onClear}

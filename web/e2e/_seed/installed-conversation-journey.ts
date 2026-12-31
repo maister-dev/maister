@@ -134,6 +134,7 @@ export async function installedConversationJourney(binding: string) {
 
   return {
     scenario: "journey" as const,
+    seedScrollFiller: true,
     supervisorUrl,
     hostKey,
     async prepare(seed: Parameters<typeof prepareConversationJourney>[0]) {

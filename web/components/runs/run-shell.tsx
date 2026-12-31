@@ -132,7 +132,11 @@ export function RunShell({
       inspector: open ? "open" : "closed",
     });
 
-    window.history.pushState(null, "", `${address}${hash}`);
+    window.history.pushState(
+      { runInspector: window.history.state?.runInspector },
+      "",
+      `${address}${hash}`,
+    );
   }
 
   useModalA11y(dialog, () => setInspectorOpen(false), overlay);

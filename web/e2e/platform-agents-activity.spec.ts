@@ -42,7 +42,6 @@ const activeStatuses = [
   "WaitingOnChildren",
 ] as const;
 const activeIds = activeStatuses.map(() => randomUUID());
-let addedHistoryRuns = 0;
 const failedIds = Array.from({ length: 20 }, () => randomUUID());
 
 async function confirmRetry(button: Locator, path: string): Promise<Response> {
@@ -486,11 +485,11 @@ test.describe("Agent execution visibility and retained history", () => {
       await expect(page).toHaveURL(/cursor=/);
       await expect(
         page.getByTestId("agent-history-row").filter({ visible: true }),
-      ).toHaveCount(1 + addedHistoryRuns);
+      ).toHaveCount(1);
       await page.reload();
       await expect(
         page.getByTestId("agent-history-row").filter({ visible: true }),
-      ).toHaveCount(1 + addedHistoryRuns);
+      ).toHaveCount(1);
       const origin = page.url();
 
       await page
@@ -509,21 +508,28 @@ test.describe("Agent execution visibility and retained history", () => {
       await expect(page).toHaveURL(origin);
 
       if (locale === "en") {
+        const extraRunId = randomUUID();
+
         await withE2EDb((pool) =>
           pool.query(
             "INSERT INTO runs(id,project_id,run_kind,agent_id,agent_workspace,status,flow_version,source_agent_id,agent_activity_snapshot,launched_at,activity_sort_at,activity_timestamp_provenance,ended_at) SELECT $1,project_id,run_kind,agent_id,agent_workspace,'Done',flow_version,source_agent_id,agent_activity_snapshot,now(),now(),'launch',now() FROM runs WHERE id=$2",
-            [randomUUID(), failedIds[0]],
+            [extraRunId, failedIds[0]],
           ),
         );
-        await expect(
-          page
-            .getByRole("status")
-            .filter({ hasText: "New runs are available." }),
-        ).toBeVisible({ timeout: 20000 });
-        await expect(
-          page.getByTestId("agent-history-row").filter({ visible: true }),
-        ).toHaveCount(1);
-        addedHistoryRuns++;
+        try {
+          await expect(
+            page
+              .getByRole("status")
+              .filter({ hasText: "New runs are available." }),
+          ).toBeVisible({ timeout: 20000 });
+          await expect(
+            page.getByTestId("agent-history-row").filter({ visible: true }),
+          ).toHaveCount(1);
+        } finally {
+          await withE2EDb((pool) =>
+            pool.query("DELETE FROM runs WHERE id=$1", [extraRunId]),
+          );
+        }
       }
       await page.goBack();
       await expect(

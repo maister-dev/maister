@@ -68,6 +68,8 @@ export function TaskDetailHeader({
   detail,
   canAct,
   canReturn,
+  discussableAgentIds = [],
+  participantAgentIds = [],
   editableTask,
   launchDisabledReason,
   hasPrimaryReservation,
@@ -89,6 +91,8 @@ export function TaskDetailHeader({
   detail: LoadedTaskPageData["detail"];
   canAct: boolean;
   canReturn: boolean;
+  discussableAgentIds?: readonly string[];
+  participantAgentIds?: readonly string[];
   editableTask: TaskEditableTarget;
   launchDisabledReason?: string;
   hasPrimaryReservation?: boolean;
@@ -162,6 +166,7 @@ export function TaskDetailHeader({
         <TaskHeaderActions
           canAct={canAct}
           detail={detail}
+          discussableAgentIds={discussableAgentIds}
           editableTask={editableTask}
           forceLaunchDisabledReason={forceLaunchDisabledReason}
           labels={labels.headerActions}
@@ -172,6 +177,7 @@ export function TaskDetailHeader({
           trackHelper={trackHelper}
           manualAgents={manualAgents}
           nextAction={nextAction}
+          participantAgentIds={participantAgentIds}
           qualification={qualification}
           slug={slug}
         />
@@ -194,15 +200,20 @@ export function TaskDetailHeader({
         <TaskResultCard
           artifactLabels={labels.artifactLabels}
           canAct={canAct}
+          discussableAgentIds={discussableAgentIds}
           labels={labels.resultCard}
           resolvingRun={resolvingRun}
           retainedReport={detail.latestAgentReport}
           returnActionLabels={canReturn && resolvingRun?.id === latestRun?.id ? labels.returnAction : undefined}
-          task={{ slug, id: detail.task.id }}
+          task={{ slug, id: detail.task.id, assignedAgent: detail.task.assignedAgent }}
         />
       ) : detail.latestAgentReport?.obligation === "non_code_report" ? (
         <TaskNonCodeReportReviewCard
+          assignedAgent={detail.task.assignedAgent}
           canAct={canAct}
+          discussableAgentIds={discussableAgentIds}
+          reportRun={latestRun}
+          taskId={detail.task.id}
           expectedRevision={detail.task.revision}
           labels={labels.resultCard}
           report={detail.latestAgentReport}

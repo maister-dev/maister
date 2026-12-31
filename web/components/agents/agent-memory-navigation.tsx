@@ -18,6 +18,7 @@ import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 
 import {
   displayIssue,
+  memoryAccessDenied,
   vaultRequest,
   type Issue,
 } from "./agent-memory-requests";
@@ -60,6 +61,7 @@ const preserveSearchParams = [
 function useIndexRead<T>(
   url: string | null,
   version: number,
+  onUnavailable: () => void,
 ): Read<T> | undefined {
   const [loaded, setLoaded] = useState<{
     url: string;
@@ -71,7 +73,10 @@ function useIndexRead<T>(
     if (!url) return;
     const controller = new AbortController();
     const store = (result: Read<T>) => {
-      if (!controller.signal.aborted) setLoaded({ url, version, result });
+      if (controller.signal.aborted) return;
+      if (result.issue && memoryAccessDenied(result.issue))
+        return onUnavailable();
+      setLoaded({ url, version, result });
     };
 
     void vaultRequest<T>(url, { signal: controller.signal })
@@ -79,7 +84,7 @@ function useIndexRead<T>(
       .catch((error: unknown) => store({ issue: displayIssue(error) }));
 
     return () => controller.abort();
-  }, [url, version]);
+  }, [url, version, onUnavailable]);
 
   return loaded?.url === url && loaded.version === version
     ? loaded.result
@@ -99,6 +104,7 @@ export function AgentMemoryNavigation({
   path,
   note,
   version,
+  onUnavailable,
 }: {
   api: string;
   conversationBase?: string;
@@ -106,6 +112,7 @@ export function AgentMemoryNavigation({
   path: string;
   note: boolean;
   version: number;
+  onUnavailable: () => void;
 }) {
   const t = useTranslations("agentVault");
   const search = useSearchParams();
@@ -149,6 +156,7 @@ export function AgentMemoryNavigation({
         ? `${api}/tags?${new URLSearchParams({ cursor: tagCursor.value })}`
         : `${api}/tags`,
     version,
+    onUnavailable,
   );
   const results = useIndexRead<Results>(
     (q || tag) && !searchCursor.malformed
@@ -159,6 +167,7 @@ export function AgentMemoryNavigation({
         })}`
       : null,
     version,
+    onUnavailable,
   );
   const backlinks = useIndexRead<Backlinks>(
     note && !backlinkCursor.malformed
@@ -168,6 +177,7 @@ export function AgentMemoryNavigation({
         })}`
       : null,
     version,
+    onUnavailable,
   );
   const withCursor = (key: string, value?: string) => {
     const selection: MemoryQuery = { ...filter };
@@ -276,6 +286,7 @@ export function AgentMemoryNavigation({
                   {conversationBase ? (
                     <ConversationEntry
                       base={conversationBase}
+                      onUnavailable={onUnavailable}
                       scope={{
                         kind: "memory",
                         noteId: hit.noteId,

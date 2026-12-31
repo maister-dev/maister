@@ -192,7 +192,7 @@ export function LaunchRunnerSection({
             <span className={FIELD_LABEL_CLASS}>
               {t("flow")}
               {flowId !== options.selectedFlowId ? (
-                <b className="ml-2 text-amber">{t("override")}</b>
+                <b className="ml-2 text-attention">{t("override")}</b>
               ) : null}
             </span>
             <LaunchSelect
@@ -217,7 +217,7 @@ export function LaunchRunnerSection({
             <span className={FIELD_LABEL_CLASS}>
               {t("runnerModel")} · {t("thisLaunch")}
               {runnerId !== (options.selectedRunnerId ?? "") ? (
-                <b className="ml-2 text-amber">{t("override")}</b>
+                <b className="ml-2 text-attention">{t("override")}</b>
               ) : null}
             </span>
             <LaunchSelect

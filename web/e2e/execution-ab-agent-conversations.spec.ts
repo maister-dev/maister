@@ -27,6 +27,7 @@ test("E2E-PAC-05 submits a private question and reopens the cited accepted revis
       supervisorUrl: "http://127.0.0.1:1",
       controlledConversationHost: true,
       prepare: prepareConversationJourney,
+      seedScrollFiller: true,
       scenario: "journey",
     },
   );
@@ -75,13 +76,13 @@ test("E2E-PAC-05 targets the accepted primary after cleanup and refuses unqualif
   const target = await acceptedConversationTarget(page);
 
   await page.goto(target.base);
-  const work = page.getByTestId("agent-work");
+  const work = page.getByRole("main").filter({ visible: true }).getByTestId("agent-work");
 
   await work.getByTestId("agent-work-expand").click();
   const opener = work.getByTestId("conversation-entry-completed_attempt");
 
   await opener.click();
-  const panel = page.getByTestId("conversation-composer");
+  const panel = page.getByRole("dialog").filter({ visible: true }).getByTestId("conversation-composer");
 
   await expect(panel).toContainText(target.runId);
   await expect(panel).not.toContainText(target.helperId);
@@ -109,7 +110,10 @@ test("E2E-PAC-05 targets the accepted primary after cleanup and refuses unqualif
   expect(decodeURIComponent(page.url())).not.toContain(question);
   // The stock lane has a real Supervisor with a scripted ACP adapter. This
   // cannot attest a Linux isolation tuple. Never mint a fake capability.
-  expect([422, 503]).toContain(preview.status());
+  expect(preview.status()).toBe(422);
+  expect(["purpose_isolation_unavailable", "profile_unqualified"]).toContain(
+    (await preview.json()).details?.reason,
+  );
   await expect(panel.getByRole("alert")).toBeVisible();
   await expect(panel.getByTestId("conversation-send")).toHaveCount(0);
   await page.keyboard.press("Escape");

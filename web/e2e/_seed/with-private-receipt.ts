@@ -26,6 +26,7 @@ export async function withPrivateReceipt(
       seed: SeededConversationEvidence & { pool: Pool },
     ) => Promise<void>;
     scenario?: "comparison" | "journey" | "history";
+    seedScrollFiller?: boolean;
     controlledConversationHost?: boolean;
     hostKey?: string;
   },
@@ -61,6 +62,7 @@ export async function withPrivateReceipt(
           "tsx",
           "e2e/_seed/conversation-evidence.ts",
           execution?.scenario ?? "decision",
+          ...(execution?.seedScrollFiller ? ["--scroll-filler"] : []),
         ],
         {
           env: {

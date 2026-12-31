@@ -4,9 +4,22 @@ import { createContext, useContext, useLayoutEffect } from "react";
 
 export type AttentionPageDependencies = {
   pathname: string;
-  surface: "board" | "run" | "agent";
+  surface: "board" | "run" | "agent" | "task";
   projectIds: readonly string[];
 };
+
+function normalizePathname(value: string): string {
+  return value
+    .split("/")
+    .map((segment) => {
+      try {
+        return encodeURIComponent(decodeURIComponent(segment));
+      } catch {
+        return segment;
+      }
+    })
+    .join("/");
+}
 
 export const AttentionPageScopes =
   createContext<Set<AttentionPageDependencies> | null>(null);
@@ -42,7 +55,11 @@ export function isForeignProjectUpdate(
 
   const { pathname, search } = window.location;
 
-  if (page.pathname !== pathname || !page.projectIds.length) return false;
+  if (
+    normalizePathname(page.pathname) !== normalizePathname(pathname) ||
+    !page.projectIds.length
+  )
+    return false;
 
   const params = new URLSearchParams(search);
 

@@ -5,6 +5,8 @@ import type { WorkFilters } from "./agent-work-filters";
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
+import { agentNavigationState } from "./agent-history-state";
+
 export type WorkPageSelection = WorkFilters & { cursor: BrowserPageCursor };
 export type WorkDetailCursors = {
   assignmentCursor?: string;
@@ -124,7 +126,7 @@ export function useAgentWorkVisit(
         departingVisit(scope) ?? { scope, selection, back: back.current },
       );
     }
-  });
+  }, [base, scope, selection]);
 
   const forget = useCallback((): void => {
     pendingReturn = undefined;
@@ -141,7 +143,7 @@ export function useAgentWorkVisit(
   function navigate(next: WorkSelection): void {
     back.current = undefined;
     window.history.pushState(
-      { [visitKey]: { scope, selection: next } },
+      { ...agentNavigationState(), [visitKey]: { scope, selection: next } },
       "",
       publicSearch(next),
     );

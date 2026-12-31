@@ -4,6 +4,7 @@ import { test, expect } from "@playwright/test";
 import { drizzle } from "drizzle-orm/node-postgres";
 
 import { generateToken } from "../lib/tokens/secret";
+import { seedBoundPrimaryAgentRun } from "../test-support/primary-task-launch";
 import { insertAssignedTaskInTransaction } from "../test-support/assigned-task";
 
 import { chooseSelectOption } from "./_seed/select-field";
@@ -451,7 +452,7 @@ test("E2E-UIB-08 AV-04 applies a webhook run's pending note through Inbox while 
     ).toHaveCount(0, { timeout: 45_000 });
     await expect(
       observer
-        .getByRole("main")
+        .getByRole("main").filter({ visible: true })
         .getByRole("alert")
         .filter({ hasText: "Предложение недоступно." }),
     ).toBeVisible();
@@ -680,7 +681,7 @@ test.describe("Inbox card redesign", () => {
 
     const digest64 = "a".repeat(64);
     const sha40 = "b".repeat(40);
-    const witness1 = JSON.stringify({
+    const witness1 = {
       version: 1,
       role: "primary",
       targetKind: "agent",
@@ -691,7 +692,7 @@ test.describe("Inbox card redesign", () => {
       attachmentDigest: digest64,
       resultContractSha256: null,
       predecessorRunId: null,
-    });
+    };
 
     await withE2EDb(async (pool) => {
       const client = await pool.connect();
@@ -724,7 +725,7 @@ test.describe("Inbox card redesign", () => {
         const adapter = opts.adapter ?? "claude";
         const intentId = randomUUID();
         const assignmentId = randomUUID();
-        const inputSnapshot = JSON.stringify({
+        const inputSnapshot = {
           version: 2,
           projectId,
           taskId: opts.taskId,
@@ -736,8 +737,8 @@ test.describe("Inbox card redesign", () => {
           target: "main",
           deliveryTarget: "main",
           clarifications: [],
-        });
-        const settingsSnapshot = JSON.stringify({
+        };
+        const settingsSnapshot = {
           version: 2,
           kind: "agent",
           flowId: null,
@@ -773,9 +774,8 @@ test.describe("Inbox card redesign", () => {
               runnerConfigDigest: digest64,
             },
           ],
-        });
-        const basis = JSON.stringify({ kind: "manual", userId: reviewerId });
-        const preparationIdentity = JSON.stringify({
+        };
+        const preparationIdentity = {
           version: 2,
           kind: "agent",
           workspace: "worktree",
@@ -790,21 +790,7 @@ test.describe("Inbox card redesign", () => {
           baseCommit: sha40,
           inputDigest: digest64,
           settingsDigest: digest64,
-        });
-        const admissionSnapshot = JSON.stringify({
-          version: 2,
-          policyVersion: 2,
-          mode: "manual",
-          intentId,
-          basis: "manual",
-          inputRevision: 1,
-          qualificationId: null,
-          qualificationRevision: null,
-          evidenceTarget: "main",
-          evidenceSha: sha40,
-          parent: null,
-        });
-
+        };
         await insertAssignedTaskInTransaction(drizzle(client), {
           id: opts.taskId,
           projectId,
@@ -818,80 +804,19 @@ test.describe("Inbox card redesign", () => {
           targetSource: "explicit",
           qualificationInputRevision: 1,
         });
-        await client.query(
-          `INSERT INTO task_launch_intents(
-             id,schema_version,project_id,task_id,principal_kind,principal_id,actor_user_id,
-             launch_source,operation,reservation_lane,request_key,payload_digest,
-             task_revision,input_revision,input_digest,input_snapshot,
-             settings_digest,settings_snapshot,basis,
-             state,due_at,state_version,attempts,
-             agent_link_id,execution_witness
-           ) VALUES (
-             $1,1,$2,$3,'session_user',$4,$4,
-             'web','launch','ordinary',$5,$6,
-             0,1,$6,$7::jsonb,
-             $6,$8::jsonb,$9::jsonb,
-             'queued',now(),1,0,
-             $10,$11::jsonb
-           )`,
-          [
-            intentId,
-            projectId,
-            opts.taskId,
-            reviewerId,
-            `req-dac06-${opts.runId.slice(0, 8)}`,
-            digest64,
-            inputSnapshot,
-            settingsSnapshot,
-            basis,
-            linkId,
-            witness1,
-          ],
-        );
-        await client.query(
-          `UPDATE task_launch_intents
-           SET state='preparing', lease_token=$1, lease_expires_at=clock_timestamp()+interval '60 seconds',
-               preparation_identity=$2::jsonb, preparation_phase='reserved', state_version=2
-           WHERE id=$3`,
-          [randomUUID(), preparationIdentity, intentId],
-        );
-        await client.query(
-          `INSERT INTO runs(
-             id,project_id,task_id,run_kind,agent_kind,persistent,agent_id,source_agent_id,agent_link_id,
-             task_launch_intent_id,execution_role,primary_attempt_number,execution_witness,
-             task_admission_snapshot,execution_policy,agent_activity_snapshot,
-             activity_sort_at,activity_timestamp_provenance,
-             status,flow_version,agent_workspace,trigger_source
-           ) VALUES (
-             $1,$2,$3,'agent','code_delivery',false,$4,$4,$5,
-             $6,'primary',1,$7::jsonb,
-             $8::jsonb,'{}'::jsonb,$9::jsonb,
-             now(),'verified_creation',
-             'Pending','agent','worktree','manual'
-           )`,
-          [
-            opts.runId,
-            projectId,
-            opts.taskId,
-            agentId,
-            linkId,
-            intentId,
-            witness1,
-            admissionSnapshot,
-            JSON.stringify({
-              version: 1,
-              agentId,
-              definitionSha256: digest64,
-            }),
-          ],
-        );
-        await client.query(
-          `UPDATE task_launch_intents
-           SET state='run_bound', run_id=$1, original_run_id=$1, lease_token=NULL, lease_expires_at=NULL,
-               preparation_phase='run_bound', state_version=3
-           WHERE id=$2`,
-          [opts.runId, intentId],
-        );
+        await seedBoundPrimaryAgentRun(client, {
+          intentId,
+          userId: reviewerId,
+          requestKey: `req-dac06-${opts.runId.slice(0, 8)}`,
+          taskRevision: 0,
+          digest: digest64,
+          inputSnapshot,
+          settingsSnapshot,
+          witness: witness1,
+          preparationIdentity,
+          packageName: "fixture",
+          contract: null,
+        });
         await client.query(
           `UPDATE runs SET status='Running', task_admission_checked_at=now() WHERE id=$1`,
           [opts.runId],

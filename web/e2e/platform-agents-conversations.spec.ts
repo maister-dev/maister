@@ -13,13 +13,12 @@ import { prepareConversationJourney } from "./_seed/conversation-journey";
 import { withPrivateReceipt } from "./_seed/with-private-receipt";
 
 async function openDraft(page: Page, kind: string, label: string) {
-  const opener = page
-    .getByTestId("conversation-entry-" + kind)
+  const opener = page.getByRole("main").filter({ visible: true }).getByTestId("conversation-entry-" + kind)
     .filter({ visible: true });
 
   await expect(opener).toHaveAccessibleName(label);
   await opener.click();
-  const panel = page.getByTestId("conversation-composer");
+  const panel = page.getByRole("dialog").filter({ visible: true }).getByTestId("conversation-composer");
 
   await expect(panel.getByRole("textbox")).toHaveValue("");
   await panel.getByRole("textbox").fill("private draft " + kind);
@@ -31,6 +30,8 @@ async function openDraft(page: Page, kind: string, label: string) {
 test("E2E-PAE-04 opens the exact native decision from a controlled private answer and discloses a changed model", async ({
   page,
 }) => {
+  const main = page.getByRole("main").filter({ visible: true });
+  const dialog = page.getByRole("dialog").filter({ visible: true });
   test.setTimeout(120_000);
   await withPrivateReceipt(
     page,
@@ -91,21 +92,21 @@ test("E2E-PAE-04 opens the exact native decision from a controlled private answe
       expect(lesson.runId).toBe(runId);
       expect(handoff.runId).not.toBe(runId);
       await page.goto(href);
-      const answer = page.getByTestId("conversation-answer");
+      const answer = main.getByTestId("conversation-answer");
 
       for (const line of feedback) await expect(answer).toContainText(line);
       await expect(answer).toContainText(
         "No rationale was recorded for either review comment.",
       );
       await expect(answer).toContainText(reason);
-      await page.getByTestId("conversation-context").click();
-      await page.getByTestId("conversation-source-" + model).click();
-      const changed = page.getByTestId("conversation-model-change");
+      await main.getByTestId("conversation-context").click();
+      await main.getByTestId("conversation-source-" + model).click();
+      const changed = dialog.getByTestId("conversation-model-change");
 
       await expect(changed).toContainText("sonnet");
       await expect(changed).toContainText("configured");
       await page.keyboard.press("Escape");
-      const source = page.getByTestId("conversation-source");
+      const source = dialog.getByTestId("conversation-source");
       const badges = source
         .getByTestId("conversation-memory-evidence")
         .getByRole("listitem");
@@ -115,11 +116,11 @@ test("E2E-PAE-04 opens the exact native decision from a controlled private answe
         consulted: string,
         applied: string,
       ) => {
-        await page.getByTestId("conversation-source-" + index.handle).click();
+        await main.getByTestId("conversation-source-" + index.handle).click();
         await expect(source).toContainText("Use staged deployment");
         await expect(badges).toHaveText([available, injected]);
         await page.keyboard.press("Escape");
-        await page.getByTestId("conversation-source-" + lesson.handle).click();
+        await main.getByTestId("conversation-source-" + lesson.handle).click();
         await expect(source).toContainText("Check release signature.");
         await expect(badges).toHaveText([available, consulted, applied]);
         await page.keyboard.press("Escape");
@@ -130,9 +131,10 @@ test("E2E-PAE-04 opens the exact native decision from a controlled private answe
         "Consultation was recorded.",
         "Evidence of application was recorded.",
       );
-      await page.getByTestId("conversation-source-" + handoff.handle).click();
+      await main.getByTestId("conversation-source-" + handoff.handle).click();
       await expect(source).toContainText("Cover the missing case");
-      await expect(source).toContainText("retained_result");
+      await expect(source).toContainText("Return for corrections");
+      await expect(source.locator("blockquote")).toContainText('"seed":"retained_result"');
       await expect(source.getByRole("link")).toHaveAttribute(
         "href",
         "/runs/" + pairs[1].runId,
@@ -144,8 +146,8 @@ test("E2E-PAE-04 opens the exact native decision from a controlled private answe
         .getByTestId("conversation-citation");
 
       await reasonCitation.click();
-      await page.getByTestId("conversation-source").getByRole("link").click();
-      await expect(page.getByTestId("decision-excerpt")).toContainText(reason);
+      await dialog.getByTestId("conversation-source").getByRole("link").click();
+      await expect(main.getByTestId("decision-excerpt")).toContainText(reason);
       expect(decodeURIComponent(new URL(page.url()).pathname)).toBe(
         "/work/runs/" + runId + "/decisions/choice:" + answerId,
       );
@@ -156,7 +158,7 @@ test("E2E-PAE-04 opens the exact native decision from a controlled private answe
         .addCookies([{ name: "NEXT_LOCALE", value: "ru", url: web.url }]);
       await page.reload();
       await expect(answer).toContainText(reason);
-      await page.getByTestId("conversation-context").click();
+      await main.getByTestId("conversation-context").click();
       await inspectMemory(
         "Заметка была доступна.",
         "Добавлено в контекст.",
@@ -179,8 +181,7 @@ test("E2E-PAE-04 opens the exact native decision from a controlled private answe
         [prefix, runId],
       );
       await page.goto(web.url + "/runs/" + runId + "#message=" + prefix + "3");
-      const history = page
-        .getByTestId("run-transcript-history")
+      const history = main.getByTestId("run-transcript-history")
         .filter({ visible: true });
 
       await expect(
@@ -197,7 +198,7 @@ test("E2E-PAE-04 opens the exact native decision from a controlled private answe
 });
 
 async function submitContext(page: Page, scope: ConversationScope) {
-  const panel = page.getByTestId("conversation-composer");
+  const panel = page.getByRole("dialog").filter({ visible: true }).getByTestId("conversation-composer");
   const question = "private draft " + scope.kind;
   const [preview] = await Promise.all([
     page.waitForResponse((response) =>
@@ -230,7 +231,7 @@ async function submitContext(page: Page, scope: ConversationScope) {
   await page.waitForURL((url) =>
     url.pathname.endsWith("/conversations/" + conversationId),
   );
-  const turn = page.getByTestId("conversation-turn");
+  const turn = page.getByRole("main").filter({ visible: true }).getByTestId("conversation-turn");
   await expect(turn).toHaveCount(1);
   await expect(turn).toContainText(question);
   await expect(turn.getByTestId("conversation-stop")).toBeVisible();
@@ -242,6 +243,7 @@ for (const locale of ["en", "ru"] as const) {
     page,
     context,
   }) => {
+    const main = page.getByRole("main").filter({ visible: true });
     test.setTimeout(180_000);
     await withPrivateReceipt(
       page,
@@ -320,7 +322,7 @@ for (const locale of ["en", "ru"] as const) {
             memoryNoteId: noteId,
             memoryRevision: revisionId,
           });
-        const list = page.getByTestId("conversation-list");
+        const list = main.getByTestId("conversation-list");
         const openThread = async (id: string) => {
           await page.goto(listUrl);
           await list.locator(`a[href$="/conversations/${id}"]`).click();
@@ -329,13 +331,12 @@ for (const locale of ["en", "ru"] as const) {
           );
         };
         await openThread(conversationId);
-        await page.getByTestId("conversation-archive").click();
-        await expect(page.getByTestId("conversation-reopen")).toBeVisible();
+        await main.getByTestId("conversation-archive").click();
+        await expect(main.getByTestId("conversation-reopen")).toBeVisible();
         await page.reload();
-        await page.getByTestId("conversation-reopen").click();
-        await expect(page.getByTestId("conversation-archive")).toBeVisible();
-        await page
-          .getByTestId("conversation-composer")
+        await main.getByTestId("conversation-reopen").click();
+        await expect(main.getByTestId("conversation-archive")).toBeVisible();
+        await main.getByTestId("conversation-composer")
           .getByRole("textbox")
           .fill("Private follow-up");
         await page.goto(listUrl);
@@ -351,7 +352,9 @@ for (const locale of ["en", "ru"] as const) {
         const task = await openDraft(
           page,
           "task",
-          en ? "Discuss this task" : "Обсудить задачу",
+          en
+            ? "Discuss this task · designer · Assigned, no attempts yet"
+            : "Обсудить задачу · designer · Назначен, попыток ещё не было",
         );
         await expect(task).toContainText(taskId);
         await expect(task).not.toContainText(runId);
@@ -359,12 +362,12 @@ for (const locale of ["en", "ru"] as const) {
         await page.goto(web.url + "/runs/" + runId);
         const run = await openDraft(
           page,
-          "settled_run",
+          "completed_attempt",
           en ? "Discuss this Run" : "Обсудить этот запуск",
         );
         await expect(run).toContainText(runId);
         const runThread = await submitContext(page, {
-          kind: "settled_run",
+          kind: "completed_attempt",
           taskId: originalTask,
           runId,
         });
@@ -388,7 +391,7 @@ for (const locale of ["en", "ru"] as const) {
 
         await openThread(taskThread);
         await page.reload();
-        const turn = page.getByTestId("conversation-turn");
+        const turn = main.getByTestId("conversation-turn");
         await expect(turn).toHaveCount(1);
         await expect(turn).toContainText("private draft task");
         await expect(turn).toContainText(taskId);
@@ -408,13 +411,29 @@ for (const locale of ["en", "ru"] as const) {
           "private draft memory",
         );
         await expect(memory.getByTestId("conversation-preview")).toBeEnabled();
-        await pool.query(
-          "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
-          [projectId, userId],
+        // Revoke in flight so an SSE invalidation cannot close the draft before the click.
+        await page.route(
+          "**/conversations/preview",
+          async (route) => {
+            const { rowCount } = await pool.query(
+              "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+              [projectId, userId],
+            );
+            expect(rowCount).toBe(1);
+            await route.continue();
+          },
+          { times: 1 },
         );
-        await expect(memory.getByRole("textbox")).toHaveValue("");
-        await expect(memory.getByTestId("conversation-preview")).toBeDisabled();
-        await expect(memory.getByTestId("conversation-send")).toHaveCount(0);
+        const [revoked] = await Promise.all([
+          page.waitForResponse((res) => res.url().endsWith("/conversations/preview")),
+          memory.getByTestId("conversation-preview").click(),
+        ]);
+
+        expect(revoked.status()).toBe(404);
+        await expect(memory).toHaveCount(0);
+        await expect(main.getByTestId("conversation-entry-memory")).toHaveCount(0);
+        await expect(main.filter({ hasText: "Deployment convention" })).toHaveCount(0);
+        await expect(page.getByTestId("conversation-send")).toHaveCount(0);
         const denied = await page.request.get(
           web.url +
             "/api" +

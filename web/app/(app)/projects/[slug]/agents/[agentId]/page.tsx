@@ -6,6 +6,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { z } from "zod";
 
+import { LocalTime } from "@/components/ui/local-time";
 import { PageHeader } from "@/components/ui/page-header";
 import { AttentionPageScope } from "@/components/attention/attention-page-scope";
 import { Tabs } from "@/components/navigation/tabs";
@@ -57,6 +58,8 @@ const querySchema = z
     memoryTagCursor: z.union([z.string(), z.array(z.string())]).optional(),
     memoryBacklinkCursor: z.union([z.string(), z.array(z.string())]).optional(),
     compare: z.literal("1").optional(),
+    conversationArchive: z.enum(["open", "archived", "all"]).optional(),
+    conversationCursor: z.string().min(1).max(2048).optional(),
     tab: z
       .enum([
         "work",
@@ -220,11 +223,6 @@ export default async function ProjectAgentPage({
   const t = await getTranslations("agentActivity");
   const work = await getTranslations("agentWork");
   const locale = await getLocale();
-  const date = new Intl.DateTimeFormat(locale, {
-    dateStyle: "short",
-    timeStyle: "short",
-    timeZone: "UTC",
-  });
   const base = `/projects/${slug}/agents/${encodeURIComponent(detail.agentId)}`;
   const tabs = [
     "work",
@@ -299,10 +297,7 @@ export default async function ProjectAgentPage({
                 >
                   {t(`status.${detail.activity.lastLaunched.status}`)}
                 </Link>{" "}
-                ·{" "}
-                <time dateTime={detail.activity.lastLaunched.at}>
-                  {date.format(new Date(detail.activity.lastLaunched.at))}
-                </time>
+                · <LocalTime iso={detail.activity.lastLaunched.at} />
                 {detail.activity.lastLaunched.outcome ? (
                   <span className="block text-xs text-mute">
                     {t(`outcome.${detail.activity.lastLaunched.outcome}`)}
@@ -325,10 +320,7 @@ export default async function ProjectAgentPage({
                 >
                   {t(`status.${detail.activity.lastCompleted.status}`)}
                 </Link>{" "}
-                ·{" "}
-                <time dateTime={detail.activity.lastCompleted.at}>
-                  {date.format(new Date(detail.activity.lastCompleted.at))}
-                </time>
+                · <LocalTime iso={detail.activity.lastCompleted.at} />
                 {detail.activity.lastCompleted.outcome ? (
                   <span className="block text-xs text-mute">
                     {t(`outcome.${detail.activity.lastCompleted.outcome}`)}
@@ -361,7 +353,9 @@ export default async function ProjectAgentPage({
             detail.agentId,
           ])}
           base={base}
-          canStart={detail.canRetry}
+          canStart={detail.canDiscuss}
+          initialArchive={query.conversationArchive}
+          initialCursor={query.conversationCursor}
         />
       ) : null}
       {query.tab === "work" ? (
@@ -372,7 +366,7 @@ export default async function ProjectAgentPage({
             detail.agentId,
           ])}
           base={base}
-          canStart={detail.canRetry && detail.canReadDefinition}
+          canStart={detail.canDiscuss}
           initial={{
             query: query.taskNumber
               ? `${detail.taskKey}-${query.taskNumber}`
@@ -426,6 +420,7 @@ export default async function ProjectAgentPage({
             {memory.allowedActions.includes("view") ? (
               <AgentMemoryControl
                 agentId={detail.agentId}
+                canDiscuss={detail.canDiscuss}
                 canEdit={memory.allowedActions.includes("edit")}
                 canRedact={detail.actor.role === "admin"}
                 location={{

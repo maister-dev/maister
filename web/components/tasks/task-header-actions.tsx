@@ -13,8 +13,10 @@ import Link from "next/link";
 
 import { TaskBacklogAdmission } from "@/components/agents/task-backlog-admission";
 import { TaskHelperTrackingControl } from "@/components/agents/task-helper-tracking-control";
-import { ConversationEntry } from "@/components/agents/conversation-entry";
-import { conversationBase } from "@/components/agents/conversation-request";
+import {
+  TaskDiscussionChoices,
+  TaskActionDisclosure,
+} from "./task-discussion-choices";
 import { LaunchPopover } from "@/components/board/launch-popover";
 import { TaskCardEditModal } from "@/components/board/task-card-editing";
 import { TaskQueueControls } from "@/components/board/task-queue-controls";
@@ -71,6 +73,8 @@ export function TaskHeaderActions({
   slug,
   detail,
   canAct,
+  discussableAgentIds = [],
+  participantAgentIds = [],
   editableTask,
   nextAction,
   latestRun,
@@ -86,6 +90,8 @@ export function TaskHeaderActions({
   slug: string;
   detail: TaskDetail;
   canAct: boolean;
+  discussableAgentIds?: readonly string[];
+  participantAgentIds?: readonly string[];
   editableTask: TaskEditableTarget;
   nextAction: {
     primary: TaskPrimaryAction;
@@ -142,9 +148,7 @@ export function TaskHeaderActions({
             taskId={detail.task.id}
           />
         ) : (
-          <span className="font-mono text-[11px] text-mute">
-            {launchLabel}
-          </span>
+          <span className="font-mono text-[11px] text-mute">{launchLabel}</span>
         );
       case "blocked":
         return (
@@ -288,10 +292,18 @@ export function TaskHeaderActions({
 
   return (
     <div className="flex flex-wrap items-center gap-2 sm:justify-end">
-      {canAct && detail.task.assignedAgent ? (
-        <ConversationEntry
-          base={conversationBase(slug, detail.task.assignedAgent.agentId)}
-          scope={{ kind: "task", taskId: detail.task.id }}
+      {canAct ? (
+        <TaskDiscussionChoices
+          assignedAgent={detail.task.assignedAgent}
+          discussableAgentIds={discussableAgentIds}
+          participants={participantAgentIds}
+          runs={detail.runs.map(({ runKind, sourceAgentId, agentName }) => ({
+            runKind,
+            sourceAgentId,
+            agentName,
+          }))}
+          slug={slug}
+          taskId={detail.task.id}
         />
       ) : null}
       {/* D10: one primary next action; the rest live under "More". */}
@@ -327,16 +339,14 @@ export function TaskHeaderActions({
         ) : null}
       </div>
       {nextAction.secondary.length > 0 ? (
-        <details className="relative" data-testid="task-more-actions">
-          <summary className="inline-flex h-8 cursor-pointer list-none items-center rounded-md border border-line bg-paper px-2.5 font-mono text-[11px] font-semibold text-ink-2 hover:border-amber hover:text-amber">
-            {labels.moreActions}
-          </summary>
-          <div className="absolute right-0 z-20 mt-1 flex min-w-[220px] flex-col gap-2 rounded-lg border border-line bg-paper p-2 shadow-lg">
-            {nextAction.secondary.map((action) => (
-              <div key={action}>{renderAction(action, false)}</div>
-            ))}
-          </div>
-        </details>
+        <TaskActionDisclosure
+          label={labels.moreActions}
+          testId="task-more-actions"
+        >
+          {nextAction.secondary.map((action) => (
+            <div key={action}>{renderAction(action, false)}</div>
+          ))}
+        </TaskActionDisclosure>
       ) : null}
       <FollowButton
         isFollowing={detail.isFollowing}

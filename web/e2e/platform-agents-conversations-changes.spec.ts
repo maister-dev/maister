@@ -23,7 +23,7 @@ const rationale = "Use the private review to clarify our release procedure.";
 const note = "/memories/deployment.md";
 
 function change(page: Page, suffix: string) {
-  return page.getByTestId("conversation-change-" + suffix);
+  return page.getByRole("main").filter({ visible: true }).getByTestId("conversation-change-" + suffix);
 }
 
 async function openChange(
@@ -33,18 +33,18 @@ async function openChange(
 ) {
   await page.goto(href);
   await change(page, "open").click();
-  if (action !== "vault") {
-    await change(page, "action").getByRole("button").first().click();
-    await page
-      .getByRole("option", {
-        name:
-          action === "prompt"
-            ? "Replace project instructions"
+  await change(page, "action").getByRole("button").first().click();
+  await page
+    .getByRole("option", {
+      name:
+        action === "prompt"
+          ? "Replace project instructions"
+          : action === "vault"
+            ? "Create a memory note"
             : "Promote a reviewed note",
-        exact: true,
-      })
-      .click();
-  }
+      exact: true,
+    })
+    .click();
   if (action !== "prompt")
     await change(page, "path").locator("input").fill(note);
   if (action !== "promote")
@@ -84,7 +84,9 @@ async function review(page: Page, href: string, id: string, hidden: string[]) {
   ]);
   expect(response.status()).toBe(200);
   const detail = await response.text();
-  const panel = page.getByRole("group", { name: "View proposal", exact: true });
+  const panel = page
+    .getByRole("main").filter({ visible: true })
+    .getByRole("group", { name: "View proposal", exact: true });
   await expect(panel).toContainText(wording);
   for (const text of hidden) {
     expect(detail).not.toContain(text);
@@ -109,6 +111,7 @@ test("E2E-PAI-06 rejects a stale instruction preview, applies the fresh override
   page,
   browser,
 }) => {
+  const main = page.getByRole("main").filter({ visible: true });
   test.setTimeout(180_000);
   const reviewer = {
     email: randomUUID() + "@example.test",
@@ -123,8 +126,9 @@ test("E2E-PAI-06 rejects a stale instruction preview, applies the fresh override
           link_id: string;
           source_path: string;
           slug: string;
+          name: string;
         }>(
-          `SELECT c.agent_link_id link_id,a.source_path,p.slug FROM project_agent_conversations c
+          `SELECT c.agent_link_id link_id,a.source_path,p.slug,a.name FROM project_agent_conversations c
        JOIN projects p ON p.id=c.project_id JOIN agents a ON a.id=c.source_agent_id WHERE c.id=$1`,
           [conversationId],
         )
@@ -167,7 +171,7 @@ test("E2E-PAI-06 rejects a stale instruction preview, applies the fresh override
       await change(page, "receipt").getByRole("link").click();
       await expect(page).toHaveURL(web.url + base + "?tab=definition");
       await expect(
-        page.getByRole("main").locator("pre").filter({ hasText: replacement }),
+        main.locator("pre").filter({ hasText: replacement }),
       ).toBeVisible();
       expect(await readFile(agent.source_path, "utf8")).toBe(original);
       const reviewerPage = await browser.newPage();
@@ -231,7 +235,15 @@ test("E2E-PAI-06 rejects a stale instruction preview, applies the fresh override
                 record_id +
                 "#brain-item",
             );
-            await expect(page.locator("#brain-item")).toContainText(wording);
+            await expect(main.locator("#brain-item")).toContainText(wording);
+            // PAI-06: project Agents tab exposes the updated project agent without private leakage.
+            await page.goto(
+              web.url + "/projects/" + agent.slug + "?tab=agents",
+            );
+            await expect(main).toContainText(agent.name);
+            for (const text of hidden) {
+              await expect(main).not.toContainText(text);
+            }
           }
         }
       } finally {

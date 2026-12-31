@@ -54,6 +54,27 @@ test("assignment case identity is unique across collected titles and bound to it
   ]);
 });
 
+test("conversation coverage accepts localized loop cases and enforces each registered tier", () => {
+  const ts = createRequire(new URL("../web/package.json", import.meta.url))("typescript");
+  const group = COVERAGE_GROUPS["project-agent-conversations"];
+  const cases = [];
+  const file = "web/e2e/conversation.spec.ts";
+  const ids = runnableTestIds(ts, file, [
+    'for (const lang of ["en", "ru"]) {',
+    '  test(`E2E-PAC-09 (${lang})`, async () => {});',
+    '  test.skip(`E2E-PAC-10 (${lang})`, async () => {});',
+    '}',
+    'for (let i = 0; i < 2; i++) test(`${i} E2E-PAC-09`, async () => {});',
+    'describe.skip("hidden", () => { for (const n of [1]) it("IT-PAC-02", () => {}); });',
+    'test("IT-PAC-03", async () => {});',
+  ].join("\n"), group.prefixes, (id) => cases.push({ file, id }));
+
+  assert.deepEqual([...ids], ["E2E-PAC-09", "IT-PAC-03"]);
+  assert.equal(cases.length, 3);
+  assert.equal(group.requireRunnableCases, true);
+  assert.deepEqual(assignmentCaseFailures(cases, group), [`IT-PAC-03: wrong test tier in ${file}`]);
+});
+
 test("direct task assignment group covers all 66 contracts and 54 implementation tasks and rejects invalid mutations", () => {
   const group = COVERAGE_GROUPS["direct-task-assignment"];
   assert.ok(group, "direct-task-assignment must be registered");

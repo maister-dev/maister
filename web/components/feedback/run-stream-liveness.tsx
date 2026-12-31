@@ -32,21 +32,23 @@ export function RunStreamLiveness({
   const reconnectable = liveness === "disconnected";
 
   return (
-    <div aria-live="polite" className="inline-flex items-center gap-2">
+    <div className="inline-flex items-center gap-2">
       <span
+        aria-live="polite"
         className={clsx(
           "rounded-full border px-2 py-0.5 font-mono text-[10px] font-semibold",
           liveness === "live"
             ? "border-accent-4 bg-accent-4-soft text-accent-4"
-            : "border-amber-line bg-amber-soft text-amber",
+            : "border-attention/40 bg-attention-soft text-attention",
         )}
         data-testid="run-stream-liveness"
+        role="status"
       >
         {livenessLabel(liveness, labels)}
       </span>
       {reconnectable ? (
         <button
-          className="font-mono text-[10px] font-semibold text-amber underline underline-offset-2"
+          className="font-mono text-[10px] font-semibold text-attention underline underline-offset-2"
           type="button"
           onClick={onReconnect}
         >

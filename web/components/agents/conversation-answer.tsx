@@ -60,16 +60,25 @@ function SourceView({
   focusId: string;
 }): ReactElement {
   const t = useTranslations("agentActivity.conversation");
+  const activity = useTranslations("agentActivity");
   const read = useAgentWorkRead<AuthorizedSource>(
     `${endpoint}/sources/${encodeURIComponent(citation.handle)}`,
     undefined,
     onUnavailable,
+    { listenToPageTick: false },
   );
 
+  if (read.kind === "error")
+    return (
+      <div className="space-y-2">
+        <p role="alert">{t("error.failed")}</p>
+        <Button onClick={read.retry}>{activity("refresh")}</Button>
+      </div>
+    );
   if (read.kind === "pending") return <p role="status">{t("loading")}</p>;
-  if (read.kind !== "ready" || read.value.handle !== citation.handle)
+  if (read.kind !== "ready" || read.staleValue?.handle !== citation.handle)
     return <p role="alert">{t("error.unavailable")}</p>;
-  const source = read.value;
+  const source = read.staleValue;
   const span = citation.span;
   const text = [...(source.excerpt ?? "")];
   const href = source.href;
@@ -109,7 +118,9 @@ function SourceView({
           {span ? (
             <>
               {text.slice(0, span.start).join("")}
-              <mark>{text.slice(span.start, span.end).join("")}</mark>
+              <mark className="rounded bg-attention-soft px-0.5 text-ink">
+                {text.slice(span.start, span.end).join("")}
+              </mark>
               {text.slice(span.end).join("")}
             </>
           ) : (

@@ -7,12 +7,16 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
+import { AgentConversations } from "../agent-conversations";
 import { AgentConversation } from "../agent-conversation";
 import { ConversationComposer } from "../conversation-composer";
 
+const attention = vi.hoisted(() => ({ pageTick: 0 }));
+
 vi.mock("@/components/attention/attention-stream-provider", () => ({
-  useSharedAttentionStream: () => ({ pageTick: 0 }),
+  useSharedAttentionStream: () => attention,
 }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("next-intl", () => ({
   useLocale: () => "en",
   useTranslations: () =>
@@ -114,6 +118,7 @@ let root: Root;
 const fetchMock = vi.fn<typeof fetch>();
 
 beforeEach(() => {
+  attention.pageTick = 0;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", fetchMock.mockReset());
   vi.stubGlobal("EventSource", Events);
@@ -122,6 +127,9 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   document.body.innerHTML = "";
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
 });
 
@@ -278,9 +286,10 @@ async function type(value: string) {
   });
 }
 
-it("opens the authorized source for the cited turn and never substitutes a newer revision", async () => {
+it("retries the cited revision after a transient error without refreshing it on page ticks", async () => {
   fetchMock
     .mockResolvedValueOnce(Response.json(detail("2", "answered")))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValueOnce(
       Response.json({
         ...source,
@@ -304,6 +313,23 @@ it("opens the authorized source for the cited turn and never substitutes a newer
   expect(fetchMock.mock.calls[1][0]).toBe(
     endpoint + "/private/turns/turn/sources/E1",
   );
+  expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+    "error.failed",
+  );
+  await act(async () =>
+    document
+      .querySelector<HTMLButtonElement>('[role="alert"] + button')!
+      .click(),
+  );
+  attention.pageTick++;
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  expect(
+    fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/sources/E1")),
+  ).toHaveLength(2);
   const view = document.querySelector('[data-testid="conversation-source"]');
 
   expect(view?.textContent).toContain("Retained report");
@@ -533,7 +559,7 @@ it("uses the private stream only as a wake, withholds invalid output and clears 
   await act(async () => {
     stream.dispatchEvent(new Event("error"));
   });
-  expect(document.body.textContent).not.toContain("Retained report");
+  expect(document.body.textContent).toContain("Retained report");
   await act(async () => revoked.resolve(new Response(null, { status: 404 })));
   expect(document.body.textContent).not.toContain("What happened?");
   expect(old.close).toHaveBeenCalled();
@@ -592,6 +618,21 @@ it("keeps reviewed text out of the task and retries only the exact confirmed byt
     ),
   );
   await click("conversation-change-open");
+  expect(
+    document.querySelector<HTMLButtonElement>(
+      '[data-testid="conversation-change-preview"]',
+    )?.disabled,
+  ).toBe(true);
+  const actionTrigger = document.querySelector<HTMLButtonElement>(
+    '[data-testid="conversation-change-action"] [aria-haspopup="listbox"]',
+  )!;
+
+  await act(async () => actionTrigger.click());
+  const createOption = document.querySelector<HTMLElement>(
+    '[role="option"][data-key="v:vault_create"]',
+  )!;
+
+  await act(async () => createOption.click());
   const field = async (id: string, value: string) => {
     const control = document.querySelector<
       HTMLInputElement | HTMLTextAreaElement
@@ -651,4 +692,408 @@ it("keeps reviewed text out of the task and retries only the exact confirmed byt
     document.querySelector('[data-testid="conversation-change-receipt"]')
       ?.textContent,
   ).toContain("state.pending");
+  expect(
+    document.querySelector('[data-testid="conversation-change-receipt"]')
+      ?.textContent,
+  ).toContain("proposal-id");
+  expect(
+    document.querySelector(
+      '[data-testid="conversation-change-receipt"] [role="status"] a',
+    ),
+  ).toBeNull();
+});
+
+it("preserves the thread on quiet close, reopens with the latest version and wipes drafts on revocation", async () => {
+  const initial = detail("2", "answered");
+  const thread = {
+    ...initial,
+    turns: {
+      ...initial.turns,
+      items: [{ ...initial.turns.items[0], actions: ["preview_change"] }],
+    },
+  };
+
+  fetchMock.mockResolvedValueOnce(Response.json(thread));
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  await type("Keep my follow-up draft");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+
+  // Global pageTick bumps do not reset or refetch a private conversation thread.
+  attention.pageTick += 1;
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(document.querySelector("textarea")?.value).toBe(
+    "Keep my follow-up draft",
+  );
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const current = stream;
+  const quietClose = Promise.withResolvers<Response>();
+
+  fetchMock.mockReturnValueOnce(quietClose.promise);
+  await act(async () => {
+    stream.dispatchEvent(new Event("error"));
+  });
+  expect(document.body.textContent).toContain("Retained report");
+  expect(document.body.textContent).toContain("What happened?");
+  await act(async () =>
+    quietClose.resolve(Response.json(detail("3", "answered"))),
+  );
+  expect(document.querySelector("textarea")?.value).toBe(
+    "Keep my follow-up draft",
+  );
+  await act(async () => {
+    vi.advanceTimersByTime(500);
+  });
+  expect(stream).not.toBe(current);
+  expect(stream.url).toContain("lastEventId=3");
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await act(async () => {
+    stream.dispatchEvent(new Event("error"));
+  });
+  expect(document.querySelector("textarea")).toBeNull();
+  expect(document.body.textContent).not.toContain("Retained report");
+});
+
+it("shows 64-turn cap notice with new conversation CTA, lets uncertain drafts reset, preserves vault body across create/edit, and keeps buttons outside live regions", async () => {
+  const baseThread = detail("64", "answered");
+  const fullThread = {
+    ...baseThread,
+    actions: ["archive"],
+    turns: {
+      nextCursor: null,
+      items: Array.from({ length: 64 }, (_, index) => ({
+        ...baseThread.turns.items[0],
+        ordinal: index + 1,
+        actions: index === 0 ? ["preview_change"] : [],
+        sources: index === 0 ? [{ ...source, kind: "transcript" }] : [source],
+        receipt: {
+          ...baseThread.turns.items[0].receipt,
+          turnId: `turn-${index + 1}`,
+        },
+      })),
+    },
+  };
+
+  fetchMock.mockResolvedValueOnce(Response.json(fullThread));
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  expect(
+    document.querySelector('[data-testid="conversation-turn-limit"]'),
+  ).not.toBeNull();
+  expect(
+    document.querySelector('[role="status"] button, [role="alert"] button'),
+  ).toBeNull();
+
+  // Turn 1 only has non-exportable transcript sources -> explicit explanation.
+  await click("conversation-change-open");
+  expect(
+    document.querySelector('[data-testid="conversation-change-no-sources"]'),
+  ).not.toBeNull();
+
+  // Switching vault_create -> vault_edit preserves the drafted note body.
+  const selectAction = async (key: string) => {
+    const trigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="conversation-change-action"] [aria-haspopup="listbox"]',
+    )!;
+
+    await act(async () => trigger.click());
+    const opt = document.querySelector<HTMLElement>(
+      `[role="option"][data-key="v:${key}"]`,
+    )!;
+
+    await act(async () => opt.click());
+  };
+
+  await selectAction("vault_create");
+  const bodyInput = document.querySelector<HTMLTextAreaElement>(
+    '[data-testid="conversation-change-body"] textarea',
+  )!;
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )!.set!.call(bodyInput, "Keep this note body.");
+    bodyInput.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await selectAction("vault_edit");
+  expect(
+    document.querySelector<HTMLTextAreaElement>(
+      '[data-testid="conversation-change-body"] textarea',
+    )?.value,
+  ).toBe("Keep this note body.");
+
+  // Uncertain composer send provides a cancel/edit escape hatch.
+  fetchMock
+    .mockResolvedValueOnce(Response.json(preview))
+    .mockRejectedValueOnce(new TypeError("offline"));
+  await act(async () =>
+    root.render(
+      createElement(ConversationComposer, { base, scope, onSent: vi.fn() }),
+    ),
+  );
+  await type("Retryable question");
+  await click("conversation-preview");
+  await click("conversation-send");
+  expect(
+    document.querySelector('[data-testid="conversation-cancel-uncertain"]'),
+  ).not.toBeNull();
+  await click("conversation-cancel-uncertain");
+  expect(
+    document.querySelector<HTMLTextAreaElement>("textarea")?.disabled,
+  ).toBe(false);
+});
+
+it("keeps a private draft on a transient refresh failure, retries and resumes from the latest version after hiding", async () => {
+  fetchMock
+    .mockResolvedValueOnce(Response.json(detail("1", "answered")))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json(detail("2", "answered")))
+    .mockResolvedValueOnce(Response.json(detail("3", "answered")));
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  await type("Keep this draft");
+  const field = document.querySelector("textarea");
+  const initial = stream;
+  await act(async () => {
+    stream.dispatchEvent(new Event("open"));
+    stream.dispatchEvent(new Event("conversation.changed"));
+  });
+  expect(
+    document.querySelector(
+      '[data-testid="conversation-refresh-error"] [role="alert"]',
+    )?.textContent,
+  ).toBe("error.failed");
+  expect(document.body.textContent).toContain("Retained report");
+  await act(async () =>
+    document
+      .querySelector<HTMLButtonElement>(
+        '[data-testid="conversation-refresh-error"] button',
+      )!
+      .click(),
+  );
+  expect(
+    document.querySelector('[data-testid="conversation-refresh-error"]'),
+  ).toBeNull();
+  expect(stream).toBe(initial);
+  expect(document.querySelector("textarea")).toBe(field);
+  expect(field?.value).toBe("Keep this draft");
+  const visibility = vi.spyOn(document, "visibilityState", "get");
+  visibility.mockReturnValue("hidden");
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(initial.close).toHaveBeenCalledTimes(1);
+  visibility.mockReturnValue("visible");
+  await act(async () => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(stream.url).toContain("lastEventId=2");
+  expect(fetchMock).toHaveBeenCalledTimes(4);
+});
+
+it.each(["stop", "archive"])(
+  "reenables %s after a stale response and submits only the refreshed version",
+  async (action) => {
+    function thread(version: string) {
+      const result = detail(
+        version,
+        action === "stop" ? "running" : "answered",
+      );
+      return action !== "stop"
+        ? result
+        : {
+            ...result,
+            turns: {
+              ...result.turns,
+              items: [{ ...result.turns.items[0], actions: ["cancel"] }],
+            },
+          };
+    }
+    fetchMock
+      .mockResolvedValueOnce(Response.json(thread("1")))
+      .mockResolvedValueOnce(new Response(null, { status: 409 }))
+      .mockResolvedValueOnce(Response.json(thread("2")))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await act(async () =>
+      root.render(
+        createElement(AgentConversation, { base, conversationId: "private" }),
+      ),
+    );
+    await click("conversation-" + action);
+    await click("conversation-" + action);
+    expect(
+      JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body)).expectedVersion,
+    ).toBe("2");
+    expect(document.body.textContent).not.toContain("What happened?");
+  },
+);
+
+it("keeps the prompt draft beside refreshed instructions after a stale review, then restores focus on Escape", async () => {
+  const first = detail("7", "answered");
+  const thread = {
+    ...first,
+    turns: {
+      ...first.turns,
+      items: [{ ...first.turns.items[0], actions: ["preview_change"] }],
+    },
+  };
+  const revision = Promise.withResolvers<Response>();
+  fetchMock
+    .mockResolvedValueOnce(Response.json(thread))
+    .mockReturnValueOnce(revision.promise)
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ prompt: "Current effective value" }))
+    .mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  async function edit() {
+    await click("conversation-change-open");
+    const trigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="conversation-change-action"] [aria-haspopup="listbox"]',
+    )!;
+    await act(async () => trigger.click());
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>(
+          '[role="option"][data-key="v:prompt_replace"]',
+        )!
+        .click(),
+    );
+    const fields = document.querySelectorAll<HTMLTextAreaElement>(
+      '[data-testid^="conversation-change-"] textarea',
+    );
+    await act(async () => {
+      for (const field of fields) {
+        Object.getOwnPropertyDescriptor(
+          HTMLTextAreaElement.prototype,
+          "value",
+        )!.set!.call(field, "Reviewable draft");
+        field.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    });
+    await click("conversation-change-preview");
+    return fields;
+  }
+  const draft = await edit();
+  expect(draft[0].disabled).toBe(true);
+  expect(draft[1].disabled).toBe(true);
+  expect(
+    document.querySelector<HTMLInputElement>(
+      '[data-testid="conversation-change-source-E1"] input',
+    )?.disabled,
+  ).toBe(true);
+  await act(async () =>
+    revision.resolve(
+      Response.json({
+        instance: {
+          review: {
+            installRevision: "r1",
+            linkId: "link",
+            expectedRevision: "r2",
+            schedulesRevision: 3,
+          },
+        },
+        prompt: "Earlier",
+      }),
+    ),
+  );
+  expect(document.body.textContent).toContain("Current effective value");
+  expect(draft[0].value).toBe("Reviewable draft");
+  expect(draft[0].disabled).toBe(false);
+  await act(async () => {
+    draft[0].dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }),
+    );
+  });
+  expect(document.activeElement?.getAttribute("data-testid")).toBe(
+    "conversation-change-open",
+  );
+  await edit();
+  expect(document.body.textContent).toContain("error.unavailable");
+  expect(document.body.textContent).not.toContain("Retained report");
+});
+
+it("resets expired conversation pages and submits a cleared search without the old private query", async () => {
+  history.replaceState(
+    { __NA: true, viewerState: "retained" },
+    "",
+    base + "?tab=conversations&conversationCursor=expired",
+  );
+  const replace = vi.spyOn(history, "replaceState");
+  const page = { items: [], nextCursor: null };
+  fetchMock
+    .mockResolvedValueOnce(
+      Response.json({ details: { reason: "invalid_cursor" } }, { status: 400 }),
+    )
+    .mockResolvedValueOnce(Response.json(page))
+    .mockResolvedValueOnce(Response.json(page))
+    .mockResolvedValueOnce(Response.json(page));
+  await act(async () =>
+    root.render(
+      createElement(AgentConversations, {
+        base,
+        canStart: false,
+        initialCursor: "expired",
+      }),
+    ),
+  );
+  await act(async () =>
+    [...document.querySelectorAll("button")]
+      .find((node) => node.textContent === "firstPage")!
+      .click(),
+  );
+  const field = document.querySelector<HTMLInputElement>(
+    'input[type="search"]',
+  )!;
+  async function enter(text: string) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(field, text);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  await enter("a".repeat(257));
+  await act(async () => field.closest("form")!.requestSubmit());
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  expect(document.body.textContent).toContain("searchTooLong");
+  await enter("my secret");
+  await act(async () => field.closest("form")!.requestSubmit());
+  expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({
+    archive: "open",
+    query: "my secret",
+  });
+  expect(location.search).toBe("?tab=conversations");
+  expect(replace.mock.lastCall?.[0]).toMatchObject({ viewerState: "retained" });
+  expect(replace.mock.lastCall?.[0]).not.toHaveProperty("__NA");
+  expect(location.href).not.toContain("secret");
+  await act(async () =>
+    document
+      .querySelector<HTMLButtonElement>('[aria-label="clearSearch"]')!
+      .click(),
+  );
+  expect(JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body))).toEqual({
+    archive: "open",
+  });
+  expect(field.value).toBe("");
 });

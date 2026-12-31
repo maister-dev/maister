@@ -14,8 +14,8 @@
 | PAC-02 | [Current profile preview without writes](project-agent-conversations.md#expectations) · Integration | T12 | `IT-PAC-02` | Implemented |
 | PAC-03 | [Capacity and fair C1 admission](project-agent-conversations.md#expectations) · Integration | T14 | `IT-PAC-03` | Implemented |
 | PAC-04 | [One owned create and one prompt](project-agent-conversations.md#expectations) · Integration | T15 | `IT-PAC-04` | Implemented |
-| PAC-05 | [Explain the exact completed attempt](project-agent-conversations.md#expectations) · Execution E2E | T18 | `E2E-PAC-05` | Implemented |
-| PAC-06 | [No effects on task, source or knowledge](project-agent-conversations.md#expectations) · Integration | T19 | `IT-PAC-06` | Implemented |
+| PAC-05 | [Explain the exact completed attempt](project-agent-conversations.md#expectations) · Controlled execution E2E (installed Linux + live provider tracked separately under `EDGE-PAC-02`) | T18 | `E2E-PAC-05` | Implemented |
+| PAC-06 | [No effects on task, source or knowledge](project-agent-conversations.md#expectations) · Real-supervisor integration | T19 | `IT-PAC-06` | Implemented |
 | PAC-07 | [Independent private threads](project-agent-conversations.md#expectations) · Integration | T20 | `IT-PAC-07` | Implemented |
 | PAC-08 | [Bounded context and fresh follow-up execution](project-agent-conversations.md#expectations) · Integration | T21 | `IT-PAC-08` | Implemented |
 | PAC-09 | [Contextual entry and accessible reopening](project-agent-conversations.md#expectations) · Browser E2E | T23 | `E2E-PAC-09` | Implemented |
@@ -33,7 +33,7 @@
 | PAE-04 | [Historical configuration comparison in the inspector](project-agent-retrospectives.md#expectations) · Browser E2E | T27 | `E2E-PAE-04` | Implemented |
 | PAR-01 | [Bounded selection](project-agent-retrospectives.md#expectations) · Integration | T36 | `IT-PAR-01` | Implemented |
 | PAR-02 | [Evidence for repeated findings](project-agent-retrospectives.md#expectations) · Integration | T37 | `IT-PAR-02` | Implemented |
-| PAR-03 | [Inspect and challenge comparisons](project-agent-retrospectives.md#expectations) · Execution E2E | T39 | `E2E-PAR-03` | Implemented |
+| PAR-03 | [Inspect and challenge comparisons](project-agent-retrospectives.md#expectations) · Controlled execution E2E (installed Linux + live provider tracked separately under `EDGE-PAC-02`) | T39 | `E2E-PAR-03` | Implemented |
 | EDGE-PAR-01 | [Loss of one source in a comparison](project-agent-retrospectives.md#edge-cases) · Integration | T38 | `IT-EDGE-PAR-01` | Implemented |
 | PAI-01 | [Reviewable vault changes and exceptions](project-agent-improvement.md#expectations) · Integration | T28 | `IT-PAI-01` | Implemented |
 | PAI-02 | [Proposal and review through native owners](project-agent-improvement.md#expectations) · Integration | T29 | `IT-PAI-02` | Implemented |

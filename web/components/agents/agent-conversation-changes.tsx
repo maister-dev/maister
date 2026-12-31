@@ -1,35 +1,40 @@
 "use client";
 
-import type { ComponentProps, ReactElement } from "react";
+import type { AgentDefinitionView } from "@/lib/agents/activity-access";
+import type { ReactElement } from "react";
 import type { ChangeReceipt } from "@/lib/agent-conversations/change-contract";
-import type { previewProjectAgentChange } from "@/lib/agent-conversations/changes";
+import type {
+  ChangePreview,
+  ChangeSourceContext,
+} from "./agent-conversation-change-review";
 import type { ChangeForm } from "./conversation-change-intent";
 import type { ConversationFailure } from "./conversation-request";
 
 import { useTranslations } from "next-intl";
-import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEscapeWithin } from "@/components/use-escape-within";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
-import { LocalTime } from "@/components/ui/local-time";
 import { SelectField } from "@/components/ui/select-field";
 import { TextareaField, TextField } from "@/components/ui/text-field";
-import { RawDiff } from "@/components/runs/raw-diff";
+import { randomClientId } from "@/lib/client-crypto";
 
+import {
+  DestinationReceipt,
+  ReviewPanel,
+} from "./agent-conversation-change-review";
 import { SourceButton } from "./conversation-answer";
-import { EvidenceLabel } from "./conversation-evidence-label";
 import { prepareChange, readyForReview } from "./conversation-change-intent";
+import { EvidenceLabel } from "./conversation-evidence-label";
+import { useAgentWorkRead } from "./use-agent-work-read";
 import { conversationCommand } from "./conversation-request";
-import { boundedTextDiff } from "./agent-change-diff";
 
-type Preview = Awaited<ReturnType<typeof previewProjectAgentChange>>;
-type Review = { value: Preview; key: string };
-type Context = ComponentProps<typeof SourceButton>["context"];
+type Review = { value: ChangePreview; key: string };
 type Props = {
   base: string;
-  context: Context;
-  sources: Preview["transferableSources"];
+  context: ChangeSourceContext;
+  sources: ChangePreview["transferableSources"];
 };
 type ErrorKind = ConversationFailure | "missingNote" | "noOverride";
 const actions = [
@@ -42,150 +47,35 @@ const actions = [
 ] as const;
 const destinations = ["knowledge_add", "brain"] as const;
 
-function ReviewPanel({
-  value,
+function CurrentPrompt({
   base,
-  context,
-}: {
-  value: Preview;
-  base: string;
-  context: Context;
-}): ReactElement {
+  onUnavailable,
+}: Pick<Props, "base"> & { onUnavailable: () => void }): ReactElement {
   const t = useTranslations("agentChange");
-  const { intent, instructions, before, after } = value;
-  const diff = boundedTextDiff(before ?? "", after ?? "");
-  const destination =
-    intent.action === "promote" ? intent.destination : value.destination;
-
-  return (
-    <div className="space-y-3" data-testid="conversation-change-review">
-      <h4 className="font-semibold">{t(`action.${intent.action}`)}</h4>
-      <p>{t(`audience.${destination}`)}</p>
-      <p>
-        {t("rationale")} · {intent.rationale}
-      </p>
-      {"path" in intent ? (
-        <p className="font-mono text-xs">{intent.path}</p>
-      ) : null}
-      {intent.base && "revisionId" in intent.base ? (
-        <p>
-          {t("base")} ·{" "}
-          <code>
-            {intent.base.revisionId} · {intent.base.contentSha256}
-          </code>
-        </p>
-      ) : null}
-      {instructions ? (
-        <>
-          <details>
-            <summary className="cursor-pointer">
-              {t("historical")} · {t(`origin.${instructions.historicalOrigin}`)}
-            </summary>
-            {instructions.historical !== null ? (
-              <>
-                <code>{instructions.historicalSha256}</code>
-                <pre className="whitespace-pre-wrap">
-                  {instructions.historical}
-                </pre>
-              </>
-            ) : (
-              <p>{t("noHistory")}</p>
-            )}
-          </details>
-          <details>
-            <summary className="cursor-pointer">{t("inherited")}</summary>
-            <pre className="whitespace-pre-wrap">{instructions.inherited}</pre>
-          </details>
-          <details>
-            <summary className="cursor-pointer">
-              {t("current")} · {t(`origin.${instructions.currentOrigin}`)}
-            </summary>
-            <code>{instructions.currentSha256}</code>
-            <pre className="whitespace-pre-wrap">{before}</pre>
-          </details>
-          <p>{t("projectOnly")}</p>
-        </>
-      ) : null}
-      <div data-testid="conversation-change-diff">
-        <h5 className="font-semibold">{t("diff")}</h5>
-        {diff ? <RawDiff diff={diff} /> : <p>{t("same")}</p>}
-      </div>
-      {destination === "vault" && value.limitations.length ? (
-        <div>
-          <p>{t("related")}</p>
-          <ul>
-            {value.limitations.map((path) => (
-              <li key={path}>
-                <Link
-                  className="underline"
-                  href={
-                    base +
-                    "?" +
-                    new URLSearchParams({ tab: "memory", memoryPath: path })
-                  }
-                  prefetch={false}
-                  rel="noopener noreferrer"
-                  target="_blank"
-                >
-                  {path}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
-      <p>
-        {t("sources")} ·{" "}
-        {value.transferableSources.map((source) => (
-          <SourceButton
-            key={source.handle}
-            citation={{ handle: source.handle, span: null }}
-            context={context}
-            position="review-change"
-          />
-        ))}
-      </p>
-      <p className="text-xs text-mute">
-        {t("expires")} <LocalTime iso={value.expiresAt} />
-      </p>
-    </div>
+  const activity = useTranslations("agentActivity");
+  const read = useAgentWorkRead<AgentDefinitionView>(
+    `/api${base}/definition`,
+    undefined,
+    onUnavailable,
+    { listenToPageTick: false },
   );
-}
-
-function DestinationReceipt({
-  base,
-  receipt,
-}: {
-  base: string;
-  receipt: ChangeReceipt;
-}): ReactElement {
-  const t = useTranslations("agentChange");
-  const prompt = receipt.destination === "project_instructions";
-  const target = prompt
-    ? base + "?tab=definition"
-    : "/knowledge/reviews?" +
-      new URLSearchParams({
-        proposalKind:
-          receipt.destination === "knowledge_add"
-            ? "knowledge"
-            : receipt.destination,
-        proposalId: receipt.id,
-      });
-
+  if (read.kind === "pending")
+    return <p role="status">{activity("loading")}</p>;
+  if (read.kind === "error")
+    return (
+      <div>
+        <p role="alert">{activity("loadError")}</p>
+        <Button size="sm" onClick={read.retry}>
+          {activity("refresh")}
+        </Button>
+      </div>
+    );
   return (
-    <div data-testid="conversation-change-receipt" role="status">
-      <strong>
-        {receipt.destination === "knowledge_add" && receipt.state === "applied"
-          ? t("published")
-          : t(`state.${receipt.state}`)}
-      </strong>
-      <p>
-        {t(`receipt.${receipt.destination}`)}{" "}
-        {receipt.revision ? <code>{receipt.revision}</code> : null}
-      </p>
-      <Link className="underline" href={target} prefetch={false}>
-        {prompt ? t("definition") : t("openReview")}
-      </Link>
+    <div>
+      <h4>{t("current")}</h4>
+      <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap">
+        {read.staleValue?.prompt ?? t("origin.unavailable")}
+      </pre>
     </div>
   );
 }
@@ -198,11 +88,15 @@ function Editor({
 }: Props & { onDismiss: () => void }): ReactElement {
   const t = useTranslations("agentChange");
   const activity = useTranslations("agentActivity.conversation");
+  const exportableSources = sources.filter(
+    (source) =>
+      !["human_answer", "transcript", "tool_activity"].includes(source.kind),
+  );
   const initial =
-    sources.find((source) => source.kind === "result") ??
-    sources.find((source) => source.kind === "memory");
+    exportableSources.find((source) => source.kind === "result") ??
+    exportableSources.find((source) => source.kind === "memory");
   const [form, setForm] = useState<ChangeForm>({
-    action: "vault_create",
+    action: "",
     body: "",
     path: "",
     rationale: "",
@@ -213,6 +107,7 @@ function Editor({
   const [receipt, setReceipt] = useState<ChangeReceipt>();
   const [error, setError] = useState<ErrorKind>();
   const [pending, setPending] = useState(false);
+  const [showCurrent, setShowCurrent] = useState(false);
   const active = useRef<AbortController | null>(null);
 
   useEffect(() => () => active.current?.abort(), []);
@@ -221,8 +116,10 @@ function Editor({
 
   function update(fields: Partial<ChangeForm>): void {
     setForm((previous) => ({ ...previous, ...fields }));
+    if (fields.action) setShowCurrent(false);
     setError(undefined);
   }
+
   async function submit(): Promise<void> {
     if (active.current) return;
     const controller = new AbortController();
@@ -231,6 +128,7 @@ function Editor({
     const { signal } = controller;
 
     setPending(true);
+    setShowCurrent(false);
     setError(undefined);
     try {
       if (review) {
@@ -245,6 +143,7 @@ function Editor({
         if (signal.aborted) return;
         if (!result.ok) {
           if (result.error === "unavailable") return context.onUnavailable();
+          if (result.error === "stale" && prompt) setShowCurrent(true);
           if (result.error !== "uncertain") setReview(undefined);
           setError(result.error);
 
@@ -258,11 +157,12 @@ function Editor({
         if (signal.aborted) return;
         if ("error" in prepared) {
           if (prepared.error === "unavailable") return context.onUnavailable();
+          if (prepared.error === "stale" && prompt) setShowCurrent(true);
           setError(prepared.error);
 
           return;
         }
-        const result = await conversationCommand<Preview>(
+        const result = await conversationCommand<ChangePreview>(
           context.endpoint + "/changes/preview",
           prepared.intent,
           signal,
@@ -271,11 +171,12 @@ function Editor({
         if (signal.aborted) return;
         if (!result.ok) {
           if (result.error === "unavailable") return context.onUnavailable();
+          if (result.error === "stale" && prompt) setShowCurrent(true);
           setError(result.error === "uncertain" ? "failed" : result.error);
 
           return;
         }
-        setReview({ value: result.value, key: crypto.randomUUID() });
+        setReview({ value: result.value, key: randomClientId() });
       }
     } finally {
       if (!signal.aborted) {
@@ -285,9 +186,13 @@ function Editor({
     }
   }
 
+  const container = useEscapeWithin<HTMLElement>(() => {
+    if (!pending) onDismiss();
+  });
   return (
     <section
       aria-busy={pending}
+      ref={container}
       className="min-w-0 space-y-3 rounded-xl border border-line bg-paper p-4 text-sm wrap-anywhere"
     >
       {receipt ? (
@@ -305,12 +210,18 @@ function Editor({
               value,
               label: t(`action.${value}`),
             }))}
+            placeholder={t("selectAction")}
             testId="conversation-change-action"
             value={action}
             onChange={(selected) => {
               const next = actions.find((item) => item === selected);
 
-              if (next) update({ action: next, body: "" });
+              if (!next) return;
+              const preserveBody =
+                (action === "vault_create" || action === "vault_edit") &&
+                (next === "vault_create" || next === "vault_edit");
+
+              update({ action: next, ...(preserveBody ? {} : { body: "" }) });
             }}
           />
           {action === "promote" ? (
@@ -330,22 +241,27 @@ function Editor({
               }}
             />
           ) : null}
-          {!prompt ? (
+          {action && !prompt ? (
             <TextField
               required
+              isDisabled={pending}
               autoComplete="off"
               label={t("path")}
-              placeholder="deployment.md"
+              placeholder={t("pathPlaceholder")}
               testId="conversation-change-path"
               value={form.path}
               onChange={(path) => update({ path })}
             />
+          ) : null}
+          {showCurrent && prompt ? (
+            <CurrentPrompt base={base} onUnavailable={context.onUnavailable} />
           ) : null}
           {action === "vault_create" ||
           action === "vault_edit" ||
           action === "prompt_replace" ? (
             <TextareaField
               required
+              isDisabled={pending}
               label={prompt ? t("prompt") : t("body")}
               rows={5}
               testId="conversation-change-body"
@@ -355,6 +271,7 @@ function Editor({
           ) : null}
           <TextareaField
             required
+            isDisabled={pending}
             label={t("rationale")}
             rows={2}
             testId="conversation-change-rationale"
@@ -362,17 +279,12 @@ function Editor({
             onChange={(rationale) => update({ rationale })}
           />
           <p>{t("sources")}</p>
-          <ul className="max-h-52 space-y-1 overflow-y-auto">
-            {sources
-              .filter(
-                (source) =>
-                  !["human_answer", "transcript", "tool_activity"].includes(
-                    source.kind,
-                  ),
-              )
-              .map((source) => (
+          {exportableSources.length ? (
+            <ul className="max-h-52 space-y-1 overflow-y-auto">
+              {exportableSources.map((source) => (
                 <li key={source.handle} className="flex items-center gap-2">
                   <CheckboxField
+                    isDisabled={pending}
                     isSelected={form.sourceHandles.includes(source.handle)}
                     testId={"conversation-change-source-" + source.handle}
                     onChange={(selected) =>
@@ -395,7 +307,15 @@ function Editor({
                   />
                 </li>
               ))}
-          </ul>
+            </ul>
+          ) : (
+            <p
+              className="text-xs text-mute"
+              data-testid="conversation-change-no-sources"
+            >
+              {t("noExportableSources")}
+            </p>
+          )}
         </fieldset>
       )}
       {error ? (
@@ -450,16 +370,31 @@ function Editor({
   );
 }
 
-/** No draft survives an authority reset or a new conversation version. */
-export function AgentConversationChanges(props: Props): ReactElement {
+/** Local drafts survive non-revoking refreshes and wipe immediately when the thread unmounts on revocation. */
+export function AgentConversationChanges(props: Props): ReactElement | null {
   const t = useTranslations("agentChange");
   const [open, setOpen] = useState(false);
+  const openerId = useId();
+  const restore = useRef(false);
+
+  useLayoutEffect(() => {
+    if (open || !restore.current) return;
+    restore.current = false;
+    document.getElementById(openerId)?.focus();
+  }, [open, openerId]);
 
   return open ? (
-    <Editor {...props} onDismiss={() => setOpen(false)} />
+    <Editor
+      {...props}
+      onDismiss={() => {
+        restore.current = true;
+        setOpen(false);
+      }}
+    />
   ) : (
     <Button
       data-testid="conversation-change-open"
+      id={openerId}
       size="sm"
       onClick={() => setOpen(true)}
     >

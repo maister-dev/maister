@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { useSharedAttentionStream } from "@/components/attention/attention-stream-provider";
+
+import { useLatestRef } from "@/lib/use-latest-ref";
 
 type WorkRead<T> =
   | { kind: "pending" | "expired" | "unavailable" | "error" }
@@ -42,43 +44,82 @@ export function useAgentWorkRead<T>(
   url: string | null,
   body?: string,
   onUnavailable?: () => void,
-): WorkRead<T> & { retry: () => void } {
-  const { pageTick } = useSharedAttentionStream();
+  options?: { listenToPageTick?: boolean },
+) {
+  const { pageTick: sharedPageTick } = useSharedAttentionStream();
+  const pageTick = options?.listenToPageTick === false ? 0 : sharedPageTick;
+  const unavailable = useLatestRef(onUnavailable);
+  const active = useRef<AbortController | null>(null);
   const [revision, setRevision] = useState(0);
   const [reply, setReply] = useState<{
     url: string;
     body?: string;
-    result: WorkRead<T>;
+    kind: WorkRead<T>["kind"];
+    lastAuthorized: T | null;
     revision: number;
     pageTick: number;
   } | null>(null);
+  // A changed search, cursor or identity starts empty, even on Back.
+  if (reply && (reply.url !== url || reply.body !== body)) setReply(null);
+
+  const retry = useCallback(() => setRevision((previous) => previous + 1), []);
+  const revoke = useCallback(() => {
+    if (!url) return;
+    active.current?.abort();
+    setReply({
+      url,
+      body,
+      kind: "unavailable",
+      lastAuthorized: null,
+      revision,
+      pageTick,
+    });
+    unavailable.current?.();
+  }, [url, body, revision, pageTick, unavailable]);
 
   useEffect(() => {
     if (!url) return;
     const controller = new AbortController();
+    active.current = controller;
     const publish = (result: WorkRead<T>): void => {
       if (controller.signal.aborted) return;
-      if (result.kind === "unavailable" && onUnavailable) {
-        setReply(null);
-        onUnavailable();
-        return;
-      }
-      setReply({ url, body, result, revision, pageTick });
+      if (result.kind === "unavailable") return revoke();
+      setReply((previous) => ({
+        url,
+        body,
+        revision,
+        pageTick,
+        kind: result.kind,
+        lastAuthorized:
+          result.kind === "ready"
+            ? result.value
+            : result.kind === "error" &&
+                previous?.url === url &&
+                previous.body === body
+              ? previous.lastAuthorized
+              : null,
+      }));
     };
 
-    void readWork<T>(url, body, controller.signal)
-      .then(publish)
-      .catch(() => publish({ kind: "error" }));
+    void readWork<T>(url, body, controller.signal).then(publish, () =>
+      publish({ kind: "error" }),
+    );
 
     return () => controller.abort();
-  }, [url, body, pageTick, revision, onUnavailable]);
+  }, [url, body, pageTick, revision, revoke]);
 
-  const retry = (): void => setRevision((previous) => previous + 1);
-  const current =
-    reply?.url === url &&
-    reply.body === body &&
-    reply.revision === revision &&
-    reply.pageTick === pageTick;
+  const current = reply?.url === url && reply.body === body ? reply : null;
+  const staleValue = current?.lastAuthorized ?? null;
+  const kind =
+    current?.revision === revision && current.pageTick === pageTick
+      ? current.kind
+      : "pending";
 
-  return current ? { ...reply.result, retry } : { kind: "pending", retry };
+  return {
+    kind,
+    staleValue,
+    refreshing: kind === "pending" && staleValue !== null,
+    retry,
+    revoke,
+  };
 }

@@ -20,6 +20,9 @@ import {
 } from "../../test-support/migrate-test-database";
 import { git, initRepo } from "../../test-support/git-fixture";
 
+import { insertDirectPrimaryAgentRun, withTaskLaunchTransaction } from "../../test-support/primary-task-launch";
+
+import { seedAssignedReportTask } from "./agent-report";
 import { createE2EDbPool } from "./db";
 import { browserStatePath } from "./state";
 
@@ -143,7 +146,30 @@ async function closedWorkspace(
 }
 
 /** A controlled answer for browser rendering, never a launch or host attestation. */
-async function seed() {
+/** Historical attempts precede the irreversible isolation cutover. */
+async function seedHistoryPage(
+  pool: Parameters<typeof insertDirectPrimaryAgentRun>[0],
+  primary: Awaited<ReturnType<typeof seedCompletedAgentAttempt>>["primary"],
+) {
+  for (let i = 1; i <= 16; i += 1) {
+    const taskId = randomUUID();
+    const taskNumber = await withTaskLaunchTransaction(pool, (tx) =>
+      seedAssignedReportTask(tx, {
+        id: taskId, projectId: primary.projectId, title: `Preceding work item ${i}`,
+        prompt: "Filler primary history", status: "Done", revision: 1,
+        assignedAgentLinkId: primary.linkId, targetRevision: primary.targetRevision,
+      }),
+    );
+    const at = new Date(Date.now() + (10 + i) * 1000);
+
+    await insertDirectPrimaryAgentRun(pool, {
+      ...primary, status: "Done", taskId, taskNumber,
+      timestamps: { launch: at, start: at, end: at },
+    });
+  }
+}
+
+async function seed({ seedScrollFiller = false } = {}) {
   const connection = process.env.DB_URL;
 
   if (
@@ -226,6 +252,13 @@ async function seed() {
         [randomUUID(), runId],
       );
     }
+    await pool.query(
+      `UPDATE projects SET next_task_number = GREATEST(next_task_number,
+         COALESCE((SELECT MAX(number) + 1 FROM tasks WHERE project_id = $1), 1))
+       WHERE id = $1`,
+      [anchor.projectId],
+    );
+    if (seedScrollFiller) await seedHistoryPage(pool, primary);
     if (historical) await retireIdleTestDatabaseSessions(pool);
     await activatePrivateFixture(database, anchor.runnerId);
     const session = await retainedPrivateSession(database, {
@@ -317,4 +350,4 @@ async function seed() {
 
 export type SeededConversationEvidence = Awaited<ReturnType<typeof seed>>;
 
-process.stdout.write("receipt=" + JSON.stringify(await seed()) + "\n");
+process.stdout.write("receipt=" + JSON.stringify(await seed({ seedScrollFiller: process.argv.includes("--scroll-filler") })) + "\n");

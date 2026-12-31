@@ -74,7 +74,7 @@ disabled actions, but the server route remains the authority.
   per user and viewport.
 - **Within:** inspector tabs switch between Overview, Changes, Flow, and
   Actions.
-- **Discuss this Run** (Designed) opens a
+- **Discuss this Run** opens a
   [private question](../projects/project-agent-conversations.md) from
   the Run header with the exact completed attempt selected.
   Leave Gate Chat, outstanding human questions,

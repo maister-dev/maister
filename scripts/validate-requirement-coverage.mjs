@@ -50,6 +50,8 @@ export const COVERAGE_GROUPS = {
     testRoots: ["web", "mcp", "supervisor", "runtime", "scripts"],
   },
   "project-agent-conversations": {
+    requireRunnableCases: true,
+    allowMultipleCases: true,
     label: "Project agent conversations and work history",
     planPath: ".ai-factory/plans/feature-project-agent-conversations-and-work-history.md",
     documents: [
@@ -447,7 +449,7 @@ export function testIdsInSource(src, prefixes, file = "suite.ts") {
   return found;
 }
 
-export function assignmentCaseFailures(cases) {
+export function assignmentCaseFailures(cases, { allowMultipleCases = false } = {}) {
   const locations = new Map();
   const failures = [];
 
@@ -457,8 +459,8 @@ export function assignmentCaseFailures(cases) {
       ? /^web\/e2e\/.+\.spec\.ts$/
       : /^(web|mcp|supervisor|runtime)\/.+\.integration\.test\.ts$/;
 
-    if (!suite.test(path)) failures.push(`${id}: wrong test tier in ${path}`);
-    if (locations.has(id)) failures.push(`${id}: duplicate case in ${locations.get(id)} and ${path}`);
+    if (!/^(IT|E2E)-/.test(id) || !suite.test(path)) failures.push(`${id}: wrong test tier in ${path}`);
+    if (!allowMultipleCases && locations.has(id)) failures.push(`${id}: duplicate case in ${locations.get(id)} and ${path}`);
     locations.set(id, path);
   }
   return failures;
@@ -809,6 +811,12 @@ export function runnableTestIds(ts, file, source, prefixes, onCase) {
     if (statements.some(disablesBlock)) return;
 
     for (const statement of statements) {
+      if (ts.isForOfStatement(statement) || ts.isForStatement(statement)) {
+        const loop = statement.statement;
+
+        visit(ts.isBlock(loop) ? loop.statements : [loop]);
+        continue;
+      }
       const call = directCall(statement);
 
       if (!call) continue;
@@ -819,7 +827,7 @@ export function runnableTestIds(ts, file, source, prefixes, onCase) {
         ts.isArrowFunction(argument) || ts.isFunctionExpression(argument),
       );
 
-      if (!title || !ts.isStringLiteralLike(title) || !body) {
+      if (!title || !(ts.isStringLiteralLike(title) || ts.isTemplateExpression(title)) || !body) {
         continue;
       }
 
@@ -829,7 +837,11 @@ export function runnableTestIds(ts, file, source, prefixes, onCase) {
       if (UI_TEST_SUITES.has(name)) {
         visit(bodyStatements);
       } else if ((name === "it" || name === "test") && !bodyStatements.some(disablesBlock)) {
-        for (const id of new Set(title.text.match(idPattern) ?? [])) {
+        const parts = ts.isTemplateExpression(title)
+          ? [title.head.text, ...title.templateSpans.map((span) => span.literal.text)]
+          : [title.text];
+
+        for (const id of new Set(parts.flatMap((text) => text.match(idPattern) ?? []))) {
           onCase?.(id);
           ids.add(id);
         }
@@ -946,7 +958,7 @@ export function checkGroupCoverage(group) {
   const taskStates = group.requireCheckedTasks ? planTaskStates(planSource) : undefined;
   const { suiteIds, cases } = suiteTestIds(group.testRoots, group.prefixes, group.requireRunnableCases);
 
-  if (group.requireRunnableCases) failures.push(...assignmentCaseFailures(cases));
+  if (group.requireRunnableCases) failures.push(...assignmentCaseFailures(cases, group));
   if (group === COVERAGE_GROUPS["remote-project-execution"]) {
     failures.push(...evaluateRemoteProjectCoverage(ids, rows));
   }

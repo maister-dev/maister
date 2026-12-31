@@ -357,7 +357,7 @@ and the flow-bound disabled-reason — all land in this namespace.
 - Source: `web/components/board/panels/agents-attach-panel.tsx`,
   `web/components/board/panels/agents-attach-edit-modal.tsx`.
 
-## Designed agent activity extension
+## Agent activity extension (Implemented)
 
 Agent rows gain retained/active history summary and a link to dedicated details. New qualification-capable definitions require explicit project required-policy configuration before enablement. One-off retry runner and permanent future runner are separate actions with launchRun versus editSettings grants. See [canonical behavior](../../system-analytics/agent-activity-history.md).
 
@@ -367,7 +367,7 @@ uses the new current runner and reports eligibility per task. A failed preview
 does not misreport a successful settings save as failed. See
 [retry behavior](../../system-analytics/agent-retry.md).
 
-### Instruction review from a private conversation (Designed)
+### Instruction review from a private conversation (Implemented)
 
 The [conversation](project-agent-conversations.md) can open a review of
 the project prompt. Show the package default, the current project value

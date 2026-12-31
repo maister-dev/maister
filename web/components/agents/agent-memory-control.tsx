@@ -13,7 +13,7 @@ import type { MemoryPromotionTarget } from "./agent-memory-promotion";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useFormatter, useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
@@ -23,6 +23,7 @@ import {
   TaskMarkdownEditor,
 } from "@/components/social/task-markdown-editor";
 import { MarkdownRichView } from "@/components/workbench/markdown-rich-view";
+import { randomClientId } from "@/lib/client-crypto";
 
 import {
   AgentMemoryNavigation,
@@ -36,6 +37,7 @@ import {
   buildVaultCommand,
   compareVaultRevision,
   displayIssue,
+  memoryAccessDenied,
   memoryRoot,
   noteQuery,
   parentPath,
@@ -64,6 +66,7 @@ function useVaultSelection(
     compare: boolean;
   },
   version: number,
+  onUnavailable: () => void,
 ) {
   const [state, setState] = useState<Selection>({ key: "" });
   const { cursor, revision, history, noteId, compare } = params;
@@ -143,6 +146,19 @@ function useVaultSelection(
             : undefined,
         ]);
 
+        // A retained revision may outlive its head. Only a fresh authorized
+        // history confirming deletion can distinguish that 404 from revocation.
+        if (selected && !page) {
+          const latest = history
+            ? await vaultRequest<History>(
+                `${api}/revisions?${new URLSearchParams({ noteId: selected.revision.noteId, limit: "1" })}`,
+                options,
+              )
+            : revisions;
+          if (latest?.items.at(0)?.state !== "tombstone")
+            throw new VaultRequestError({ code: "PRECONDITION", status: 404 });
+        }
+
         if (!controller.signal.aborted)
           setState({
             key,
@@ -153,14 +169,26 @@ function useVaultSelection(
             comparison,
           });
       } catch (error) {
-        if (!controller.signal.aborted)
-          setState({ key, issue: displayIssue(error) });
+        if (controller.signal.aborted) return;
+        const issue = displayIssue(error);
+        if (memoryAccessDenied(issue)) return onUnavailable();
+        setState({ key, issue });
       }
     }
     void load();
 
     return () => controller.abort();
-  }, [api, key, path, cursor, revision, history, noteId, compare]);
+  }, [
+    api,
+    key,
+    path,
+    cursor,
+    revision,
+    history,
+    noteId,
+    compare,
+    onUnavailable,
+  ]);
 
   return state.key === key ? state : null;
 }
@@ -171,21 +199,42 @@ type MemoryLocation = Readonly<
 >;
 type EditorDraft = Draft & Readonly<{ submittedBody?: string }>;
 
-export function AgentMemoryControl({
-  agentId,
-  canEdit,
-  canRedact,
-  location,
-  navigation,
-  promotionTargets = [],
-}: {
+type MemoryControlProps = {
   agentId: string;
+  canDiscuss?: boolean;
   canEdit: boolean;
   canRedact: boolean;
   location: MemoryLocation;
   navigation?: Readonly<{ locationId: string }>;
   promotionTargets?: readonly MemoryPromotionTarget[];
-}) {
+};
+
+export function AgentMemoryControl(props: MemoryControlProps) {
+  const t = useTranslations("agentVault");
+  const { agentId, location } = props;
+  const key = JSON.stringify([
+    agentId,
+    location.kind,
+    location.kind === "project" ? location.projectId : location.bindingId,
+  ]);
+  const [revoked, setRevoked] = useState<string>();
+  const revoke = useCallback(() => setRevoked(key), [key]);
+
+  // Unmount the complete reader, including portalled editors and outstanding reads.
+  if (revoked === key) return <p role="alert">{t("forbidden")}</p>;
+  return <MemoryView key={key} {...props} onUnavailable={revoke} />;
+}
+
+function MemoryView({
+  agentId,
+  canDiscuss = false,
+  canEdit,
+  canRedact,
+  location,
+  navigation,
+  promotionTargets = [],
+  onUnavailable,
+}: MemoryControlProps & { onUnavailable: () => void }) {
   const t = useTranslations("agentVault");
   const tReview = useTranslations("inbox.reviews");
   const board = useTranslations("board");
@@ -225,6 +274,7 @@ export function AgentMemoryControl({
       noteId: search.get("memoryNoteId") ?? "",
     },
     version,
+    onUnavailable,
   );
   const { page, directory, history, revision, comparison } = data ?? {};
   const path = page?.path ?? revision?.revision.path ?? requestedPath;
@@ -315,10 +365,12 @@ export function AgentMemoryControl({
         destination,
         revisionId,
         selection,
-        requestKey: crypto.randomUUID(),
+        requestKey: randomClientId(),
       });
     } catch (failure) {
-      setError(displayIssue(failure));
+      const issue = displayIssue(failure);
+      if (memoryAccessDenied(issue)) return onUnavailable();
+      setError(issue);
     } finally {
       setBusy(false);
     }
@@ -334,7 +386,7 @@ export function AgentMemoryControl({
     setDraft({
       ...draft,
       [field]: value,
-      requestKey: crypto.randomUUID(),
+      requestKey: randomClientId(),
       submittedBody: undefined,
     });
     setError(null);
@@ -368,7 +420,9 @@ export function AgentMemoryControl({
 
       router.replace(href(target));
     } catch (failure) {
-      setError(displayIssue(failure));
+      const issue = displayIssue(failure);
+      if (memoryAccessDenied(issue)) return onUnavailable();
+      setError(issue);
     } finally {
       setBusy(false);
     }
@@ -408,7 +462,7 @@ export function AgentMemoryControl({
     setDraft({
       ...draft,
       selection,
-      requestKey: crypto.randomUUID(),
+      requestKey: randomClientId(),
       submittedBody: undefined,
     });
     setError(null);
@@ -447,8 +501,10 @@ export function AgentMemoryControl({
       ) : null}
       {data === null ? <p role="status">{t("loading")}</p> : null}
       {data?.issue ? (
-        <div className="flex gap-2" role="alert">
-          {textFor(data.issue)}{" "}
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="m-0" role="alert">
+            {textFor(data.issue)}
+          </p>
           {data.issue.status >= 500 ? (
             <Button size="sm" onPress={() => refresh((value) => value + 1)}>
               {t("retry")}
@@ -459,9 +515,10 @@ export function AgentMemoryControl({
       {error && !draft ? <p role="alert">{textFor(error)}</p> : null}
       {page ? (
         <AgentMemoryNavigation
+          onUnavailable={onUnavailable}
           api={api}
           conversationBase={
-            location.kind === "project"
+            location.kind === "project" && canDiscuss
               ? conversationBase(location.slug, agentId)
               : undefined
           }
@@ -606,8 +663,12 @@ export function AgentMemoryControl({
                 }
               />
             )}
-            {location.kind === "project" && noteId && discussionRevision ? (
+            {location.kind === "project" &&
+            canDiscuss &&
+            noteId &&
+            discussionRevision ? (
               <ConversationEntry
+                onUnavailable={onUnavailable}
                 base={conversationBase(location.slug, agentId)}
                 scope={{
                   kind: "memory",
@@ -622,6 +683,7 @@ export function AgentMemoryControl({
                 api={api}
                 note={page}
                 targets={promotionTargets}
+                onUnavailable={onUnavailable}
               />
             ) : null}
             {revision ? (
@@ -650,6 +712,7 @@ export function AgentMemoryControl({
               <AgentMemoryRedact
                 key={revision.revision.id}
                 revisionId={revision.revision.id}
+                onUnavailable={onUnavailable}
                 onRedacted={() => {
                   refresh((value) => value + 1);
                   router.replace(href(parentPath(path)));

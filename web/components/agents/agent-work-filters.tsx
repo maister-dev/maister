@@ -48,7 +48,6 @@ export function AgentWorkFilters({
   return (
     <form
       autoComplete="off"
-      method="post"
       onSubmit={(event) => {
         event.preventDefault();
         if (pending) return;

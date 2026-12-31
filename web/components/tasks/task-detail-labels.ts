@@ -458,6 +458,8 @@ export async function buildTaskDetailTranslations({
     artifactLabels,
     resultCard: {
       title: t("resultTitle"),
+      recordedExecutor: t("recordedExecutor"),
+      currentAssignee: t("currentAssignee"),
       resolvingRun: t("resolvingRun"),
       resolvingUnknown: t("resolvingUnknown"),
       openChanges: t("openChanges"),

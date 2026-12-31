@@ -104,8 +104,14 @@ Proposals, tasks, Studio drafts, reviews, and delivery gates stay visible.
 A platform agent is a packaged actor with its own runner policy, workspace
 mode, tool profile, triggers, budget, and project attachment. Use platform
 agents for recurring routines such as task triage, log checks, dependency
-reviews, pull-request help, or knowledge upkeep. Use a Flow when you want a
-reusable delivery workflow that builds and verifies code changes.
+reviews, pull-request help, or knowledge upkeep. You can also assign a task
+directly to an eligible project agent that supports code delivery.
+
+Open the agent in the project and select **Work → Tasks**. Expand a task
+to compare attempts and see who delivered the accepted result. Select
+**Discuss this Run** on the attempt you want to review. A private conversation
+requires a Linux supervisor in local-direct mode with verified Claude
+isolation. You can still browse authorized work history without that setup.
 
 Built-in examples from the `core` package:
 
@@ -168,7 +174,8 @@ Asking the agent to remember something leaves its notes and instructions unchang
 4. To share an approved note, enable Project Brain and use an account that
    can propose knowledge in this project. Choose **Promote a reviewed note**,
    enter the same path and confirm a separate proposal. **Brain state decision**
-   records the decision upon acceptance. For a searchable lesson, choose
+   records the decision upon acceptance without publishing a searchable
+   Project Brain entry. For a searchable lesson, choose
    **Searchable Project Brain record** and open the published revision after
    approval.
 

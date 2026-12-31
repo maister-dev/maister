@@ -6,11 +6,12 @@ import type { WorkPageSelection } from "./agent-work-visit";
 
 import { useTranslations } from "next-intl";
 import Link from "next/link";
-import { useEffect } from "react";
+import { useCallback, useEffect } from "react";
 
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
+import { StatusChip } from "@/components/ui/status-chip";
 
 import { AgentWorkDetail } from "./agent-work-detail";
 import { AgentWorkFilters, workFilterRequest } from "./agent-work-filters";
@@ -51,6 +52,11 @@ export function AgentWork({
     forget,
     revoked,
   } = useAgentWorkVisit(base, identity, initial);
+  const { set: setComparison } = comparison;
+  const handleUnavailable = useCallback(() => {
+    setComparison(null);
+    forget();
+  }, [setComparison, forget]);
   const endpoint = `/api${base}/work`;
   const filters = selection?.filters;
   const invalidRange = Boolean(
@@ -66,9 +72,9 @@ export function AgentWork({
           cursor: selection.cursor,
         })
       : undefined,
-    forget,
+    handleUnavailable,
   );
-  const page = result.kind === "ready" ? result.value : null;
+  const page = result.staleValue;
   const expired = selection?.malformed || result.kind === "expired";
   const pending = !expired && !invalidRange && result.kind === "pending";
 
@@ -82,6 +88,7 @@ export function AgentWork({
 
   return (
     <section
+      aria-busy={pending}
       aria-label={t("tabs.work")}
       className="space-y-4"
       data-testid="agent-work"
@@ -104,12 +111,23 @@ export function AgentWork({
           base={base}
           beforeLeaving={beforeLeaving}
           comparison={comparison}
+          onUnavailable={handleUnavailable}
         />
       ) : null}
-      {pending ? <p role="status">{activity("loading")}</p> : null}
+      {pending && !page ? (
+        <div className="space-y-3">
+          <p className="text-sm text-mute" role="status">
+            {activity("loading")}
+          </p>
+          <div className="h-20 animate-pulse rounded-xl border border-line/60 bg-ivory" />
+          <div className="h-20 animate-pulse rounded-xl border border-line/60 bg-ivory" />
+        </div>
+      ) : null}
       {result.kind === "error" ? (
-        <div role="alert">
-          {activity("loadError")}{" "}
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="m-0" role="alert">
+            {activity("loadError")}
+          </p>
           <Button size="sm" onClick={result.retry}>
             {activity("refresh")}
           </Button>
@@ -123,12 +141,7 @@ export function AgentWork({
           {t("empty")}
         </p>
       ) : null}
-      {/* Invalidate the list as a unit so its ref can measure before the first row disappears. */}
-      <ul
-        key={page ? "authorized" : "pending"}
-        ref={page ? trackWorkList : undefined}
-        className="space-y-3"
-      >
+      <ul ref={page ? trackWorkList : undefined} className="space-y-3">
         {page?.items.map((item) => {
           const open =
             selection?.expanded?.taskId === item.taskId
@@ -136,6 +149,7 @@ export function AgentWork({
               : undefined;
           const panelId = `work-detail-${item.taskNumber}`;
           const toggleId = `work-expand-${item.taskNumber}`;
+          const taskLinkId = `work-task-${item.taskNumber}`;
           const taskRef = `${taskKey}-${item.taskNumber}`;
 
           return (
@@ -150,6 +164,8 @@ export function AgentWork({
                     <Link
                       className="break-words font-semibold underline underline-offset-2"
                       href={`/projects/${slug}/tasks/${item.taskNumber}`}
+                      id={taskLinkId}
+                      onNavigate={() => beforeLeaving(taskLinkId)}
                     >
                       <span className="font-mono">{taskRef}</span>
                       {item.title ? (
@@ -159,9 +175,9 @@ export function AgentWork({
                         </>
                       ) : null}
                     </Link>
-                    <span className="text-xs text-mute">
+                    <StatusChip casing="normal" tone="neutral">
                       {taskStatus(item.status)}
-                    </span>
+                    </StatusChip>
                   </div>
                   <p className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
                     <span>
@@ -230,6 +246,7 @@ export function AgentWork({
                     document.getElementById(toggleId)?.focus();
                   }}
                   onPage={(cursors) => expand({ ...open, cursors })}
+                  onUnavailable={handleUnavailable}
                 />
               ) : null}
             </li>

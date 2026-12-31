@@ -157,6 +157,43 @@ it("carries only explicitly selected task and Run pairs across work pages and di
   expect(composer?.textContent).toContain("other-attempt");
   expect(JSON.stringify(history.state)).not.toContain("other-attempt");
   expect(window.location.href).not.toContain("other-attempt");
+
+  // A routine refresh must keep the same open modal and draft.
+  const pendingRefresh = Promise.withResolvers<Response>();
+
+  const field = composer!.querySelector("textarea")!;
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )!.set!.call(field, "Investigate these attempts");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  read.mockImplementation(async (url) =>
+    String(url).endsWith("/search")
+      ? pendingRefresh.promise
+      : Response.json(
+          detail({ ...page.items[0], taskId: "other", taskNumber: 43 }),
+        ),
+  );
+  attention.pageTick++;
+  await render({ canStart: true });
+  expect(document.querySelector('[data-testid="conversation-composer"]')).toBe(
+    composer,
+  );
+  await act(async () => pendingRefresh.resolve(Response.json(page)));
+  expect(
+    document.querySelector('[data-testid="conversation-composer"] textarea'),
+  ).toBe(field);
+  expect(field.value).toBe("Investigate these attempts");
+  expect(
+    document.querySelector('[data-testid="comparison-selection"]'),
+  ).not.toBeNull();
+  expect(document.body.textContent).toContain("task-attempt");
+
+  // Revocation (404) clears the comparison selection immediately.
+  read.mockResolvedValueOnce(new Response(null, { status: 404 }));
   attention.pageTick++;
   await render({ canStart: true });
   expect(document.body.textContent).not.toContain("task-attempt");
@@ -165,10 +202,39 @@ it("carries only explicitly selected task and Run pairs across work pages and di
   ).toBeNull();
 });
 
+it("cascades AgentWorkDetail 404 revocation to AgentWork and hides null human assignee", async () => {
+  await render({ canStart: true });
+  const detailWithoutHuman = {
+    ...detail(page.items[0]),
+    currentAgentId: "fixture:developer",
+    humanAssigneeId: null,
+  };
+
+  read.mockResolvedValueOnce(Response.json(detailWithoutHuman));
+  const expandBtn = document.querySelector<HTMLButtonElement>(
+    '[data-testid="agent-work-expand"]',
+  )!;
+
+  await act(async () => expandBtn.click());
+  expect(document.body.textContent).toContain("currentAgent");
+  expect(document.body.textContent).not.toContain("humanAssignee");
+
+  // Now detail read returns 404 on refresh -> whole Work view revokes and forgets state.
+  read.mockImplementation(async (url) =>
+    String(url).endsWith("/search")
+      ? Response.json(page)
+      : new Response(null, { status: 404 }),
+  );
+  attention.pageTick++;
+  await render({ canStart: true });
+  expect(document.body.textContent).toContain("permissionChanged");
+});
+
 afterEach(() => {
   act(() => root.unmount());
   document.body.innerHTML = "";
   window.history.replaceState(null, "", "/");
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -250,10 +316,15 @@ it("keeps the returned attempt focused across authority checks unless the user m
       'input[name="query"]',
     )!;
 
-    read.mockReturnValueOnce(response.promise);
+    const attempt = document.getElementById(focus);
+    read.mockImplementation(async (url) =>
+      String(url).endsWith("/search")
+        ? response.promise
+        : Response.json(detail(page.items[0])),
+    );
     attention.pageTick++;
     await render();
-    expect(document.getElementById(focus)).toBeNull();
+    expect(document.getElementById(focus)).toBe(attempt);
     if (moveFocus) act(() => query.focus());
     await act(async () => response.resolve(Response.json(list)));
     await nextFrame();
@@ -261,18 +332,18 @@ it("keeps the returned attempt focused across authority checks unless the user m
       moveFocus ? query : document.getElementById(focus),
     );
   }
-  expect(scroll).toHaveBeenCalledTimes(2);
-  expect(scroll).toHaveBeenLastCalledWith(0, 1126);
+  expect(scroll).toHaveBeenCalledTimes(1);
+  expect(scroll).toHaveBeenLastCalledWith(0, 125);
 });
 
-it("conceals prior work on invalidation while the authority check is still pending", async () => {
+it("shows the last authorized page only until revalidation refuses access", async () => {
   const deferred = Promise.withResolvers<Response>();
 
   expect(document.body.textContent).toContain("Visible task");
   read.mockReturnValueOnce(deferred.promise);
   attention.pageTick++;
   await render();
-  expect(document.body.textContent).not.toContain("Visible task");
+  expect(document.body.textContent).toContain("Visible task");
   await act(async () => deferred.resolve(new Response(null, { status: 404 })));
   expect(document.body.textContent).toContain("permissionChanged");
   expect(document.querySelector("form")).toBeNull();
@@ -373,4 +444,55 @@ it("pages using only submitted filters and removes the discarded draft", async (
   expect(
     document.querySelector<HTMLInputElement>('input[name="query"]')!.value,
   ).toBe("Visible");
+});
+
+it("submits private title and public responsibility through an app-router-visible history push, including pagination", async () => {
+  history.replaceState(
+    {
+      ...history.state,
+      __NA: true,
+      __PRIVATE_NEXTJS_INTERNALS_TREE: {},
+      viewerState: "retained",
+    },
+    "",
+    base + "?tab=work",
+  );
+  const push = vi.spyOn(history, "pushState");
+  const form = document.querySelector("form")!;
+  const trigger = form.querySelector<HTMLButtonElement>(
+    '[aria-haspopup="listbox"]',
+  )!;
+  await act(async () => trigger.click());
+  const option = document.querySelector<HTMLElement>(
+    '[role="option"][data-key="v:previously_assigned"]',
+  )!;
+  await act(async () => option.click());
+  await act(async () => form.requestSubmit());
+  const filters = { query: "Visible", role: "previously_assigned" };
+  expect(JSON.parse(String(read.mock.calls.at(-1)?.[1]?.body))).toEqual(
+    filters,
+  );
+  expect(location.search).toBe("?tab=work&role=previously_assigned");
+  const older = [...document.querySelectorAll("button")].find(
+    (button) => button.textContent === "nextPage",
+  )!;
+  await act(async () => older.click());
+  expect(location.search).toBe(
+    "?tab=work&role=previously_assigned&workCursor=next",
+  );
+  expect(push).toHaveBeenCalledTimes(2);
+  for (const [payload] of push.mock.calls) {
+    // Next treats a caller-supplied router marker as an internal write and skips updating its URL.
+    expect(payload).not.toHaveProperty("__NA");
+    expect(payload).toMatchObject({
+      viewerState: "retained",
+      maisterAgentWork: { selection: { filters } },
+    });
+  }
+  await act(async () => root.render(null));
+  await render();
+  expect(JSON.parse(String(read.mock.calls.at(-1)?.[1]?.body))).toEqual({
+    ...filters,
+    cursor: "next",
+  });
 });

@@ -4,9 +4,8 @@ import type { ReactElement } from "react";
 import type { ConversationScope } from "@/lib/agent-conversations/inputs";
 
 import { useTranslations } from "next-intl";
-import { useState } from "react";
+import { useCallback, useState } from "react";
 
-import { useSharedAttentionStream } from "@/components/attention/attention-stream-provider";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { TextField } from "@/components/ui/text-field";
@@ -60,29 +59,38 @@ function problem(selection: Comparison) {
   return null;
 }
 
-/** Keep the selection in this mounted Work view only, invalidating the whole set on a new authority wake. */
+/** Keep the selection in this mounted Work view only; clear on scope change or authority revocation. */
 export function useWorkComparison(identity: string) {
-  const { pageTick } = useSharedAttentionStream();
   const [draft, setDraft] = useState<{
     identity: string;
-    pageTick: number;
     selection: Comparison;
   } | null>(null);
-  const selection =
-    draft?.identity === identity && draft.pageTick === pageTick
-      ? draft.selection
-      : null;
-  const set = (selection: Comparison | null) =>
-    setDraft(selection ? { identity, pageTick, selection } : null);
+  const selection = draft?.identity === identity ? draft.selection : null;
+  const set = useCallback(
+    (next: Comparison | null) =>
+      setDraft(next ? { identity, selection: next } : null),
+    [identity],
+  );
 
-  function remove(runId: string): void {
-    if (selection)
-      set({
-        ...selection,
-        attempts: selection.attempts.filter((item) => item.runId !== runId),
-        confirmed: false,
+  const remove = useCallback(
+    (runId: string): void => {
+      setDraft((previous) => {
+        if (previous?.identity !== identity) return null;
+
+        return {
+          identity,
+          selection: {
+            ...previous.selection,
+            attempts: previous.selection.attempts.filter(
+              (item) => item.runId !== runId,
+            ),
+            confirmed: false,
+          },
+        };
       });
-  }
+    },
+    [identity],
+  );
 
   return { selection, set, remove };
 }
@@ -130,10 +138,12 @@ export function CompareWork({
   base,
   comparison,
   beforeLeaving,
+  onUnavailable,
 }: {
   base: string;
   comparison: WorkComparison;
   beforeLeaving: (id: string) => void;
+  onUnavailable: () => void;
 }): ReactElement {
   const t = useTranslations("agentActivity.conversation.compare");
   const { selection, set, remove } = comparison;
@@ -220,7 +230,7 @@ export function CompareWork({
                 to: new Date(to + "Z").toISOString(),
                 pairs: attempts.map(({ taskId, runId }) => ({ taskId, runId })),
               }}
-              onUnavailable={() => set(null)}
+              onUnavailable={onUnavailable}
             />
           ) : null}
         </>

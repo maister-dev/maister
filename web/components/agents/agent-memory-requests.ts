@@ -47,15 +47,23 @@ export function displayIssue(error: unknown): Issue {
     : { code: "CRASH", status: 500 };
 }
 
+export function memoryAccessDenied(issue: Issue): boolean {
+  return [401, 403, 404].includes(issue.status);
+}
+
 export async function vaultRequest<T>(
   url: string,
   options?: RequestInit,
 ): Promise<T> {
   const response = await fetch(url, { ...options, cache: "no-store" });
-  const body: unknown = await response.json();
+  // Revocation must survive an empty or non-JSON refusal body.
+  const body: unknown = await response.json().catch((error: unknown) => {
+    if (!response.ok && [401, 403, 404].includes(response.status)) return {};
+    throw error;
+  });
 
   if (!response.ok) {
-    const issue = body as {
+    const issue = (body ?? {}) as {
       code?: string;
       current?: VaultConflict["current"];
       details?: { reason?: string };

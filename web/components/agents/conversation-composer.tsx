@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { LocalTime } from "@/components/ui/local-time";
 import { TextareaField } from "@/components/ui/text-field";
+import { randomClientId } from "@/lib/client-crypto";
 
 import { conversationCommand } from "./conversation-request";
 import { EvidenceLabel } from "./conversation-evidence-label";
@@ -221,7 +222,7 @@ export function ConversationComposer({
         setReview({
           intent,
           preview: result.value,
-          requestKey: crypto.randomUUID(),
+          requestKey: randomClientId(),
         });
         setError(null);
 
@@ -297,15 +298,30 @@ export function ConversationComposer({
       ) : null}
       {review ? <ReviewedContext preview={review.preview} /> : null}
       {error ? <p role="alert">{t(`error.${error}`)}</p> : null}
-      <Button
-        data-testid={review ? "conversation-send" : "conversation-preview"}
-        disabled={!valid || pending || error === "unavailable"}
-        isPending={pending}
-        variant="primary"
-        onClick={() => void submit()}
-      >
-        {uncertain ? t("recover") : review ? t("send") : t("preview")}
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          data-testid={review ? "conversation-send" : "conversation-preview"}
+          disabled={!valid || pending || error === "unavailable"}
+          isPending={pending}
+          variant="primary"
+          onClick={() => void submit()}
+        >
+          {uncertain ? t("recover") : review ? t("send") : t("preview")}
+        </Button>
+        {uncertain ? (
+          <Button
+            data-testid="conversation-cancel-uncertain"
+            disabled={pending}
+            variant="secondary"
+            onClick={() => {
+              setReview(null);
+              setError(null);
+            }}
+          >
+            {t("cancelUncertain")}
+          </Button>
+        ) : null}
+      </div>
     </section>
   );
 }

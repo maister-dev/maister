@@ -24,7 +24,7 @@ test("C3 applies Run filters and aligns rows with an out-of-range page", async (
   page,
 }) => {
   await page.goto("/runs?page=999");
-  const main = page.getByRole("main");
+  const main = page.getByRole("main").filter({ visible: true });
   const table = main.getByRole("table");
 
   await expect(table.locator("tbody a").first()).toBeVisible();
@@ -161,7 +161,7 @@ test.describe("task detail around state and result (D10)", () => {
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
 
-    const main = page.getByRole("main");
+    const main = page.getByRole("main").filter({ visible: true });
 
     const result = main.getByTestId("task-result-card");
 
@@ -210,7 +210,7 @@ test.describe("task detail around state and result (D10)", () => {
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
 
-    const main = page.getByRole("main");
+    const main = page.getByRole("main").filter({ visible: true });
 
     await expect(
       main
@@ -251,7 +251,7 @@ test.describe("task detail around state and result (D10)", () => {
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
 
-    const main = page.getByRole("main");
+    const main = page.getByRole("main").filter({ visible: true });
 
     const group = main.locator('[data-timeline-group="run_launched"]');
 
@@ -271,7 +271,7 @@ test.describe("task detail around state and result (D10)", () => {
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
 
-    const main = page.getByRole("main");
+    const main = page.getByRole("main").filter({ visible: true });
 
     const opener = main.getByTestId(
       `task-run-timing-${seeded.runId}-breakdown-open`,
@@ -328,7 +328,7 @@ test.describe("T14 viewport, locale and theme (P-5)", () => {
             { name: "theme", value: theme, url: baseURL },
           ]);
 
-          const main = page.getByRole("main");
+          const main = page.getByRole("main").filter({ visible: true });
           const root = page.locator("html");
           const instant = main.locator(
             `time[datetime="${seeded.completedAt}"]`,
@@ -467,7 +467,7 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
     expect(granted.rowCount).toBe(1);
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
-    const main = page.getByRole("main");
+    const main = page.getByRole("main").filter({ visible: true });
 
     // 1. Retained report review card is visible even with zero workspace rows.
     const reviewCard = main.getByTestId("task-non-code-report-card");
@@ -884,7 +884,7 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
 
       // 1. Open Done task -> TaskResultCard displays Return for corrections.
       await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
-      const main = page.getByRole("main");
+      const main = page.getByRole("main").filter({ visible: true });
       const resultCard = main.getByTestId("task-result-card");
 
       await expect(resultCard).toBeVisible();
@@ -937,7 +937,9 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
       await expect(refresh).toBeEnabled();
       const reopen = dialog.getByTestId("task-return-reopen-confirm");
 
-      await reopen.getByText(/Reopen this completed task/).click();
+      await reopen.getByRole("checkbox", {
+        name: "Move this completed task back into progress and block dependent tasks again",
+      }).press("Space");
       await expect(reopen.getByRole("checkbox")).toBeChecked();
       await expect(dialog.getByTestId("task-return-refresh-required")).toHaveCount(0);
       const unchanged = page.waitForResponse(
@@ -1082,7 +1084,7 @@ test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-D
 
       await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
       const predecessorLink = page
-        .getByRole("main")
+        .getByRole("main").filter({ visible: true })
         .getByTestId("task-run-predecessor-link");
 
       await expect(predecessorLink).toBeVisible();

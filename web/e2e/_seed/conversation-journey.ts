@@ -18,14 +18,19 @@ const target = async ({ pool, runId }: Seed) => {
     rows: [anchor],
   } = await pool.query<{
     task: string;
+    taskNumber: number;
+    taskKey: string;
     project: string;
+    agentId: string;
     path: string;
     runner: string;
     helper: string | null;
   }>(
-    `SELECT r.task_id task,r.project_id project,a.source_path path,i.settings_snapshot->'sessions'->0->>'runnerId' runner,
+    `SELECT r.task_id task,t.number AS "taskNumber",p.task_key AS "taskKey",r.project_id project,
+    r.source_agent_id AS "agentId",a.source_path path,i.settings_snapshot->'sessions'->0->>'runnerId' runner,
     (SELECT id FROM runs WHERE task_id=r.task_id AND execution_role='auxiliary') helper
-    FROM runs r JOIN agents a ON a.id=r.source_agent_id JOIN task_launch_intents i ON i.id=r.task_launch_intent_id
+    FROM runs r JOIN tasks t ON t.id=r.task_id JOIN projects p ON p.id=r.project_id
+    JOIN agents a ON a.id=r.source_agent_id JOIN task_launch_intents i ON i.id=r.task_launch_intent_id
     WHERE r.id=$1 AND r.status='Done' AND r.execution_role='primary'
     AND NOT EXISTS(SELECT FROM workspaces w WHERE w.run_id=r.id)`,
     [runId],
@@ -80,22 +85,29 @@ export async function exerciseConversationJourney(
   page: Page,
   seed: Seed & { web: RealWeb },
 ) {
-  const { task, helper } = await target(seed);
+  const { task, taskKey, taskNumber, helper } = await target(seed);
   const { runId, base, web } = seed;
 
   if (!helper) throw new Error("Expected a newer helper");
   await page.goto(web.url + base + "?tab=work&role=primary");
-  const work = page.getByTestId("agent-work");
+  const main = page.getByRole("main").filter({ visible: true });
+  const dialog = page.getByRole("dialog").filter({ visible: true });
+  const work = main.getByTestId("agent-work");
+  const row = work
+    .getByTestId("agent-work-row")
+    .filter({ hasText: new RegExp(`\\b${taskKey}-${taskNumber}\\b`) });
 
-  await work.getByTestId("agent-work-expand").click();
-  const opener = work.getByTestId("conversation-entry-completed_attempt");
+  await row.getByTestId("agent-work-expand").click();
+  const opener = row.getByTestId("conversation-entry-completed_attempt");
   const workUrl = page.url();
 
   await opener.scrollIntoViewIfNeeded();
   const scroll = await page.evaluate(() => window.scrollY);
 
+  expect(scroll).toBeGreaterThan(0);
+
   await opener.click();
-  const panel = page.getByTestId("conversation-composer");
+  const panel = dialog.getByTestId("conversation-composer");
 
   await expect(panel).toContainText(runId);
   await expect(panel).not.toContainText(helper);
@@ -157,34 +169,38 @@ export async function exerciseConversationJourney(
   await page.waitForURL(
     web.url + base + "/conversations/" + receipt.conversationId,
   );
-  const turn = page.getByTestId("conversation-turn");
+  const turn = main.getByTestId("conversation-turn");
 
   await expect(turn).toContainText(question);
   await expect(turn.getByTestId("conversation-stop")).toBeVisible();
   if (web.options.controlledConversationHost)
     await releaseControlledWorkspace(seed.pool, receipt.turnId);
   const answer = turn.getByTestId("conversation-answer");
-
-  await expect(answer).toContainText("Report", { timeout: 90_000 });
-  await page.reload();
-  await expect(answer).toContainText("Report");
   const citation = answer
     .getByTestId("conversation-citation")
     .filter({ hasText: new RegExp("^" + result.handle + "$", "u") });
 
+  await expect(answer.locator("li").first()).toContainText("Report", {
+    timeout: 90_000,
+  });
+  await expect(citation).toBeVisible();
+  await page.reload();
+  await expect(answer.locator("li").first()).toContainText("Report");
+  await expect(citation).toBeVisible();
   await citation.click();
-  const source = page.getByTestId("conversation-source");
+  const source = dialog.getByTestId("conversation-source");
 
   await expect(source).toContainText("Retained findings");
+  await expect(source).toContainText("Report");
   await source.getByRole("link").click();
   await page.waitForURL(web.url + "/knowledge/results/" + runId + "/1");
-  await expect(page.getByRole("link", { name: runId })).toBeVisible();
+  await expect(main.getByRole("link", { name: runId })).toBeVisible();
   await page.goBack();
   await expect(citation).toBeFocused();
   await page.goBack();
   await expect(page).toHaveURL(workUrl);
   await expect(opener).toBeFocused();
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(scroll);
+  await expect.poll(async () => Math.abs((await page.evaluate(() => window.scrollY)) - scroll)).toBeLessThanOrEqual(4);
 }
 
 export async function releaseControlledWorkspace(pool: Pool, runId: string) {

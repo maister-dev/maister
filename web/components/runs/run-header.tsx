@@ -69,7 +69,7 @@ export interface RunHeaderProps {
     href: string;
     label: string;
     taskWork?: { href: string; label: string };
-    discussion?: { slug: string; agentId: string; taskId: string };
+    discussion?: { slug: string; agentId: string; taskId: string; kind: "completed_attempt" | "settled_run" };
   };
   projectHref?: string | null;
   projectLabel?: string | null;
@@ -343,8 +343,9 @@ export function RunHeader({
                   agentHistory.discussion.slug,
                   agentHistory.discussion.agentId,
                 )}
+                id={`run-discuss-${runId}`}
                 scope={{
-                  kind: "settled_run",
+                  kind: agentHistory.discussion.kind,
                   taskId: agentHistory.discussion.taskId,
                   runId,
                 }}

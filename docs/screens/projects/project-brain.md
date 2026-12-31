@@ -135,7 +135,7 @@ Namespace: `brain.*` in `web/messages/en.json` and `web/messages/ru.json`.
 
 Read authorized proposal and decision history here. Pending items link to the filtered Inbox review group.
 
-## Reviewed lesson from a private conversation (Designed)
+## Reviewed lesson from a private conversation (Implemented)
 
 Open a [promotion receipt](project-agent-conversations.md) at its exact
 destination. Reviewers see only the authorized, sanitized proposal and

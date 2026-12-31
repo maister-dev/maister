@@ -17,13 +17,15 @@ for (const locale of ["en", "ru"] as const) {
     await withPrivateReceipt(
       page,
       async ({ base, web, pairs, reason, feedback, pool, conversationId }) => {
+        const main = page.getByRole("main").filter({ visible: true });
+        const dialog = page.getByRole("dialog").filter({ visible: true });
         const workUrl = web.url + base + "?tab=work&role=primary";
 
         await page
           .context()
           .addCookies([{ name: "NEXT_LOCALE", value: locale, url: web.url }]);
         await page.goto(workUrl);
-        const work = page.getByTestId("agent-work");
+        const work = main.getByTestId("agent-work");
         const start = work.getByTestId("comparison-start");
 
         await expect(start).toHaveAccessibleName(
@@ -53,7 +55,7 @@ for (const locale of ["en", "ru"] as const) {
           if (index === 0) {
             await confirm.getByRole("checkbox").press("Space");
             await entry.press("Enter");
-            const partial = page.getByTestId("conversation-composer");
+            const partial = dialog.getByTestId("conversation-composer");
 
             await expect(partial).toContainText(pair.runId);
             await expect(partial).not.toContainText(pairs[1].runId);
@@ -63,7 +65,7 @@ for (const locale of ["en", "ru"] as const) {
         }
         await confirm.getByRole("checkbox").press("Space");
         await entry.press("Enter");
-        const panel = page.getByTestId("conversation-composer");
+        const panel = dialog.getByTestId("conversation-composer");
         const question =
           locale === "en"
             ? "Was verification always missing? Compare the feedback to the revised report."
@@ -152,9 +154,9 @@ for (const locale of ["en", "ru"] as const) {
         await page.waitForURL(
           web.url + base + "/conversations/" + receipt.conversationId,
         );
-        await expect(page.getByTestId("conversation-stop")).toBeVisible();
+        await expect(main.getByTestId("conversation-stop")).toBeVisible();
         await releaseControlledWorkspace(pool, receipt.turnId);
-        const answer = page.getByTestId("conversation-answer");
+        const answer = main.getByTestId("conversation-answer");
         const conclusion =
           locale === "en"
             ? reason
@@ -166,7 +168,7 @@ for (const locale of ["en", "ru"] as const) {
 
           await expect(button).toHaveText(reviews[index].handle);
           await button.press("Enter");
-          const source = page.getByTestId("conversation-source");
+          const source = dialog.getByTestId("conversation-source");
 
           await expect(source).toContainText(feedback[index]);
           await expect(source).toContainText(pair.taskId);
@@ -179,7 +181,7 @@ for (const locale of ["en", "ru"] as const) {
 
         await expect(citation).toHaveText(result.handle);
         await citation.press("Enter");
-        const source = page.getByTestId("conversation-source");
+        const source = dialog.getByTestId("conversation-source");
         const path = "/knowledge/results/" + revised.runId + "/2";
 
         await expect(source).toContainText(corrected);
@@ -189,9 +191,9 @@ for (const locale of ["en", "ru"] as const) {
         await source.getByRole("link").press("Enter");
         await expect(page).toHaveURL(web.url + path);
         await expect(
-          page.getByRole("link", { name: revised.runId }),
+          main.getByRole("link", { name: revised.runId }),
         ).toBeVisible();
-        const value = page
+        const value = main
           .locator("details")
           .filter({ has: page.locator("pre", { hasText: corrected }) });
 
@@ -208,36 +210,38 @@ for (const locale of ["en", "ru"] as const) {
         await pool.query("SELECT pg_notify('controlled_browser_retire', $1)", [
           receipt.turnId,
         ]);
-        const propose = page.getByTestId("conversation-change-open");
+        const propose = main.getByTestId("conversation-change-open");
 
         await expect(propose).toBeVisible({ timeout: 25_000 });
         await propose.press("Enter");
-        await page
-          .getByTestId("conversation-change-path")
+        await main.getByTestId("conversation-change-action").getByRole("button").press("Enter");
+        await page.getByRole("option", {
+          name: locale === "en" ? "Create a memory note" : "Создать заметку в памяти",
+          exact: true,
+        }).press("Enter");
+        await main.getByTestId("conversation-change-path")
           .locator("input")
           .fill("/memories/deployment-verification.md");
-        await page
-          .getByTestId("conversation-change-body")
+        await main.getByTestId("conversation-change-body")
           .locator("textarea")
           .fill(draft);
-        await page
-          .getByTestId("conversation-change-rationale")
+        await main.getByTestId("conversation-change-rationale")
           .locator("textarea")
           .fill(
             locale === "en"
               ? "Repeated review comments."
               : "Повторяющиеся замечания.",
           );
-        await page.getByTestId("conversation-change-preview").press("Enter");
+        await main.getByTestId("conversation-change-preview").press("Enter");
         await expect(
-          page.getByTestId("conversation-change-diff"),
+          main.getByTestId("conversation-change-diff"),
         ).toContainText(draft);
         await expect(
-          page.getByTestId("conversation-change-confirm"),
+          main.getByTestId("conversation-change-confirm"),
         ).toBeVisible();
-        await page.getByTestId("conversation-change-dismiss").press("Enter");
+        await main.getByTestId("conversation-change-dismiss").press("Enter");
         await expect(
-          page.getByTestId("conversation-change-confirm"),
+          main.getByTestId("conversation-change-confirm"),
         ).toHaveCount(0);
         await page.goBack();
         await expect(work).toBeVisible();

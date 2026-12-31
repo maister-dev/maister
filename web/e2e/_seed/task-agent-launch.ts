@@ -4,7 +4,8 @@ import type { TaskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 
 import { expect } from "@playwright/test";
 
-import { singleValue, withE2EDb } from "./db";
+import { singleValue } from "./db";
+import { holdRunnerCatalog } from "./runner-catalog";
 import { chooseSelectOption } from "./select-field";
 import { readStubSessionRecords } from "./session-records";
 import { STUB_SESSIONS_DIR } from "./stub-supervisor";
@@ -14,17 +15,23 @@ export async function waitForSession(
   predicate: (record: StubSessionRecord) => boolean,
   timeoutMs = 30_000,
 ): Promise<StubSessionRecord> {
-  const deadline = Date.now() + timeoutMs;
+  let matched: StubSessionRecord | undefined;
 
-  for (;;) {
-    const match = readStubSessionRecords(STUB_SESSIONS_DIR).find(predicate);
+  await expect
+    .poll(
+      () => {
+        matched = readStubSessionRecords(STUB_SESSIONS_DIR).find(predicate);
 
-    if (match) return match;
-    if (Date.now() > deadline) {
-      throw new Error("stub supervisor session record did not appear");
-    }
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
+        return Boolean(matched);
+      },
+      {
+        timeout: timeoutMs,
+        message: "stub supervisor session record did not appear",
+      },
+    )
+    .toBe(true);
+
+  return matched!;
 }
 
 // Binding a Run precedes checkout and materialization. Start the session
@@ -82,63 +89,50 @@ export async function launchTaskAgent(
 
   await expect(picker).toBeVisible();
 
-  return withE2EDb(async (pool) => {
-    const client = await pool.connect();
+  await using scope = new AsyncDisposableStack();
 
-    try {
-      await client.query("BEGIN");
-      // A different spec can edit global runners. The production admission
-      // contract observes this catalog at preview, acceptance and dispatch.
-      await client.query("LOCK TABLE platform_acp_runners IN SHARE MODE");
-      await chooseSelectOption(page, picker, { value: agentId });
-      const region = page.getByRole("region", {
-        name: "Launch this agent for the task",
-        exact: true,
-      });
-      const preview = page.waitForResponse((response) => {
-        const url = new URL(response.url());
-
-        return (
-          response.request().method() === "GET" &&
-          url.pathname === "/api/task-launch-intents/options" &&
-          url.searchParams.get("agentId") === agentId &&
-          url.searchParams.get("helper") === "1"
-        );
-      });
-
-      await page.getByRole("button", { name: "Run agent" }).click();
-      const options = await preview;
-
-      expect(options.status(), await options.text()).toBe(200);
-      const snapshot: TaskLaunchOptionsSnapshot = await options.json();
-      const endpoint = `/api/projects/${encodeURIComponent(projectSlug)}/agents/${encodeURIComponent(agentId)}/launch`;
-      const accepted = page.waitForResponse(
-        (response) =>
-          new URL(response.url()).pathname === endpoint &&
-          response.request().method() === "POST",
-      );
-
-      await region.getByRole("button", { name: "Launch", exact: true }).click();
-
-      const response = await accepted;
-      const receipt = await readTaskLaunchReceipt(response, endpoint);
-
-      expect(response.request().postDataJSON()).toMatchObject({
-        taskId: snapshot.taskId,
-        expectedTaskRevision: snapshot.taskRevision,
-        expectedSettingsToken: snapshot.settingsToken,
-        workspace: snapshot.target?.workspace,
-      });
-      const runId = await waitForTaskLaunchRun(receipt);
-      const session = await waitForTaskAgentPrompt(runId);
-
-      return { ...session, preview: snapshot, previewUrl: options.url() };
-    } finally {
-      try {
-        await client.query("ROLLBACK");
-      } finally {
-        client.release();
-      }
-    }
+  await holdRunnerCatalog(scope);
+  await chooseSelectOption(page, picker, { value: agentId });
+  const region = page.getByRole("region", {
+    name: "Launch this agent for the task",
+    exact: true,
   });
+  const preview = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+
+    return (
+      response.request().method() === "GET" &&
+      url.pathname === "/api/task-launch-intents/options" &&
+      url.searchParams.get("agentId") === agentId &&
+      url.searchParams.get("helper") === "1"
+    );
+  });
+
+  await page.getByRole("button", { name: "Run agent" }).click();
+  const options = await preview;
+
+  expect(options.status(), await options.text()).toBe(200);
+  const snapshot: TaskLaunchOptionsSnapshot = await options.json();
+  const endpoint = `/api/projects/${encodeURIComponent(projectSlug)}/agents/${encodeURIComponent(agentId)}/launch`;
+  const accepted = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === endpoint &&
+      response.request().method() === "POST",
+  );
+
+  await region.getByRole("button", { name: "Launch", exact: true }).click();
+
+  const response = await accepted;
+  const receipt = await readTaskLaunchReceipt(response, endpoint);
+
+  expect(response.request().postDataJSON()).toMatchObject({
+    taskId: snapshot.taskId,
+    expectedTaskRevision: snapshot.taskRevision,
+    expectedSettingsToken: snapshot.settingsToken,
+    workspace: snapshot.target?.workspace,
+  });
+  const runId = await waitForTaskLaunchRun(receipt);
+  const session = await waitForTaskAgentPrompt(runId);
+
+  return { ...session, preview: snapshot, previewUrl: options.url() };
 }

@@ -7,6 +7,7 @@ import type { View } from "./agent-memory-requests";
 import type { ConversationFailure } from "./conversation-request";
 
 import { memoryNotePath } from "@/lib/agent-memory-vault/paths";
+import { sha256Hex } from "@/lib/client-crypto";
 import { isMaisterError } from "@/lib/errors-core";
 
 import {
@@ -16,7 +17,7 @@ import {
 } from "./agent-memory-requests";
 
 export type ChangeForm = {
-  action: ChangeIntent["action"];
+  action: ChangeIntent["action"] | "";
   path: string;
   body: string;
   rationale: string;
@@ -27,7 +28,7 @@ export type ChangeForm = {
 export function readyForReview(draft: ChangeForm): boolean {
   const { action, path, body, rationale, sourceHandles } = draft;
 
-  if (!rationale.trim() || !sourceHandles.length) return false;
+  if (!action || !rationale.trim() || !sourceHandles.length) return false;
   if (action === "prompt_restore") return true;
   if (action === "prompt_replace") return Boolean(body.trim());
 
@@ -48,6 +49,8 @@ export async function prepareChange(
   signal: AbortSignal,
 ): Promise<Result> {
   const { action, body, rationale, sourceHandles, destination } = draft;
+
+  if (!action) return { error: "failed" };
   const common = { rationale, sourceHandles };
   const api = "/api" + base;
 
@@ -70,15 +73,7 @@ export async function prepareChange(
       if (action === "prompt_restore" && !instance?.promptOverridden)
         return { error: "noOverride" };
       const priorPromptSha256 = instance?.promptOverridden
-        ? Array.from(
-            new Uint8Array(
-              await crypto.subtle.digest(
-                "SHA-256",
-                new TextEncoder().encode(prompt),
-              ),
-            ),
-            (byte) => byte.toString(16).padStart(2, "0"),
-          ).join("")
+        ? await sha256Hex(prompt)
         : null;
       const base = {
         ...guard,
@@ -128,7 +123,13 @@ export async function prepareChange(
     };
   } catch (error) {
     if (error instanceof VaultRequestError) {
-      if (error.issue.status === 404) return { error: "missingNote" };
+      if (error.issue.status === 404)
+        return {
+          error:
+            action === "prompt_replace" || action === "prompt_restore"
+              ? "unavailable"
+              : "missingNote",
+        };
       if ([401, 403].includes(error.issue.status))
         return { error: "unavailable" };
       if (error.issue.status === 409) return { error: "stale" };

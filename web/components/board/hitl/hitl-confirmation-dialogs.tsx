@@ -10,6 +10,7 @@ import { useTranslations } from "next-intl";
 
 import { ReworkPolicyPickers } from "@/components/board/rework-policy-pickers";
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
+import { buildDeliveryStrategyLabels } from "@/components/runs/delivery-strategy-label";
 import { Button } from "@/components/ui/button";
 
 export function HitlConfirmationDialogs({
@@ -44,6 +45,7 @@ export function HitlConfirmationDialogs({
   onConfirmBudgetAbandon: () => void;
 }): ReactElement {
   const t = useTranslations("run");
+  const tLaunch = useTranslations("launch");
 
   return (
     <>
@@ -76,15 +78,7 @@ export function HitlConfirmationDialogs({
               <dd>{budgetRestartPreview.runnerLabel}</dd>
               <dt>{t("budgetRestartPreviewDelivery")}</dt>
               <dd>
-                {t(
-                  budgetRestartPreview.settings.deliveryPolicy.strategy ===
-                    "pull_request"
-                    ? "budgetRestartDeliveryPr"
-                    : budgetRestartPreview.settings.deliveryPolicy.strategy ===
-                        "merge"
-                      ? "budgetRestartDeliveryMerge"
-                      : "budgetRestartDeliveryNone",
-                )}
+                {buildDeliveryStrategyLabels(tLaunch)[budgetRestartPreview.settings.deliveryPolicy.strategy]}
               </dd>
               <dt>{t("budgetRestartPreviewPolicy")}</dt>
               <dd>

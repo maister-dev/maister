@@ -8,6 +8,18 @@ export function conversationBase(slug: string, agentId: string): string {
   return `/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agentId)}`;
 }
 
+export function runDiscussionKind(run: {
+  completedTask?: boolean;
+  executionRole?: "primary" | "auxiliary" | null;
+  status: string;
+}): "completed_attempt" | "settled_run" {
+  return run.completedTask &&
+    run.executionRole === "primary" &&
+    run.status === "Done"
+    ? "completed_attempt"
+    : "settled_run";
+}
+
 export type ConversationFailure =
   | "blocked"
   | "unavailable"

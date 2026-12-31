@@ -29,7 +29,7 @@ Run page tabs directly.
 work history and labels the recorded role. The list is independent of
 primary attempt numbers and the Run that resolved the task.
 
-### Discuss agent work (Designed)
+### Discuss agent work (Implemented)
 
 With no attempt, open a [private question](project-agent-conversations.md)
 about this task with its currently assigned agent. Label the assignment

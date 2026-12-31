@@ -7,6 +7,7 @@ import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
 
+import { AttentionPageScope } from "@/components/attention/attention-page-scope";
 import { FlowGraphViewSection } from "@/components/board/flow-graph-view-section";
 import { CommentComposer } from "@/components/social/comment-composer";
 import { TaskTimeline } from "@/components/social/task-timeline";
@@ -61,6 +62,7 @@ export default async function TaskDetailPage({
   const {
     detail,
     canAct,
+    discussableAgentIds,
     reviewed,
     initiatives,
     nameById,
@@ -179,10 +181,16 @@ export default async function TaskDetailPage({
 
   return (
     <div className="flex flex-col gap-6">
+      <AttentionPageScope
+        pathname={`/projects/${encodeURIComponent(slug)}/tasks/${detail.task.number}`}
+        projectIds={[detail.project.id]}
+        surface="task"
+      />
       <TaskDetailHeader
         canAct={canAct}
         canReturn={pageData.canReturn}
         detail={detail}
+        discussableAgentIds={discussableAgentIds}
         editableTask={editableTask}
         forceLaunchDisabledReason={forceLaunchDisabledReason}
         labels={headerLabels}
@@ -195,6 +203,7 @@ export default async function TaskDetailPage({
         manualAgents={manualAgents}
         nameById={nameById}
         nextAction={nextAction}
+        participantAgentIds={participants.map(({agentId}) => agentId)}
         qualification={qualification}
         recipientEligibleById={recipientEligibleById}
         resolvingRun={resolvingRun}
@@ -246,6 +255,7 @@ export default async function TaskDetailPage({
         </details>
       ) : null}
       <TaskRunsHistorySection
+        discussableAgentIds={discussableAgentIds}
         discussionTaskId={canAct ? detail.task.id : undefined}
         labels={runsHistoryLabels}
         locale={locale}

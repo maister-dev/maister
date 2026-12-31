@@ -1,5 +1,6 @@
 import type { ReactElement } from "react";
 import type {
+  TaskDetailData,
   TaskLatestAgentReport,
   TaskRunRow,
 } from "@/lib/queries/task-detail";
@@ -9,7 +10,11 @@ import { CheckCircleIcon, DocumentTextIcon } from "@heroicons/react/24/outline";
 
 import { TaskCompleteAction } from "@/components/social/task-complete-action";
 import { ConversationEntry } from "@/components/agents/conversation-entry";
-import { conversationBase } from "@/components/agents/conversation-request";
+import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
+import {
+  conversationBase,
+  runDiscussionKind,
+} from "@/components/agents/conversation-request";
 import {
   TaskReturnAction,
   type TaskReturnActionLabels,
@@ -18,6 +23,8 @@ import { TaskRunArtifactView as ArtifactView } from "@/components/tasks/task-run
 
 export type TaskResultCardLabels = {
   title: string;
+  recordedExecutor: string;
+  currentAssignee: string;
   resolvingRun: string;
   resolvingUnknown: string;
   openChanges: string;
@@ -39,6 +46,57 @@ export type TaskResultCardLabels = {
   acceptingResult: string;
   acceptFailed: string;
 };
+
+type Assignee = TaskDetailData["task"]["assignedAgent"];
+
+function ResultDiscussion({
+  slug,
+  taskId,
+  run,
+  assignedAgent,
+  canDiscuss,
+  labels,
+}: {
+  slug: string;
+  taskId: string;
+  run: TaskRunRow;
+  assignedAgent: Assignee;
+  canDiscuss: boolean;
+  labels: TaskResultCardLabels;
+}): ReactElement | null {
+  if (
+    run.runKind !== "agent" ||
+    run.executionRole !== "primary" ||
+    !run.sourceAgentId
+  )
+    return null;
+
+  const reassigned =
+    assignedAgent && assignedAgent.agentId !== run.sourceAgentId;
+  const ambiguous = reassigned && run.agentName === assignedAgent.name;
+
+  return (
+    <>
+      <span>
+        {labels.recordedExecutor} · {run.agentName ?? run.sourceAgentId}
+        {ambiguous ? ` (${run.sourceAgentId})` : ""}
+      </span>
+      {reassigned ? (
+        <span>
+          {labels.currentAssignee} · {assignedAgent.name}
+          {ambiguous ? ` (${assignedAgent.agentId})` : ""}
+        </span>
+      ) : null}
+      {canDiscuss && isTerminalRunStatus(run.status) ? (
+        <ConversationEntry
+          base={conversationBase(slug, run.sourceAgentId)}
+          id={`task-result-discuss-${run.id}`}
+          scope={{ kind: runDiscussionKind(run), taskId, runId: run.id }}
+        />
+      ) : null}
+    </>
+  );
+}
 
 function RetainedReportBody({
   report,
@@ -126,14 +184,16 @@ export function TaskResultCard({
   resolvingRun,
   retainedReport,
   canAct,
+  discussableAgentIds = [],
   returnActionLabels,
   labels,
   artifactLabels,
 }: {
   resolvingRun: TaskRunRow | null;
-  task?: { slug: string; id: string };
+  task?: { slug: string; id: string; assignedAgent?: Assignee };
   retainedReport?: TaskLatestAgentReport | null;
   canAct?: boolean;
+  discussableAgentIds?: readonly string[];
   returnActionLabels?: TaskReturnActionLabels;
   labels: TaskResultCardLabels;
   artifactLabels: Parameters<typeof ArtifactView>[0]["labels"];
@@ -177,18 +237,18 @@ export function TaskResultCard({
           >
             {resolvingRun.id.slice(0, 8)}
           </Link>
-          {canAct &&
-          task &&
-          resolvingRun.sourceAgentId &&
-          resolvingRun.executionRole === "primary" &&
-          resolvingRun.runKind === "agent" ? (
-            <ConversationEntry
-              base={conversationBase(task.slug, resolvingRun.sourceAgentId)}
-              scope={{
-                kind: "completed_attempt",
-                taskId: task.id,
-                runId: resolvingRun.id,
-              }}
+          {task && resolvingRun.sourceAgentId ? (
+            <ResultDiscussion
+              assignedAgent={task.assignedAgent}
+              canDiscuss={
+                Boolean(canAct) &&
+                discussableAgentIds.includes(resolvingRun.sourceAgentId) &&
+                (!isNonCode || retainedReport.evidenceAuthorized)
+              }
+              labels={labels}
+              run={resolvingRun}
+              slug={task.slug}
+              taskId={task.id}
             />
           ) : null}
           {isNonCode ? (
@@ -239,6 +299,10 @@ export function TaskResultCard({
 export function TaskNonCodeReportReviewCard({
   slug,
   taskNumber,
+  taskId,
+  assignedAgent,
+  reportRun,
+  discussableAgentIds,
   expectedRevision,
   canAct,
   report,
@@ -247,6 +311,10 @@ export function TaskNonCodeReportReviewCard({
 }: {
   slug: string;
   taskNumber: number;
+  taskId: string;
+  assignedAgent: Assignee;
+  reportRun: TaskRunRow | null;
+  discussableAgentIds: readonly string[];
   expectedRevision: number;
   canAct: boolean;
   report: TaskLatestAgentReport;
@@ -277,6 +345,20 @@ export function TaskNonCodeReportReviewCard({
           >
             {labels.openRun}
           </Link>
+          {reportRun?.id === report.runId && reportRun.sourceAgentId ? (
+            <ResultDiscussion
+              assignedAgent={assignedAgent}
+              canDiscuss={
+                canAct &&
+                report.evidenceAuthorized &&
+                discussableAgentIds.includes(reportRun.sourceAgentId)
+              }
+              labels={labels}
+              run={reportRun}
+              slug={slug}
+              taskId={taskId}
+            />
+          ) : null}
           {!report.canAcceptNonCode ? (
             <span className="text-[11.5px] text-mute">
               {report.evidenceAuthorized

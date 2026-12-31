@@ -6,6 +6,7 @@ import { getTranslations } from "next-intl/server";
 
 import { AgentConversation } from "@/components/agents/agent-conversation";
 import { conversationBase } from "@/components/agents/conversation-request";
+import { AttentionPageScope } from "@/components/attention/attention-page-scope";
 import { isMaisterError } from "@/lib/errors";
 import { authorizeConversationPage } from "@/lib/queries/agent-conversation";
 import { decodeRouteParam } from "@/lib/route-params";
@@ -24,11 +25,11 @@ export default async function ConversationPage({
 }): Promise<ReactElement> {
   const { slug, agentId: rawAgentId, conversationId } = await params;
   let agentId: string;
-  let key: string;
+  let authorized: { key: string; projectId: string };
 
   try {
     agentId = decodeRouteParam(rawAgentId, "agentId");
-    key = await authorizeConversationPage(slug, agentId, conversationId);
+    authorized = await authorizeConversationPage(slug, agentId, conversationId);
   } catch (error) {
     if (
       isMaisterError(error) &&
@@ -38,11 +39,20 @@ export default async function ConversationPage({
     throw error;
   }
 
+  const base = conversationBase(slug, agentId);
+
   return (
-    <AgentConversation
-      key={key}
-      base={conversationBase(slug, agentId)}
-      conversationId={conversationId}
-    />
+    <>
+      <AttentionPageScope
+        pathname={`${base}/conversations/${encodeURIComponent(conversationId)}`}
+        projectIds={[authorized.projectId]}
+        surface="agent"
+      />
+      <AgentConversation
+        key={authorized.key}
+        base={base}
+        conversationId={conversationId}
+      />
+    </>
   );
 }

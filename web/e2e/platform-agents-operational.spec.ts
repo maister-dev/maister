@@ -817,7 +817,9 @@ test("E2E-CAP-05 save, inspect and restore a project persona in EN and RU", asyn
       // Exercise the binding review while this Run is still in the work set.
       await page.reload();
       await expect(compare).toBeVisible();
-      const stopped = await page.request.post(`/api/runs/${runId}/stop`);
+      const stopped = await page.request.post(`/api/runs/${runId}/stop`, {
+        headers: { Origin: new URL(baseURL!).origin },
+      });
 
       expect(stopped.status(), await stopped.text()).toBe(200);
       expect(await stopped.json()).toMatchObject({

@@ -50,7 +50,7 @@ export async function prepareLessonAgents({
   try {
     await declareWriterCapability(client);
     await client.query(
-      "UPDATE projects SET repo_path=$2,maister_yaml_path=$3,next_task_number=2 WHERE id=$1",
+      "UPDATE projects SET repo_path=$2,maister_yaml_path=$3 WHERE id=$1",
       [bound.project_id, repo, path.join(repo, "maister.yaml")],
     );
     await client.query(

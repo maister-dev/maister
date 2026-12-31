@@ -5,9 +5,8 @@ import type { ConversationScope } from "@/lib/agent-conversations/inputs";
 
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useLayoutEffect, useState } from "react";
 
-import { useSharedAttentionStream } from "@/components/attention/attention-stream-provider";
 import { Button } from "@/components/ui/button";
 import { ModalSurface } from "@/components/ui/modal";
 
@@ -17,12 +16,14 @@ export function ConversationEntry({
   base,
   scope,
   id,
+  label,
   beforeLeaving,
   onUnavailable,
 }: {
   base: string;
   scope: ConversationScope;
   id?: string;
+  label?: string;
   beforeLeaving?: () => void;
   onUnavailable?: () => void;
 }): ReactElement {
@@ -30,8 +31,19 @@ export function ConversationEntry({
   const router = useRouter();
   const [opened, setOpened] = useState(false);
   const [busy, setBusy] = useState(false);
-  const { pageTick } = useSharedAttentionStream();
-  const title = t(`entry.${scope.kind}`);
+  const title = label ?? t(`entry.${scope.kind}`);
+
+  useLayoutEffect(() => {
+    if (!id || beforeLeaving || window.history.state?.discussionFocus !== id)
+      return;
+    const state = { ...window.history.state };
+    delete state.discussionFocus;
+    window.history.replaceState(state, "");
+    const trigger = document.getElementById(id);
+    const disclosure = trigger?.closest("details");
+    if (disclosure) disclosure.open = true;
+    trigger?.focus();
+  }, [id, beforeLeaving]);
 
   return (
     <>
@@ -53,18 +65,27 @@ export function ConversationEntry({
           onClose={() => setOpened(false)}
         >
           <ConversationComposer
-            key={JSON.stringify([base, scope, pageTick])}
+            key={JSON.stringify([base, scope])}
             base={base}
             scope={scope}
             onBusy={setBusy}
             onSent={(conversationId) => {
-              beforeLeaving?.();
+              if (beforeLeaving) beforeLeaving();
+              else if (id)
+                window.history.replaceState(
+                  { ...window.history.state, discussionFocus: id },
+                  "",
+                );
               setOpened(false);
               router.push(
                 `${base}/conversations/${encodeURIComponent(conversationId)}`,
               );
             }}
-            onUnavailable={onUnavailable}
+            onUnavailable={() => {
+              setOpened(false);
+              if (onUnavailable) onUnavailable();
+              else router.refresh?.();
+            }}
           />
         </ModalSurface>
       ) : null}

@@ -436,12 +436,10 @@ export function LaunchPopoverContent({
         ) : opts.loadingOptions ? (
           <p className="font-mono text-[12px] text-mute">{t("loading")}</p>
         ) : opts.optionsError && !options ? (
-          <div
-            aria-live="polite"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-danger bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger"
-            role="alert"
-          >
-            <p className="m-0">{t(opts.optionsErrorKey || "optionsError")}</p>
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-danger bg-danger-soft px-3 py-2 font-mono text-[12px] text-danger">
+            <p className="m-0" role="alert">
+              {t(opts.optionsErrorKey || "optionsError")}
+            </p>
             <Button
               isDisabled={busy || pending}
               size="sm"
