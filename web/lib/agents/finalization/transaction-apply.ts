@@ -84,6 +84,7 @@ import {
   preparationFenced,
 } from "@/lib/agents/preparation-ownership";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
+import { settleSourceQuestionContinuations } from "@/lib/services/hitl/assigned-question-state";
 
 import {
   finalizationProvenance,
@@ -677,6 +678,9 @@ export async function applyAgentFinalizationInTx(args: {
   if (quarantine) await quarantineAgentInTx({ ...quarantine, tx });
 
   await revokeAgentRunTokensForRun(runId, tx);
+
+  if (locked.executionRole === "primary" && terminalStatus !== "Crashed")
+    await settleSourceQuestionContinuations(tx, runId);
 
   if (opts.closeOpenHitl) {
     await tx

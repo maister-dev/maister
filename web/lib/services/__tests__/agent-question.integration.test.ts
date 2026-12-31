@@ -2886,6 +2886,22 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   });
 
+  async function assignedAnswerReader(ownerUserId: string, runId: string, hitlRequestId: string) {
+    const reader = await issueUserAccessToken({
+      ownerUserId, name: "Inspect assigned answer", scopes: ["hitl:read"],
+    }, db);
+    const { GET: readAnswer } = await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/answer/route");
+
+    return async (): Promise<unknown> => {
+      const answer = await readAnswer(new NextRequest("http://localhost/answer", {
+        headers: { authorization: "Bearer " + reader.secret },
+      }), { params: Promise.resolve({ runId, hitlRequestId }) });
+
+      expect(answer.status).toBe(200);
+      return answer.json();
+    };
+  }
+
   it("replays an assigned REST ask after a checkpointed checkout read fails without exposing a premature question", async () => {
     const ctx = await seedLiveAssignedSession({});
     const { runId, projectId, taskId, agentId } = ctx.seeded;
@@ -2910,15 +2926,20 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       const viewer = { db, viewerUserId: ctx.launchFix.userId };
       expect.soft(await getHitlRequestsForRun(runId, projectId, viewer)).toHaveLength(0);
       expect.soft((await getHitlInbox(projectId, viewer)).count).toBe(0);
+      const read = await assignedAnswerReader(ctx.launchFix.userId, runId, pending.id);
+
+      expect.soft(await read()).toEqual({ state: "pending_termination", nextAction: "wait", retryAllowed: false });
       await rename(worktree + ".offline", worktree);
       expect.soft((await submit("Changed payload")).status).toBe(409);
       const replay = await submit("Confirm target");
       expect(replay.status).toBe(200);
       expect(await replay.json()).toMatchObject({ hitlRequestId: pending.id, activationState: "active" });
+      expect(await read()).toMatchObject({ state: "open", nextAction: "open_web" });
       expect(await getHitlRequestsForRun(runId, projectId, viewer)).toMatchObject([{ id: pending.id }]);
       expect((await getHitlInbox(projectId, viewer)).count).toBe(1);
       expect((await finalizeAgentRun(runId, "Abandoned", { db, reason: "user" })).finalized).toBe(true);
       expect(await getHitlRequestsForRun(runId, projectId, viewer)).toHaveLength(0);
+      expect(await read()).toMatchObject({ state: "superseded", nextAction: "none" });
     } finally {
       await ctx.cleanup();
     }
@@ -2988,7 +3009,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   });
 
-  it.each(["cancel-before-bind", "abandon-after-bind", "fail-after-bind"])("settles an undelivered assigned new attempt (%s)", async (stop) => {
+  it.each(["abandon-before-confirm", "cancel-before-bind", "abandon-after-bind", "fail-after-bind"])("settles an undelivered assigned new attempt (%s)", async (stop) => {
     const ctx = await seedParkedAssignedPrimaryQuestion({ requestedDisposition: "new_attempt" });
     const { projectId, runId } = ctx.seeded;
     const { hitlRequestId } = ctx.question;
@@ -2997,15 +3018,31 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         response: { target: "production" }, chosenDisposition: "new_attempt",
       } }, { kind: "user", userId: ctx.launchFix.userId, label: "Admin", preauthorizedProjectId: projectId },
       { db, executionHosts: ctx.hosts });
-      const { receipt } = await confirmAssignedQuestionSuccessorTransfer(db, {
-        projectId, runId, hitlRequestId, principal: ctx.principal, requestKey: randomUUID(),
-      });
-      expect(receipt.state).toBe("queued");
+      const read = await assignedAnswerReader(ctx.launchFix.userId, runId, hitlRequestId);
+      const confirm = async () => {
+        const { receipt } = await confirmAssignedQuestionSuccessorTransfer(db, {
+          projectId, runId, hitlRequestId, principal: ctx.principal, requestKey: randomUUID(),
+        });
+
+        expect(receipt.state).toBe("queued");
+        expect(await read()).toMatchObject({ state: "accepted", continuation: "queued", nextAction: "wait" });
+        return receipt;
+      };
+
       let successorRunId: string | null = null;
-      if (stop === "cancel-before-bind") {
+      if (stop === "abandon-before-confirm") {
+        expect(await read()).toMatchObject({ state: "accepted", continuation: "pending", nextAction: "wait" });
+        expect((await finalizeAgentRun(runId, "Abandoned", {
+          db, reason: "user",
+          closeAssignments: { kind: "user", actorId: ctx.launchFix.userId, eventKind: "system_closed", reason: "run abandoned" },
+        })).finalized).toBe(true);
+      } else if (stop === "cancel-before-bind") {
+        const receipt = await confirm();
+
         await cancelInteractiveTaskLaunch(db, ctx.principal, receipt.intentId,
           { expectedStateVersion: receipt.stateVersion }, randomUUID());
       } else {
+        const receipt = await confirm();
         const bound = await prepareTaskLaunchIntent(db, receipt.intentId);
         if (!bound.runId) throw new Error("Expected a bound successor");
         successorRunId = bound.runId;
@@ -3014,22 +3051,15 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
           expect((await tryStartRun(successorRunId, { db })).started).toBe(true);
         expect((await finalizeAgentRun(successorRunId, terminal, { db, reason: "before prompt" })).finalized).toBe(true);
       }
-      const reason = stop === "fail-after-bind" ? "launch_failed" : "launch_cancelled";
+      const reason = stop === "abandon-before-confirm" ? "session_ended" :
+        stop === "fail-after-bind" ? "launch_failed" : "launch_cancelled";
       const [settled] = await db.select().from(schema.hitlRequests)
         .where(eq(schema.hitlRequests.id, hitlRequestId));
       expect(settled).toMatchObject({
         response: { target: "production" }, continuationOutcome: "refused",
         continuationReason: reason, successorRunId,
       });
-      const reader = await issueUserAccessToken({
-        ownerUserId: ctx.launchFix.userId, name: "Inspect cancelled handoff", scopes: ["hitl:read"],
-      }, db);
-      const { GET: readAnswer } = await import("@/app/api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/answer/route");
-      const answer = await readAnswer(new NextRequest("http://localhost/answer", {
-        headers: { authorization: "Bearer " + reader.secret },
-      }), { params: Promise.resolve({ runId, hitlRequestId }) });
-      expect(answer.status).toBe(200);
-      expect(await answer.json()).toMatchObject({
+      expect(await read()).toMatchObject({
         state: "accepted", continuation: "refused", reason, nextAction: "none",
       });
     } finally {

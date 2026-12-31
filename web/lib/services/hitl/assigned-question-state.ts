@@ -7,7 +7,7 @@ import type { AnyColumn, SQL } from "drizzle-orm";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { executionCommands, hitlRequests, runs } from "@/lib/db/schema";
+import { agentTurns, executionCommands, hitlRequests, runs } from "@/lib/db/schema";
 
 const log = pino({
   name: "assigned-question-state",
@@ -148,6 +148,44 @@ export async function clearSuppressedAssignedQuestionWakes(
     .returning({ id: runs.id });
 
   return cleared.length;
+}
+
+/** Run finalization holds the source lock. A transferred question belongs
+ * to the successor even before it has a bound Run. */
+export async function settleSourceQuestionContinuations(tx: Db, runId: string): Promise<void> {
+  const outstanding = and(
+    eq(hitlRequests.runId, runId),
+    eq(hitlRequests.kind, "agent_question"),
+    isNotNull(hitlRequests.assignedQuestionVersion),
+    isNotNull(hitlRequests.acceptedId),
+    isNull(hitlRequests.supersededAt),
+    inArray(hitlRequests.continuationOutcome, ["pending", "queued"]),
+    sql`(${hitlRequests.successorRunId} IS NULL OR ${hitlRequests.successorRunId} = ${runId})`,
+    sql`${hitlRequests.continuationReason} IS DISTINCT FROM 'new_attempt_accepted'`,
+  );
+  // A resume command can be admitted before the driver records the receipt.
+  const turns = await tx
+    .select({ turnId: agentTurns.id, commandId: agentTurns.commandId })
+    .from(hitlRequests)
+    .innerJoin(agentTurns, and(
+      eq(agentTurns.runId, hitlRequests.runId),
+      eq(agentTurns.variant, "resume"),
+      eq(agentTurns.id, sql`${hitlRequests.response}->'_agentResume'->>'turnId'`),
+      eq(agentTurns.executionAssignmentId, sql`${hitlRequests.response}->'_agentResume'->>'assignmentId'`),
+    ))
+    .where(outstanding);
+
+  for (const { turnId, commandId } of turns) {
+    if (commandId)
+      await confirmAssignedQuestionPromptAccepted(tx, { runId, turnId, commandId, variant: "resume" });
+  }
+  const refused = await tx.update(hitlRequests)
+    .set({ continuationOutcome: "refused", continuationReason: "session_ended" })
+    .where(outstanding)
+    .returning({ id: hitlRequests.id });
+
+  if (refused.length)
+    log.info({ runId, count: refused.length }, "[FIX:W04] settled undelivered source continuations");
 }
 
 /**

@@ -107,6 +107,12 @@ export async function readHitlAnswer(
       (entry.runStatus !== "NeedsInput" || entry.dialog !== "NeedsInput")))) throw unavailableScratchRun();
   const identity = question.answerAttribution;
   if (!question.acceptedId || !question.answerAcceptedAt || (!api && !identity)) {
+    if (question.kind === "agent_question" && !question.supersededAt && !question.respondedAt) {
+      if (question.activationState === "pending_termination")
+        return { state: "pending_termination", retryAllowed: false, nextAction: "wait" };
+      if (question.activationState === "failed")
+        return { state: "unanswered", retryAllowed: false, nextAction: "none" };
+    }
     const state = question.supersededAt ? "superseded"
       : question.response !== null || question.answerAcceptedAt ? "unknown"
       : question.respondedAt ? "unanswered" : "open";
