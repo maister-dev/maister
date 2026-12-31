@@ -14,6 +14,7 @@ import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { captureAddressedFlowPersonas } from "@/lib/agents/addressed-flow-persona";
+import { frozenAgentDefinitionSchema } from "@/lib/agents/frozen-definition";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { capturePackageDelivery } from "@/lib/capabilities/capture-package-delivery";
 import { sessionNameForPackageNode } from "@/lib/capabilities/package-delivery";
@@ -192,14 +193,22 @@ async function seedBoundGraph(generation: "legacy" | "current" | "pinned") {
   if (generation === "legacy") {
     // Exact canonical definition captured on cc867c534, before route_when.
     // Keep the real skill namespace and link revision of that writer.
-    delete delivery.bindings.implement.authority;
-    delivery.bindings.implement.definitionDigest = retryDigest({
+    const legacyDefinition = {
       id: agentId, name: "Design", description: "designer", kind: "code_delivery",
       completion: null, runner: null, workspace: "worktree", workspaceRef: null,
       mode: "session", triggers: ["flow"], capabilityProfile: null, platformMcp: false,
       riskTier: "read_only", flow: null, recommended: null, hooks: null, config: null,
       memory: "none", prompt: "Design the task.\n",
-    });
+    };
+    // The old parser retained taskQualification: null in the stored role,
+    // but its canonical digest omitted that optional field.
+    const frozen = { ...legacyDefinition, taskQualification: null };
+    expect(frozenAgentDefinitionSchema.parse(frozen)).toEqual(frozen);
+    delivery.bindings.implement = {
+      agentId, installId, mode: "session", definitionDigest: retryDigest(legacyDefinition),
+      mcpRefs: ["design", "ops"], promptOverride: null,
+      linkRevision: delivery.bindings.implement.linkRevision,
+    };
   }
   const snapshot = buildResolvedCapabilitySet({
     flowRevisionId: seeded.flowRevisionId, flowOrigin: "authored",

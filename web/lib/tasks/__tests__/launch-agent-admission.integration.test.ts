@@ -83,11 +83,8 @@ import {
 } from "@/lib/tasks/launch-dispatch";
 import * as taskLaunchClaims from "@/lib/tasks/launch-dispatch-claim";
 import * as taskLaunchFirstDispatch from "@/lib/tasks/launch-first-dispatch";
+import * as taskAgentDefinition from "@/lib/tasks/launch-agent-definition";
 import { taskLaunchErrorResponse } from "@/lib/tasks/launch-http";
-import {
-  frozenTaskAgentDefinition,
-  captureTaskAgentPackage,
-} from "@/lib/tasks/launch-agent-definition";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import {
@@ -838,7 +835,7 @@ it.each(["none", "repo_read", "worktree"] as const)(
     expect(sessions).toHaveLength(1);
     expect(sessions[0].runnerId).toBe(fixture.runnerId);
     expect(
-      (await frozenTaskAgentDefinition(database.db, run))?.parsed.prompt,
+      (await taskAgentDefinition.frozenTaskAgentDefinition(database.db, run))?.parsed.prompt,
     ).toContain("Execute the exact task request");
     expect(
       (await prepareTaskLaunchIntent(database.db, accepted.intentId)).runId,
@@ -992,6 +989,53 @@ it("retains a first-dispatch limit in the terminal cause of a Running delivery a
   });
 });
 
+it("fails an initial primary dispatch when the frozen definition disappears before spawn", async () => {
+  const db = database.db;
+  const { taskId } = await request("worktree");
+  const link = await assignToDelivery(taskId);
+  const { tryStartRun } = await import("@/lib/scheduler");
+  const { startAgentSession } = await import("@/lib/agents/launch");
+  const source = path.join(root, "package", "maister-agents", "delivery.md");
+
+  await db.update(agentProjectLinks).set({ taskParticipation: "manual" }).where(eq(agentProjectLinks.id, link.id));
+  try {
+    const preview = await taskLaunchOptionsSnapshot(db, fixture.projectId, { taskId });
+    const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId));
+    const accepted = await acceptInteractiveTaskLaunch(db, await interactiveTaskLaunchPrincipal(), {
+      taskId, expectedTaskRevision: task.revision, expectedTargetRevision: task.targetRevision,
+      expectedSettingsToken: preview.settingsToken,
+    }, randomUUID());
+    const { runId } = await prepareTaskLaunchIntent(db, accepted.intentId);
+    if (!runId) throw new Error("Expected a bound primary attempt");
+    expect((await tryStartRun(runId, { db })).started).toBe(true);
+    // Lose the provider after admission checks, at the exact read used by Resume.
+    const load = taskAgentDefinition.frozenTaskAgentDefinition;
+    const reader = vi.spyOn(taskAgentDefinition, "frozenTaskAgentDefinition")
+      .mockImplementationOnce(async (...args) => {
+        await rename(source, source + ".missing");
+        try {
+          return await load(...args);
+        } finally {
+          await rename(source + ".missing", source);
+        }
+      });
+    try {
+      await startAgentSession(runId, { db });
+      expect(reader).toHaveBeenCalledOnce();
+    } finally {
+      reader.mockRestore();
+    }
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    expect(run).toMatchObject({ status: "Failed", executionRole: "primary" });
+    expect(await db.select().from(executionCommands).where(and(
+      eq(executionCommands.runId, runId), inArray(executionCommands.kind, ["session.create", "session.prompt"]),
+    ))).toEqual([]);
+  } finally {
+    await db.update(agentProjectLinks).set({ taskParticipation: link.taskParticipation })
+      .where(eq(agentProjectLinks.id, link.id));
+  }
+});
+
 it.each(["package", "definition", "capture", "captured_definition"] as const)(
   "refuses a missing accepted agent %s with a safe typed cause",
   async (stage) => {
@@ -1024,8 +1068,8 @@ it.each(["package", "definition", "capture", "captured_definition"] as const)(
       missingAgentAsset.capturedDefinition = true;
     try {
       if (stage === "capture" || stage === "captured_definition")
-        await captureTaskAgentPackage(database.db, run);
-      else await frozenTaskAgentDefinition(database.db, run);
+        await taskAgentDefinition.captureTaskAgentPackage(database.db, run);
+      else await taskAgentDefinition.frozenTaskAgentDefinition(database.db, run);
     } catch (failure) {
       error = failure;
     } finally {
