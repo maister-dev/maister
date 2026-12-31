@@ -85,7 +85,15 @@ run history and previously recorded HITL evidence remain readable.
     retains its slot while the sweep continues with other Runs. Each full
     budget page advances the scan by Run ID and wraps around, so even a
     page of unmetered Runs cannot indefinitely delay a retained checkpoint.
-    The Run lock serializes checkpoint issue with question admission.
+    Budget and guardrail pauses for one agent prompt share a checkpoint
+    under the Run lock. A halting guardrail records its rule on that claim
+    and takes precedence even if the budget sweep issued the command.
+    Recovery retries the original command on the original assignment.
+    For older overlapping claims, a proven guardrail checkpoint can
+    retire a matching completed or provably unsent budget command. An
+    uncertain delivery must first be reconciled. After resume the budget
+    sweep evaluates the replacement assignment with fresh metering.
+    The Run lock also serializes checkpoint issue with question admission.
     A pending question blocks issue. A retained budget checkpoint rejects
     a new agent question with `409 CONFLICT` (`budget_checkpoint_pending`).
     If older writers persisted both, question recovery defers to the
@@ -1045,10 +1053,11 @@ boolean | enum | array`; unknown type refused with `CONFIG` at Flow
   re-drive the recorded stage. A fresh Run page offers **Retry delivery**
   from the stored restart request, including its original revision and
   settings token, even when no new preview or option is available.
-  A definitive preparation failure, including
-  a stale placement preview or withdrawal of the selected host’s project
-  grant (`host_ineligible`), releases only the matching restart claim as
-  `failed`. Recovery checks the durable command ID against the Run,
+  A definitive refusal during preparation or the final launchability
+  check releases only the matching restart claim as `failed` once any
+  issued checkpoint is reconciled. This includes a stale preview, loss of
+  the selected host’s project grant (`host_ineligible`) and a new blocking
+  task dependency. The dependency remains in force. Recovery checks the durable command ID against the Run,
   assignment, epoch and session. For an older claim without this field,
   Web consults the command ledger. A proven unissued checkpoint can
   release a stale decision. An ambiguous outcome retains the claim and
