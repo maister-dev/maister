@@ -13,7 +13,12 @@ import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import {
-  checkpointBudgetLiveSession,
+  checkpointRestart,
+  reconcileRestartCheckpoint,
+  releaseRestart,
+  type RestartResponse,
+} from "./budget-restart-checkpoint";
+import {
   loadBudgetBreachAvailabilityContext,
   terminalizeBudgetRun,
 } from "./budget-shared";
@@ -258,12 +263,7 @@ async function applyBudgetRestartInTx(args: {
       .orderBy(asc(executionAssignments.id))
       .for("update");
     const gate = await lockHitlRow(tx, args.hitlRequestId);
-    const stored = gate?.response as {
-      restartLaunch?: unknown;
-      stage?: string;
-      claimId?: string;
-      launchIntentId?: string;
-    } | null;
+    const stored = gate?.response as RestartResponse | null;
 
     if (
       !source ||
@@ -383,16 +383,33 @@ export async function handleBudgetRestartIntent(args: {
   const [currentGate] = await args.db
     .select()
     .from(hitlRequests)
-    .where(eq(hitlRequests.id, args.hitlRequestId));
-  const currentClaim = currentGate?.response as {
-    stage?: string;
-    launchIntentId?: string;
-  } | null;
+    .where(and(eq(hitlRequests.id, args.hitlRequestId), eq(hitlRequests.runId, args.runId)));
+  const currentClaim = currentGate?.response as RestartResponse | null;
+  const interrupted =
+    currentClaim?.stage === "claimed" && currentClaim.optionId === "restart" &&
+    !currentGate.respondedAt
+      ? {
+          db: args.db, runId: args.runId, hitlRequestId: args.hitlRequestId,
+          claimId: currentClaim.claimId,
+          request: readBudgetRestartLaunch(currentClaim.restartLaunch),
+        }
+      : null;
+
+  if (interrupted) {
+    if (interrupted.request.taskId !== request.taskId ||
+        interrupted.request.relaunchOfRunId !== args.runId)
+      throw budgetRestartDecisionRequired();
+    await assertTaskLaunchUserAuthority(args.db, args.runRow.projectId, principal.userId, [
+      "answerHitl", "launchRun",
+    ]);
+    await reconcileRestartCheckpoint(interrupted, args.executionHosts);
+  }
+  const originalRequest = interrupted?.request ?? request;
   const originalSource =
-    currentClaim?.launchIntentId || currentClaim?.stage === "claimed"
+    currentClaim?.launchIntentId || interrupted
       ? await createBudgetRestartLaunchSource(
           args.db,
-          request,
+          originalRequest,
           args.hitlRequestId,
         )
       : undefined;
@@ -407,14 +424,26 @@ export async function handleBudgetRestartIntent(args: {
     },
     "[FIX:LA08] budget restart handoff",
   );
-  const preflight = await prepareInteractiveTaskLaunchHandoff(
-    args.db,
-    principal,
-    request,
-    requestKey,
-    originalSource,
-    args.runRow,
-  );
+  const changed = retryDigest(originalRequest) !== retryDigest(request);
+  let preflight: Awaited<ReturnType<typeof prepareInteractiveTaskLaunchHandoff>>;
+
+  try {
+    preflight = await prepareInteractiveTaskLaunchHandoff(
+      args.db, principal, originalRequest, requestKey, originalSource, args.runRow,
+    );
+    if (changed) throw budgetRestartDecisionRequired();
+  } catch (error) {
+    // A changed request cannot displace a still-valid claim. Prove drift
+    // against the retained request before accepting a new confirmation.
+    if (!interrupted || !isMaisterError(error) ||
+        (error.details?.reason !== "launch_settings_changed" &&
+         error.details?.reason !== "launch_input_changed")) throw error;
+    await releaseRestart(interrupted);
+    if (!changed) throw error;
+    preflight = await prepareInteractiveTaskLaunchHandoff(
+      args.db, principal, request, requestKey, undefined, args.runRow,
+    );
+  }
   const response = (receipt: TaskLaunchReceipt): NextResponse =>
     NextResponse.json(
       {
@@ -476,7 +505,7 @@ export async function handleBudgetRestartIntent(args: {
       respondedAt: gate.respondedAt,
       incoming: { optionId: "restart" },
     });
-    const stored = gate.response as { restartLaunch?: unknown; claimId?: string } | null;
+    const stored = gate.response as RestartResponse | null;
 
     if (
       claim.kind === "conflict" ||
@@ -496,6 +525,7 @@ export async function handleBudgetRestartIntent(args: {
             stage: "claimed",
             claimId: id,
             restartLaunch: request,
+            checkpointCommandId: stored?.checkpointCommandId ?? null,
           },
           respondedAt: null,
         })
@@ -506,6 +536,9 @@ export async function handleBudgetRestartIntent(args: {
 
     return stored?.claimId;
   });
+  const owner = {
+    db: args.db, runId: args.runId, hitlRequestId: args.hitlRequestId, claimId, request,
+  };
   let phase: "preparing" | "checkpointing" | "applying" = "preparing";
 
   try {
@@ -537,13 +570,7 @@ export async function handleBudgetRestartIntent(args: {
       return response(prepared.receipt);
     }
     phase = "checkpointing";
-    await checkpointBudgetLiveSession({
-      db: args.db,
-      executionHosts: args.executionHosts,
-      runId: args.runId,
-      hitlRequestId: args.hitlRequestId,
-      phase: "restart",
-    });
+    await checkpointRestart(owner, args.executionHosts);
     phase = "applying";
     log.debug(
       {
@@ -578,43 +605,7 @@ export async function handleBudgetRestartIntent(args: {
 
     return response(receipt);
   } catch (error) {
-    // A transport error may follow a committed checkpoint. Only the same
-    // decision may re-drive it until the host outcome is known.
-    if (phase === "checkpointing") throw error;
-    await args.db.transaction(async (tx) => {
-      const [source] = await tx
-        .select()
-        .from(runs)
-        .where(eq(runs.id, args.runId))
-        .for("update");
-      const gate = await lockHitlRow(tx, args.hitlRequestId);
-      const stored = gate?.response as {
-        stage?: string;
-        claimId?: string;
-        restartLaunch?: unknown;
-      } | null;
-
-      if (
-        source &&
-        ["NeedsInput", "NeedsInputIdle"].includes(source.status) &&
-        gate &&
-        !gate.respondedAt &&
-        stored?.stage === "claimed" &&
-        stored.claimId === claimId &&
-        stored.restartLaunch &&
-        retryDigest(stored.restartLaunch) === retryDigest(request)
-      )
-        await tx
-          .update(hitlRequests)
-          .set({
-            response: {
-              optionId: "restart",
-              stage: "failed",
-              restartLaunch: request,
-            },
-          })
-          .where(eq(hitlRequests.id, gate.id));
-    });
+    await releaseRestart(owner);
     log.warn(
       {
         runId: args.runId,

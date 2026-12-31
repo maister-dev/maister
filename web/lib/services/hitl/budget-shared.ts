@@ -363,12 +363,11 @@ export async function addBudgetSystemCommentBestEffort(args: {
   }
 }
 
-export async function checkpointBudgetLiveSession(args: {
+async function checkpointBudgetLiveSession(args: {
   db: Db;
   executionHosts: ExecutionHosts;
   runId: string;
   hitlRequestId: string;
-  phase: "restart" | "park";
 }): Promise<boolean> {
   const active = await loadActiveRunSession(args.db, args.runId);
 
@@ -389,7 +388,7 @@ export async function checkpointBudgetLiveSession(args: {
       hitlRequestId: args.hitlRequestId,
       sessionName: active.sessionName,
       sessionId,
-      phase: args.phase,
+      phase: "park",
     },
     "budget_breach checkpointed live session before composite side effects",
   );
@@ -409,7 +408,6 @@ export async function performBudgetPark(args: {
     executionHosts: args.executionHosts,
     runId: args.runId,
     hitlRequestId: args.hitlRequestId,
-    phase: "park",
   });
 
   if (args.decision.mode === "snapshot") {

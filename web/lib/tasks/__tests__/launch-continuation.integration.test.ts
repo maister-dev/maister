@@ -12,6 +12,8 @@ import {
   evaluationParticipants,
   evaluationStudies,
   executionAssignments,
+  executionCommands,
+  runSessions,
   nodeAttempts,
   flowRevisions,
   flows,
@@ -382,6 +384,104 @@ it("LA08 budget restart without a displayed request witness refuses before chang
 
   expect(run.status).toBe("NeedsInput");
   expect(intent.state).toBe("run_bound");
+});
+
+it.each(["before issue", "after issue"])("reconciles a lost restart worker %s when placement drifts", async (boundary) => {
+  const { runId, hitlRequestId, taskId } = await budgetSource();
+  const principal = await interactiveTaskLaunchPrincipal();
+  const db = database.db;
+  const preview = () => previewBudgetRestart(db, principal, runId, hitlRequestId);
+  const first = await preview();
+  const confirm = (restartLaunch: typeof first.request) =>
+    respondToHitl(
+      { runId, hitlRequestId, body: { optionId: "restart", restartLaunch } },
+      { kind: "user", userId: fixture.userId, label: "Fixture user" },
+      { db, executionHosts: hostFixture.hosts, restartPrincipal: principal },
+    );
+  const sessionId = randomUUID();
+  const client = await hostFixture.hosts.forRun(runId, { teardown: true });
+
+  hostFixture.fake.sessions.set(sessionId, {
+    sessionId, runId, stepId: "check", acpSessionId: randomUUID(),
+    executionWorkspaceId: "workspace", assignmentEpoch: client.assignment.epoch,
+    createdByCommandId: randomUUID(), status: "live",
+  });
+  await db.update(runSessions).set({ hostSessionId: sessionId }).where(eq(runSessions.runId, runId));
+  // Persist both sides of the issue boundary, discarding the delivery
+  // closure just as a worker exit before the wire call would.
+  const checkpointId = await db.transaction(async (tx) => {
+    const checkpoint = boundary === "after issue"
+      ? await client.prepareQuestionCheckpoint(tx, sessionId, null)
+      : null;
+
+    await tx.update(hitlRequests).set({
+      response: {
+        stage: "claimed", optionId: "restart", claimId: randomUUID(),
+        restartLaunch: first.request, checkpointCommandId: checkpoint?.commandId ?? null,
+      },
+    }).where(eq(hitlRequests.id, hitlRequestId));
+
+    return checkpoint?.commandId;
+  });
+  await db.update(projects).set({ executionHostAutoPlacement: true })
+    .where(eq(projects.id, fixture.projectId));
+  try {
+    if (checkpointId) {
+      hostFixture.fake.failOnce("checkpointSession", new MaisterError("EXECUTOR_UNAVAILABLE", "Transport deferred", {
+        details: { reason: "waiting_for_transport_capability", operation: "checkpointSession" },
+      }));
+      await expect(confirm(first.request)).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+      const [held] = await db.select().from(hitlRequests).where(eq(hitlRequests.id, hitlRequestId));
+
+      expect(held).toMatchObject({
+        respondedAt: null, response: { stage: "claimed", checkpointCommandId: checkpointId },
+      });
+      expect(hostFixture.fake.sessions.get(sessionId)?.status).toBe("live");
+    }
+    await expect(confirm(first.request)).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "launch_settings_changed" },
+    });
+    const [gate] = await db.select().from(hitlRequests).where(eq(hitlRequests.id, hitlRequestId));
+
+    expect(gate).toMatchObject({
+      respondedAt: null, response: { stage: "failed", restartLaunch: first.request },
+    });
+    expect(hostFixture.fake.sessions.get(sessionId)?.status).toBe(checkpointId ? "exited" : "live");
+  } finally {
+    hostFixture.fake.clearFaults();
+    await db.update(projects).set({ executionHostAutoPlacement: false })
+      .where(eq(projects.id, fixture.projectId));
+  }
+  await db.update(tasks).set({ prompt: "New decision after worker loss", revision: sql`${tasks.revision}+1` })
+    .where(eq(tasks.id, taskId));
+  const fresh = await preview();
+
+  if (boundary === "before issue") {
+    // An interrupted older worker has no explicit command marker. A new
+    // confirmation may replace it only after checking the retained request.
+    await db.update(hitlRequests).set({
+      response: { stage: "claimed", optionId: "restart", claimId: randomUUID(), restartLaunch: first.request },
+    }).where(eq(hitlRequests.id, hitlRequestId));
+  }
+  const response = await confirm(fresh.request);
+
+  expect(response.status).toBe(202);
+  const commands = await db.select().from(executionCommands).where(eq(executionCommands.runId, runId));
+
+  const checkpoints = commands.filter((command) => command.kind === "session.checkpoint");
+
+  expect(checkpoints).toMatchObject([{
+    targetSessionId: sessionId, state: "succeeded", ...(checkpointId ? { id: checkpointId } : {}),
+  }]);
+  expect(hostFixture.fake.callsOf("checkpointSession").filter((op) => op.args[0] === sessionId))
+    .toHaveLength(checkpointId ? 2 : 1);
+  const { intentId } = await response.json();
+  const [intent] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, intentId));
+
+  await cancelInteractiveTaskLaunch(db, principal, intent.id, {
+    expectedStateVersion: intent.stateVersion,
+  }, randomUUID());
+  hostFixture.fake.sessions.delete(sessionId);
 });
 
 it("releases the exact failed budget restart claim when placement changes before the second preparation", async () => {
