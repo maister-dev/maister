@@ -1668,13 +1668,29 @@ it("IT-DTA-09 wakes authorized open pages on target-only task edits and particip
     expect(JSON.stringify(capacityTick)).not.toContain(linkId);
 
     // Prompt changes invalidate an armed link revision even without an active reservation.
-    await pool.query("UPDATE agent_project_links SET prompt_override=$2 WHERE id=$1", [linkId, "private-routing-edit"]);
-    const promptTick = await readFrame(reader);
-    expect(promptTick.data).toMatchObject({
-      decisions: initialDecisions, updates: updatesAfterActivity, scope: "projects",
-      projectIds: [fx.project], changed: expect.arrayContaining(["work", "activity"]),
-    });
-    expect(JSON.stringify(promptTick)).not.toContain("private-routing-edit");
+    const otherReader = (await GET(scopedRequest(controller))).body!.getReader();
+    let staleRevision: number;
+
+    try {
+      await readFrame(otherReader);
+      const changed = await pool.query<{ link_revision: number }>(
+        "UPDATE agent_project_links SET prompt_override=$2 WHERE id=$1 RETURNING link_revision",
+        [linkId, "private-routing-edit"],
+      );
+
+      staleRevision = changed.rows[0].link_revision;
+      const ticks = await Promise.all([readFrame(reader), readFrame(otherReader)]);
+
+      for (const tick of ticks) {
+        expect(tick.data).toMatchObject({
+          decisions: initialDecisions, updates: updatesAfterActivity, scope: "projects",
+          projectIds: [fx.project], changed: expect.arrayContaining(["work", "activity"]),
+        });
+        expect(JSON.stringify(tick)).not.toContain("private-routing-edit");
+      }
+    } finally {
+      await otherReader.cancel();
+    }
 
     // 4. Link disable edit on agent_project_links wakes open pages with equal counters.
     await pool.query(
@@ -1691,7 +1707,14 @@ it("IT-DTA-09 wakes authorized open pages on target-only task edits and particip
       changed: expect.arrayContaining(["work", "activity"]),
     });
 
-    // 5. Foreign project target and link edits emit ZERO frames (verified beside a positive control write).
+    // 5. A second editor still has the revision from before disablement.
+    // Neither its no-op nor foreign edits should emit a frame.
+    const stale = await pool.query(
+      "UPDATE agent_project_links SET prompt_override=$2 WHERE id=$1 AND link_revision=$3",
+      [linkId, "stale-edit", staleRevision],
+    );
+
+    expect(stale.rowCount).toBe(0);
     await pool.query(
       `UPDATE tasks
           SET flow_id = NULL,
