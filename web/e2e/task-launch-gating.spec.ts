@@ -1449,78 +1449,136 @@ test.describe("Manual task admission through the real browser and controlled pro
     }
   });
 
-  test("tracks held launches from Board and Task Detail without unpausing", async ({ page, baseURL, browser }) => {
-    const { origin, created } = await seedAssignedTask(page, baseURL!);
-    const { label } = await seedPendingSupervisor(page);
-    const title = "DAR-09 direct agent status";
-    const prior = await submitInstalledRun(page, fixture.slug, title, label);
+  for (const view of ["Board", "Task Detail"]) {
+    test(`tracks and cancels a superseding hold from a stale ${view} tab`, async ({ page, baseURL }) => {
+      const { origin, created } = await seedAssignedTask(page, baseURL!);
+      const { label } = await seedPendingSupervisor(page);
+      const title = "DAR-09 direct agent status";
+      const prior = await submitInstalledRun(page, fixture.slug, title, label);
 
-    await cancelObserved(page, page.getByTestId("task-launch-dialog"), prior.requestId, 1);
-    const owner = await page.context().newPage();
-    const receipt = await submitInstalledRun(owner, fixture.slug, title, label);
+      await cancelObserved(page, page.getByTestId("task-launch-dialog"), prior.requestId, 1);
+      const owner = await page.context().newPage();
+      const receipt = await submitInstalledRun(owner, fixture.slug, title, label);
 
-    expect(receipt.requestId).not.toBe(prior.requestId);
-    const path = `/projects/${fixture.slug}/tasks/${created.number}`;
-    const pause = await page.request.patch(`/api${path}`, {
-      headers: { Origin: origin }, data: { queuePaused: true },
-    });
+      expect(receipt.requestId).not.toBe(prior.requestId);
+      // Each open tab holds two event streams. Retire the producer before
+      // loading the clean control so HTTP/1.1 has room for launch options.
+      await owner.close();
+      const path = `/projects/${fixture.slug}/tasks/${created.number}`;
+      const pause = await page.request.patch(`/api${path}`, {
+        headers: { Origin: origin }, data: { queuePaused: true },
+      });
 
-    expect(pause.status(), await pause.text()).toBe(200);
-    await awaitHeld(page, receipt.requestId, "queue_paused");
-    const clean = await browser.newContext({ storageState: await page.context().storageState(), baseURL: origin });
+      expect(pause.status(), await pause.text()).toBe(200);
+      await awaitHeld(page, receipt.requestId, "queue_paused");
+      const url = view === "Board" ? `/projects/${fixture.slug}` : path;
+      const viewer = await page.context().newPage();
 
-    try {
-      for (const url of [`/projects/${fixture.slug}`, path]) {
-        // This tab still has a terminal receipt for a different request.
-        await page.goto(url);
-        await page.getByRole("button", { name: "Review existing launch status" }).click();
-        const previousDialog = page.getByTestId("task-launch-dialog");
-
-        await expect(previousDialog.getByText("Launch needs review", { exact: true })).toBeVisible();
-        await expect(previousDialog.getByRole("button", { name: "Cancel launch" })).toBeEnabled();
-        const viewer = await clean.newPage();
-
-        await viewer.goto(url);
-        await viewer.getByRole("button", { name: "Review existing launch status" }).click();
-        const dialog = viewer.getByTestId("task-launch-dialog");
+      // The new tab has no retained request. The originating tab still holds A.
+      for (const tab of [viewer, page]) {
+        await tab.goto(url);
+        await tab.getByRole("button", { name: "Review existing launch status" }).click();
+        const dialog = tab.getByTestId("task-launch-dialog");
 
         await expect(dialog.getByText("Launch needs review", { exact: true })).toBeVisible();
         await expect(dialog.getByRole("button", { name: "Replace launch" })).toBeDisabled();
         await expect(dialog.getByRole("button", { name: "Launch", exact: true })).toHaveCount(0);
-        if (url === path) {
-          await cancelObserved(viewer, dialog, receipt.requestId, 2);
-          await expect(dialog.getByRole("button", { name: "New launch", exact: true })).toHaveCount(0);
-        }
-        await viewer.close();
+        await expect(dialog.getByRole("button", { name: "Cancel launch" })).toBeEnabled();
+        if (tab === viewer) await viewer.close();
       }
-    } finally {
-      await clean.close();
+      const staleDialog = page.getByTestId("task-launch-dialog");
+
+      await cancelObserved(page, staleDialog, receipt.requestId, 2);
+      await expect(staleDialog.getByRole("button", { name: "New launch", exact: true })).toHaveCount(0);
+    });
+  }
+
+  for (const target of ["inherited", "explicit"] as const) {
+    test(`preserves the ${target} PR target when changing the assigned agent base`, async ({ page, baseURL }) => {
+      const { created, devLinkId } = await seedAssignedTask(page, baseURL!);
+      const base = "review-release";
+      const expected = target === "inherited" ? base : "main";
+
+      await git(fixture.repo, "branch", base, "main");
+      await git(fixture.repo, "push", "-q", "origin", base);
+      await withE2EDb((pool) => pool.query(
+        "UPDATE agent_project_links SET delivery_policy_override=$1::jsonb WHERE id=$2",
+        [JSON.stringify({ strategy: "pull_request", trigger: "manual", push: "on_success" }), devLinkId],
+      ));
+      await page.goto(`/projects/${fixture.slug}`);
+      const dialog = await openLaunch(page, "DAR-09 direct agent status");
+
+      await dialog.getByTestId("launch-advanced-options").locator("> summary").click();
+      await chooseSelectOption(dialog, /Base branch/u, { value: base });
+      await expect(dialog).toContainText(`Creates a run for ${base} from ${base}.`);
+      if (target === "explicit") await chooseSelectOption(dialog, /Target branch/u, { value: expected });
+      await expect(dialog).toContainText(`Creates a run for ${expected} from ${base}.`);
+      const posted = page.waitForResponse((response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === "/api/task-launch-intents",
+      );
+
+      await dialog.getByRole("button", { name: "Launch", exact: true }).click();
+      const response = await posted;
+
+      expect(response.status(), await response.text()).toBe(202);
+      expect(response.request().postDataJSON().targetBranch).toBe(target === "explicit" ? expected : undefined);
+      const policies = await withE2EDb(async (pool) =>
+        (await pool.query<{ policy: unknown }>(
+          "SELECT settings_snapshot->'deliveryPolicy' AS policy FROM task_launch_intents WHERE task_id=$1",
+          [created.taskId],
+        )).rows,
+      );
+
+      expect(policies).toEqual([{ policy: expect.objectContaining({
+        strategy: "pull_request", targetBranch: expected,
+        targetBranchOrigin: target === "explicit" ? "launch_override" : "base_derived",
+      }) }]);
+    });
+  }
+
+  test("refreshes a stale primary replacement before accepting another decision", async ({ page, baseURL }) => {
+    const { origin, created } = await seedAssignedTask(page, baseURL!);
+    const { label } = await seedPendingSupervisor(page);
+    const title = "DAR-09 direct agent status";
+    const receipt = await submitInstalledRun(page, fixture.slug, title, label);
+    const tab = await page.context().newPage();
+
+    await tab.goto(`/projects/${fixture.slug}`);
+    const dialog = await openLaunch(tab, title);
+    const replace = dialog.getByRole("button", { name: "Replace launch", exact: true });
+    const launch = dialog.getByRole("button", { name: "Launch", exact: true });
+
+    await replace.click();
+    await expect(launch).toBeEnabled();
+    await holdLaunch(page, { origin, path: `/projects/${fixture.slug}/tasks/${created.number}`, requestId: receipt.requestId });
+    for (const version of [1, 2]) {
+      const posted = tab.waitForResponse((response) =>
+        new URL(response.url()).pathname === `/api/task-launch-intents/${receipt.requestId}/replace`,
+      );
+
+      await launch.click();
+      const response = await posted;
+
+      expect(response.request().postDataJSON().expectedStateVersion).toBe(version);
+      if (version === 1) {
+        expect(response.status()).toBe(409);
+        expect(await response.json()).toMatchObject({ details: { reason: "launch_input_changed" } });
+        await expect(dialog.getByText("Launch needs review", { exact: true })).toBeVisible();
+        await replace.click();
+        await expect(launch).toBeEnabled();
+      } else {
+        expect(response.status(), await response.text()).toBe(202);
+        const successor = taskLaunchV2ReceiptSchema.parse(await response.json());
+
+        expect(successor.requestId).not.toBe(receipt.requestId);
+        await cancelObserved(tab, dialog, successor.requestId, 1);
+      }
     }
   });
 
   test("keeps a pinned helper reservation out of the primary dialog in a new tab", async ({ page, baseURL }) => {
-    const { created, devAgentId } = await seedAssignedTask(page, baseURL!);
-    const { hostId } = await seedPendingSupervisor(page);
-    const path = `/projects/${fixture.slug}/tasks/${created.number}`;
+    const { created, devAgentId, path, receipt, region } = await pendingAssignedHelper(page, baseURL!);
 
-    await page.goto(path);
-    const response = await openHelper(page, devAgentId);
-
-    expect(response.status(), await response.text()).toBe(200);
-    const region = helperRegion(page);
-
-    await chooseSelectOption(region, /Supervisor/u, { value: hostId });
-    const accepted = page.waitForResponse((res) =>
-      res.request().method() === "POST" && new URL(res.url()).pathname.endsWith("/launch"),
-    );
-
-    await region.getByRole("button", { name: "Launch", exact: true }).click();
-    const result = await accepted;
-
-    expect(result.status(), await result.text()).toBe(202);
-    const receipt = await result.json();
-
-    expect(receipt.kind).toBe("pendingSource");
     // The previous release stored acknowledged helper receipts in the ordinary lane.
     await expect(region.getByRole("button", { name: "Cancel launch" })).toBeVisible();
     await page.evaluate((taskId) => {
@@ -1550,10 +1608,52 @@ test.describe("Manual task admission through the real browser and controlled pro
     await cancelObserved(tab, helperRegion(tab), receipt.requestId, 1);
   });
 
+  test("only the helper can retry its interrupted cancellation after a storage upgrade", async ({ page, baseURL }) => {
+    const { created, devAgentId, path, receipt, region } = await pendingAssignedHelper(page, baseURL!);
+    const endpoint = `/api/task-launch-intents/${receipt.requestId}/cancel`;
+    const retryName = "Retry the same request";
+
+    await page.route(endpoint, (route) => route.abort(), { times: 1 });
+    await region.getByRole("button", { name: "Cancel launch" }).click();
+    await expect(region.getByRole("button", { name: retryName })).toBeVisible();
+    const attempt = await page.evaluate((taskId) => {
+      const key = `maister.task-launch:${taskId}`;
+      const raw = sessionStorage.getItem(key + ":auxiliary");
+
+      if (!raw) throw new Error("Missing interrupted cancellation");
+      const saved: { attempt: { key: string; body: string } } = JSON.parse(raw);
+
+      sessionStorage.setItem(key + ":ordinary", raw);
+      sessionStorage.removeItem(key + ":auxiliary");
+
+      return saved.attempt;
+    }, created.taskId);
+
+    await page.goto(`/projects/${fixture.slug}`);
+    const primary = await openLaunch(page, "DAR-09 direct agent status");
+
+    await expect(primary).toContainText("Another launch already owns this task");
+    await expect(primary.getByRole("button", { name: retryName })).toHaveCount(0);
+    await expect(primary.getByRole("button", { name: "Cancel launch" })).toHaveCount(0);
+    await page.goto(path);
+    await page.getByRole("main").getByTestId("task-more-actions").locator("> summary").click();
+    await chooseSelectOption(page, /Agent to run/u, { value: devAgentId });
+    await page.getByRole("button", { name: "Run agent", exact: true }).click();
+    const replay = page.waitForResponse((response) => new URL(response.url()).pathname === endpoint);
+
+    await helperRegion(page).getByRole("button", { name: retryName }).click();
+    const response = await replay;
+
+    expect(response.status(), await response.text()).toBe(200);
+    expect(response.request().headers()["idempotency-key"]).toBe(attempt.key);
+    expect(response.request().postData()).toBe(attempt.body);
+    expect(await response.json()).toMatchObject({ requestId: receipt.requestId, kind: "cancelled" });
+  });
+
   test("tracks a held helper after its attachment disappears from the picker", async ({ page, baseURL }) => {
     const helper = await pendingFlowTaskHelper(page, baseURL!);
 
-    await holdHelper(page, helper);
+    await holdLaunch(page, helper);
     const agentsUrl = `/api/projects/${fixture.slug}/agents`;
     const list = await page.request.get(agentsUrl);
     const agents = await list.json() as { attached: { linkId: string; review: unknown }[] };
@@ -1591,7 +1691,7 @@ test.describe("Manual task admission through the real browser and controlled pro
   test("retains a held helper pin when replacing it in a new tab", async ({ page, baseURL }) => {
     const helper = await pendingFlowTaskHelper(page, baseURL!);
 
-    await holdHelper(page, helper);
+    await holdLaunch(page, helper);
     const tab = await page.context().newPage();
 
     await tab.goto(helper.path);
@@ -1612,15 +1712,31 @@ test.describe("Manual task admission through the real browser and controlled pro
 
     await region.getByRole("button", { name: "Replace launch", exact: true }).click();
     await expect(region.getByRole("button", { name: "Launch", exact: true })).toBeEnabled();
-    await holdHelper(page, helper);
+    await chooseSelectOption(region, /Supervisor/u, { value: "anyEligible" });
+    await expect(region.getByRole("button", { name: "Launch", exact: true })).toBeEnabled();
+    await holdLaunch(page, helper);
     const stale = await submitHelper(tab);
+
+    expect(stale.request().postDataJSON().placement).toEqual({ kind: "anyEligible" });
 
     expect(stale.status()).toBe(409);
     expect(stale.request().postDataJSON().replacement).toEqual({ requestId: helper.requestId, expectedStateVersion: 1 });
     await expect(region.getByText("Launch needs review", { exact: true })).toBeVisible();
     await tab.getByRole("button", { name: "Run agent", exact: true }).click();
     await tab.getByRole("button", { name: "Run agent", exact: true }).click();
-    await replaceHeldHelper(tab, helper);
+    await region.getByRole("button", { name: "Replace launch", exact: true }).click();
+    await expect(region.getByRole("button", { name: /Supervisor/u })).toContainText("Any eligible supervisor");
+    const replacement = await submitHelper(tab);
+
+    expect(replacement.status(), await replacement.text()).toBe(202);
+    expect(replacement.request().postDataJSON()).toMatchObject({
+      replacement: { requestId: helper.requestId, expectedStateVersion: 2 },
+      placement: { kind: "anyEligible" },
+    });
+    const successor = taskLaunchV2ReceiptSchema.parse(await replacement.json());
+
+    expect(successor.requestId).not.toBe(helper.requestId);
+    expect(successor).toMatchObject({ placement: { kind: "anyEligible" } });
   });
 
   test("E2E-DAR-09: surfaces Assigned · manual start, paused, stale, and automatic queued states across Board, Work, Task Detail, and Launch Dialog without spurious comments", async ({
@@ -1954,6 +2070,32 @@ async function submitHelper(page: Page) {
   return posted;
 }
 
+async function pendingAssignedHelper(page: Page, baseURL: string) {
+  const { created, devAgentId } = await seedAssignedTask(page, baseURL);
+  const { hostId } = await seedPendingSupervisor(page);
+  const path = `/projects/${fixture.slug}/tasks/${created.number}`;
+
+  await page.goto(path);
+  const response = await openHelper(page, devAgentId);
+
+  expect(response.status(), await response.text()).toBe(200);
+  const region = helperRegion(page);
+
+  await chooseSelectOption(region, /Supervisor/u, { value: hostId });
+  const accepted = page.waitForResponse((res) =>
+    res.request().method() === "POST" && new URL(res.url()).pathname.endsWith("/launch"),
+  );
+
+  await region.getByRole("button", { name: "Launch", exact: true }).click();
+  const result = await accepted;
+
+  expect(result.status(), await result.text()).toBe(202);
+  const receipt = taskLaunchV2ReceiptSchema.parse(await result.json());
+
+  expect(receipt.kind).toBe("pendingSource");
+  return { created, devAgentId, path, receipt, region };
+}
+
 async function pendingFlowTaskHelper(page: Page, baseURL: string) {
   const { devAgentId, devLinkId } = await seedProjectDeveloper(null);
   const created = await createTask(page, baseURL, "Helper on a Flow task", "Use a pinned helper");
@@ -1980,7 +2122,7 @@ async function pendingFlowTaskHelper(page: Page, baseURL: string) {
 
 type FlowTaskHelper = Awaited<ReturnType<typeof pendingFlowTaskHelper>>;
 
-async function holdHelper(page: Page, helper: FlowTaskHelper): Promise<void> {
+async function holdLaunch(page: Page, helper: Pick<FlowTaskHelper, "path" | "origin" | "requestId">): Promise<void> {
   for (const queuePaused of [true, false]) {
     const patch = await page.request.patch(`/api${helper.path}`, {
       headers: { Origin: helper.origin }, data: { queuePaused },
