@@ -26,12 +26,13 @@
 // quarantine spec a deterministic window to dirty the repo_read checkout
 // BEFORE the terminal choke point runs the dirty-watchdog.
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import path from "node:path";
 
 import { browserPort } from "./browser-address";
 import { browserStatePath } from "./state";
+import { appendStubSessionPrompt, writeStubSessionRecord } from "./session-records";
 import { e2eSupervisorDiagnostics } from "./supervisor-diagnostics";
 
 export const STUB_SUPERVISOR_PORT = browserPort(
@@ -794,14 +795,7 @@ export function startStubSupervisor(): Promise<Server> {
         const acpSessionId = randomUUID();
         const request = resolved.request as Record<string, unknown>;
 
-        writeFileSync(
-          sessionFile(sessionId),
-          JSON.stringify(
-            { sessionId, acpSessionId, request: resolved.request, prompts: [] },
-            null,
-            2,
-          ),
-        );
+        writeStubSessionRecord(sessionFile(sessionId), { sessionId, acpSessionId, request, prompts: [] });
         stubRegisterSession({
           sessionId,
           adapter: String(
@@ -863,14 +857,7 @@ export function startStubSupervisor(): Promise<Server> {
 
           return;
         }
-        try {
-          const record = JSON.parse(readFileSync(file, "utf8"));
-
-          record.prompts.push(stubPayload(body));
-          writeFileSync(file, JSON.stringify(record, null, 2));
-        } catch {
-          // Unknown session — still answer; the spec asserts on the files.
-        }
+        appendStubSessionPrompt(file, stubPayload(body));
         const out = { stopReason: "end_turn" };
 
         stubRecord(env, 200, out);

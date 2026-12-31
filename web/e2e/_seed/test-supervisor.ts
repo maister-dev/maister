@@ -57,6 +57,7 @@ import {
 import { canonicalCommandJson } from "../../../runtime/command-json";
 import { objectDigest, objectEtag } from "../../../runtime/object-integrity";
 
+import { appendStubSessionPrompt, writeStubSessionRecord } from "./session-records";
 import { e2eSupervisorDiagnostics } from "./supervisor-diagnostics";
 import {
   E2E_EXECUTION_HOST_SLUG,
@@ -846,14 +847,7 @@ export async function startTestSupervisor(
   ): void => {
     if (!opts.stubCompat) return;
     mkdirSync(opts.stubCompat.sessionsDir, { recursive: true });
-    writeFileSync(
-      stubFile(sessionId),
-      JSON.stringify(
-        { sessionId, acpSessionId, request, prompts: [] },
-        null,
-        2,
-      ),
-    );
+    writeStubSessionRecord(stubFile(sessionId), { sessionId, acpSessionId, request, prompts: [] });
   };
 
   const stubAppendPrompt = (
@@ -861,14 +855,7 @@ export async function startTestSupervisor(
     body: Record<string, unknown>,
   ): void => {
     if (!opts.stubCompat) return;
-    try {
-      const record = JSON.parse(readFileSync(stubFile(sessionId), "utf8"));
-
-      record.prompts.push(body);
-      writeFileSync(stubFile(sessionId), JSON.stringify(record, null, 2));
-    } catch {
-      // Unknown session — the spec asserts on the file, still answers.
-    }
+    appendStubSessionPrompt(stubFile(sessionId), body);
   };
 
   const stubHoldStream = (
