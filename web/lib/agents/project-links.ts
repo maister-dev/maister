@@ -6,7 +6,7 @@ import type {
   AgentToolAuthorityOverride,
   NativeSubagentPolicy,
 } from "@/lib/agents/capability-controls-schema";
-import type { DeliveryPolicyOverride } from "@/lib/runs/delivery-policy";
+import type { DeliveryPolicyOverride, ResolvedLayeredDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import type { ContextRepoDecl } from "@/lib/context-mounts/types";
 import type { AgentExecutionPolicyRecommendation } from "@/lib/db/schema";
 import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
@@ -480,6 +480,39 @@ export async function validateAgentMcpGrants(
   });
 }
 
+/** Keep reviewed attachment writes and external previews on the same branch and policy layers. */
+export async function resolveAttachmentDeliveryOverride(
+  db: Db,
+  projectId: string,
+  effective: EffectiveAgentDefinition,
+  override: DeliveryPolicyOverride,
+  branchBase: string | null,
+): Promise<ResolvedLayeredDeliveryPolicy> {
+  const [project] = await db
+    .select({
+      mainBranch: projects.mainBranch,
+      promotionMode: projects.promotionMode,
+      deliveryPolicyDefault: projects.deliveryPolicyDefault,
+      deliveryPolicyRestrictions: projects.deliveryPolicyRestrictions,
+    })
+    .from(projects)
+    .where(eq(projects.id, projectId));
+
+  if (!project)
+    throw new MaisterError("PRECONDITION", `project not found: ${projectId}`, {
+      details: { reason: "project_not_found" },
+    });
+  return resolveLayeredDeliveryPolicy({
+    projectDefault: project.deliveryPolicyDefault,
+    projectPromotionMode: project.promotionMode,
+    projectMainBranch: project.mainBranch,
+    projectRestrictions: project.deliveryPolicyRestrictions,
+    baseFallbackBranch: branchBase ?? effective.parsed.recommended?.branch_base ?? project.mainBranch,
+    linkOverride: override,
+    isDirectAgent: !effective.parsed.flow,
+  });
+}
+
 export async function attachAgent(
   input: {
     projectId: string;
@@ -634,32 +667,10 @@ export async function attachAgent(
         [],
       );
 
-    if (validatedDeliveryPolicyOverride !== null) {
-      const [projectRow] = await tx
-        .select({
-          mainBranch: projects.mainBranch,
-          promotionMode: projects.promotionMode,
-          deliveryPolicyDefault: projects.deliveryPolicyDefault,
-          deliveryPolicyRestrictions: projects.deliveryPolicyRestrictions,
-        })
-        .from(projects)
-        .where(eq(projects.id, input.projectId));
-
-      if (!projectRow) {
-        throw new MaisterError(
-          "PRECONDITION",
-          `project not found: ${input.projectId}`,
-        );
-      }
-      resolveLayeredDeliveryPolicy({
-        projectDefault: projectRow.deliveryPolicyDefault,
-        projectPromotionMode: projectRow.promotionMode,
-        projectMainBranch: projectRow.mainBranch,
-        projectRestrictions: projectRow.deliveryPolicyRestrictions,
-        linkOverride: validatedDeliveryPolicyOverride,
-        isDirectAgent: true,
-      });
-    }
+    if (validatedDeliveryPolicyOverride !== null)
+      await resolveAttachmentDeliveryOverride(
+        tx, input.projectId, effective, validatedDeliveryPolicyOverride, null,
+      );
 
     const rows = await tx
       .insert(agentProjectLinks)
@@ -1440,33 +1451,28 @@ export async function updateAgentLink(
     if (validatedNativeSubagentPolicy !== undefined) {
       set.nativeSubagentPolicy = validatedNativeSubagentPolicy;
     }
-    if (validatedDeliveryPolicyOverride !== undefined) {
-      if (validatedDeliveryPolicyOverride !== null) {
-        const [projectRow] = await tx
-          .select({
-            mainBranch: projects.mainBranch,
-            promotionMode: projects.promotionMode,
-            deliveryPolicyDefault: projects.deliveryPolicyDefault,
-            deliveryPolicyRestrictions: projects.deliveryPolicyRestrictions,
-          })
-          .from(projects)
-          .where(eq(projects.id, input.projectId));
+    const branchBaseChanged = input.patch.branchBase !== undefined &&
+      input.patch.branchBase !== linkRows[0].branchBase;
+    const policyToCheck = validatedDeliveryPolicyOverride !== undefined
+      ? validatedDeliveryPolicyOverride
+      : branchBaseChanged ? linkRows[0].deliveryPolicyOverride : null;
 
-        if (!projectRow) {
-          throw new MaisterError(
-            "PRECONDITION",
-            `project not found: ${input.projectId}`,
-          );
-        }
+    if (policyToCheck) {
+      const effective = await resolveEffectiveAgentDefinition(
+        { projectId: input.projectId, agentId: input.agentId },
+        tx,
+      );
+      const branchBase = input.patch.branchBase !== undefined
+        ? input.patch.branchBase
+        : linkRows[0].branchBase;
+
+      // A historical Git policy is dormant on a non-writing report. A base edit
+      // alone cannot turn it into a publication grant.
+      if (validatedDeliveryPolicyOverride || effective.parsed.flow || effective.parsed.workspace === "worktree") {
         try {
-          const resolved = resolveLayeredDeliveryPolicy({
-            projectDefault: projectRow.deliveryPolicyDefault,
-            projectPromotionMode: projectRow.promotionMode,
-            projectMainBranch: projectRow.mainBranch,
-            projectRestrictions: projectRow.deliveryPolicyRestrictions,
-            linkOverride: validatedDeliveryPolicyOverride,
-            isDirectAgent: true,
-          });
+          const resolved = await resolveAttachmentDeliveryOverride(
+            tx, input.projectId, effective, policyToCheck, branchBase,
+          );
 
           log.debug(
             {
@@ -1494,8 +1500,9 @@ export async function updateAgentLink(
           throw err;
         }
       }
-      set.deliveryPolicyOverride = validatedDeliveryPolicyOverride;
     }
+    if (validatedDeliveryPolicyOverride !== undefined)
+      set.deliveryPolicyOverride = validatedDeliveryPolicyOverride;
     if (revisioned) {
       set.schedulesRevision = linkRows[0].schedulesRevision + 1;
     }

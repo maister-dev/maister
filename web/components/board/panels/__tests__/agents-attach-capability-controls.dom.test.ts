@@ -91,6 +91,7 @@ function Harness({
     deliveryPolicyOverride: delivery as never,
     projectDelivery: publish
       ? {
+          mainBranch: "main",
           strategy: "merge",
           push: "never",
           trigger: "manual",
@@ -100,6 +101,7 @@ function Harness({
           allowAutoTrigger: true,
         }
       : {
+          mainBranch: "main",
           strategy: "pull_request",
           push: "never",
           trigger: "manual",

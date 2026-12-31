@@ -24,20 +24,18 @@ import {
   attachAgent,
   detachAgent,
   updateAgentLink,
+  resolveAttachmentDeliveryOverride,
   validateAgentMcpGrants,
   validateRunnerOverride,
 } from "./project-links";
 
-import { agentProjectLinks, projects } from "@/lib/db/schema";
+import { agentProjectLinks } from "@/lib/db/schema";
 import { resolveAgentSelectedSkills } from "@/lib/capabilities/selected-skills";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { contentDigest } from "@/lib/evaluations/digest";
-import {
-  deliveryPolicyOverrideSchema,
-  resolveLayeredDeliveryPolicy,
-} from "@/lib/runs/delivery-policy";
+import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
 import { loadTaskAgentAttachmentAdditionalMcpRefs } from "@/lib/tasks/agent-attachment-digest";
 import {
   agentMaxConcurrentRunsSchema,
@@ -248,28 +246,14 @@ export async function inspectBinding(
       input.deliveryPolicyOverride !== null
     ) {
       try {
-        const [projectRow] = await tx
-          .select({
-            mainBranch: projects.mainBranch,
-            promotionMode: projects.promotionMode,
-            deliveryPolicyDefault: projects.deliveryPolicyDefault,
-            deliveryPolicyRestrictions: projects.deliveryPolicyRestrictions,
-          })
-          .from(projects)
-          .where(eq(projects.id, target.projectId));
-
-        if (!projectRow) {
-          blockers.push("project_not_found");
-        } else {
-          resolveLayeredDeliveryPolicy({
-            projectDefault: projectRow.deliveryPolicyDefault,
-            projectPromotionMode: projectRow.promotionMode,
-            projectMainBranch: projectRow.mainBranch,
-            projectRestrictions: projectRow.deliveryPolicyRestrictions,
-            linkOverride: input.deliveryPolicyOverride,
-            isDirectAgent: true,
-          });
-        }
+        const [link] = input.action === "update"
+          ? await tx.select({ branchBase: agentProjectLinks.branchBase })
+              .from(agentProjectLinks)
+              .where(eq(agentProjectLinks.id, input.linkId))
+          : [];
+        await resolveAttachmentDeliveryOverride(
+          tx, target.projectId, effective, input.deliveryPolicyOverride, link?.branchBase ?? null,
+        );
       } catch (err) {
         blockers.push(
           isMaisterError(err) && typeof err.details?.reason === "string"

@@ -20,8 +20,8 @@ vi.mock("next-intl", () => ({
   useLocale: () => "en",
   useTranslations:
     (namespace: string) =>
-    (key: string): string =>
-      `${namespace}.${key}`,
+    (key: string, params?: { summary?: string }): string =>
+      `${namespace}.${key}${params?.summary ? " " + params.summary : ""}`,
 }));
 
 import { AttachEditModal } from "@/components/board/panels/agents-attach-edit-modal";
@@ -206,6 +206,44 @@ afterEach(() => {
 });
 
 describe("AttachEditModal configuration section (ADR-111)", () => {
+  const projectDelivery = {
+    mainBranch: "main", strategy: "merge", push: "never", trigger: "auto_on_ready",
+    targetBranch: null, allowedStrategies: null, allowAutoPush: true, allowAutoTrigger: true,
+  } as const;
+
+  it.each(["none", "repo_read"])("shows manual report acceptance for %s and clears historical Git overrides", async (workspace) => {
+    const row = buildRow();
+    render({
+      ...row, agent: { ...row.agent, kind: "code_delivery", workspace },
+      projectDelivery, deliveryPolicyOverride: { strategy: "merge" },
+    });
+    expect(findByTestId("agent-delivery-policy-preview").textContent).toBe("agentsAttach.deliveryPolicyReport");
+    expect(document.querySelector('[data-testid="agent-delivery-strategy-select"]')).toBeNull();
+    expect(document.querySelector('[data-testid="agent-delivery-target-branch-input"]')).toBeNull();
+    expect(findButton("agentsAttach.save").disabled).toBe(false);
+    await click(findByTestId("agent-delivery-policy-reset-btn"));
+    expect(document.querySelector('[data-testid="agent-delivery-policy-reset-btn"]')).toBeNull();
+    expect(findByTestId("agent-delivery-policy-preview").textContent).toBe("agentsAttach.deliveryPolicyReport");
+  });
+
+  it.each(["auto_on_ready", "manual"] as const)("derives an inherited %s PR target from the edited base until the target is explicit", async (trigger) => {
+    const row = buildRow();
+    render({
+      ...row, agent: { ...row.agent, kind: "code_delivery", workspace: "worktree" },
+      projectDelivery: { ...projectDelivery, strategy: "pull_request", trigger },
+    });
+    const base = inputByTestId("agent-branch-base");
+    const target = inputByTestId("agent-delivery-target-branch-input");
+    const preview = findByTestId("agent-delivery-policy-preview");
+    await setValue(base, "review-release");
+    expect(preview.textContent).toContain("review-release");
+    expect(target.placeholder).toBe("review-release");
+    await setValue(target, "main");
+    expect(preview.textContent).toContain("main");
+    await setValue(target, "");
+    expect(preview.textContent).toContain("review-release");
+  });
+
   it("requires repair of stored incompatible delivery and proof for the proposed runner", async () => {
     render({
       ...buildRow(),
@@ -215,6 +253,7 @@ describe("AttachEditModal configuration section (ADR-111)", () => {
       nativeSubagentProhibitionByRunner: { verified: true, unverified: false },
       deliveryPolicyOverride: { strategy: "merge" },
       projectDelivery: {
+        mainBranch: "main",
         strategy: "pull_request",
         push: "never",
         trigger: "auto_on_ready",

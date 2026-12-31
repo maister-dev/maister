@@ -128,7 +128,9 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
     expect(noRepoData.attached[0].projectDelivery).toMatchObject({
       strategy: "merge",
       trigger: "auto_on_ready",
+      targetBranch: "main",
     });
+    expect(noRepoData.attached[0].agent).toMatchObject({ kind: "code_delivery", workspace: "none" });
     expect(noRepoData.attached[0].deliveryPolicyOverride).toMatchObject({
       trigger: "manual",
     });
@@ -171,6 +173,41 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
 
     expect(filtered.attached).toEqual([]);
     expect(filtered.available).toEqual([]);
+  });
+
+  it("validates attachment targets against the edited base until the project selects an explicit branch", async () => {
+    const fixture = await startDelegationCase(template);
+    const { projectId } = fixture;
+    const db = drizzle(fixture.pool, { schema });
+    const agentId = await seedAgent(fixture, { id: "delivery" });
+    const target = { projectId, agentId };
+    await writeFile(
+      path.join(fixture.agentsRoot, "maister-agents", "delivery.md"),
+      "---\nname: Delivery\ndescription: Delivery\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\n---\nDeliver.\n",
+    );
+    const policy = { strategy: "pull_request", push: "never", trigger: "manual" } as const;
+    const release = "review-release";
+    await db.update(schema.projects).set({
+      deliveryPolicyDefault: { ...policy, targetBranch: null },
+      deliveryPolicyRestrictions: { allowedTargetBranches: [release] },
+    }).where(eq(schema.projects.id, projectId));
+    const update = async (patch: Parameters<typeof updateAgentLink>[0]["patch"]): Promise<void> =>
+      updateAgentLink({ ...target, review: (await readBindingImpact(db, target)).guard, patch }, db);
+    await update({ branchBase: release, deliveryPolicyOverride: { trigger: "auto_on_ready" } });
+    const panel = await loadProjectAgentsPanelData({ projectId, canReadRepoFiles: true, mcpRequirements: [] }, db);
+    expect(panel.attached[0]).toMatchObject({
+      branchBase: release,
+      projectDelivery: { targetBranch: null },
+      deliveryPolicyOverride: { trigger: "auto_on_ready" },
+      agent: { workspace: "worktree" },
+    });
+    await expect(update({ branchBase: "main" })).rejects.toMatchObject({
+      details: { reason: "delivery_policy_restricted", field: "targetBranch", targetBranch: "main" },
+    });
+    await db.update(schema.projects).set({
+      deliveryPolicyDefault: { ...policy, targetBranch: release },
+    }).where(eq(schema.projects.id, projectId));
+    await update({ branchBase: "main" });
   });
 
   it("lets project opt-out disarm an assigned task while detach waits for the project lock", async () => {

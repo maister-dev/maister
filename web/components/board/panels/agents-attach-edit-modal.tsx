@@ -27,7 +27,7 @@ import type { AgentTaskParticipation } from "@/lib/tasks/execution-witness-types
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
-import { attachmentDeliveryPreview } from "@/components/board/panels/attachment-delivery-controls";
+import { attachmentDeliveryPreview, isReportOnlyAttachment } from "@/components/board/panels/attachment-delivery-controls";
 import { AttachCapabilityControls } from "@/components/board/panels/agents-attach-capability-controls";
 import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
 import { EventTriggerPicker } from "@/components/schedules/event-trigger-picker";
@@ -295,6 +295,13 @@ export function AttachEditModal({
         : "invalid";
 
   const flowBacked = Boolean(row.agent.flowRef);
+  const reportOnly = isReportOnlyAttachment(row.agent);
+  const projectDelivery = row.projectDelivery && {
+    ...row.projectDelivery,
+    baseBranch: branchBase.trim() || rec?.branchBase || row.projectDelivery.mainBranch,
+    reportOnly,
+    flowBacked,
+  };
   const toolAuthorityChanged =
     toolAuthorityTouched &&
     JSON.stringify(toolAuthorityOverride) !== JSON.stringify(row.toolAuthorityOverride ?? null);
@@ -305,8 +312,8 @@ export function AttachEditModal({
   const valid =
     (!flowBacked || toolAuthorityOverride === null) &&
     (row.definitionUnavailable || nativeSubagentPolicy !== "forbidden" || prohibitionAvailable) &&
-    (deliveryPolicyOverride === null ||
-      attachmentDeliveryPreview(row.projectDelivery, deliveryPolicyOverride) !==
+    (reportOnly || deliveryPolicyOverride === null ||
+      attachmentDeliveryPreview(projectDelivery, deliveryPolicyOverride) !==
         null) &&
     !routeWhenInvalid &&
     parsedMaxConcurrentRuns !== "invalid" &&
@@ -671,14 +678,17 @@ export function AttachEditModal({
         value={runnerOverrideId}
         onChange={(nextValue) => setRunnerOverrideId(nextValue)}
       />
-      <TextField
-        disabled={busy}
-        label={t("branchBase")}
-        placeholder={rec?.branchBase ?? t("branchBaseInherit")}
-        size="sm"
-        value={branchBase}
-        onChange={(nextValue) => setBranchBase(nextValue)}
-      />
+      {(!reportOnly || (row.agent.workspace === "repo_read" && !row.agent.workspaceRef)) ? (
+        <TextField
+          disabled={busy}
+          label={t("branchBase")}
+          placeholder={rec?.branchBase ?? t("branchBaseInherit")}
+          size="sm"
+          testId="agent-branch-base"
+          value={branchBase}
+          onChange={(nextValue) => setBranchBase(nextValue)}
+        />
+      ) : null}
       <SelectField
         disabled={busy}
         label={t("autoApply")}
@@ -811,7 +821,7 @@ export function AttachEditModal({
         nativeSubagentProhibitionAvailable={prohibitionAvailable}
         toolAuthorityChanged={toolAuthorityChanged}
         optionalMcpRefs={row.optionalMcpRefs ?? []}
-        projectDelivery={row.projectDelivery}
+        projectDelivery={projectDelivery}
         requiredMcpRefs={row.requiredMcpRefs ?? []}
         selectedSkillDrift={row.selectedSkillDrift ?? []}
         selectedSkillPins={selectedSkillPins}

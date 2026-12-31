@@ -8,6 +8,7 @@ import type {
   DeliveryPolicyTrigger,
 } from "@/lib/runs/delivery-policy";
 import type { ReactElement } from "react";
+import type { AttachedAgentRow } from "./agents-attach-panel";
 
 import { useTranslations } from "next-intl";
 import { useState } from "react";
@@ -25,14 +26,22 @@ export type AttachedAgentProjectDeliveryContext = Readonly<{
   strategy: DeliveryPolicyStrategy;
   push: DeliveryPolicyPush;
   trigger: DeliveryPolicyTrigger;
-  targetBranch: string;
+  targetBranch: string | null;
   allowedStrategies: readonly DeliveryPolicyStrategy[] | null;
-  mainBranch?: string;
+  mainBranch: string;
+  baseBranch?: string;
+  reportOnly?: boolean;
+  flowBacked?: boolean;
   allowedTargetBranches?: readonly string[];
   requirePullRequestForProtectedTargets?: boolean;
   allowAutoPush: boolean;
   allowAutoTrigger: boolean;
 }>;
+
+export function isReportOnlyAttachment(agent: AttachedAgentRow["agent"]): boolean {
+  return !agent.flowRef && agent.kind === "code_delivery" &&
+    (agent.workspace === "none" || agent.workspace === "repo_read");
+}
 
 function normalizeDeliveryOverride(
   next: DeliveryPolicyOverride,
@@ -55,12 +64,13 @@ export function attachmentDeliveryPreview(
 ): DeliveryPolicy | null {
   if (
     !project ||
-    (override?.strategy ?? project.strategy) === "ai_rebase_merge"
+    (!project.flowBacked && (override?.strategy ?? project.strategy) === "ai_rebase_merge")
   )
     return null;
   try {
     const { policy } = resolveLayeredDeliveryPolicy({
-      projectMainBranch: project.mainBranch ?? project.targetBranch,
+      projectMainBranch: project.mainBranch,
+      baseFallbackBranch: project.baseBranch ?? project.mainBranch,
       projectDefault: project,
       projectRestrictions: {
         allowedStrategies: project.allowedStrategies
@@ -75,7 +85,7 @@ export function attachmentDeliveryPreview(
         allowAutoTrigger: project.allowAutoTrigger,
       },
       linkOverride: override,
-      isDirectAgent: true,
+      isDirectAgent: !project.flowBacked,
     });
 
     return deliveryPolicyForLaunch(policy);
@@ -101,6 +111,29 @@ export function AttachmentDeliveryControls({
   const [expanded, setExpanded] = useState<boolean | null>(null);
 
   if (!projectDelivery) return null;
+  const reset = deliveryPolicyOverride !== null ? (
+    <Button
+      data-testid="agent-delivery-policy-reset-btn"
+      disabled={busy}
+      size="sm"
+      type="button"
+      variant="secondary"
+      onClick={() => onDeliveryPolicyOverrideChange(null)}
+    >
+      {t(projectDelivery.reportOnly ? "deliveryPolicyClear" : "deliveryPolicyReset")}
+    </Button>
+  ) : null;
+
+  if (projectDelivery.reportOnly) {
+    return (
+      <div className="flex flex-col gap-2">
+        <p className="text-xs text-mute" data-testid="agent-delivery-policy-preview">
+          {t("deliveryPolicyReport")}
+        </p>
+        {reset}
+      </div>
+    );
+  }
   const currentDelivery: DeliveryPolicyOverride = deliveryPolicyOverride ?? {};
   const effectiveStrategy =
     currentDelivery.strategy ?? projectDelivery.strategy;
@@ -162,18 +195,7 @@ export function AttachmentDeliveryControls({
         </span>
       </summary>
       <div className="flex flex-col gap-2 pt-2">
-        {deliveryPolicyOverride !== null ? (
-          <Button
-            data-testid="agent-delivery-policy-reset-btn"
-            disabled={busy}
-            size="sm"
-            type="button"
-            variant="secondary"
-            onClick={() => onDeliveryPolicyOverrideChange(null)}
-          >
-            {t("deliveryPolicyReset")}
-          </Button>
-        ) : null}
+        {reset}
         <SelectField
           disabled={busy}
           label={t("deliveryStrategyLabel")}
@@ -225,7 +247,7 @@ export function AttachmentDeliveryControls({
                 strategy,
                 ...(resolved === "publish_branch"
                   ? { trigger: undefined, push: undefined, targetBranch: undefined }
-                  : resolved !== "pull_request" &&
+                  : !projectDelivery.flowBacked && resolved !== "pull_request" &&
                       (currentDelivery.trigger ?? projectDelivery.trigger) ===
                         "auto_on_ready"
                     ? { trigger: "manual" as const }
@@ -286,7 +308,7 @@ export function AttachmentDeliveryControls({
                   label: triggerLabel("auto_on_ready"),
                   disabled:
                     !automaticPushAllowed ||
-                    effectiveStrategy !== "pull_request",
+                    (!projectDelivery.flowBacked && effectiveStrategy !== "pull_request"),
                 },
               ]}
               size="sm"
@@ -310,7 +332,7 @@ export function AttachmentDeliveryControls({
           <TextField
             disabled={busy}
             label={t("deliveryTargetBranchLabel")}
-            placeholder={projectDelivery.targetBranch}
+            placeholder={projectDelivery.targetBranch ?? projectDelivery.baseBranch ?? projectDelivery.mainBranch}
             size="sm"
             testId="agent-delivery-target-branch-input"
             value={currentDelivery.targetBranch ?? ""}

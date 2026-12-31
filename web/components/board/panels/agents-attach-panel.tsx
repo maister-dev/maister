@@ -35,6 +35,7 @@ import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
 import { SelectField } from "@/components/ui/select-field";
 import { AgentRetryBatchControl } from "@/components/agents/agent-retry-batch-control";
+import { isReportOnlyAttachment } from "@/components/board/panels/attachment-delivery-controls";
 import {
   AttachEditModal,
   sendJson,
@@ -144,6 +145,7 @@ export type AttachedAgentRow = {
     kind?: "code_delivery" | "operational";
     completion?: { contract: "operational_v1" } | null;
     workspace: string;
+    workspaceRef?: string | null;
     mode: string;
     triggers: string[];
     riskTier: string;
@@ -165,6 +167,9 @@ export type AttachedAgentRow = {
 };
 
 export type AvailableAgentRow = {
+  kind?: "code_delivery" | "operational";
+  workspace?: string;
+  workspaceRef?: string | null;
   flowRef?: string | null;
   review?: BindingReview;
   id: string;
@@ -280,7 +285,7 @@ function policySummary(
 
     parts.push(t("policyBadgeSubagents", { policy: policyLabel }));
   }
-  if (row.deliveryPolicyOverride) {
+  if (row.deliveryPolicyOverride && !isReportOnlyAttachment(row.agent)) {
     const strategyKeyMap: Record<string, string> = {
       pull_request: "strategyPullRequest",
       merge: "strategyMerge",
@@ -776,7 +781,9 @@ function rowFromAvailable(agent: AvailableAgentRow): AttachedAgentRow {
       id: agent.id,
       name: agent.name,
       packageName: agent.packageName,
-      workspace: "",
+      kind: agent.kind,
+      workspace: agent.workspace ?? "",
+      workspaceRef: agent.workspaceRef,
       mode: "",
       triggers: [],
       riskTier: "",

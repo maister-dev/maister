@@ -57,6 +57,9 @@ export type ProjectAgentsMcpRequirement = {
 export type AvailableProjectAgentRow = {
   id: string;
   flowRef: string | null;
+  kind: ParsedAgentDefinition["kind"];
+  workspace: ParsedAgentDefinition["workspace"];
+  workspaceRef: ParsedAgentDefinition["workspaceRef"];
   review?: BindingReview;
   name: string;
   packageName: string;
@@ -195,7 +198,7 @@ export async function loadProjectAgentsPanelData(
       strategy: resolvedBase.strategy,
       push: resolvedBase.push,
       trigger: resolvedBase.trigger,
-      targetBranch: resolvedBase.targetBranch,
+      targetBranch: projectRow.deliveryPolicyDefault?.targetBranch ?? null,
       allowedStrategies: restrictions?.allowedStrategies ?? null,
       allowAutoPush: restrictions?.allowAutoPush !== false,
       allowAutoTrigger: restrictions?.allowAutoTrigger !== false,
@@ -436,6 +439,7 @@ export async function loadProjectAgentsPanelData(
         packageName: asString(row.agent.packageName),
         kind: definition?.kind ?? (row.agent.kind === "operational" ? "operational" : "code_delivery"),
         workspace: definition?.workspace ?? asString(row.agent.workspace),
+        workspaceRef: definition?.workspaceRef ?? null,
         mode: definition?.mode ?? asString(row.agent.mode),
         triggers: definition?.triggers ?? [],
         riskTier: definition?.riskTier ?? asString(row.agent.riskTier),
@@ -461,6 +465,9 @@ export async function loadProjectAgentsPanelData(
       name: asString(agent.name),
       packageName: asString(agent.packageName),
       flowRef: definition.flow,
+      kind: definition.kind,
+      workspace: definition.workspace,
+      workspaceRef: definition.workspaceRef,
       recommended: toRecommendedView(definition.recommended),
       configSchema: definition.config,
       availableSkills,
