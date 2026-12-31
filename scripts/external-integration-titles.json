@@ -128,8 +128,8 @@
     "sha256": "95523fabc6cd4e65e23ce28fe6f70400d74cc0a2591aaa30d155ebede00b7a1e"
   },
   "lib/services/__tests__/agent-question.integration.test.ts": {
-    "count": 29,
-    "sha256": "1f07b74d05ad2738333aa4638f58266ac16187bcfc54d5f85cb885142cb1ba9e"
+    "count": 59,
+    "sha256": "70d225a00c00e8affa36d7b75a37db466a84c603f0f89c8d7e95683aa517ba2c"
   },
   "lib/services/__tests__/flow-node-question.integration.test.ts": {
     "count": 5,
