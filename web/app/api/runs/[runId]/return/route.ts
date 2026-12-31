@@ -91,9 +91,7 @@ export async function POST(
       requestKey,
     );
 
-    if (result.kind === "transferred") {
-      wakeAcceptedTaskLaunch(db, result.receipt);
-    }
+    wakeAcceptedTaskLaunch(db, result.receipt);
 
     return NextResponse.json(result, {
       status: result.kind === "replayed" ? 200 : 201,

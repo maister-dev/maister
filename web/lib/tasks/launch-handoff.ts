@@ -20,21 +20,23 @@ import {
   tasks,
   workspaces,
 } from "@/lib/db/schema";
+import { pgErrorOf } from "@/lib/db/pg-error";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { causeReason } from "@/lib/domain-events/taxonomy";
 import { releaseAssignmentForRun } from "@/lib/execution-host";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
-import { takeSchedulerLock } from "@/lib/scheduler/lock";
+import { takeSchedulerLock, tryTakeSchedulerLock } from "@/lib/scheduler/lock";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { emitTaskLaunchChanged } from "./launch-events";
 import {
   acquireTaskLaunchKeyLock,
   applyPreparedTaskLaunch,
   replayTaskLaunch,
+  tryAcquireTaskLaunchKeyLock,
 } from "./launch-intent";
-import { lockTaskLaunchReservation } from "./launch-locks";
+import { lockTaskLaunchReservation, tryLockTaskLaunchReservation } from "./launch-locks";
 import { launchRefusal } from "./launch-refusal";
 import { findCompetingOrdinaryReservation } from "./primary-execution";
 
@@ -45,10 +47,14 @@ const log = pino({
 
 export type PredecessorHandoffContext = Readonly<{
   predecessor: Run;
+  workspaceVersion: string | null;
+  predecessorQuestion: typeof hitlRequests.$inferSelect | null;
   predecessorIntent: typeof taskLaunchIntents.$inferSelect | null;
 }>;
 
 export type PredecessorHandoffHooks = Readonly<{
+  /** Pure permission check. May also run alone while waiting for a grant lock. */
+  authorize?: (tx: Db) => Promise<void>;
   beforeSettlement?: (
     tx: Db,
     context: PredecessorHandoffContext,
@@ -73,6 +79,8 @@ export type TransferPredecessorTaskLaunchInput = Readonly<{
   handoffCause: "question_new_attempt" | "return_for_corrections";
   abandonReason: string;
   reopenCompletedTask?: boolean;
+  /** Re-observe the exact checkout outside any transaction after preparation and after each lock wait. */
+  verifySeed?: () => Promise<void>;
   hooks?: PredecessorHandoffHooks;
 }>;
 
@@ -225,8 +233,8 @@ async function supersedeActivePredecessorInTx(
  *
  * Canonical lock order inside one transaction:
  *   scheduler lock -> request-key advisory lock -> task reservation lock
- *   -> retained workspace (correction) -> predecessor `runs` -> sorted `execution_assignments`
- *   -> predecessor `task_launch_intents` -> `tasks` (inside `applyPreparedTaskLaunch`).
+ *   -> retained workspace -> predecessor `runs` -> sorted `execution_assignments`
+ *   -> predecessor `task_launch_intents` -> question -> project grants -> `tasks`.
  *
  * Any error before or after settlement rolls back the entire transaction,
  * preserving predecessor ownership and saved answers with zero orphan
@@ -254,16 +262,56 @@ export async function transferPredecessorTaskLaunchReservation(
   }
 
   const prepared = input.prepared;
-  const { authority, projectId, requestKey, request, payloadDigest } = prepared;
-
-  if (request.relaunchOfRunId !== input.predecessorRunId) {
+  if (prepared.request.relaunchOfRunId !== input.predecessorRunId) {
     throw launchRefusal("launch_source_unavailable", "PRECONDITION");
   }
 
-  return db.transaction(async (tx) => {
-    await takeSchedulerLock(tx);
-    await acquireTaskLaunchKeyLock(tx, authority, projectId, requestKey);
-    await lockTaskLaunchReservation(tx, request.taskId);
+  // A Git/host observation cannot span a lock wait. Yield *all* transaction
+  // locks before waiting, then obtain fresh evidence before another attempt.
+  const maxObservations = 4;
+
+  for (let pass = 1; pass <= maxObservations; pass++) {
+    await input.verifySeed?.();
+    const attempt = await claimHandoff(db, input, prepared);
+
+    if (typeof attempt !== "function") return attempt;
+    if (pass === maxObservations) break;
+    log.debug({ runId: input.predecessorRunId, pass }, "[FIX:AA08] handoff waiting before rechecking seed");
+    await db.transaction(attempt);
+  }
+  throw launchRefusal("launch_state_changed");
+}
+
+type WaitForHandoffLock = (tx: Db) => Promise<void>;
+
+async function claimHandoff(
+  db: Db,
+  input: TransferPredecessorTaskLaunchInput,
+  prepared: PreparedTaskLaunch,
+): Promise<TransferPredecessorTaskLaunchResult | WaitForHandoffLock> {
+  const { authority, projectId, requestKey, request, payloadDigest } = prepared;
+  const guarded = input.verifySeed !== undefined;
+  const rowLock = guarded ? { noWait: true as const } : undefined;
+  const lockTask = async (tx: Db, mode?: { noWait: true }): Promise<void> => {
+    await tx.select({ id: tasks.id }).from(tasks)
+      .where(eq(tasks.id, request.taskId)).for("update", mode);
+  };
+  let waitForRows: WaitForHandoffLock = async (tx) => {
+    await lockHandoffRows(tx, input, prepared);
+  };
+
+  return db.transaction<TransferPredecessorTaskLaunchResult | WaitForHandoffLock>(async (tx) => {
+    if (guarded) {
+      if (!(await tryTakeSchedulerLock(tx))) return takeSchedulerLock;
+      if (!(await tryAcquireTaskLaunchKeyLock(tx, authority, projectId, requestKey)))
+        return (owner: Db) => acquireTaskLaunchKeyLock(owner, authority, projectId, requestKey);
+      if (!(await tryLockTaskLaunchReservation(tx, request.taskId)))
+        return (owner: Db) => lockTaskLaunchReservation(owner, request.taskId);
+    } else {
+      await takeSchedulerLock(tx);
+      await acquireTaskLaunchKeyLock(tx, authority, projectId, requestKey);
+      await lockTaskLaunchReservation(tx, request.taskId);
+    }
 
     // Check idempotent replay inside the lock before inspecting predecessor state
     // so retries after commit return the exact accepted receipt.
@@ -291,54 +339,8 @@ export async function transferPredecessorTaskLaunchReservation(
       };
     }
 
-    // A correction competes with promotion, which owns the workspace before
-    // the Run. Rechecking the promotion claim later must not invert that order.
-    if (input.handoffCause === "return_for_corrections") {
-      await tx.select({ id: workspaces.id }).from(workspaces)
-        .where(eq(workspaces.runId, input.predecessorRunId))
-        .for("update");
-    }
-
-    const [predecessor] = await tx
-      .select()
-      .from(runs)
-      .where(eq(runs.id, input.predecessorRunId))
-      .for("update");
-
-    if (
-      !predecessor ||
-      predecessor.projectId !== projectId ||
-      predecessor.taskId !== request.taskId
-    ) {
-      log.warn(
-        {
-          taskId: request.taskId,
-          projectId,
-          predecessorRunId: input.predecessorRunId,
-          handoffCause: input.handoffCause,
-          reason: "predecessor_not_found",
-        },
-        "task-launch-handoff-conflict",
-      );
-      throw launchRefusal("launch_source_unavailable", "CONFLICT");
-    }
-
-    await tx
-      .select({ id: executionAssignments.id })
-      .from(executionAssignments)
-      .where(eq(executionAssignments.runId, predecessor.id))
-      .orderBy(asc(executionAssignments.id))
-      .for("update");
-
-    const predecessorIntent = predecessor.taskLaunchIntentId
-      ? ((
-          await tx
-            .select()
-            .from(taskLaunchIntents)
-            .where(eq(taskLaunchIntents.id, predecessor.taskLaunchIntentId))
-            .for("update")
-        )[0] ?? null)
-      : null;
+    const handoffContext = await lockHandoffRows(tx, input, prepared, rowLock);
+    const { predecessor, predecessorIntent } = handoffContext;
 
     if (!input.allowedPredecessorStatuses.includes(predecessor.status)) {
       log.warn(
@@ -378,11 +380,19 @@ export async function transferPredecessorTaskLaunchReservation(
       throw launchRefusal("launch_already_reserved", "CONFLICT");
     }
 
-    const handoffContext: PredecessorHandoffContext = {
-      predecessor,
-      predecessorIntent,
-    };
-
+    // Shared grant, disclosure and writer checks can acquire additional locks
+    // internally. Bound those waits too, rolling back before re-observing Git.
+    if (guarded) await tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
+    if (input.hooks?.authorize) {
+      waitForRows = input.hooks.authorize;
+      await input.hooks.authorize(tx);
+    }
+    // The reservation is advisory. A Task editor may hold the actual row,
+    // blocking a predecessor event FK or the successor's admission later on.
+    if (guarded) {
+      waitForRows = lockTask;
+      await lockTask(tx, rowLock);
+    }
     await input.hooks?.beforeSettlement?.(tx, handoffContext);
     await declareStageDPlacementWriter(tx);
 
@@ -451,5 +461,79 @@ export async function transferPredecessorTaskLaunchReservation(
       predecessorStatus: finalPredecessorStatus,
       predecessorSettledIntentId: settledIntentId,
     };
+  }).catch((error: unknown) => {
+    if (!guarded || pgErrorOf(error)?.code !== "55P03") throw error;
+
+    // Wait without the scheduler. The winning writer may finish a snapshot,
+    // promote, resume or transfer the predecessor while the caller is blocked.
+    return waitForRows;
   });
+}
+
+async function lockHandoffRows(
+  tx: Db,
+  input: TransferPredecessorTaskLaunchInput,
+  prepared: PreparedTaskLaunch,
+  rowLock?: { noWait: true },
+): Promise<PredecessorHandoffContext> {
+  const { projectId, request } = prepared;
+  // Promotion and preservation own the workspace before the Run. The row
+  // version fences a completed claim even when it cleared its marker again.
+  const [workspace] = await tx.select({ version: sql<string>`xmin::text` }).from(workspaces)
+    .where(eq(workspaces.runId, input.predecessorRunId))
+    .for("update", rowLock);
+  const [predecessor] = await tx
+    .select()
+    .from(runs)
+    .where(eq(runs.id, input.predecessorRunId))
+    .for("update", rowLock);
+
+  if (
+    !predecessor ||
+    predecessor.projectId !== projectId ||
+    predecessor.taskId !== request.taskId
+  ) {
+    log.warn(
+      {
+        taskId: request.taskId,
+        projectId,
+        predecessorRunId: input.predecessorRunId,
+        handoffCause: input.handoffCause,
+        reason: "predecessor_not_found",
+      },
+      "task-launch-handoff-conflict",
+    );
+    throw launchRefusal("launch_source_unavailable", "CONFLICT");
+  }
+
+  await tx
+    .select({ id: executionAssignments.id })
+    .from(executionAssignments)
+    .where(eq(executionAssignments.runId, predecessor.id))
+    .orderBy(asc(executionAssignments.id))
+    .for("update", rowLock);
+
+  const predecessorIntent = predecessor.taskLaunchIntentId
+    ? ((
+        await tx
+          .select()
+          .from(taskLaunchIntents)
+          .where(eq(taskLaunchIntents.id, predecessor.taskLaunchIntentId))
+          .for("update", rowLock)
+      )[0] ?? null)
+    : null;
+
+  const questionId = prepared.authority.predecessorHandoff?.hitlRequestId;
+  const [question] = questionId
+    ? await tx.select().from(hitlRequests).where(and(
+        eq(hitlRequests.id, questionId), eq(hitlRequests.runId, predecessor.id),
+      )).for("update", rowLock)
+    : [];
+
+  return {
+    predecessor,
+    predecessorIntent,
+    predecessorQuestion: question ?? null,
+    workspaceVersion: workspace?.version ?? null,
+  };
 }

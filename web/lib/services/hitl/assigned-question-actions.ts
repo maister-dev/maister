@@ -30,11 +30,10 @@ import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { emitTaskLaunchChanged } from "@/lib/tasks/launch-events";
 import { transferPredecessorTaskLaunchReservation } from "@/lib/tasks/launch-handoff";
 import {
-  interactiveTaskLaunchAuthority,
   prepareInteractiveTaskLaunchHandoff,
-  replayTaskLaunch,
   taskLaunchHandoffSettingsToken,
 } from "@/lib/tasks/launch-intent";
+import { withHandoffReplay } from "@/lib/tasks/launch-handoff-replay";
 import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 import {
   assertBaseCommitReachable,
@@ -164,15 +163,24 @@ export async function assertAssignedQuestionOwnsCurrentParkedTurn(
 ): Promise<void> {
   assertAssignedQuestionMatchesParkedRun(run, hitl, projectId, runId);
 
-  // Confirm this question is the Run's latest non-superseded HITL request
-  // (whether a newer Question B is still open or already answered).
+  // Only assigned questions participate in this turn sequence. An unrelated
+  // response with the same timestamp cannot displace the checkpoint owner.
+  // A newer permission or hook assignment is fenced independently below.
   const [latestHitl] = await tx
     .select({ id: hitlRequests.id })
     .from(hitlRequests)
     .where(
-      and(eq(hitlRequests.runId, run.id), isNull(hitlRequests.supersededAt)),
+      and(
+        eq(hitlRequests.runId, run.id),
+        eq(hitlRequests.kind, "agent_question"),
+        isNull(hitlRequests.supersededAt),
+      ),
     )
-    .orderBy(desc(hitlRequests.createdAt), desc(hitlRequests.id))
+    .orderBy(
+      sql`${hitlRequests.assignedQuestionTurnOrdinal} DESC NULLS LAST`,
+      desc(hitlRequests.createdAt),
+      desc(hitlRequests.id),
+    )
     .limit(1);
 
   if (!latestHitl || latestHitl.id !== hitl!.id) {
@@ -242,6 +250,93 @@ export async function assertAssignedQuestionOwnsCurrentParkedTurn(
   }
 }
 
+type PausedQuestionAction = Readonly<{
+  projectId: string;
+  runId: string;
+  hitlRequestId: string;
+  actorUserId: string;
+  recordSuccessAudit?: (tx: Db, statusCode: number) => Promise<void>;
+}>;
+
+async function lockPausedQuestion(
+  tx: Db,
+  input: PausedQuestionAction,
+  actions: readonly ("answerHitl" | "recoverRun")[],
+): Promise<{ run: Run; hitl: HitlRequest }> {
+  await takeSchedulerLock(tx);
+
+  const [preRun] = await tx
+    .select({ taskId: runs.taskId, projectId: runs.projectId })
+    .from(runs)
+    .where(eq(runs.id, input.runId));
+
+  if (!preRun?.taskId || preRun.projectId !== input.projectId) {
+    throw new MaisterError("PRECONDITION", "Assigned question Run not found");
+  }
+
+  const authorized = await lockProjectWriteGrant(
+    tx,
+    input.projectId,
+    input.actorUserId,
+    actions,
+  );
+
+  if (!authorized) {
+    throw new MaisterError(
+      "UNAUTHORIZED",
+      "A current grant is required to act on a paused checkpoint",
+      { details: { reason: actions.includes("answerHitl") ? "continuation_authority_required" : "stop_authority_required" } },
+    );
+  }
+
+  await lockTaskLaunchReservation(tx, preRun.taskId);
+
+  const [run] = await tx
+    .select()
+    .from(runs)
+    .where(eq(runs.id, input.runId))
+    .for("update");
+  const [hitl] = await tx
+    .select()
+    .from(hitlRequests)
+    .where(eq(hitlRequests.id, input.hitlRequestId))
+    .for("update");
+
+  await assertAssignedQuestionOwnsCurrentParkedTurn(
+    tx,
+    run,
+    hitl,
+    input.projectId,
+    input.runId,
+  );
+
+  // Check that no successor intent has already claimed this task.
+  const [otherActiveIntent] = await tx
+    .select({ id: taskLaunchIntents.id })
+    .from(taskLaunchIntents)
+    .where(
+      and(
+        eq(taskLaunchIntents.taskId, run.taskId!),
+        eq(taskLaunchIntents.reservationLane, "ordinary"),
+        sql`${taskLaunchIntents.state} IN ('queued','preparing','run_bound')`,
+        run.taskLaunchIntentId
+          ? sql`${taskLaunchIntents.id} <> ${run.taskLaunchIntentId}`
+          : sql`true`,
+      ),
+    )
+    .limit(1);
+
+  if (otherActiveIntent) {
+    throw new MaisterError(
+      "CONFLICT",
+      "A successor launch has already claimed this task reservation",
+      { details: { reason: "transfer_already_committed" } },
+    );
+  }
+
+  return { run, hitl };
+}
+
 /**
  * Explicit audited Resume action on a paused `record_only` or unconfirmed/failed
  * `new_attempt` checkpoint (ADR-256 / DAC-04 / EDGE-DAC-02).
@@ -253,85 +348,10 @@ export async function assertAssignedQuestionOwnsCurrentParkedTurn(
  */
 export async function resumePausedAssignedQuestion(
   db: Db,
-  input: Readonly<{
-    projectId: string;
-    runId: string;
-    hitlRequestId: string;
-    actorUserId: string;
-    recordSuccessAudit?: (tx: Db, statusCode: number) => Promise<void>;
-  }>,
+  input: PausedQuestionAction,
 ): Promise<Readonly<{ runId: string; state: "resume-queued" }>> {
   const result = await db.transaction(async (tx) => {
-    await takeSchedulerLock(tx);
-
-    const [preRun] = await tx
-      .select({ taskId: runs.taskId, projectId: runs.projectId })
-      .from(runs)
-      .where(eq(runs.id, input.runId));
-
-    if (!preRun?.taskId || preRun.projectId !== input.projectId) {
-      throw new MaisterError("PRECONDITION", "Assigned question Run not found");
-    }
-
-    const authorized = await lockProjectWriteGrant(
-      tx,
-      input.projectId,
-      input.actorUserId,
-      ["answerHitl", "recoverRun"],
-    );
-
-    if (!authorized) {
-      throw new MaisterError(
-        "UNAUTHORIZED",
-        "Current continuation authority is required to resume a paused checkpoint",
-        { details: { reason: "continuation_authority_required" } },
-      );
-    }
-
-    await lockTaskLaunchReservation(tx, preRun.taskId);
-
-    const [run] = await tx
-      .select()
-      .from(runs)
-      .where(eq(runs.id, input.runId))
-      .for("update");
-    const [hitl] = await tx
-      .select()
-      .from(hitlRequests)
-      .where(eq(hitlRequests.id, input.hitlRequestId))
-      .for("update");
-
-    await assertAssignedQuestionOwnsCurrentParkedTurn(
-      tx,
-      run,
-      hitl,
-      input.projectId,
-      input.runId,
-    );
-
-    // Check that no successor intent has already claimed this task.
-    const [otherActiveIntent] = await tx
-      .select({ id: taskLaunchIntents.id })
-      .from(taskLaunchIntents)
-      .where(
-        and(
-          eq(taskLaunchIntents.taskId, run.taskId!),
-          eq(taskLaunchIntents.reservationLane, "ordinary"),
-          sql`${taskLaunchIntents.state} IN ('queued','preparing','run_bound')`,
-          run.taskLaunchIntentId
-            ? sql`${taskLaunchIntents.id} <> ${run.taskLaunchIntentId}`
-            : sql`true`,
-        ),
-      )
-      .limit(1);
-
-    if (otherActiveIntent) {
-      throw new MaisterError(
-        "CONFLICT",
-        "A successor launch has already claimed this task reservation",
-        { details: { reason: "transfer_already_committed" } },
-      );
-    }
+    const { run, hitl } = await lockPausedQuestion(tx, input, ["answerHitl", "recoverRun"]);
 
     await tx
       .update(hitlRequests)
@@ -394,84 +414,10 @@ export async function resumePausedAssignedQuestion(
  */
 export async function endPausedAssignedQuestion(
   db: Db,
-  input: Readonly<{
-    projectId: string;
-    runId: string;
-    hitlRequestId: string;
-    actorUserId: string;
-    recordSuccessAudit?: (tx: Db, statusCode: number) => Promise<void>;
-  }>,
+  input: PausedQuestionAction,
 ): Promise<Readonly<{ runId: string; runStatus: "Abandoned" }>> {
   const result = await db.transaction(async (tx) => {
-    await takeSchedulerLock(tx);
-
-    const [preRun] = await tx
-      .select({ taskId: runs.taskId, projectId: runs.projectId })
-      .from(runs)
-      .where(eq(runs.id, input.runId));
-
-    if (!preRun?.taskId || preRun.projectId !== input.projectId) {
-      throw new MaisterError("PRECONDITION", "Assigned question Run not found");
-    }
-
-    const authorized = await lockProjectWriteGrant(
-      tx,
-      input.projectId,
-      input.actorUserId,
-      ["recoverRun"],
-    );
-
-    if (!authorized) {
-      throw new MaisterError(
-        "UNAUTHORIZED",
-        "Current stop authority is required to end a paused checkpoint",
-        { details: { reason: "stop_authority_required" } },
-      );
-    }
-
-    await lockTaskLaunchReservation(tx, preRun.taskId);
-
-    const [run] = await tx
-      .select()
-      .from(runs)
-      .where(eq(runs.id, input.runId))
-      .for("update");
-    const [hitl] = await tx
-      .select()
-      .from(hitlRequests)
-      .where(eq(hitlRequests.id, input.hitlRequestId))
-      .for("update");
-
-    await assertAssignedQuestionOwnsCurrentParkedTurn(
-      tx,
-      run,
-      hitl,
-      input.projectId,
-      input.runId,
-    );
-
-    const [otherActiveIntent] = await tx
-      .select({ id: taskLaunchIntents.id })
-      .from(taskLaunchIntents)
-      .where(
-        and(
-          eq(taskLaunchIntents.taskId, run.taskId!),
-          eq(taskLaunchIntents.reservationLane, "ordinary"),
-          sql`${taskLaunchIntents.state} IN ('queued','preparing','run_bound')`,
-          run.taskLaunchIntentId
-            ? sql`${taskLaunchIntents.id} <> ${run.taskLaunchIntentId}`
-            : sql`true`,
-        ),
-      )
-      .limit(1);
-
-    if (otherActiveIntent) {
-      throw new MaisterError(
-        "CONFLICT",
-        "A successor launch has already claimed this task reservation",
-        { details: { reason: "transfer_already_committed" } },
-      );
-    }
+    const { run, hitl } = await lockPausedQuestion(tx, input, ["recoverRun"]);
 
     const abandoned = await abandonRunInTransaction(
       tx,
@@ -710,159 +656,150 @@ export async function confirmAssignedQuestionSuccessorTransfer(
     );
   }
 
-  // The interactive request contains only the question identity and key.
-  // Replay its original frozen request before deriving any live launch settings.
-  const replayed = await db.transaction(async (tx) => {
-    await assertTaskLaunchUserAuthority(
-      tx,
-      input.projectId,
-      input.principal.userId,
-      ["answerHitl", "launchRun"],
-    );
-    const authority = interactiveTaskLaunchAuthority(input.principal);
-    const [prior] = await tx.select().from(taskLaunchIntents).where(and(
-      eq(taskLaunchIntents.principalKind, authority.principalKind),
-      eq(taskLaunchIntents.principalId, authority.principalId),
-      eq(taskLaunchIntents.projectId, input.projectId),
-      eq(taskLaunchIntents.operation, authority.operation),
-      eq(taskLaunchIntents.requestKey, input.requestKey),
-    ));
-    if (!prior) return null;
-    const witness = prior.executionWitness?.predecessorHandoff;
-    if (
-      prior.taskId !== run.taskId || prior.sourceRunId !== run.id ||
-      witness?.kind !== "question_new_attempt" ||
-      witness.predecessorRunId !== run.id || witness.hitlRequestId !== hitl.id ||
-      witness.acceptedAnswerId !== hitl.acceptedId
-    ) {
-      throw new MaisterError("CONFLICT", "Request key was already used for another launch", {
-        details: { reason: "launch_request_key_conflict" },
-      });
-    }
-    return replayTaskLaunch(tx, authority, input.projectId, input.requestKey, prior.payloadDigest);
-  });
+  const authorize = (tx: Db) => assertTaskLaunchUserAuthority(
+    tx, input.projectId, input.principal.userId, ["answerHitl", "launchRun"],
+  );
 
-  if (replayed) {
-    return {
-      kind: "replayed", receipt: replayed, predecessorRunId: run.id,
-      predecessorStatus: run.status, predecessorSettledIntentId: null,
-    };
-  }
-  await assertAssignedQuestionOwnsCurrentParkedTurn(db, run, hitl, input.projectId, input.runId);
-  const [task] = await db.select({
-    id: tasks.id, revision: tasks.revision, targetRevision: tasks.targetRevision,
-  }).from(tasks).where(and(eq(tasks.id, run.taskId), eq(tasks.projectId, input.projectId)));
-  if (!task) throw new MaisterError("PRECONDITION", "Task not found for new attempt");
-  const verifiedSeed = await verifyCleanCommittedSeedForNewAttempt(db, run);
-  const expectedSettingsToken = await taskLaunchHandoffSettingsToken(db, task.id, {
-    relaunchOfRunId: run.id,
-    ...(verifiedSeed ? { baseCommit: verifiedSeed.headSha } : {}),
-  });
+  const taskId = run.taskId;
+  const acceptedAnswerId = hitl.acceptedId;
 
-  const prepared = await prepareInteractiveTaskLaunchHandoff(
-    db,
-    input.principal,
-    {
-      taskId: task.id,
-      expectedTaskRevision: task.revision,
-      expectedTargetRevision: task.targetRevision,
-      expectedSettingsToken,
+  return withHandoffReplay(db, {
+    ...input,
+    taskId,
+    authorize,
+    matches: (prior) => {
+      const witness = prior.executionWitness?.predecessorHandoff;
+
+      return witness?.kind === "question_new_attempt" && witness.predecessorRunId === run.id &&
+        witness.hitlRequestId === hitl.id && witness.acceptedAnswerId === acceptedAnswerId;
+    },
+  }, async () => {
+    await assertAssignedQuestionOwnsCurrentParkedTurn(db, run, hitl, input.projectId, input.runId);
+    const [task] = await db.select({
+      id: tasks.id, revision: tasks.revision, targetRevision: tasks.targetRevision,
+    }).from(tasks).where(and(eq(tasks.id, taskId), eq(tasks.projectId, input.projectId)));
+    if (!task) throw new MaisterError("PRECONDITION", "Task not found for new attempt");
+    const [workspace] = await db.select({ version: sql<string>`xmin::text` }).from(workspaces)
+      .where(eq(workspaces.runId, run.id));
+    const verifiedSeed = await verifyCleanCommittedSeedForNewAttempt(db, run);
+    const expectedSettingsToken = await taskLaunchHandoffSettingsToken(db, task.id, {
       relaunchOfRunId: run.id,
       ...(verifiedSeed ? { baseCommit: verifiedSeed.headSha } : {}),
-    },
-    input.requestKey,
-    undefined,
-    undefined,
-    {
-      version: 1,
-      kind: "question_new_attempt",
+    });
+
+    const prepared = await prepareInteractiveTaskLaunchHandoff(
+      db,
+      input.principal,
+      {
+        taskId: task.id,
+        expectedTaskRevision: task.revision,
+        expectedTargetRevision: task.targetRevision,
+        expectedSettingsToken,
+        relaunchOfRunId: run.id,
+        ...(verifiedSeed ? { baseCommit: verifiedSeed.headSha } : {}),
+      },
+      input.requestKey,
+      undefined,
+      undefined,
+      {
+        version: 1,
+        kind: "question_new_attempt",
+        predecessorRunId: run.id,
+        hitlRequestId: hitl.id,
+        acceptedAnswerId,
+        verifiedSeedSha: verifiedSeed?.headSha ?? null,
+        preservedSnapshotRef: verifiedSeed?.preservedSnapshotRef ?? null,
+      },
+    );
+
+    const transfer = await transferPredecessorTaskLaunchReservation(db, {
+      prepared,
       predecessorRunId: run.id,
-      hitlRequestId: hitl.id,
-      acceptedAnswerId: hitl.acceptedId,
-      verifiedSeedSha: verifiedSeed?.headSha ?? null,
-      preservedSnapshotRef: verifiedSeed?.preservedSnapshotRef ?? null,
-    },
-  );
+      allowedPredecessorStatuses: ["NeedsInputIdle"],
+      handoffCause: "question_new_attempt",
+      abandonReason: "superseded by confirmed new-attempt human clarification",
+      verifySeed: verifiedSeed ? async () => {
+        const current = await verifyCleanCommittedSeedForNewAttempt(db, run);
 
-  const transfer = await transferPredecessorTaskLaunchReservation(db, {
-    prepared,
-    predecessorRunId: run.id,
-    allowedPredecessorStatuses: ["NeedsInputIdle"],
-    handoffCause: "question_new_attempt",
-    abandonReason: "superseded by confirmed new-attempt human clarification",
-    hooks: {
-      beforeSettlement: async (tx) => {
-        const [lockedRun] = await tx
-          .select()
-          .from(runs)
-          .where(eq(runs.id, run.id))
-          .for("update");
-        const [lockedHitl] = await tx
-          .select()
-          .from(hitlRequests)
-          .where(eq(hitlRequests.id, hitl.id))
-          .for("update");
-
-        await assertAssignedQuestionOwnsCurrentParkedTurn(
-          tx,
-          lockedRun,
-          lockedHitl,
-          input.projectId,
-          run.id,
-        );
-
-        if (
-          !lockedHitl ||
-          lockedHitl.chosenDisposition !== "new_attempt" ||
-          lockedHitl.successorRunId !== null ||
-          lockedHitl.continuationOutcome === "queued"
-        ) {
-          throw new MaisterError(
-            "CONFLICT",
-            "Assigned question state changed before successor handoff",
-            { details: { reason: "transfer_precondition_changed" } },
-          );
+        if (current?.headSha !== verifiedSeed.headSha ||
+          current.preservedSnapshotRef !== verifiedSeed.preservedSnapshotRef) {
+          throw new MaisterError("CONFLICT", "The parked checkout changed before transfer", {
+            details: { reason: "worktree_seed_unavailable" },
+          });
         }
-      },
-      afterSuccessorInsert: async (tx, { receipt }) => {
-        await tx
-          .update(hitlRequests)
-          .set({
-            continuationOutcome: "queued",
-            continuationReason: "new_attempt_accepted",
-          })
-          .where(
-            and(
-              eq(hitlRequests.id, hitl.id),
-              isNull(hitlRequests.successorRunId),
-            ),
+      } : undefined,
+      hooks: {
+        authorize,
+        beforeSettlement: async (tx, { predecessor, workspaceVersion, predecessorQuestion }) => {
+          if (workspaceVersion !== (workspace?.version ?? null)) {
+            throw new MaisterError("CONFLICT", "The parked workspace changed before transfer", {
+              details: { reason: "transfer_precondition_changed" },
+            });
+          }
+          const lockedHitl = predecessorQuestion ?? undefined;
+
+          await assertAssignedQuestionOwnsCurrentParkedTurn(
+            tx,
+            predecessor,
+            lockedHitl,
+            input.projectId,
+            run.id,
           );
-        await recordTaskActivity(tx, {
-          taskId: run.taskId!,
-          projectId: input.projectId,
-          actor: actorForUserId(input.principal.userId),
-          eventKind: "clarification_answered",
-          payload: {
-            action: "new_attempt_transferred",
-            hitlRequestId: hitl.id,
-            predecessorRunId: run.id,
-            successorIntentId: receipt.intentId,
-          },
-        });
-        await input.recordSuccessAudit?.(tx, 202);
+
+          if (
+            !lockedHitl ||
+            lockedHitl.acceptedId !== acceptedAnswerId ||
+            lockedHitl.chosenDisposition !== "new_attempt" ||
+            lockedHitl.successorRunId !== null ||
+            lockedHitl.continuationOutcome === "queued"
+          ) {
+            throw new MaisterError(
+              "CONFLICT",
+              "Assigned question state changed before successor handoff",
+              { details: { reason: "transfer_precondition_changed" } },
+            );
+          }
+        },
+        afterSuccessorInsert: async (tx, { receipt }) => {
+          await tx
+            .update(hitlRequests)
+            .set({
+              continuationOutcome: "queued",
+              continuationReason: "new_attempt_accepted",
+            })
+            .where(
+              and(
+                eq(hitlRequests.id, hitl.id),
+                isNull(hitlRequests.successorRunId),
+              ),
+            );
+          await recordTaskActivity(tx, {
+            taskId: run.taskId!,
+            projectId: input.projectId,
+            actor: actorForUserId(input.principal.userId),
+            eventKind: "clarification_answered",
+            payload: {
+              action: "new_attempt_transferred",
+              hitlRequestId: hitl.id,
+              predecessorRunId: run.id,
+              successorIntentId: receipt.intentId,
+            },
+          });
+          await input.recordSuccessAudit?.(tx, 202);
+        },
       },
-    },
+    });
+
+    log.info(
+      {
+        predecessorRunId: run.id,
+        hitlRequestId: hitl.id,
+        successorIntentId: transfer.receipt.intentId,
+        kind: transfer.kind,
+      },
+      "assigned-question-successor-transfer-completed",
+    );
+
+    return transfer;
   });
-
-  log.info(
-    {
-      predecessorRunId: run.id,
-      hitlRequestId: hitl.id,
-      successorIntentId: transfer.receipt.intentId,
-      kind: transfer.kind,
-    },
-    "assigned-question-successor-transfer-completed",
-  );
-
-  return transfer;
 }
