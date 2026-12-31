@@ -205,7 +205,13 @@ called by existing `runSystemSweep` (`web/lib/scheduler/system-sweeps.ts:343`) s
 this owner. Run this recovery pass before workspace-orphan reconciliation; add no
 new timer/job kind. Before allocation, revalidate current actor grants, attachment,
 package trust/availability, runner readiness/policy, source quiescence and task
-revision against the accepted recipe. Preview-relevant drift yields a typed
+revision against the accepted recipe. For each selected skill, preview and
+admission verify the provider attachment, trusted release, enabled bundle and
+skill tree digest, including skills supplied by a separate package. Verify
+files outside the transaction. Lock and recheck the selected attachments,
+installs and imports at allocation and successor insertion. Revalidate
+retained MCP target identities against current bindings and configuration.
+Preview-relevant drift yields a typed
 `retry_context_changed` refusal requiring a fresh preview; revoked authority never
 inherits the earlier grant. No workspace/session is allocated on this refusal.
 
