@@ -151,7 +151,9 @@ function visibleNeedWorkspace() {
     or(
       isNotNull(workspaces.id),
       and(
-        isNotNull(hitlRequests.assignedQuestionVersion),
+        isNotNull(hitlRequests.id),
+        openOrRecoverableHitl(runs.status),
+        eq(runs.runKind, "agent"),
         eq(runs.executionRole, "primary"),
         inArray(runs.agentWorkspace, ["none", "repo_read"]),
       ),

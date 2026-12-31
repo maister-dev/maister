@@ -3238,6 +3238,58 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     return owner;
   }
 
+  async function reachBudgetLimit(runId: string): Promise<void> {
+    const [metered] = await db.update(schema.runs).set({
+      nextExecutionEventSequence: sql`${schema.runs.nextExecutionEventSequence} + 1`,
+      executionPolicy: {
+        preset: "supervised",
+        overrides: { budget: { run: { maxTokens: 500 } }, onBudgetBreach: "terminate_restorable" },
+      },
+    }).where(eq(schema.runs.id, runId)).returning();
+    await db.insert(schema.executionEvents).values({
+      id: randomUUID(), source: "manager", sourceKey: `budget:${runId}`, runId,
+      eventType: "usage.recorded", payloadSchema: "maister.usage.recorded.v1",
+      payload: {
+        sessionName: "default", model: "claude-sonnet-4-6", inputTokens: 500, outputTokens: 0,
+        cacheReadInputTokens: 0, cacheCreationInputTokens: 0, resumed: false,
+      },
+      occurredAt: new Date(), receivedAt: new Date(), runSequence: metered.nextExecutionEventSequence - 1n,
+      ingestDisposition: "accepted",
+    });
+  }
+
+  it.each([
+    ["none", "permission"], ["repo_read", "permission"], ["worktree", "permission"],
+    ["none", "budget_breach"], ["repo_read", "budget_breach"], ["worktree", "budget_breach"],
+    ["none", "hook_trip"], ["repo_read", "hook_trip"],
+  ] as const)("shows a primary %s agent's %s decision in both Portfolio and Inbox", async (workspace, kind) => {
+    const ctx = await seedLiveAssignedSession({ workspace });
+    const { runId, projectId } = ctx.seeded;
+    const { userId } = ctx.launchFix;
+
+    try {
+      if (kind === "permission") {
+        await requestPrimaryPermission(ctx);
+      } else if (kind === "budget_breach") {
+        await reachBudgetLimit(runId);
+        expect((await runSweepTick({ db, executionHosts: ctx.hosts })).budgetActedCount).toBe(1);
+      } else {
+        const owner = await ctx.hosts.forRun(runId);
+        const result = await escalateHookTrip({
+          db, runId, stepId: "agent", runKind: "agent", rule: "repetition",
+          assignmentId: ctx.assignmentId, supervisorSessionId: ctx.sessionId,
+          checkpointSession: (id) => owner.checkpoint(id),
+        });
+
+        expect(result.escalated).toBe(true);
+      }
+      expect((await getHitlInbox(projectId, { db, viewerUserId: userId })).count).toBe(1);
+      expect(await portfolioProject(userId, projectId)).toMatchObject({ pendingHitlCount: 1, need: { runId } });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
   it("retains an unavailable permission checkpoint while the same sweep expires an unrelated answered Run", async () => {
     const ctx = await seedLiveAssignedSession({});
     const { runId } = ctx.seeded;
@@ -3395,23 +3447,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       .filter((call) => call.envelope?.fence.runId === runId);
 
     try {
-      const [metered] = await db.update(schema.runs).set({
-        nextExecutionEventSequence: sql`${schema.runs.nextExecutionEventSequence} + 1`,
-        executionPolicy: {
-          preset: "supervised",
-          overrides: { budget: { run: { maxTokens: 500 } }, onBudgetBreach: "terminate_restorable" },
-        },
-      }).where(eq(schema.runs.id, runId)).returning();
-      await db.insert(schema.executionEvents).values({
-        id: randomUUID(), source: "manager", sourceKey: `budget:${runId}`, runId,
-        eventType: "usage.recorded", payloadSchema: "maister.usage.recorded.v1",
-        payload: {
-          sessionName: "default", model: "claude-sonnet-4-6", inputTokens: 500, outputTokens: 0,
-          cacheReadInputTokens: 0, cacheCreationInputTokens: 0, resumed: false,
-        },
-        occurredAt: new Date(), receivedAt: new Date(), runSequence: metered.nextExecutionEventSequence - 1n,
-        ingestDisposition: "accepted",
-      });
+      await reachBudgetLimit(runId);
       const ask = () => createOrActivateAgentQuestion({
         ...input(ctx.seeded), continuationVersion: 1, requestKey: "budget-race", continuationDisposition: "resume",
       }, { db, executionHosts: ctx.hosts });
