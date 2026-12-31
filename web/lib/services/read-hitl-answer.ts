@@ -137,6 +137,10 @@ export async function readHitlAnswer(
     !question.retriggerEventId && delivery === "delivered" && files !== "pending"
       ? "terminal" : question.continuationOutcome ?? "unknown");
   const reason = question.lastDeliveryErrorReason ?? question.continuationReason;
+  // A re-parked answer has no dispatch wake. Its files remain available for
+  // an explicit retry, but pending bytes alone cannot advance the checkpoint.
+  const needsRecovery = question.assignedQuestionVersion !== null &&
+    entry.runStatus === "NeedsInputIdle" && continuation === "refused";
   const retryAllowed = state === "accepted" && sameCredential && projectId !== null &&
     await canRecoverAnswer(db, question, {
     id: runId, status: entry.runStatus, projectId, currentStepId: entry.currentStepId,
@@ -150,7 +154,8 @@ export async function readHitlAnswer(
     winner: !winnerId ? "project_service" : winnerId === actor.ownerUserId ? "self" : "another_user",
     continuation, ...(successorRunId && { successorRunId }), ...(reason && { reason }),
     retryAllowed,
-    nextAction: retryAllowed ? "retry_delivery" : state !== "accepted" ? "none" : delivery === "failed" ? "open_web"
+    nextAction: retryAllowed ? "retry_delivery" : state !== "accepted" ? "none"
+      : needsRecovery || delivery === "failed" ? "open_web"
       : delivery === "pending" || files === "pending" || ["queued", "pending"].includes(continuation) ? "wait" : "none",
   };
 }
