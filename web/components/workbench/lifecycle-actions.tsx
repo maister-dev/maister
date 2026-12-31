@@ -610,6 +610,8 @@ export function WorkbenchLifecycleActions({
         return;
       }
       await loadGuard();
+      // A streamed refresh may have read the workspace during our claim.
+      router.refresh();
     } catch {
       setErrorState(networkErrorState());
     } finally {

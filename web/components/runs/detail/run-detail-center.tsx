@@ -593,7 +593,9 @@ export function RunDetailTopBanners({
         />
       ) : null}
 
-      {detailActions.length > 0 || (canAct && syncAttempt) ? (
+      {/* A live refresh during Snapshot temporarily disables every Git
+          action. Keep the dialog owner mounted across that claim. */}
+      {detailActions.length > 0 || detail.lifecycleFacts.busy || (canAct && syncAttempt) ? (
         <WorkbenchLifecycleActions
           actions={detailActions}
           runId={detail.runId}
