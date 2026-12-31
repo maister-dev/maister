@@ -7,6 +7,7 @@ import path from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { getDb } from "@/lib/db/client";
 import {
   agents,
   evaluationParticipants,
@@ -410,7 +411,7 @@ it.each(["before issue", "after issue"])("reconciles a lost restart worker %s wh
   await db.update(runSessions).set({ hostSessionId: sessionId }).where(eq(runSessions.runId, runId));
   // Persist both sides of the issue boundary, discarding the delivery
   // closure just as a worker exit before the wire call would.
-  const checkpointId = await db.transaction(async (tx) => {
+  const checkpointId = await getDb().transaction(async (tx) => {
     const checkpoint = boundary === "after issue"
       ? await client.prepareQuestionCheckpoint(tx, sessionId, null)
       : null;
