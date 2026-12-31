@@ -254,6 +254,7 @@ export async function correctionPublicationReview(input: {
     branch: workspace.branch, publishedRemote: workspace.publishedRemote ?? null,
     publishedBranch: workspace.publishedBranch ?? null, publishedAt: workspace.publishedAt?.toISOString() ?? null,
     source: workspace.branchDelivery?.publishedSource ?? null, pending: workspace.branchDelivery?.pendingCreation ?? null,
+    ...(workspace.branchDelivery?.pendingUpdate ? { pendingUpdate: workspace.branchDelivery.pendingUpdate } : {}),
     template: project?.publicBranchTemplate ?? null, taskKey: project?.taskKey ?? null,
     number: task?.number ?? null, title: task?.title ?? null, prUrl: workspace.prUrl ?? null,
   });
@@ -278,34 +279,120 @@ export async function requireCorrectionSource(
   return prior;
 }
 
-/** A correction's recorded public name is only usable with its original repository and lease. */
-export async function updateCorrectionPublication(args: {
+type CorrectionPush = {
+  database: ExecutionDb;
+  workspaceId: string;
+  fence: RecordPublishedInput["fence"];
   projectRepoPath: string;
   remote: string;
   branch: string;
   localBranch: string;
   head: string;
-  prior: PublishedSource | undefined;
-  confirmedHead?: string;
   authorize: () => Promise<void>;
   push: (input: PushBranchArgs) => Promise<void>;
+};
+
+type PendingPublication = NonNullable<WorkspaceBranchDeliveryRecord["pendingCreation"]>;
+
+/** Record the previous effect, then require a new decision against that verified lease. */
+async function reconcileEarlierPublication(
+  args: CorrectionPush,
+  pending: PendingPublication,
+): Promise<never> {
+  await args.authorize();
+  const { remote, branch, head } = pending;
+  const source = await verifyPublishedSource(args.projectRepoPath, remote, branch, head);
+
+  if (!source || source.repositoryDigest !== pending.repositoryDigest) throw correctionDestinationChanged();
+  await recordPublished({
+    database: args.database, workspaceId: args.workspaceId, fence: args.fence,
+    remote, branch, source, at: new Date(),
+  });
+  log.info({
+    workspaceId: args.workspaceId, previousAttemptId: pending.attemptId, attemptId: args.fence.attemptId,
+  }, "[FIX:Z03] reconciled earlier publication before reviewing a newer checkout");
+  throw new MaisterError("CONFLICT", "Previous publication verified. Review the current commit before publishing again", {
+    details: { reason: "review_source_changed" },
+  });
+}
+
+async function loadCorrectionDelivery(args: CorrectionPush): Promise<WorkspaceBranchDeliveryRecord | null> {
+  const [row] = await args.database.select({ delivery: workspaces.branchDelivery })
+    .from(workspaces).where(and(eq(workspaces.id, args.workspaceId), ...publicationFence(args.fence)));
+
+  if (!row) throw new MaisterError("CONFLICT", "Publication claim lost before correction push");
+  return row.delivery;
+}
+
+async function pushCorrection(
+  args: CorrectionPush,
+  prior: PublishedSource | null,
+  repositoryDigest: string,
+  delivery: WorkspaceBranchDeliveryRecord | null,
+): Promise<void> {
+  const { database, workspaceId, fence, projectRepoPath, remote, branch, head } = args;
+  const candidate = { ...fence, remote, branch, head, repositoryDigest };
+  const pending = prior ? { pendingUpdate: { ...candidate, priorHead: prior.head } } : { pendingCreation: candidate };
+  const owner = and(eq(workspaces.id, workspaceId), ...publicationFence(fence));
+  const [saved] = await database.update(workspaces).set({
+    branchDelivery: sql`coalesce(${workspaces.branchDelivery}, '{"target":null,"error":null}'::jsonb) || ${JSON.stringify(pending)}::jsonb`,
+  }).where(and(owner, sql`${workspaces.branchDelivery} IS NOT DISTINCT FROM
+    ${delivery ? JSON.stringify(delivery) : null}::jsonb`)).returning({ id: workspaces.id });
+
+  if (!saved) throw new MaisterError("CONFLICT", "Publication claim or destination changed before correction push");
+  try {
+    await args.push({
+      projectRepoPath, remote, branch: args.localBranch, remoteBranch: branch,
+      sourceCommit: head, repositoryDigest,
+      ...(prior ? { requireExistingLeaseSha: prior.head } : { force: true, leaseSha: null }),
+    });
+  } catch (error) {
+    // A confirmed rejection rules out ownership. Keep uncertain writes for
+    // verified readback, even if this claim has since been superseded.
+    if (error instanceof GitPushRejectedError) {
+      await database.update(workspaces).set({
+        branchDelivery: sql`${workspaces.branchDelivery} - 'pendingCreation' - 'pendingUpdate'`,
+      }).where(and(eq(workspaces.id, workspaceId),
+        sql`${workspaces.branchDelivery} @> ${JSON.stringify(pending)}::jsonb`));
+    }
+    throw error;
+  }
+}
+
+/** A correction's recorded public name is only usable with its original repository and lease. */
+export async function updateCorrectionPublication(args: CorrectionPush & {
+  prior: PublishedSource | undefined;
+  confirmedHead?: string;
 }): Promise<PublishedSource> {
   const { projectRepoPath, remote, branch, head } = args;
   const prior = await requireCorrectionSource(projectRepoPath, remote, branch, args.prior);
+  const delivery = await loadCorrectionDelivery(args);
+  const previous = delivery?.pendingUpdate;
+  const recorded = delivery?.publishedSource;
+
+  if (delivery?.pendingCreation || !recorded ||
+      recorded.remote !== remote || recorded.branch !== branch ||
+      recorded.repositoryDigest !== prior.repositoryDigest || recorded.head !== prior.head ||
+      (previous && (previous.repositoryDigest !== prior.repositoryDigest || previous.remote !== remote ||
+        previous.branch !== branch || previous.priorHead !== prior.head))) throw correctionDestinationChanged();
   const observed = await remoteBranchHead({ projectRepoPath, remote, branch, repositoryDigest: prior.repositoryDigest });
 
+  if (previous && observed === previous.head && head !== previous.head)
+    return reconcileEarlierPublication(args, previous);
+  if (observed !== prior.head && (!previous || observed !== previous.head))
+    throw new MaisterError("CONFLICT", "The published correction head changed", {
+      details: { reason: "prior_head_changed" },
+    });
+
   if (observed !== head) {
-    if (observed !== prior.head || (args.confirmedHead && args.confirmedHead !== prior.head))
+    if (args.confirmedHead && args.confirmedHead !== prior.head)
       throw new MaisterError("CONFLICT", "The published correction head changed", {
         details: { reason: "prior_head_changed" },
       });
     if (!args.confirmedHead && !await isCommitAncestor({ projectRepoPath, ancestor: prior.head, descendant: head }))
       throw new GitPushRejectedError("The correction would replace published history");
     await args.authorize();
-    await args.push({
-      projectRepoPath, remote, branch: args.localBranch, remoteBranch: branch,
-      sourceCommit: head, requireExistingLeaseSha: prior.head, repositoryDigest: prior.repositoryDigest,
-    });
+    await pushCorrection(args, prior, prior.repositoryDigest, delivery);
   } else {
     await args.authorize();
   }
@@ -359,21 +446,11 @@ function publicationFence(claim: RecordPublishedInput["fence"]): SQL[] {
 }
 
 /** A fresh correction may reconcile only its own pinned, create-only attempt. */
-export async function createFreshPublication(args: {
-  database: ExecutionDb;
-  workspaceId: string;
-  fence: RecordPublishedInput["fence"];
-  projectRepoPath: string;
-  remote: string;
-  branch: string;
-  localBranch: string;
-  head: string;
+export async function createFreshPublication(args: CorrectionPush & {
   observedHead: string | null;
   reviewedCreation?: { attemptId: string; head: string };
-  authorize: () => Promise<void>;
-  push: (input: PushBranchArgs) => Promise<void>;
 }): Promise<void> {
-  const { database, workspaceId, fence, projectRepoPath, remote, branch, head } = args;
+  const { workspaceId, fence, projectRepoPath, remote, branch, head } = args;
   const repositoryDigest = await publicationRepositoryDigest(projectRepoPath, remote);
 
   if (!repositoryDigest) {
@@ -381,12 +458,10 @@ export async function createFreshPublication(args: {
       details: { reason: "repository_identity_mismatch" },
     });
   }
-  const owner = and(eq(workspaces.id, workspaceId), ...publicationFence(fence));
-  const [row] = await database.select({ delivery: workspaces.branchDelivery })
-    .from(workspaces).where(owner);
+  const delivery = await loadCorrectionDelivery(args);
 
-  if (!row) throw new MaisterError("CONFLICT", "Publication claim lost before branch creation");
-  const previous = row.delivery?.pendingCreation;
+  if (delivery?.pendingUpdate) throw correctionDestinationChanged();
+  const previous = delivery?.pendingCreation;
   const review = args.reviewedCreation;
   const sameCandidate = previous?.branch === branch && previous.head === head;
 
@@ -395,10 +470,17 @@ export async function createFreshPublication(args: {
       details: { reason: "repository_identity_mismatch" },
     });
   }
+  if (previous && previous.branch === branch && args.observedHead !== null) {
+    if (args.observedHead !== previous.head)
+      throw new MaisterError("CONFLICT", "The interrupted correction branch changed", {
+        details: { reason: "fresh_branch_required" },
+      });
+    if (head !== previous.head) return reconcileEarlierPublication(args, previous);
+  }
   // An older Workbench tab may still show the template and omit the name.
   // Only readback of a landed ref or the original promotion may retry implicitly.
-  const newWorkbenchPush = fence.kind === "lifecycle" && args.observedHead === null;
-  const needsReview = previous && (newWorkbenchPush || !sameCandidate || previous.kind !== fence.kind);
+  const needsReview = previous && (!sameCandidate ||
+    (args.observedHead === null && (fence.kind === "lifecycle" || previous.kind !== fence.kind)));
 
   if ((needsReview && !review) ||
       (review && (review.attemptId !== previous?.attemptId || review.head !== head))) {
@@ -425,35 +507,13 @@ export async function createFreshPublication(args: {
     });
   }
 
-  const pendingCreation = { ...fence, remote, branch, head, repositoryDigest };
-  const [saved] = await database.update(workspaces).set({
-    branchDelivery: sql`coalesce(${workspaces.branchDelivery}, '{"target":null,"error":null}'::jsonb) || ${JSON.stringify({ pendingCreation })}::jsonb`,
-  }).where(and(owner, sql`${workspaces.branchDelivery}->'pendingCreation' IS NOT DISTINCT FROM
-    ${previous ? JSON.stringify(previous) : null}::jsonb`)).returning({ id: workspaces.id });
-
-  if (!saved) throw new MaisterError("CONFLICT", "Publication claim lost before branch creation");
-  try {
-    await args.push({
-      projectRepoPath, remote, branch: args.localBranch, remoteBranch: branch,
-      sourceCommit: head, force: true, leaseSha: null, repositoryDigest,
-    });
-  } catch (error) {
-    // A confirmed lease rejection (including a concurrent equal ref) rules
-    // out ownership. Transport uncertainty retains the attempt for readback.
-    if (error instanceof GitPushRejectedError) {
-      await database.update(workspaces).set({
-        branchDelivery: sql`${workspaces.branchDelivery} - 'pendingCreation'`,
-      }).where(and(eq(workspaces.id, workspaceId),
-        sql`${workspaces.branchDelivery}->'pendingCreation'->>'attemptId' = ${fence.attemptId}`));
-    }
-    throw error;
-  }
+  await pushCorrection(args, null, repositoryDigest, delivery);
 }
 
 // ADR-181 D4 step 6 — the ONE writer of `published_branch/remote/at`, run only
 // AFTER the push succeeded, under the claim that pushed. A push that landed
 // while this write failed is recovered through the upstream for ordinary
-// Runs, or the persisted create-only attempt for a fresh correction.
+// Runs, or a persisted correction push with its original candidate and lease.
 export async function recordPublished(
   args: RecordPublishedInput,
 ): Promise<void> {
@@ -468,7 +528,7 @@ export async function recordPublished(
       publishedRemote: args.remote,
       publishedAt: args.at,
       branchDelivery: source
-        ? sql`coalesce(${workspaces.branchDelivery} - 'pendingCreation', '{"target":null,"error":null}'::jsonb) || ${JSON.stringify({ publishedSource: source })}::jsonb`
+        ? sql`coalesce(${workspaces.branchDelivery} - 'pendingCreation' - 'pendingUpdate', '{"target":null,"error":null}'::jsonb) || ${JSON.stringify({ publishedSource: source })}::jsonb`
         : sql`${workspaces.branchDelivery} - 'publishedSource'`,
     })
     .where(and(
@@ -476,6 +536,9 @@ export async function recordPublished(
       ...publicationFence(args.fence),
       sql`(${workspaces.branchDelivery}->'pendingCreation' IS NULL OR
         ${workspaces.branchDelivery}->'pendingCreation' @> ${JSON.stringify(source ?? null)}::jsonb)`,
+      sql`(${workspaces.branchDelivery}->'pendingUpdate' IS NULL OR
+        ${workspaces.branchDelivery}->'pendingUpdate' @> ${JSON.stringify(source ?? null)}::jsonb OR
+        ${workspaces.branchDelivery}->'publishedSource' = ${JSON.stringify(source ?? null)}::jsonb)`,
     ))
     .returning({ id: workspaces.id });
 

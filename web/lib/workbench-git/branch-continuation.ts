@@ -137,22 +137,24 @@ export type ExistingBranchUpdateConfirmation = z.infer<
   typeof existingBranchUpdateConfirmationSchema
 >;
 
+type PublicationSource = Readonly<{
+  remote: string;
+  branch: string;
+  head: string;
+  repositoryDigest: string;
+}>;
+
+type PendingPublication = PublicationSource & Readonly<{
+  kind: "lifecycle" | "promotion";
+  attemptId: string;
+}>;
+
 export type WorkspaceBranchDeliveryRecord = {
   /** Persisted only after proving the destination absent under a live claim. */
-  pendingCreation?: Readonly<{
-    kind: "lifecycle" | "promotion";
-    attemptId: string;
-    remote: string;
-    branch: string;
-    head: string;
-    repositoryDigest: string;
-  }>;
-  publishedSource?: Readonly<{
-    remote: string;
-    branch: string;
-    head: string;
-    repositoryDigest: string;
-  }>;
+  pendingCreation?: PendingPublication;
+  /** Retains the exact lease and candidate across a lost push acknowledgement. */
+  pendingUpdate?: PendingPublication & Readonly<{ priorHead: string }>;
+  publishedSource?: PublicationSource;
   target: { remote: string; remoteBranch: string } | null;
   error: string | null;
   continuationWitness?: BranchContinuationWitnessV1 | null;

@@ -540,13 +540,27 @@ export async function recoverSyncAttemptOnReconcile(args: {
       pushTarget.source = await requireCorrectionSource(
         ctx.repo, pushTarget.remote, pushTarget.remoteBranch, ctx.publishedSource,
       );
-      const push = await pushSyncPublication({
-        db, runId, worktree: ctx.worktree, branch: ctx.branch, remoteShaBefore: attempt.remoteShaBefore,
-        target: pushTarget, head: headShaAfter,
+      if (!attempt.lifecycleAttemptId || pushTarget.source.head !== attempt.remoteShaBefore)
+        throw new MaisterError("CONFLICT", "The original sync publication claim changed");
+      // A historical pushing attempt already froze the prior lease and candidate
+      // before workspace-level pending updates existed. A landed push needs no replay.
+      const observed = await remoteBranchHead({
+        projectRepoPath: ctx.repo, remote: pushTarget.remote, branch: pushTarget.remoteBranch,
+        repositoryDigest: pushTarget.source.repositoryDigest,
       });
 
-      if (!push.pushed) throw new MaisterError("CONFLICT", "The published correction changed");
-      pushTarget.source = push.source;
+      if (observed === headShaAfter) {
+        pushTarget.source = { ...pushTarget.source, head: headShaAfter };
+      } else {
+        const push = await pushSyncPublication({
+          db, runId, worktree: ctx.worktree, branch: ctx.branch, remoteShaBefore: attempt.remoteShaBefore,
+          claim: { workspaceId: attempt.workspaceId, lifecycleAttemptId: attempt.lifecycleAttemptId },
+          target: pushTarget, head: headShaAfter,
+        });
+
+        if (!push.pushed) throw new MaisterError("CONFLICT", "The published correction changed");
+        pushTarget.source = push.source;
+      }
       pushed = true;
     } catch (error) {
       if (!isMaisterError(error) || error.code !== "CONFLICT") throw error;

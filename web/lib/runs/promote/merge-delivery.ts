@@ -428,6 +428,8 @@ export async function publishWorkspaceDelivery(args: {
       });
     } else if (claim.run.executionWitness?.predecessorHandoff) {
       const source = await updateCorrectionPublication({
+        database: db, workspaceId: workspace.id,
+        fence: { kind: "promotion", attemptId: claim.attemptId },
         projectRepoPath, remote, branch: remoteBranch, localBranch: workspace.branch,
         head: commit, prior: verifiedCorrectionPublication(claim) ?? undefined,
         authorize: () => authorizePromotionEffect(db, claim, ctx), push: pushBranch,

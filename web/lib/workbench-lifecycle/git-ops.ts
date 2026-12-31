@@ -629,6 +629,8 @@ export async function exportWorkbenchBranch(
         });
       } else if (correction) {
         source = await updateCorrectionPublication({
+          database: db(), workspaceId: workspace.id,
+          fence: { kind: "lifecycle", attemptId: claim.attemptId },
           projectRepoPath: workspace.parentRepoPath,
           remote, branch: publicBranch, localBranch: workspace.branch,
           head, prior: workspace.branchDelivery?.publishedSource,

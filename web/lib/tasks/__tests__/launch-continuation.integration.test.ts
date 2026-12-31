@@ -3147,6 +3147,84 @@ it("reconciles a landed Workbench creation without another push or confirmation"
   }
 }, 60_000);
 
+it.each([
+  { effect: "creation", recovery: "Review" },
+  { effect: "update", recovery: "Workbench" },
+] as const)("records the landed correction $effect before $recovery can publish a newer checkout", async ({ effect, recovery }) => {
+  const { defaultWorkbenchLifecycleDeps } = await import("@/lib/workbench-lifecycle/deps");
+  const { promoteRun } = await import("@/lib/runs/promote");
+  const { succRunId, succWorkspace, remote, candidate } = await prepareFreshCorrection();
+  const branch = "review/recovered";
+  const ref = `refs/heads/${branch}`;
+  const deps = defaultWorkbenchLifecycleDeps();
+  const readWorkspace = async () => {
+    const [workspace] = await database.db.select().from(workspaces).where(eq(workspaces.id, succWorkspace.id));
+
+    return workspace;
+  };
+  const currentRequest = async () => {
+    const state = await loadGitState({
+      db: database.db, runId: succRunId, viewerUserId: fixture.userId, origin: "http://localhost",
+    });
+
+    return {
+      remote: "origin", branchName: branch, snapshotDirty: false, commitMessage: null,
+      ...(state.pendingCreation
+        ? { reviewedCreation: { attemptId: state.pendingCreation.attemptId, head: state.head! } }
+        : { publicationReview: state.publicationReviews?.[0]?.token }),
+    };
+  };
+  const promote = () => promoteRun(
+    succRunId, {}, { sessionUser: { id: fixture.userId }, authorize: async () => undefined }, database.db,
+  );
+
+  try {
+    let landed = candidate;
+
+    if (effect === "update") {
+      await exportWorkbenchBranch(succRunId, await currentRequest());
+      landed = await commitFile(succWorkspace.worktreePath!, "update.txt", "update", "Update correction");
+    }
+    await expect(exportWorkbenchBranch(succRunId, {
+      ...await currentRequest(),
+      deps: {
+        ...deps,
+        recordPublished: async () => { throw new Error("interrupted after push"); },
+      },
+    })).rejects.toThrow("interrupted after push");
+    expect(await remoteHead(remote, branch)).toBe(landed);
+
+    const next = await commitFile(succWorkspace.worktreePath!, "next.txt", "next", "New private commit");
+    const recover = async () => recovery === "Review"
+      ? promote()
+      : exportWorkbenchBranch(succRunId, await currentRequest());
+
+    // A different actor advanced the ref, even to the current checkout.
+    // Only the persisted candidate may settle this interrupted attempt.
+    await gitIn(fixture.repo, ["push", "origin", `${next}:${ref}`]);
+    await expect(recover()).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: effect === "creation" ? "fresh_branch_required" : "prior_head_changed" },
+    });
+    expect((await readWorkspace()).branchDelivery?.publishedSource?.head).toBe(effect === "creation" ? undefined : candidate);
+    await gitIn(remote, ["update-ref", ref, landed, next]);
+
+    await expect(recover()).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "review_source_changed" },
+    });
+    const recovered = await readWorkspace();
+
+    expect(recovered.branchDelivery?.publishedSource).toMatchObject({ remote: "origin", branch, head: landed });
+    expect(recovered.branchDelivery?.pendingCreation).toBeUndefined();
+    expect(recovered.branchDelivery?.pendingUpdate).toBeUndefined();
+    expect(await remoteHead(remote, branch)).toBe(landed);
+    await recover();
+    expect(await remoteHead(remote, branch)).toBe(next);
+    expect((await readWorkspace()).branchDelivery?.publishedSource?.head).toBe(next);
+  } finally {
+    await gitIn(fixture.repo, ["remote", "remove", "origin"]);
+  }
+}, 60_000);
+
 it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks unavailable preservation, and enforces cycle-safe predecessor disclosure", async () => {
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");

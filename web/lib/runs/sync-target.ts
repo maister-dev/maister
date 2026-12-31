@@ -370,6 +370,7 @@ export async function pushWithLease(
 /** A sync can rewrite history, but never adopt a new repository or a newer remote lease. */
 export async function pushSyncPublication(args: {
   db: Db;
+  claim: Pick<Claim, "workspaceId" | "lifecycleAttemptId">;
   runId: string;
   worktree: string;
   branch: string;
@@ -390,6 +391,8 @@ export async function pushSyncPublication(args: {
       details: { reason: "prior_head_changed" },
     });
   const source = await updateCorrectionPublication({
+    database: db, workspaceId: args.claim.workspaceId,
+    fence: { kind: "lifecycle", attemptId: args.claim.lifecycleAttemptId },
     projectRepoPath: worktree, remote: target.remote, branch: target.remoteBranch,
     localBranch: branch, head, prior: target.source, confirmedHead: remoteShaBefore,
     authorize,
@@ -1539,7 +1542,7 @@ export async function syncRunTarget(
       // whole sync.
       await advancePhaseOrCancel(db, claim, runId, "pushing", { headShaAfter });
       const push = await pushSyncPublication({
-        db, runId, worktree, branch, remoteShaBefore, target: pushTarget, head: headShaAfter,
+        db, claim, runId, worktree, branch, remoteShaBefore, target: pushTarget, head: headShaAfter,
       });
 
       if (!push.pushed) {
@@ -2112,7 +2115,7 @@ async function driveSyncResolver(
       // The last cancellation checkpoint before the irreversible push.
       await advancePhaseOrCancel(db, claim, runId, "pushing", { headShaAfter });
       const push = await pushSyncPublication({
-        db, runId, worktree, branch, remoteShaBefore: args.remoteShaBefore,
+        db, claim, runId, worktree, branch, remoteShaBefore: args.remoteShaBefore,
         target: args.pushTarget, head: headShaAfter,
         onCorrectionPushed: () => { correctionAwaitingReadback = true; },
       });

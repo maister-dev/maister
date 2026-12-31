@@ -348,6 +348,8 @@ export async function promotePullRequestSideEffect(args: {
       });
     } else if (claim.run.executionWitness?.predecessorHandoff) {
       source = await updateCorrectionPublication({
+        database: db, workspaceId: workspace.id,
+        fence: { kind: "promotion", attemptId: claim.attemptId },
         projectRepoPath, remote: "origin", branch: publicBranch, localBranch: workspace.branch,
         head: sourceHead, prior: workspace.branchDelivery?.publishedSource, authorize, push: pushBranch,
       });
