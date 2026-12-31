@@ -49,6 +49,8 @@ export type CreateOrUpdatePrArgs = {
   providerRepository?: string;
   /** Enrolled publication requires an unambiguous, exact provider witness. */
   expectedHead?: string;
+  /** ADR-181 Workbench reuse leaves the existing PR's draft status untouched. */
+  existingDraft?: "preserve";
   signal?: AbortSignal;
   beforeWrite?: () => Promise<void>;
 };
@@ -592,7 +594,7 @@ export class GiteaApiAdapter implements PrAdapter {
             pr.head.repo?.full_name?.toLowerCase() !== repository.pathname.slice(1).toLowerCase() ||
             pr.head.sha !== args.expectedHead ||
             typeof pr.title !== "string" ||
-            /^WIP: /iu.test(pr.title) !== Boolean(args.draft)
+            !matchesDraft(args, /^WIP: /iu.test(pr.title))
           )
             throw ambiguousPullRequest();
           confirmed = exactReceipt(args, pr.html_url, pr.number);
@@ -724,6 +726,11 @@ function exactReceipt(
   return { url, number, reused: true };
 }
 
+function matchesDraft(args: CreateOrUpdatePrArgs, observed: unknown): boolean {
+  return typeof observed === "boolean" &&
+    (args.existingDraft === "preserve" || observed === Boolean(args.draft));
+}
+
 function exactCliPullRequest(
   stdout: string,
   args: CreateOrUpdatePrArgs,
@@ -746,7 +753,7 @@ function exactCliPullRequest(
       item.headRefName !== args.sourceBranch ||
       item.baseRefName !== args.targetBranch ||
       item.isCrossRepository !== false ||
-      item.isDraft !== Boolean(args.draft)
+      !matchesDraft(args, item.isDraft)
     )
       throw ambiguousPullRequest();
     return exactReceipt(args, item.url, item.number);
@@ -757,7 +764,7 @@ function exactCliPullRequest(
     item.target_branch !== args.targetBranch ||
     !Number.isSafeInteger(item.source_project_id) ||
     item.source_project_id !== item.target_project_id ||
-    item.draft !== Boolean(args.draft)
+    !matchesDraft(args, item.draft)
   )
     throw ambiguousPullRequest();
   return exactReceipt(args, item.web_url, item.iid);

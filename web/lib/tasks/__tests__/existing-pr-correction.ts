@@ -20,7 +20,7 @@ import { previewAgentTaskReturn, submitAgentTaskReturn } from "@/lib/tasks/retur
 import * as provider from "@/lib/workbench-git/pull-request";
 import { loadGitState } from "@/lib/workbench-git/read-model";
 import { openPullRequest } from "@/lib/workbench-git/service";
-import { commitFile, remoteHead } from "@/test-support/git-remote-fixture";
+import { commitFile, gitIn, remoteHead } from "@/test-support/git-remote-fixture";
 
 /** Drive one more correction of an already published primary through its original PR. */
 export async function verifyExistingPrCorrection(
@@ -61,9 +61,34 @@ export async function verifyExistingPrCorrection(
     await db.update(projects).set({ provider: "github", repoUrl: "https://github.com/acme/repo.git" })
       .where(eq(projects.id, project.id));
     try {
-      await openPullRequest(predecessorId, {
+      const open = () => openPullRequest(predecessorId, {
         body: authored, closingReference: `Closes ${issue}`, targetBranch: "main",
       }, { origin });
+      const other = `${remote}-mirror.git`;
+      const setOrigin = (url: string) => gitIn(fixture.repo, ["remote", "set-url", "origin", url]);
+      const mismatch = { details: { reason: "repository_identity_mismatch" } };
+
+      await gitIn(fixture.repo, ["clone", "--bare", remote, other]);
+      await setOrigin(other);
+      await expect(open()).rejects.toMatchObject(mismatch);
+      expect(preflight).not.toHaveBeenCalled();
+      await setOrigin(remote);
+      writePr.mockImplementationOnce(async (request) => {
+        await request.beforeWrite?.();
+        await setOrigin(other);
+        return pr;
+      });
+      await expect(open()).rejects.toMatchObject(mismatch);
+      const [unattached] = await db.select().from(workspaces).where(eq(workspaces.runId, predecessorId));
+      const source = unattached.branchDelivery?.publishedSource;
+
+      expect(unattached.prUrl).toBeNull();
+      expect(source).toMatchObject({ branch, head: await remoteHead(remote, branch) });
+      expect(preflight).toHaveBeenCalledWith(expect.objectContaining({ repositoryDigest: source?.repositoryDigest }));
+      expect(writePr.mock.calls[0][0]).toMatchObject({ expectedHead: source?.head, sourceBranch: branch });
+      await setOrigin(remote);
+      writePr.mockClear();
+      await open();
     } finally {
       await db.update(projects).set({ provider: project.provider, repoUrl: project.repoUrl })
         .where(eq(projects.id, project.id));

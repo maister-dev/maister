@@ -73,9 +73,11 @@ import {
   recordPublished,
   requiresNewPublication,
   updateCorrectionPublication,
+  verifyPublishedSource,
   type PublishedTarget,
 } from "@/lib/workbench-git/publication";
 import {
+  createPublicationPullRequest,
   mergedPullRequestBehind,
   preflightedPrAdapter,
   readRecordedPullRequest,
@@ -92,6 +94,7 @@ import {
   resolveBaseCommit,
   resolveBaseRef,
 } from "@/lib/worktree";
+import { publicationRepositoryDigest } from "@/lib/worktree/remotes";
 
 // ADR-181 (C): read the PR branch's head once and ask the publication guard
 // whether a forced update would drop commits only it has. A refusal releases
@@ -254,15 +257,24 @@ export async function promotePullRequestSideEffect(args: {
 
   try {
     const project = await loadProject(db, claim.run.projectId);
+    const { parentRepoPath, worktreePath } = workspace;
+    const correction = claim.run.executionWitness?.predecessorHandoff;
+    const repositoryDigest = correction
+      ? await publicationRepositoryDigest(parentRepoPath, "origin")
+      : undefined;
+
+    if (correction && !repositoryDigest)
+      throw new MaisterError("PRECONDITION", "The correction requires one verifiable Git destination", {
+        details: { reason: "repository_identity_mismatch" },
+      });
 
     // ADR-181 D11: the ONE provider resolution, shared with the git panel's
     // Open PR.
     const adapter = await preflightedPrAdapter({
       project,
-      parentRepoPath: workspace.parentRepoPath,
+      parentRepoPath,
+      repositoryDigest,
     });
-
-    const { parentRepoPath, worktreePath } = workspace;
 
     await fetchRemote({ projectRepoPath: parentRepoPath, name: "origin" });
     const [head, target, checkedOutBranch] = await Promise.all([
@@ -343,10 +355,12 @@ export async function promotePullRequestSideEffect(args: {
         database: db, workspaceId: workspace.id,
         fence: { kind: "promotion", attemptId: claim.attemptId },
         projectRepoPath, remote: "origin", branch: publicBranch, localBranch: workspace.branch, head: sourceHead,
-        observedHead: await remoteBranchHead({ projectRepoPath, remote: "origin", branch: publicBranch }),
+        expectedRepositoryDigest: repositoryDigest,
+        observedHead: await remoteBranchHead({ projectRepoPath, remote: "origin", branch: publicBranch, repositoryDigest }),
         authorize, push: pushBranch,
       });
-    } else if (claim.run.executionWitness?.predecessorHandoff) {
+      source = await verifyPublishedSource(projectRepoPath, "origin", publicBranch, sourceHead);
+    } else if (correction) {
       source = await updateCorrectionPublication({
         database: db, workspaceId: workspace.id,
         fence: { kind: "promotion", attemptId: claim.attemptId },
@@ -364,6 +378,10 @@ export async function promotePullRequestSideEffect(args: {
         ...(forcedPr ? { force: true, leaseSha: forcedPr.leaseSha } : {}),
       });
     }
+    if (correction && (!source || source.repositoryDigest !== repositoryDigest))
+      throw new MaisterError("CONFLICT", "The pull request publication destination changed", {
+        details: { reason: "repository_identity_mismatch" },
+      });
     await recordPublished({
       database: db,
       workspaceId: workspace.id,
@@ -385,14 +403,19 @@ export async function promotePullRequestSideEffect(args: {
 
     await authorizePromotionEffect(db, claim, ctx);
 
-    const pr = await adapter.createOrUpdatePr({
-      repoPath: workspace.parentRepoPath,
-      remote: "origin",
-      sourceBranch: publicBranch,
-      targetBranch: claim.resolvedTarget,
-      title: prTitle(claim),
-      body,
-      draft: false,
+    const pr = await createPublicationPullRequest({
+      adapter, source, authorize, project,
+      database: db, workspaceId: workspace.id, worktreePath,
+      fence: { kind: "promotion", attemptId: claim.attemptId },
+      request: {
+        repoPath: parentRepoPath,
+        remote: "origin",
+        sourceBranch: publicBranch,
+        targetBranch: claim.resolvedTarget,
+        title: prTitle(claim),
+        body,
+        draft: false,
+      },
     });
 
     return finalizePullRequest({

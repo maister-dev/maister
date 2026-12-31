@@ -31,8 +31,10 @@ import { worktreePresence } from "@/lib/workbench-git/presence";
 import {
   publishedTarget,
   recordPullRequestOpened,
+  requireCorrectionSource,
 } from "@/lib/workbench-git/publication";
 import {
+  createPublicationPullRequest,
   mergedPullRequestBehind,
   preflightedPrAdapter,
   pullRequestDefaults,
@@ -635,12 +637,17 @@ export async function openPullRequest(
     );
   }
 
+  const recorded = workspace.branchDelivery?.publishedSource;
+  const source = recorded || ctx.run.executionWitness?.predecessorHandoff
+    ? await requireCorrectionSource(workspace.parentRepoPath, "origin", publishedBranch, recorded)
+    : undefined;
   const [head, publishedHead] = await Promise.all([
     deps.headCommit({ worktreePath: workspace.worktreePath }),
     deps.remoteBranchHead({
       projectRepoPath: workspace.parentRepoPath,
       remote: "origin",
       branch: publishedBranch,
+      ...(source && { repositoryDigest: source.repositoryDigest }),
     }),
   ]);
 
@@ -651,7 +658,7 @@ export async function openPullRequest(
       { details: { reason: "not_published" } },
     );
   }
-  if (publishedHead !== head) {
+  if (publishedHead !== head || (source && source.head !== head)) {
     throw new MaisterError(
       "PRECONDITION",
       `origin/${publishedBranch} is not the worktree's HEAD — publish run ${runId} first`,
@@ -683,6 +690,7 @@ export async function openPullRequest(
   const adapter = await preflightedPrAdapter({
     project: ctx.project,
     parentRepoPath: workspace.parentRepoPath,
+    repositoryDigest: source?.repositoryDigest,
   });
   const draft = input.draft === true;
   const claim = await deps.claimLifecycleOperation({
@@ -693,7 +701,7 @@ export async function openPullRequest(
     actorUserId: ctx.viewerUserId ?? null,
   });
 
-  try {
+  const authorize = async (): Promise<void> => {
     await assertNativeProjectPublication(git.db, ctx.run);
     await checkPolicy();
     await authorizeLifecycleRun(
@@ -703,6 +711,10 @@ export async function openPullRequest(
       "promoteRun",
       sessionUser.id,
     );
+  };
+
+  try {
+    await authorize();
     const closingReference = await closingReferenceForRun(git.db(), ctx.run, ctx.project);
 
     if (input.closingReference !== undefined && input.closingReference !== closingReference) {
@@ -728,14 +740,19 @@ export async function openPullRequest(
     const body = input.body === undefined
       ? defaults.body
       : [input.body, input.closingReference].filter(Boolean).join("\n\n");
-    const pr = await adapter.createOrUpdatePr({
-      repoPath: workspace.parentRepoPath,
-      remote: "origin",
-      sourceBranch: publishedBranch,
-      targetBranch,
-      title: input.title ?? defaults.title,
-      body,
-      draft,
+    const pr = await createPublicationPullRequest({
+      adapter, source, authorize, project: ctx.project,
+      database: git.db(), workspaceId: workspace.id, worktreePath: workspace.worktreePath,
+      fence: { kind: "lifecycle", attemptId: claim.attemptId },
+      request: {
+        repoPath: workspace.parentRepoPath,
+        remote: "origin",
+        sourceBranch: publishedBranch,
+        targetBranch,
+        title: input.title ?? defaults.title,
+        body,
+        draft,
+      },
     });
 
     if (
@@ -744,6 +761,7 @@ export async function openPullRequest(
         workspaceId: workspace.id,
         attemptId: claim.attemptId,
         operation: "prOpen",
+        source,
         pr,
         targetBranch,
       }))

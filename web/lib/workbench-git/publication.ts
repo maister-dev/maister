@@ -12,7 +12,7 @@ import pino from "pino";
 
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { getDb } from "@/lib/db/client";
-import { workspaces } from "@/lib/db/schema";
+import { projects, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { branchNameSchema } from "@/lib/git-ref-names";
 import { RELEASED_LIFECYCLE_CLAIM } from "@/lib/runs/lifecycle-claim";
@@ -445,9 +445,38 @@ function publicationFence(claim: RecordPublishedInput["fence"]): SQL[] {
       ];
 }
 
+function recordedPublication(source: PublishedSource): SQL {
+  return sql`${workspaces.publishedRemote} = ${source.remote}
+    AND ${workspaces.publishedBranch} = ${source.branch}
+    AND ${workspaces.branchDelivery}->'publishedSource' = ${JSON.stringify(source)}::jsonb`;
+}
+
+/** Re-read the publication and its provider under the live claim after Git or provider waits. */
+export async function assertClaimedPublication(input: {
+  database: ExecutionDb;
+  workspaceId: string;
+  source: PublishedSource;
+  fence: RecordPublishedInput["fence"];
+  project: { repoUrl?: string | null; provider?: string | null } | null;
+}): Promise<void> {
+  const [current] = await input.database
+    .select({ repoUrl: projects.repoUrl, provider: projects.provider })
+    .from(workspaces)
+    .innerJoin(projects, eq(workspaces.projectId, projects.id))
+    .where(and(
+      eq(workspaces.id, input.workspaceId),
+      ...publicationFence(input.fence),
+      recordedPublication(input.source),
+    ));
+
+  if (!current || current.repoUrl !== (input.project?.repoUrl ?? null) ||
+    current.provider !== (input.project?.provider ?? null)) throw correctionDestinationChanged();
+}
+
 /** A fresh correction may reconcile only its own pinned, create-only attempt. */
 export async function createFreshPublication(args: CorrectionPush & {
   observedHead: string | null;
+  expectedRepositoryDigest?: string;
   reviewedCreation?: { attemptId: string; head: string };
 }): Promise<void> {
   const { workspaceId, fence, projectRepoPath, remote, branch, head } = args;
@@ -458,6 +487,8 @@ export async function createFreshPublication(args: CorrectionPush & {
       details: { reason: "repository_identity_mismatch" },
     });
   }
+  if (args.expectedRepositoryDigest && repositoryDigest !== args.expectedRepositoryDigest)
+    throw correctionDestinationChanged();
   const delivery = await loadCorrectionDelivery(args);
 
   if (delivery?.pendingUpdate) throw correctionDestinationChanged();
@@ -566,10 +597,12 @@ export async function recordPullRequestOpened(input: {
   workspaceId: string;
   attemptId: string;
   operation: "prOpen" | "exportBranch";
+  source?: PublishedSource;
   pr: PrResult;
   targetBranch: string;
 }): Promise<boolean> {
   const fence = and(
+    input.source ? recordedPublication(input.source) : undefined,
     sql`(${workspaces.promotionState} IS DISTINCT FROM 'done' OR ${workspaces.prUrl} IS NULL)`,
     eq(workspaces.lifecycleOperationName, input.operation),
     eq(workspaces.lifecycleOperationState, "claiming"),

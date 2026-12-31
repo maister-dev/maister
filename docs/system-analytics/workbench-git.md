@@ -234,8 +234,16 @@ sequenceDiagram
     PR->>PR: policy(openPr), clean tree, published on origin, published head = local HEAD
     PR->>DB: check current pull_request and target policy, claim lifecycle slot (prOpen)
     PR->>DB: recheck project restrictions and promoteRun grant
+    opt publication has a recorded source
+        PR->>DB: verify recorded repository, branch and commit under the claim
+        PR->>PA: pin provider repository and expected HEAD
+    end
     PR->>PA: createOrUpdatePr(public -> target, draft)
     PA-->>PR: {url, number, reused} (existing open PR returned untouched)
+    opt publication has a recorded source
+        PR->>PA: confirm a new PR by exact repository, head and base
+        PR->>DB: recheck origin, local and remote heads, publication, grant and claim
+    end
     PR->>DB: pr_url, pr_number, pr_state=open, target_branch + release, one UPDATE (runs.status unchanged)
     Scan->>DB: pr_state open | merged | closed, pr_has_conflicts
     Op->>Fin: {reviewedTargetCommit?, allowTargetDrift?}
@@ -476,6 +484,11 @@ is `CONFLICT`, the rest `PRECONDITION`), and an unknown run is 404 with
 - Branch published to a remote other than `origin` → open PR refuses
   `MaisterError("PRECONDITION")` `published_remote_not_origin`; cross-repository
   PRs are out of scope.
+- A correction requires `branchDelivery.publishedSource`. When a source is
+  recorded, Open PR and correction promotion bind provider lookup and creation
+  to its repository, branch and commit. A different origin or provider
+  repository refuses with `repository_identity_mismatch` even at the same SHA.
+  A change during provider lookup or creation leaves the PR unattached.
 - An open PR for the same head/base already exists → it is returned untouched
   (`reused:true`); the request's title, body and draft are not applied. A
   different PR than the stored one clears the old PR's ADR-140 fields.
