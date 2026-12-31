@@ -762,14 +762,13 @@ export async function recoverWorkspacePreparation(
             ) {
               return poolCap.fence ?? "launch_capacity_wait";
             }
-            const attachmentCap = await checkAttachmentCapacityForRun(
-              tx,
-              pendingAgent,
-            );
+          }
+          // A lower attachment cap can apply after host reservation. The
+          // capacity reader excludes this run's debit and later waiters.
+          const attachmentCap = await checkAttachmentCapacityForRun(tx, pendingAgent);
 
-            if (attachmentCap && !attachmentCap.available) {
-              return ATTACHMENT_CAPACITY_WAIT_REASON;
-            }
+          if (attachmentCap && !attachmentCap.available) {
+            return ATTACHMENT_CAPACITY_WAIT_REASON;
           }
         }
         return reserveRunHostCapacity(tx, command.runId);

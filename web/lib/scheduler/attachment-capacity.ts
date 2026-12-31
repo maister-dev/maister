@@ -213,6 +213,41 @@ export async function resolveAttachmentByProjectAgent(
 }
 
 /**
+ * Taskless admission reserves a host before the agent becomes live. A task
+ * launch has a preparation debit of its own and must never be counted here.
+ * If a cap was lowered with multiple pending owners, let the oldest reserved
+ * owners advance first instead of making them wait on each other.
+ */
+function pendingStandaloneReservations(
+  link: Readonly<{ id: SQL; projectId: SQL; agentId: SQL }>,
+  candidateId?: SQL,
+): SQL {
+  const rank = candidateId
+    ? sql`NOT EXISTS (
+        SELECT 1 FROM runs candidate
+        JOIN execution_host_slot_reservations owned ON owned.assignment_id = candidate.execution_assignment_id
+        WHERE candidate.id = ${candidateId} AND candidate.status = 'Pending'
+          AND candidate.task_launch_intent_id IS NULL
+          AND (owned.reserved_at, owned.assignment_id) <= (slot.reserved_at, slot.assignment_id)
+      )`
+    : sql`TRUE`;
+
+  return sql`
+    SELECT pending.id, ${rank} AS ahead
+    FROM execution_host_slot_reservations slot
+    JOIN execution_assignments assignment ON assignment.id = slot.assignment_id
+    JOIN runs pending ON pending.id = assignment.run_id AND pending.execution_assignment_id = assignment.id
+    WHERE assignment.state = 'active'
+      AND pending.status = 'Pending' AND pending.run_kind = 'agent'
+      AND pending.company_id IS NULL AND pending.task_launch_intent_id IS NULL
+      AND pending.project_id = ${link.projectId}
+      AND (pending.agent_link_id = ${link.id} OR (
+        pending.agent_link_id IS NULL AND coalesce(pending.source_agent_id, pending.agent_id) = ${link.agentId}
+      ))
+  `;
+}
+
+/**
  * Single-debit attachment slot counter (DTA-10, DTA-11).
  *
  * Counts:
@@ -222,6 +257,7 @@ export async function resolveAttachmentByProjectAgent(
  *  2. In-flight agent task launch preparation slots (`state = 'preparing'` or
  *     `state = 'run_bound' AND dispatch_committed_at IS NULL AND bound.status = 'Pending'`)
  *     attributed to `link.id` or conservatively to legacy unstamped intents.
+ *  3. Host-reserved Pending standalone runs, ordered by reservation on transition.
  *
  * Subtracts `ownDebit` (0 or 1) when an existing run or intent is transitioning
  * (e.g., `preparing -> run_bound -> Running`, or a live-debited persistent turn)
@@ -237,6 +273,9 @@ export async function countAttachmentSlotUsage(
   const excludeIntentId = exclusion.excludeIntentId ?? null;
 
   const { rows } = await db.execute<{
+    pending_runs: number;
+    own_pending: number;
+    pending_ahead: number;
     stamped_runs: number;
     legacy_runs: number;
     stamped_intents: number;
@@ -244,7 +283,15 @@ export async function countAttachmentSlotUsage(
     own_run_debit: number;
     own_intent_debit: number;
   }>(sql`
+    WITH pending_slots AS (
+      ${pendingStandaloneReservations({
+        id: sql`${link.id}`, projectId: sql`${link.projectId}`, agentId: sql`${link.agentId}`,
+      }, excludeRunId ? sql`${excludeRunId}` : undefined)}
+    )
     SELECT
+      (SELECT count(*)::int FROM pending_slots) AS pending_runs,
+      (SELECT count(*)::int FROM pending_slots WHERE id = ${excludeRunId}) AS own_pending,
+      (SELECT count(*)::int FROM pending_slots WHERE ahead) AS pending_ahead,
       (
         SELECT count(*)::int
         FROM runs r
@@ -363,6 +410,7 @@ export async function countAttachmentSlotUsage(
 
   const row = rows[0];
   const used =
+    Number(row?.pending_runs ?? 0) +
     Number(row?.stamped_runs ?? 0) +
     Number(row?.legacy_runs ?? 0) +
     Number(row?.stamped_intents ?? 0) +
@@ -370,9 +418,12 @@ export async function countAttachmentSlotUsage(
   // A single logical execution can own at most one debit across its run/intent pair.
   const ownDebit = Math.min(
     1,
-    Number(row?.own_run_debit ?? 0) + Number(row?.own_intent_debit ?? 0),
+    Number(row?.own_pending ?? 0) + Number(row?.own_run_debit ?? 0) + Number(row?.own_intent_debit ?? 0),
   );
-  const effectiveUsed = Math.max(0, used - ownDebit);
+  const laterReservations = row?.own_pending
+    ? row.pending_runs - row.pending_ahead - row.own_pending
+    : 0;
+  const effectiveUsed = Math.max(0, used - ownDebit - laterReservations);
 
   return { used, ownDebit, effectiveUsed };
 }
@@ -491,12 +542,17 @@ export async function checkAttachmentCapacityForIntent(
  * SQL count expression for a correlated `agent_project_links` alias `l`.
  * Matches the exact single-debit definition of `countAttachmentSlotUsage`.
  */
-export function correlatedAttachmentUsageSql(linkAlias: string): SQL {
+export function correlatedAttachmentUsageSql(linkAlias: string, candidateId?: SQL): SQL {
   const l = sql.raw(linkAlias);
   const holding = slotHoldingStatusesSql();
 
   return sql`(
     (
+      SELECT count(*) FROM (${pendingStandaloneReservations({
+        id: sql`${l}.id`, projectId: sql`${l}.project_id`, agentId: sql`${l}.agent_id`,
+      }, candidateId)}) pending_slots WHERE pending_slots.ahead
+    )
+    + (
       SELECT count(*)
       FROM runs r_att
       WHERE r_att.run_kind = 'agent'
@@ -563,8 +619,7 @@ export function correlatedAttachmentUsageSql(linkAlias: string): SQL {
 /**
  * Pre-limit SQL predicate for `runs` C1/C3 candidate selection (DTA-12).
  * Filters out saturated project standalone agent attachments BEFORE `LIMIT`.
- * Pending and NeedsInputIdle runs hold no live slot, so comparing full
- * correlated usage against `l.max_concurrent_runs` is exact.
+ * A host-reserved Pending owner competes with earlier reservations only.
  */
 export function runAttachmentCapacityAvailableSql(): SQL<boolean> {
   return sql<boolean>`(
@@ -579,7 +634,7 @@ export function runAttachmentCapacityAvailableSql(): SQL<boolean> {
           (${runs.agentLinkId} IS NOT NULL AND l_cap.id = ${runs.agentLinkId})
           OR (${runs.agentLinkId} IS NULL AND l_cap.agent_id = coalesce(${runs.sourceAgentId}, ${runs.agentId}))
         )
-        AND ${correlatedAttachmentUsageSql("l_cap")} >= l_cap.max_concurrent_runs
+        AND ${correlatedAttachmentUsageSql("l_cap", sql`${runs.id}`)} >= l_cap.max_concurrent_runs
     )
   )`;
 }

@@ -95,7 +95,7 @@ import {
 import { assertNativeAgentInputBinding } from "@/lib/orchestrator/native-input";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import { assertRunKindInvariant } from "@/lib/runs/run-kind-invariants";
-import { checkAttachmentCapacityForLink } from "@/lib/scheduler/attachment-capacity";
+import { checkAttachmentCapacityForLinkId } from "@/lib/scheduler/attachment-capacity";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { cancelOpenAgentQuestionsForTaskInTransaction } from "@/lib/services/agent-question";
@@ -868,12 +868,17 @@ async function insertAdmittedRunAndPlacementTx(
   ) {
     const poolStatus = await effectivePoolCap(tx, "agent");
     const liveAgentRuns = await countLiveRuns(tx, "agent");
-    const attachmentCap = await checkAttachmentCapacityForLink(tx, {
-      id: ctx.link.id,
+    // The cap can change while preflight waits for the scheduler lock.
+    const attachmentCap = await checkAttachmentCapacityForLinkId(tx, {
+      linkId: ctx.link.id,
       projectId: input.projectId,
-      agentId: input.agentId,
-      maxConcurrentRuns: ctx.link.maxConcurrentRuns ?? null,
     });
+
+    if (!attachmentCap || attachmentCap.agentId !== input.agentId) {
+      throw new MaisterError("PRECONDITION", "The project agent attachment changed before placement", {
+        details: { reason: "assignment_changed" },
+      });
+    }
     const canReserveHostSlotNow =
       !poolStatus.fence &&
       liveAgentRuns < poolStatus.cap &&

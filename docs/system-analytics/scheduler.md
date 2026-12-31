@@ -766,7 +766,9 @@ Project standalone agent attachments may carry an optional positive integer
 `max_concurrent_runs` ceiling (`agent_project_links.max_concurrent_runs`),
 enforced alongside the global `agent` pool cap and execution-host capacity
 under the shared scheduler advisory lock (`web/lib/scheduler/attachment-capacity.ts`).
-Single-debit accounting counts live slot-holding runs plus `preparing` and
+Count a standalone Pending Run that already reserves a host slot against
+its attachment limit. Count that owner only once when the Run goes live.
+The same limit includes live slot-holding Runs plus `preparing` and
 uncommitted `run_bound` `Pending` preparations attributed to `agent_link_id`
 (plus conservative legacy unstamped attribution by `(project_id, agent_id)`
 without relabeling), subtracting `ownDebit` once on transitions. Candidate

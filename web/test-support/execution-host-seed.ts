@@ -212,7 +212,7 @@ export async function seedLocalPackage(
 }
 
 export async function seedLocalHost(
-  db: NodePgDatabase,
+  db: Pick<NodePgDatabase, "insert">,
   input: { hostKey?: string; bootId?: string } = {},
 ): Promise<{ id: string; hostKey: string }> {
   const id = randomUUID();

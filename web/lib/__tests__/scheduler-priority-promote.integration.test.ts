@@ -8,7 +8,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { readBindingImpact } from "@/lib/agents/binding-review";
 import { idleAgentContinuationReadySql } from "@/lib/agents/continuation-worker";
@@ -19,8 +19,9 @@ import { acceptAgentMessage } from "@/lib/agents/turns";
 import * as fullSchema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { mintPlacement, releaseAssignmentForRun } from "@/lib/execution-host";
-import { findActiveLocalHost } from "@/lib/execution-host/hosts";
-import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
+import { declareExecutionHostRegistryWriter, findActiveLocalHost } from "@/lib/execution-host/hosts";
+import { createPromotionCandidateReaders } from "@/lib/scheduler/promotion-candidates";
+import { readFullyReservedHosts, reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
 import { sweepStaleQueueClaims } from "@/lib/reconcile/orphan-and-session-reap";
 import { promoteNextPending, tryStartRun } from "@/lib/scheduler";
@@ -133,6 +134,59 @@ async function statusOf(runId: string): Promise<string> {
 }
 
 describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
+  it("filters a draining direct supervisor before the limit and retains an owned slot", async () => {
+    const projectId = await seedProject();
+    const urgent = await seedPendingRun(projectId, "high", new Date());
+    const peer = await seedPendingRun(projectId, "normal", new Date());
+    const rollback = new Error("restore placements");
+
+    try {
+      await expect(db.transaction(async (tx) => {
+        await declareExecutionHostRegistryWriter(tx);
+        const supervisor = async (role?: "secondary") => {
+          const local = await seedLocalHost(tx);
+          const [host] = await tx.update(fullSchema.executionHosts)
+            .set({ transport: { kind: "local_direct", role }, capabilities: {
+              protocolVersion: 1, supervisorVersion: "test", adapters: [], workspaceProtocol: ["v1"],
+            } })
+            .where(eq(fullSchema.executionHosts.id, local.id)).returning();
+
+          return host;
+        };
+        const other = await supervisor("secondary");
+        const host = await supervisor();
+
+        vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+        vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:49998");
+        vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_DRAIN", "1");
+        vi.stubEnv("MAISTER_ADDITIONAL_EXECUTION_HOSTS", JSON.stringify([
+          { url: "http://127.0.0.1:49999", hostKey: other.hostKey, displayName: "Peer", maxConcurrentRuns: 1 },
+        ]));
+        await mintPlacement(tx, { runId: urgent, reason: "launch", host });
+        await mintPlacement(tx, { runId: peer, reason: "launch", host: other });
+        const first = async () => {
+          const readers = createPromotionCandidateReaders({
+            tx, pool: "flow", fullHosts: await readFullyReservedHosts(tx),
+            reservedC2ByPool: { agent: 0, flow: 0 },
+          });
+
+          return (await readers.readContinuations("flow", 1))[0]?.ref;
+        };
+
+        expect(await first()).toMatchObject({ runId: peer });
+        vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_DRAIN", "0");
+        vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+        expect(await reserveRunHostCapacity(tx, urgent)).toBeNull();
+        vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_DRAIN", "1");
+        expect(await first()).toMatchObject({ runId: urgent });
+        throw rollback;
+      })).rejects.toBe(rollback);
+    } finally {
+      vi.unstubAllEnvs();
+      await db.update(fullSchema.runs).set({ status: "Done" }).where(inArray(runs.id, [urgent, peer]));
+    }
+  });
+
   it("promotes the higher-criticality Pending run first", async () => {
     const projectId = await seedProject();
     // The 'normal' run is OLDER (would win a blind FIFO), but 'high' must preempt.

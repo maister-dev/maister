@@ -40,9 +40,14 @@ export async function readFullyReservedHosts(db: Pick<Db, "execute">): Promise<s
     configuredSelectedExecutionEndpoint(),
     ...configuredAdditionalExecutionEndpoints(),
   ];
-  const directCaps = Object.fromEntries(endpoints.flatMap((endpoint) =>
-    endpoint?.maxConcurrentRuns === undefined ? [] : [[endpoint.hostKey, endpoint.maxConcurrentRuns]],
-  ));
+  // Draining endpoints offer no fresh slots, even without a numeric cap.
+  // Retained owners still use the existing reservation exception.
+  const directCaps = Object.fromEntries(endpoints.flatMap((endpoint) => {
+    if (!endpoint) return [];
+    const slots = endpoint.draining ? 0 : endpoint.maxConcurrentRuns;
+
+    return slots === undefined ? [] : [[endpoint.hostKey, slots]];
+  }));
   const { rows } = await db.execute<{ id: string }>(sql`
     SELECT host.id FROM execution_hosts host
     LEFT JOIN execution_host_enrollments enrollment ON enrollment.host_id = host.id
