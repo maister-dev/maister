@@ -15,6 +15,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 
 import {
   tasks,
+  users,
   taskActivity,
   taskLaunchIntents,
   taskLaunchRequests,
@@ -36,6 +37,8 @@ import {
 } from "@/lib/db/schema";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { readLocalOperationalBaselineCwd } from "@/lib/agents/operational-baseline";
+import { readBindingImpact } from "@/lib/agents/binding-review";
+import { updateAgentLink } from "@/lib/agents/project-links";
 import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
 import { buildPromotionRequestBody } from "@/lib/runs/promotion-operation";
 import { budgetRestartPreviewSchema } from "@/lib/tasks/launch-budget-restart-contract";
@@ -67,6 +70,8 @@ import { assertFrozenTaskAgentCurrent } from "@/lib/tasks/launch-agent-execution
 import { lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
 import { GET as taskLaunchOptions } from "@/app/api/task-launch-intents/options/route";
 import { POST as submitLaunchIntent } from "@/app/api/task-launch-intents/route";
+import { POST as submitConcurrentLaunch } from "@/app/api/task-launch-intents/concurrent/route";
+import { POST as launchProjectAgent } from "@/app/api/projects/[slug]/agents/[agentId]/launch/route";
 import { TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
 import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
 import {
@@ -670,16 +675,86 @@ it("uses an opaque session decision at the existing standalone agent endpoint an
   });
 });
 
-it("records a task-bound Flow-driving agent as a manual source-backed Flow intent without qualification", async () => {
+it.each([
+  { version: 1, agentId: "launch-agents:delivery" },
+  { version: 2, agentId: "launch-agents:delivery" },
+  { version: 2, agentId: "launch-agents:facade" },
+])("replays an accepted V$version helper after disabling $agentId under current authority", async ({ version, agentId }) => {
+  const { db } = database;
+  const { taskId } = await request("worktree");
+  const placement = { kind: "anyEligible" as const };
+  const selection = { taskId, agentId, ...(agentId === "launch-agents:delivery" ? { workspace: "worktree" as const } : {}) };
+  const preview = await taskLaunchOptionsSnapshot(
+    db, fixture.projectId, selection, version === 2 ? { placement, activeLaunch: null } : undefined,
+    { helperAuxiliary: true, actorId: fixture.userId },
+  );
+  const key = randomUUID();
+  const body = {
+    taskId, workspace: selection.workspace,
+    expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken,
+    ...(version === 2 ? { placement } : {}),
+  };
+  const send = (requestKey: string, payload: typeof body) => launchProjectAgent(
+    new NextRequest(`http://localhost/api/projects/${fixture.projectId}/agents/${agentId}/launch`, {
+      method: "POST",
+      headers: { origin: "http://localhost", "Content-Type": "application/json", "Idempotency-Key": requestKey },
+      body: JSON.stringify(payload),
+    }),
+    { params: Promise.resolve({ slug: fixture.projectId, agentId }) },
+  );
+  const accepted = await send(key, body);
+  const receipt = await accepted.json();
+  expect(accepted.status, JSON.stringify(receipt)).toBe(202);
+  const link = and(eq(agentProjectLinks.agentId, agentId), eq(agentProjectLinks.projectId, fixture.projectId));
+  try {
+    await db.update(agentProjectLinks).set({ enabled: false }).where(link);
+    const replay = await send(key, body);
+    const result = await replay.json();
+    expect(replay.status, JSON.stringify(result)).toBe(202);
+    expect(result).toEqual(receipt);
+    expect(replay.headers.get("Location")).toEqual(accepted.headers.get("Location"));
+    const changed = await send(key, { ...body, expectedTaskRevision: preview.taskRevision + 1 });
+    expect(changed.status).toBe(409);
+    expect(await changed.json()).toMatchObject({ details: { reason: "launch_request_key_conflict" } });
+    const fresh = await send(randomUUID(), body);
+    expect(fresh.status).toBe(409);
+    expect(await fresh.json()).toMatchObject({ code: "PRECONDITION" });
+    await db.update(users).set({ accountStatus: "disabled" }).where(eq(users.id, fixture.userId));
+    expect((await send(key, body)).status).toBe(403);
+  } finally {
+    await db.update(users).set({ accountStatus: "active" }).where(eq(users.id, fixture.userId));
+    await db.update(agentProjectLinks).set({ enabled: true }).where(link);
+    if (version === 2) await cancelVersionedInteractiveTaskLaunch(
+      db, await interactiveTaskLaunchPrincipal(), receipt.requestId, receipt.stateVersion, randomUUID(),
+    );
+  }
+});
+
+it("records a task-bound Flow-driving agent as a manual source-backed Flow intent with the reviewed attachment policy", async ({ onTestFinished }) => {
   const body = await request("worktree");
   await assignToDelivery(body.taskId);
-  const query = new URLSearchParams({ taskId: body.taskId, agentId: "launch-agents:facade", helper: "1" });
+  const { db } = database;
+  const link = { projectId: fixture.projectId, agentId: "launch-agents:facade" };
+  const policy = { targetBranch: "release/v2", strategy: "pull_request" } as const;
+  const update = async (deliveryPolicyOverride: typeof policy | null): Promise<void> =>
+    updateAgentLink({
+      ...link,
+      review: (await readBindingImpact(db, link)).guard,
+      patch: { deliveryPolicyOverride },
+    }, db);
+  await git(fixture.repo, "branch", policy.targetBranch, "main");
+  await update(policy);
+  onTestFinished(() => update(null));
+  const query = new URLSearchParams({ taskId: body.taskId, agentId: link.agentId, helper: "1" });
   const options = await taskLaunchOptions(new Request(`http://localhost/api/task-launch-intents/options?${query}`, {
     headers: { Accept: `${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json` },
   }));
   const preview = await options.json();
   expect(options.status, JSON.stringify(preview)).toBe(200);
-  expect(preview.target).toMatchObject({ kind: "flow", flowId: fixture.flowId });
+  expect(preview.target).toMatchObject({
+    kind: "flow", flowId: fixture.flowId, targetBranch: policy.targetBranch,
+    deliveryPolicy: { ...policy, trigger: "manual", push: "never" },
+  });
   expect(preview.placementV2).toBeUndefined();
   const { POST } =
     await import("@/app/api/projects/[slug]/agents/[agentId]/launch/route");
@@ -725,13 +800,26 @@ it("records a task-bound Flow-driving agent as a manual source-backed Flow inten
   expect(intent.settingsSnapshot).toMatchObject({
     kind: "flow",
     flowId: fixture.flowId,
+    targetBranch: policy.targetBranch,
+    deliveryPolicy: { ...preview.target.deliveryPolicy, targetBranchOrigin: "link_override" },
     serverExecution: {
       kind: "agent_trigger",
       execution: {
         agentId: "launch-agents:facade",
         agentPolicyOverlay: { autoApply: "permissions" },
+        agentDeliveryPolicyOverride: policy,
       },
     },
+  });
+  const bound = await prepareTaskLaunchIntent(db, receipt.intentId);
+  expect(bound.state).toBe("run_bound");
+  const [run] = await db.select({
+    targetBranch: workspaces.targetBranch,
+    deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
+  }).from(runs).innerJoin(workspaces, eq(workspaces.runId, runs.id)).where(eq(runs.id, bound.runId!));
+  expect(run).toMatchObject({
+    targetBranch: policy.targetBranch,
+    deliveryPolicySnapshot: { ...preview.target.deliveryPolicy, targetBranchOrigin: "link_override" },
   });
 });
 
@@ -829,6 +917,9 @@ it.each(["none", "repo_read", "worktree"] as const)(
       flowId: null,
       taskLaunchIntentId: accepted.intentId,
       agentWorkspace: workspace,
+      deliveryPolicySnapshot: {
+        deliveryObligation: workspace === "worktree" ? "code_delivery" : "non_code_report",
+      },
       status: "Pending",
       taskAdmissionSnapshot: { version: 2, basis: "manual" },
     });
@@ -1252,18 +1343,72 @@ async function assertRemotePromptAcknowledged(runId: string, pair: RemoteOperati
   expect(prompts).toMatchObject([{ executionHostId: pair.hostId, state: "succeeded" }]);
 }
 
+async function attachReportAgent(workspace: "none" | "repo_read"): Promise<typeof agentProjectLinks.$inferSelect> {
+  const stem = `report-${randomUUID()}`;
+  const agentId = `launch-agents:${stem}`;
+  const file = path.join(root, "package", "maister-agents", `${stem}.md`);
+  const source = workspace === "repo_read" ? "workspace_ref: main\n" : "";
+  await writeFile(file, `---\nname: Report\ndescription: report\nkind: code_delivery\nworkspace: ${workspace}\n${source}mode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nDraft the report.\n`);
+  await database.pool.query(
+    "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES($1,'launch-agents','v1','authored','Report','report',$2,'session','[\"manual\"]','read_only',$3,true)",
+    [agentId, workspace, file],
+  );
+  const [link] = await database.db.insert(agentProjectLinks).values({
+    id: randomUUID(), projectId: fixture.projectId, agentId, taskParticipation: "manual",
+  }).returning();
+  return link;
+}
+
+it("preserves the publication selected for a writable helper on a report attachment", async () => {
+  const { db } = database;
+  const { taskId } = await request("none");
+  const { agentId } = await attachReportAgent("none");
+  const selection = {
+    agentId, taskId, workspace: "worktree",
+    deliveryPolicy: { strategy: "publish_branch", push: "on_success", trigger: "auto_on_ready", targetBranch: null },
+  } as const;
+  const preview = await taskLaunchOptionsSnapshot(db, fixture.projectId, selection, undefined, { helperAuxiliary: true });
+  expect(preview.target?.deliveryPolicy).toMatchObject({ strategy: "publish_branch", trigger: "auto_on_ready" });
+  const accepted = await acceptInteractiveHelperAgentTaskLaunch(db, await interactiveTaskLaunchPrincipal(), {
+    ...selection, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken,
+  }, randomUUID());
+  const bound = await prepareTaskLaunchIntent(db, accepted.intentId);
+  expect(bound.state).toBe("run_bound");
+  const [run] = await db.select().from(runs).where(eq(runs.id, bound.runId!));
+  expect(run).toMatchObject({
+    executionRole: "auxiliary", agentWorkspace: "worktree",
+    deliveryPolicySnapshot: { ...preview.target?.deliveryPolicy, deliveryObligation: "code_delivery" },
+  });
+});
+
+it("refuses a conflicting base before accepting a fixed repo_read source", async () => {
+  const { db } = database;
+  const { taskId } = await request("none");
+  const link = await attachReportAgent("repo_read");
+  const [task] = await db.update(tasks).set({
+    assignedAgentLinkId: link.id, targetRevision: 1, targetSource: "explicit",
+  }).where(eq(tasks.id, taskId)).returning();
+  const alternate = await git(fixture.repo, "commit-tree", "main^{tree}", "-m", "alternate root");
+  await git(fixture.repo, "branch", "alternate-report-base", alternate);
+  const preview = await taskLaunchOptionsSnapshot(db, fixture.projectId, { taskId });
+  const principal = await interactiveTaskLaunchPrincipal();
+  const submit = (baseBranch: string) => acceptInteractiveTaskLaunch(db, principal, {
+    taskId, agentId: link.agentId, workspace: "repo_read", baseBranch,
+    expectedTaskRevision: task.revision, expectedTargetRevision: task.targetRevision,
+    expectedSettingsToken: preview.settingsToken,
+  }, randomUUID());
+  await expect(submit("alternate-report-base")).rejects.toMatchObject({
+    code: "PRECONDITION", details: { reason: "launch_target_unavailable" },
+  });
+  const accepted = await submit("main");
+  expect(accepted.snapshot.baseCommit).toBe(await git(fixture.repo, "rev-parse", "main"));
+  expect(await prepareTaskLaunchIntent(db, accepted.intentId)).toMatchObject({ state: "run_bound" });
+});
+
 it("keeps assigned reports manual under an automatic project merge policy", async () => {
   const { taskLaunchPolicyNeutralPreview } = await import("@/lib/tasks/launch-resolution");
   const { taskId } = await request("none");
-  const file = path.join(root, "package", "maister-agents", "report.md");
-  await writeFile(file, "---\nname: Report\ndescription: report\nkind: code_delivery\nworkspace: none\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n---\nDraft the report.\n");
-  await database.pool.query(
-    "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES('launch-agents:report','launch-agents','v1','authored','Report','report','none','session','[\"manual\"]','read_only',$1,true)",
-    [file],
-  );
-  const [link] = await database.db.insert(agentProjectLinks).values({
-    id: randomUUID(), projectId: fixture.projectId, agentId: "launch-agents:report", taskParticipation: "manual",
-  }).returning();
+  const link = await attachReportAgent("none");
   await database.db.update(tasks).set({
     assignedAgentLinkId: link.id, targetRevision: 1, targetSource: "explicit",
   }).where(eq(tasks.id, taskId));
@@ -3966,7 +4111,8 @@ it("previews attachment branches and execution policy, keeping a disabled target
     const optionsPath = "/api/task-launch-intents/options";
     const launchPath = "/api/task-launch-intents";
     const optionsRefusal = await taskLaunchOptions(new Request(`${origin}${optionsPath}?taskId=${taskId}`));
-    const submitRefusal = await submitLaunchIntent(new Request(origin + launchPath, {
+    const concurrentPath = "/api/task-launch-intents/concurrent";
+    const submission = (path: string) => new Request(origin + path, {
       method: "POST",
       headers: {
         Origin: origin, Accept: TASK_LAUNCH_V2_MEDIA_TYPE,
@@ -3976,11 +4122,12 @@ it("previews attachment branches and execution policy, keeping a disabled target
         taskId, placement, expectedTaskRevision: settings.taskRevision,
         expectedTargetRevision: settings.targetRevision, expectedSettingsToken: settings.settingsToken,
       }),
-    }));
+    });
 
     for (const [result, operation] of [
       [optionsRefusal, api.paths?.[optionsPath]?.get],
-      [submitRefusal, api.paths?.[launchPath]?.post],
+      [await submitLaunchIntent(submission(launchPath)), api.paths?.[launchPath]?.post],
+      [await submitConcurrentLaunch(submission(concurrentPath)), api.paths?.[concurrentPath]?.post],
     ] as const) {
       const body = await result.json();
       expect(result.status).toBe(422);
