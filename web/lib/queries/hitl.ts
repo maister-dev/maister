@@ -84,13 +84,13 @@ const {
   workspaces,
 } = schema;
 
-/** The Run can be parked before its question activates. Assigned questions
- * and Flow node questions both require affirmative checkpoint activation. */
+/** A checkpoint can supersede a permission without answering it. The Run
+ * can also park before its assigned or Flow node question activates. */
 export function visibleFlowNodeQuestion() {
-  return sql`(${hitlRequests.assignedQuestionVersion} IS NULL OR (
-    ${hitlRequests.activationState}='active' AND ${hitlRequests.supersededAt} IS NULL
-  )) AND (${hitlRequests.flowNodeAttemptId} IS NULL OR (
-    ${hitlRequests.activationState}='active' AND ${hitlRequests.supersededAt} IS NULL AND EXISTS (
+  return sql`${hitlRequests.supersededAt} IS NULL AND (
+    ${hitlRequests.assignedQuestionVersion} IS NULL OR ${hitlRequests.activationState}='active'
+  ) AND (${hitlRequests.flowNodeAttemptId} IS NULL OR (
+    ${hitlRequests.activationState}='active' AND EXISTS (
       SELECT 1 FROM runs qrun JOIN node_attempts n ON n.run_id=qrun.id AND n.id=${hitlRequests.flowNodeAttemptId}
       WHERE qrun.id=${hitlRequests.runId} AND qrun.status IN ('Running','NeedsInput','NeedsInputIdle')
         AND n.status IN ('Running','NeedsInput') AND n.action_resume->>'questionId'=${hitlRequests.id}

@@ -233,6 +233,9 @@ async function idleFromNeedsInput(db: Db, runId: string): Promise<boolean> {
       .where(and(
         eq(runs.id, runId),
         eq(runs.status, "NeedsInput"),
+        // An issued budget checkpoint owns this pause until its HITL supersedes
+        // any permission that arrived on the same prompt during checkpoint.
+        sql`${runs.budgetState}->'pauseCheckpoint' IS NULL`,
         permission ? eq(runs.executionAssignmentId, permission.assignmentId) : undefined,
       ))
       .returning({ id: runs.id });

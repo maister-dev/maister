@@ -76,6 +76,7 @@ import {
   DEFAULT_BUDGET_WARN_PCT,
   type BudgetTermination,
   type BudgetState,
+  type BudgetVerdict,
   type BudgetAxis,
   type BudgetLimits,
   type BudgetRung,
@@ -190,7 +191,17 @@ async function fetchPass1Candidates(db: Db): Promise<Pass1Candidate[]> {
     .where(
       and(
         eq(runs.status, "NeedsInput"),
+        sql`${runs.budgetState}->'pauseCheckpoint' IS NULL`,
         isNotNull(runs.keepaliveUntil),
+        // Already checkpointed sessions belong exclusively to Pass 1b. A
+        // delayed evidence capture must not send another host command.
+        notExists(db.select({ id: runSessionIncarnations.id })
+          .from(runSessionIncarnations)
+          .where(and(
+            eq(runSessionIncarnations.runId, runs.id),
+            eq(runSessionIncarnations.executionAssignmentId, runs.executionAssignmentId),
+            eq(runSessionIncarnations.state, "checkpointed"),
+          ))),
         lt(runs.keepaliveUntil, now),
         // A resolver parked on a permission_request lives at exactly this status.
         excludeActiveSyncAttempt(db),
@@ -244,6 +255,7 @@ async function fetchCheckpointedCandidates(db: Db): Promise<string[]> {
     .where(
       and(
         eq(runs.status, "NeedsInput"),
+        sql`${runs.budgetState}->'pauseCheckpoint' IS NULL`,
         eq(runSessionIncarnations.state, "checkpointed"),
         // The incarnation must belong to the run's CURRENT assignment. Between
         // `markResumed` (which mints the next assignment) and the create ack
@@ -332,6 +344,21 @@ async function runWithConcurrency<T>(
   await Promise.all(slots);
 }
 
+async function parkSweepCandidate(db: Db, runId: string): Promise<boolean> {
+  try {
+    return (await markCheckpointed(runId, { db })).ok;
+  } catch (error) {
+    if (!isMaisterError(error) || error.details?.reason !== "resumed_worktree_missing")
+      throw error;
+    log.warn(
+      { runId, reason: error.details.reason, code: error.code },
+      "[FIX:W14] permission checkpoint retained for checkout verification on next sweep",
+    );
+
+    return false;
+  }
+}
+
 async function runPass1(db: Db, hosts: ExecutionHosts): Promise<number> {
   const candidates = await fetchPass1Candidates(db);
 
@@ -386,9 +413,7 @@ async function runPass1(db: Db, hosts: ExecutionHosts): Promise<number> {
       );
     }
 
-    const transition = await markCheckpointed(row.id, { db });
-
-    if (transition.ok) {
+    if (await parkSweepCandidate(db, row.id)) {
       idled += 1;
       try {
         await releaseSlotOnIdle({ runId: row.id, db });
@@ -420,9 +445,7 @@ async function runPass1Checkpointed(db: Db): Promise<number> {
   let idled = 0;
 
   await runWithConcurrency(candidates, PER_PASS_CONCURRENCY, async (runId) => {
-    const transition = await markCheckpointed(runId, { db });
-
-    if (!transition.ok) return;
+    if (!(await parkSweepCandidate(db, runId))) return;
     idled += 1;
     log.info(
       { runId, arm: "checkpointed" },
@@ -1062,7 +1085,13 @@ async function fetchBudgetCandidates(db: Db): Promise<BudgetCandidate[]> {
     .from(runs)
     .where(
       and(
-        inArray(runs.status, ["Running", "WaitingOnChildren"]),
+        or(
+          inArray(runs.status, ["Running", "WaitingOnChildren"]),
+          and(
+            eq(runs.status, "NeedsInput"),
+            sql`${runs.budgetState}->'pauseCheckpoint' IS NOT NULL`,
+          ),
+        ),
         // ADR-185 / ADR-229: librarian and space_librarian turns own their own
         // deadline watchdogs and carry no execution policy; budget dispositions do not apply.
         notInArray(runs.runKind, ["librarian", "space_librarian"]),
@@ -1227,16 +1256,7 @@ function tokenCeilings(
   return { escalateLimit, hardLimit };
 }
 
-type BudgetMeter = "tokens" | "failures" | "wallclock";
-
-type BudgetVerdict = {
-  rung: BudgetRung;
-  scope: BudgetScope;
-  meter: BudgetMeter;
-  current: number;
-  limit: number;
-  specialistAssignmentId?: string;
-};
+type BudgetMeter = BudgetVerdict["meter"];
 
 const RUNG_ORDER: Record<BudgetRung, number> = {
   warn: 1,
@@ -1326,7 +1346,10 @@ async function evaluateBudgetForCandidate(
   // (0 rows → silent dead-end, re-evaluated forever). Task spend is still
   // enforced via any Running sibling of the task; tree scope (gated on the root
   // below) still covers the parked tree root.
-  const runTaskActive = candidate.status === "Running";
+  // The only exception is an older checkpoint issued before the verdict
+  // itself was durable, interrupted by a permission on the same prompt.
+  const runTaskActive = candidate.status === "Running" ||
+    (candidate.status === "NeedsInput" && !!candidate.budgetState?.pauseCheckpoint);
 
   // --- run scope (Running candidate only) -----------------------------------
   const runTokenCeilings = tokenCeilings(
@@ -1697,6 +1720,7 @@ async function actBudgetWarn(
     if (
       !current ||
       current.status !== "Running" ||
+      current.budgetState?.pauseCheckpoint ||
       (await currentBudgetTermination(tx, current))
     )
       return [];
@@ -1873,7 +1897,11 @@ async function actBudgetEscalate(
             throw new MaisterError("CONFLICT", "Budget checkpoint prompt changed");
         },
         onIssued: async (tx, checkpointCommandId) => {
-          const owner = { checkpointCommandId, promptCommandId: ownedSource.agentPrompt.commandId };
+          const owner = {
+            checkpointCommandId,
+            promptCommandId: ownedSource.agentPrompt.commandId,
+            decision: { verdict, mode },
+          };
           const [recorded] = await tx.update(runs).set({
             budgetState: sql`jsonb_set(coalesce(${runs.budgetState}, '{}'::jsonb),
               '{pauseCheckpoint}', ${JSON.stringify(owner)}::jsonb)`,
@@ -2812,6 +2840,16 @@ async function runBudgetPass(db: Db, hosts: ExecutionHosts): Promise<number> {
             : await actBudgetTerminateRun(db, hosts, candidate, verdict);
 
         if (didAct) acted++;
+
+        return;
+      }
+      // Recover the obligation recorded at issue even if a permission has
+      // interrupted the prompt or this meter would no longer trip.
+      const retained = candidate.budgetState?.pauseCheckpoint?.decision;
+
+      if (retained) {
+        if (await actBudgetEscalate(db, hosts, candidate, retained.verdict, retained.mode))
+          acted++;
 
         return;
       }

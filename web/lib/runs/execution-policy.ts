@@ -302,6 +302,14 @@ export const executionPresetSchema = z.enum([
 // separately as runs.budget_state (migration 0061).
 export type BudgetScope = "run" | "task" | "tree";
 export type BudgetRung = "warn" | "escalate" | "terminate";
+export type BudgetVerdict = {
+  rung: BudgetRung;
+  scope: BudgetScope;
+  meter: "tokens" | "failures" | "wallclock";
+  current: number;
+  limit: number;
+  specialistAssignmentId?: string;
+};
 export type BudgetLimits = {
   maxTokens?: number | null;
   hardMaxTokens?: number | null;
@@ -319,7 +327,12 @@ export type BudgetState = {
   notified?: Partial<Record<BudgetScope, BudgetRung>>;
   termination?: BudgetTermination;
   /** Issued in the checkpoint transaction, consumed by the budget pause. */
-  pauseCheckpoint?: { checkpointCommandId: string; promptCommandId: string };
+  pauseCheckpoint?: {
+    checkpointCommandId: string;
+    promptCommandId: string;
+    /** Older checkpoints require re-reading the meter to recover the decision. */
+    decision?: { verdict: BudgetVerdict; mode: "escalate" | "restorable" };
+  };
 };
 
 /** Server-owned stop cause, retained before teardown without declaring a terminal outcome. */

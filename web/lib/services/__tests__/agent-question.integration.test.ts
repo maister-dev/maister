@@ -3098,20 +3098,66 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   });
 
+  async function requestPrimaryPermission(ctx: Awaited<ReturnType<typeof seedLiveAssignedSession>>) {
+    const { runId } = ctx.seeded;
+    const owner = await ctx.hosts.forRun(runId);
+
+    await db.update(schema.runSessions).set({ executionAssignmentId: ctx.assignmentId })
+      .where(eq(schema.runSessions.runId, runId));
+    expect(await recordOwnedAgentPermission(db, owner, {
+      type: "session.permission_request", requestId: randomUUID(),
+      sessionId: ctx.sessionId, monotonicId: 1, toolCall: { name: "Bash" },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    })).toBe(true);
+
+    return owner;
+  }
+
+  it("retains an unavailable permission checkpoint while the same sweep expires an unrelated answered Run", async () => {
+    const ctx = await seedLiveAssignedSession({});
+    const { runId } = ctx.seeded;
+    const checkout = ctx.workspace!.worktreePath;
+
+    try {
+      const expiring = await seedParkedAssignedPrimaryQuestion({ requestedDisposition: "new_attempt", reuse: ctx });
+      const { seeded, question } = expiring;
+
+      await respondToHitl({ runId: seeded.runId, hitlRequestId: question.hitlRequestId, body: {
+        response: { target: "production" }, chosenDisposition: "new_attempt",
+      } }, { kind: "user", userId: ctx.launchFix.userId, label: "Admin", preauthorizedProjectId: seeded.projectId },
+      { db, executionHosts: ctx.hosts });
+      await db.update(schema.runs).set({ checkpointAt: new Date(0) }).where(eq(schema.runs.id, seeded.runId));
+      const owner = await requestPrimaryPermission(ctx);
+
+      await owner.checkpoint(ctx.sessionId);
+      await db.update(schema.runs).set({ keepaliveUntil: new Date(0) }).where(eq(schema.runs.id, runId));
+      await rename(checkout, checkout + ".offline");
+      const sweep = () => runSweepTick({ db, executionHosts: ctx.hosts });
+
+      expect(await sweep()).toMatchObject({ idledCount: 0, abandonedCount: 1 });
+      const read = await assignedAnswerReader(ctx.launchFix.userId, seeded.runId, question.hitlRequestId);
+
+      expect(await read()).toMatchObject({ state: "accepted", continuation: "refused", nextAction: "none" });
+      const [assignment] = await db.select().from(schema.executionAssignments)
+        .where(eq(schema.executionAssignments.id, ctx.assignmentId));
+
+      expect(assignment.state).toBe("active");
+      await rename(checkout + ".offline", checkout);
+      expect(await sweep()).toMatchObject({ idledCount: 1, abandonedCount: 0 });
+      expect(fake.callsOf("checkpointSession")
+        .filter((call) => call.envelope?.fence.runId === runId)).toHaveLength(1);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
   it("resumes an idle primary permission against its parked worktree and refuses a same-commit branch switch", async () => {
     const ctx = await seedLiveAssignedSession({});
     const { runId, acpSessionId } = ctx.seeded;
 
     try {
-      const owner = await ctx.hosts.forRun(runId);
+      const owner = await requestPrimaryPermission(ctx);
 
-      await db.update(schema.runSessions).set({ executionAssignmentId: ctx.assignmentId })
-        .where(eq(schema.runSessions.runId, runId));
-      expect(await recordOwnedAgentPermission(db, owner, {
-        type: "session.permission_request", requestId: randomUUID(),
-        sessionId: ctx.sessionId, monotonicId: 1, toolCall: { name: "Bash" },
-        options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
-      })).toBe(true);
       await owner.checkpoint(ctx.sessionId);
       expect(await markCheckpointed(runId, { db })).toEqual({ ok: true });
       await settlePausedPrompt(ctx);
@@ -3142,7 +3188,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   });
 
-  it("recovers the exact budget checkpoint after writable capture fails without stopping a second session", async () => {
+  it.each(["running", "permission"])("recovers the exact budget checkpoint after writable capture fails without stopping a second session (%s)", async (race) => {
     const ctx = await seedLiveAssignedSession({ dirtyWorktree: true });
     const { runId, projectId } = ctx.seeded;
     const checkout = ctx.workspace!.worktreePath;
@@ -3169,11 +3215,29 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         ingestDisposition: "accepted",
       });
       await rename(checkout, checkout + ".offline");
-      expect((await sweep()).budgetActedCount).toBe(0);
+      const remove = fake.onCall("checkpointSession", async ({ envelope }) => {
+        if (race === "permission" && envelope?.fence.runId === runId) await requestPrimaryPermission(ctx);
+      });
+
+      try {
+        expect((await sweep()).budgetActedCount).toBe(0);
+      } finally {
+        remove();
+      }
       expect(checkpoints()).toHaveLength(1);
       const [parked] = await db.select().from(schema.runSessionIncarnations)
         .where(eq(schema.runSessionIncarnations.id, ctx.incarnationId));
       expect(parked.state).toBe("checkpointed");
+      const [source] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
+
+      expect(source.status).toBe(race === "permission" ? "NeedsInput" : "Running");
+      if (race === "permission") {
+        // The obligation must survive even when a subsequent meter read
+        // would no longer select this Run.
+        await db.update(schema.runs).set({
+          budgetState: sql`jsonb_set(${schema.runs.budgetState}, '{ceilingOverride}', '{"run":{"maxTokens":9999}}'::jsonb)`,
+        }).where(eq(schema.runs.id, runId));
+      }
       await settlePausedPrompt(ctx);
       await rename(checkout + ".offline", checkout);
       expect((await sweep()).budgetActedCount).toBe(1);
@@ -3181,7 +3245,9 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       expect(checkpoints()).toHaveLength(1);
       const questions = await db.select().from(schema.hitlRequests)
         .where(eq(schema.hitlRequests.runId, runId));
-      expect(questions).toMatchObject([{
+      const pauses = questions.filter((row) => row.kind === "budget_breach");
+
+      expect(pauses).toMatchObject([{
         kind: "budget_breach", respondedAt: null,
         schema: {
           supervisorSessionId: ctx.sessionId,
@@ -3189,6 +3255,9 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
           parkedWorkspaceSnapshot: { headSha: ctx.workspace!.baseCommit },
         },
       }]);
+      expect(questions.filter((row) => row.kind === "permission")).toMatchObject(
+        race === "permission" ? [{ supersededByHitlRequestId: pauses[0].id, respondedAt: null }] : [],
+      );
       expect(await getHitlRequestsForRun(runId, projectId, { db, viewerUserId: ctx.launchFix.userId })).toHaveLength(1);
     } finally {
       await ctx.cleanup();
