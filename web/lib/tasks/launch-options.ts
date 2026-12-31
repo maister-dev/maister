@@ -25,7 +25,7 @@ import {
   type TaskIsolationPreview,
 } from "./launch-isolation";
 import { taskLaunchOptionsSchema } from "./launch-schema";
-import { taskLaunchPreview, taskLaunchPreviewState } from "./launch-preview";
+import { taskLaunchPreview, taskLaunchPreviewPurpose, taskLaunchPreviewState } from "./launch-preview";
 import {
   resolveTaskLaunchSettings,
   resolveServerFlowLaunchSettings,
@@ -144,6 +144,7 @@ export type TaskLaunchOptionsSnapshot = Readonly<{
   enrolledChoicesCursor?: string;
   placementV2?: TaskLaunchPlacementPolicy;
   activeVersionedLaunch?: TaskLaunchLifecycle | null;
+  competingLaunch?: true;
   isolation: TaskIsolationPreview;
 }>;
 
@@ -177,12 +178,15 @@ export async function taskLaunchOptionsSnapshot(
     },
   );
   const effectiveSelection = targetResolution.effectiveSelection;
+  const purpose = viewer?.actorId
+    ? taskLaunchPreviewPurpose(row.task.assignedAgentLinkId, selection.agentId, viewer.helperAuxiliary)
+    : "any";
 
   if (!effectiveSelection.agentId)
     return {
       taskId: row.task.id,
       taskRevision: row.task.revision,
-      ...(await taskLaunchPreview(db, row.task.id, effectiveSelection)),
+      ...(await taskLaunchPreview(db, row.task.id, effectiveSelection, purpose)),
       target: null,
     };
   const useVersionedPlacement =
@@ -256,7 +260,7 @@ export async function taskLaunchOptionsSnapshot(
 
     return { settings, settingsToken: "expectedSettingsToken" in request ? request.expectedSettingsToken : null };
   })();
-  const state = await taskLaunchPreviewState(db, row.task.id);
+  const state = await taskLaunchPreviewState(db, row.task.id, purpose);
   const runners = await loadProjectRunnerCatalog(db, row.project, {
     executionHostId: effectiveSelection.executionHostId,
   });

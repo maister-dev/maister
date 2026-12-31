@@ -415,8 +415,18 @@ async function requestReceipt(db: Db, row: LaunchEnvelope): Promise<TaskLaunchV2
 }
 
 /** Called only after the current project's launch authority has been checked. */
-export async function activeVersionedTaskLaunch(db: Db, projectId: string, taskId: string): Promise<TaskLaunchLifecycle | null> {
-  const [row] = await db.select(receiptColumns).from(taskLaunchRequests)
+export async function activeVersionedTaskLaunch(
+  db: Db,
+  projectId: string,
+  taskId: string,
+  purpose: "primary" | "helper",
+): Promise<{
+  lifecycle: TaskLaunchLifecycle;
+  placement: TaskLaunchPlacementPolicy;
+} | "competing" | null> {
+  const [row] = await db.select({
+    ...receiptColumns, execution: taskLaunchRequests.executionWitness,
+  }).from(taskLaunchRequests)
     .leftJoin(taskLaunchIntents, eq(taskLaunchIntents.id, taskLaunchRequests.id))
     .where(and(
       eq(taskLaunchRequests.projectId, projectId), eq(taskLaunchRequests.taskId, taskId),
@@ -424,7 +434,10 @@ export async function activeVersionedTaskLaunch(db: Db, projectId: string, taskI
       sql`(${taskLaunchRequests.state} IN ('pending_source','held') OR ${taskLaunchRequests.state} = 'accepted'
         AND ${taskLaunchIntents.state} IN ('queued','preparing','run_bound','held'))`,
     )).limit(1);
-  return row ? requestLifecycle(db, row) : null;
+  if (!row) return null;
+  if ((row.execution?.role === "auxiliary") !== (purpose === "helper")) return "competing";
+
+  return { lifecycle: await requestLifecycle(db, row), placement: storedPlacement(row) };
 }
 
 export async function versionedTaskLaunchForUser(db: Db, requestId: string, userId: string) {

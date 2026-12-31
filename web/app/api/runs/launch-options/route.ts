@@ -66,6 +66,7 @@ import * as schemaModule from "@/lib/db/schema";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
+import { isNonCodeReportRunEvidence } from "@/lib/tasks/completion-evidence";
 import { automaticArmStateSql } from "@/lib/tasks/qualification-predicates";
 import { classifyTaskLaunchStatus } from "@/lib/tasks/task-next-action";
 import { activeTaskLaunches } from "@/lib/queries/task-launch-status";
@@ -991,7 +992,7 @@ async function readLaunchOptions(
         }
       : null,
   };
-  const launchPreview = await taskLaunchPreviewState(client, task.id);
+  const launchPreview = await taskLaunchPreviewState(client, task.id, "primary");
   const activeIntent = (await activeTaskLaunches(client, [task.id])).get(task.id);
   const approvedHttpMcpRefs =
     !versioned && !captureEnabled && compatibleManifest
@@ -1175,6 +1176,8 @@ async function readLaunchOptions(
         | "InFlight"
         | "Done"
         | "Abandoned",
+      awaitingReportAcceptance: task.status === "InFlight" && latestFlowRun?.status === "Done" &&
+        latestFlowRun.runKind === "agent" && isNonCodeReportRunEvidence(latestFlowRun),
       hasActiveRun:
         latestFlowRun !== null &&
         !["Done", "Failed", "Abandoned", "Crashed"].includes(
@@ -1225,7 +1228,10 @@ async function readLaunchTracking(
 ) {
   return db.transaction(async (tx) => {
     await assertTaskLaunchUserAuthority(tx, projectId, viewer.userId, ["launchRun"]);
-    const activeVersionedLaunch = await activeVersionedTaskLaunch(tx, projectId, viewer.taskId);
+    const discovery = await activeVersionedTaskLaunch(tx, projectId, viewer.taskId, "primary");
+
+    if (discovery === "competing") return { competingLaunch: true as const };
+    const activeVersionedLaunch = discovery?.lifecycle;
     const receipt = activeVersionedLaunch?.receipt;
     const host = schemaModule.executionHosts;
     const [assignedHost] = receipt?.kind === "bound"
@@ -1233,6 +1239,7 @@ async function readLaunchTracking(
       : [];
     return {
       ...(activeVersionedLaunch ? { activeVersionedLaunch } : {}),
+      ...(discovery ? { activeLaunchPlacement: discovery.placement } : {}),
       ...(assignedHost ? { assignedHost } : {}),
     };
   });

@@ -8,6 +8,7 @@ import { getDb } from "@/lib/db/client";
 import { tasks } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
+import { taskLaunchPreviewPurpose } from "@/lib/tasks/launch-preview";
 import { launchRefusal } from "@/lib/tasks/launch-resolution";
 import {
   readTaskLaunchOptions,
@@ -42,7 +43,7 @@ export async function GET(request: Request): Promise<NextResponse> {
     try {
       return await db.transaction(async (tx) => {
         const [task] = await tx
-          .select({ projectId: tasks.projectId })
+          .select({ projectId: tasks.projectId, assignedAgentLinkId: tasks.assignedAgentLinkId })
           .from(tasks)
           .where(eq(tasks.id, selection.taskId));
 
@@ -50,9 +51,11 @@ export async function GET(request: Request): Promise<NextResponse> {
         await assertTaskLaunchUserAuthority(tx, task.projectId, user.id, [
           "launchRun",
         ]);
-        const active = lifecycle
-          ? await activeVersionedTaskLaunch(tx, task.projectId, selection.taskId)
+        const purpose = taskLaunchPreviewPurpose(task.assignedAgentLinkId, selection.agentId, helperAuxiliary);
+        const discovery = lifecycle
+          ? await activeVersionedTaskLaunch(tx, task.projectId, selection.taskId, purpose)
           : null;
+        const active = discovery && discovery !== "competing" ? discovery.lifecycle : null;
 
         if (lifecycle) {
           const acceptsJson = request.headers
@@ -76,7 +79,7 @@ export async function GET(request: Request): Promise<NextResponse> {
               { actorId: user.id, helperAuxiliary },
             );
 
-            return NextResponse.json(snapshot, {
+            return NextResponse.json(discovery === "competing" ? { ...snapshot, competingLaunch: true } : snapshot, {
               headers: { "Cache-Control": "private, no-store", Vary: "Accept" },
             });
           }

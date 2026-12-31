@@ -1247,6 +1247,20 @@ describe("joint authorization gate for automatic direct-agent work", () => {
           expectedSettingsToken: (await taskLaunchV2Preview(client, taskId,
             { ...selection, placement }, { helperAuxiliary: true })).settingsToken,
         }, randomUUID());
+    const primaryPreview = await readLaunchOptions(taskId);
+
+    expect(primaryPreview.status).toBe(200);
+    const primaryBody = await primaryPreview.json();
+
+    expect(primaryBody).toMatchObject({ competingLaunch: true, activeLaunch: null });
+    expect(primaryBody).not.toHaveProperty("activeVersionedLaunch");
+    if (version === 1) {
+      const options = await taskLaunchOptionsSnapshot(
+        client, projectId, { ...selection, taskId }, undefined, { helperAuxiliary: true },
+      );
+
+      expect(options.activeLaunch).toMatchObject({ intentId: "intentId" in helper ? helper.intentId : null });
+    }
     await expect(replace("requestId" in helper ? helper.requestId : helper.intentId, helper.stateVersion))
       .rejects.toMatchObject({ details: { reason: "launch_state_changed" } });
     await cancel(helper);

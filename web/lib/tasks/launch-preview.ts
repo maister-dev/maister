@@ -16,11 +16,21 @@ import { previewTaskIsolation, type TaskIsolationPreview } from "./launch-isolat
 import { taskLaunchIntents, taskLaunchRequests } from "@/lib/db/schema";
 import { bindTaskLaunchPlacementToken } from "@/lib/execution-host/project-preference";
 
+/** An explicit agent without an assignment is always auxiliary, including legacy callers. */
+export function taskLaunchPreviewPurpose(
+  assignedAgentLinkId: string | null,
+  agentId: string | undefined,
+  helperRequested?: boolean,
+): "primary" | "helper" {
+  return agentId && (helperRequested || !assignedAgentLinkId) ? "helper" : "primary";
+}
+
 /** Called after project launch authorization; exposes no input or principal credentials. */
 export async function taskLaunchPreview(
   db: Db,
   taskId: string,
   selection: Partial<TaskLaunchRequest>,
+  purpose: "primary" | "helper" | "any",
 ): Promise<{
   settingsToken: string;
   qualification: TaskQualificationSummary | null;
@@ -30,7 +40,7 @@ export async function taskLaunchPreview(
 }> {
   const [{ metadataToken, placement, projectId, isolationSlots, isolationFlowRevisionId }, state] = await Promise.all([
     taskLaunchSettingsPreview(db, taskId, selection),
-    taskLaunchPreviewState(db, taskId),
+    taskLaunchPreviewState(db, taskId, purpose),
   ]);
 
   return {
@@ -49,9 +59,11 @@ export async function taskLaunchPreview(
 export async function taskLaunchPreviewState(
   db: Db,
   taskId: string,
+  purpose: "primary" | "helper" | "any" = "any",
 ): Promise<{
   qualification: TaskQualificationSummary | null;
   activeLaunch: TaskLaunchReceipt | null;
+  competingLaunch?: true;
 }> {
   const [qualifications, intents] = await Promise.all([
     getTaskQualificationSummaries(db, [taskId]),
@@ -75,6 +87,12 @@ export async function taskLaunchPreviewState(
       .limit(1),
   ]);
   const intent = intents[0]?.intent;
+  const helper = intent?.executionWitness?.role === "auxiliary" ||
+    (intent?.settingsSnapshot.version === 2 && intent.settingsSnapshot.serverExecution?.kind === "agent_trigger");
+
+  if (intent && purpose !== "any" && helper !== (purpose === "helper"))
+    return { qualification: qualifications.get(taskId) ?? null, activeLaunch: null, competingLaunch: true };
+
   return {
     qualification: qualifications.get(taskId) ?? null,
     activeLaunch: intent ? await readTaskLaunchReceipt(db, intent) : null,
