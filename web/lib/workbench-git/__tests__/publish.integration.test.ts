@@ -23,6 +23,7 @@ import {
   vi,
 } from "vitest";
 
+import { getDb } from "@/lib/db/client";
 import { createTask } from "@/lib/services/tasks";
 import { MaisterError } from "@/lib/errors";
 import {
@@ -1275,7 +1276,7 @@ describe("publish under a public branch name", () => {
       db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
     })).branchContinuation?.reviewedSource ?? undefined;
     const initialReview = await readReview();
-    const resolutionFrozen = await db.transaction(async (tx) =>
+    const resolutionFrozen = await getDb().transaction(async (tx) =>
       isTaskResolutionFrozen(await lockOwningWorkspaceForUpdate(tx, runId)));
 
     expect.soft(resolutionFrozen).toBe(true);
@@ -1409,11 +1410,19 @@ describe("publish under a public branch name", () => {
         observedHead: candidate,
       });
 
+      const completedState = await loadGitState({
+        db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
+      });
+
+      expect.soft(completedState.actions).toContainEqual(expect.objectContaining({
+        id: "exportBranch", enabled: false,
+      }));
       await commitFile(path, "cart.txt", "v3", "unreviewed follow-up");
       await expect.soft(publish(runId, { branchName: remoteBranch })).rejects.toMatchObject({
         details: { reason: "existing_branch_confirmation_required" },
       });
       expect(await remoteHead(repo.remote, remoteBranch)).toBe(candidate);
+      expect((await workspaceRow(db, workspaceId)).branchDelivery).toEqual(done.branchDelivery);
     } finally {
       readPr.mockRestore();
       push.mockRestore();

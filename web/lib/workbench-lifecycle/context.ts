@@ -28,6 +28,7 @@ import {
   assertScratchRunVisibleForActor,
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
+import { assertIndependentPublicationAllowed } from "@/lib/workbench-git/branch-continuation";
 import { loadWorkbenchGitFacts } from "@/lib/workbench-git/facts";
 import {
   deriveWorkbenchGitActions,
@@ -60,6 +61,7 @@ function lifecyclePolicyInput(ctx: LifecycleContext): WorkbenchGitPolicyInput {
     hasWorkspace: ctx.workspace !== null,
     workspaceRemoved: ctx.workspace?.removedAt !== null,
     workspaceArchived: ctx.workspace?.archivedBranch !== null,
+    hasBranchContinuation: Boolean(ctx.workspace?.branchDelivery?.continuationWitness),
     ...ctx.facts?.policy,
     claimOwnerUserId: ctx.reworkClaimOwnerUserId ?? null,
     viewerUserId: ctx.viewerUserId ?? null,
@@ -83,6 +85,7 @@ export function requireActionAllowed(
   options?: { allowPausedBudgetRun?: boolean },
 ): void {
   if (id !== "stop") assertCodeDeliveryAllowed(ctx.run, id);
+  if (id === "exportBranch") assertIndependentPublicationAllowed(ctx.workspace?.branchDelivery);
   const action = deriveWorkbenchGitActions(lifecyclePolicyInput(ctx)).find(
     (candidate) => candidate.id === id,
   );

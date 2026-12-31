@@ -86,6 +86,7 @@ export type WorkbenchGitPolicyInput = {
   worktreePresent?: boolean | null;
   busy?: boolean;
   promotionState?: string | null;
+  hasBranchContinuation?: boolean;
   publishedBranch?: string | null;
   hasRemote?: boolean | null;
   prUrl?: string | null;
@@ -235,6 +236,8 @@ function factRefusal(
     case "discardChanges":
       return null;
     case "exportBranch":
+      if (input.hasBranchContinuation) return "unsupported-run";
+
       return input.hasRemote === false ? "no-remote" : null;
     case "update":
       if (input.runKind === "scratch" || input.updateSupported === false) {

@@ -1297,6 +1297,7 @@ export const getRunDetail = cache(async function getRunDetail(
             promotionClaimedAt: row.promotionClaimedAt,
             prUrl: row.prUrl,
             prState: row.prState,
+            branchDelivery: row.branchDelivery,
             publishedBranch: row.publishedBranch,
             publishedRemote: row.publishedRemote,
           }

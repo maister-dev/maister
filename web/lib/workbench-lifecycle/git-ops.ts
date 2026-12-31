@@ -1,7 +1,5 @@
 import "server-only";
 
-import { assertIndependentPublicationAllowed } from "@/lib/workbench-git/branch-continuation";
-
 import type { ZodType } from "zod";
 import type {
   CreateWorkbenchHandoffBranchInput,
@@ -242,8 +240,6 @@ export async function createWorkbenchHandoffBranch(
 
   const workspace = requireWorkspace(ctx);
 
-  assertIndependentPublicationAllowed(workspace.branchDelivery);
-
   const remote = validateInput(remoteNameSchema, args.remote, "remote");
   const handoffBranch = validateInput(
     branchNameSchema,
@@ -478,8 +474,6 @@ export async function exportWorkbenchBranch(
   requireActionAllowed(ctx, "exportBranch");
 
   const workspace = requireWorkspace(ctx);
-
-  assertIndependentPublicationAllowed(workspace.branchDelivery);
 
   const remote = validateInput(remoteNameSchema, args.remote, "remote");
   const remotes = await deps.listRemotes({
