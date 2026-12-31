@@ -204,6 +204,26 @@ export async function assertAgentRetryClaim(
   return intent;
 }
 
+/** Fence the provider of every selected bundle through allocation, including separately attached packages. */
+async function lockRetrySkillProviders(db: Db, recipe: ProjectAgentRetryRecipe): Promise<void> {
+  const pins = recipe.version === 2 ? recipe.projectAgentProfile?.selectedSkillPins : undefined;
+
+  if (!pins?.length) return;
+  const { rows } = await db.execute(sql`
+    SELECT a.id FROM jsonb_to_recordset(${JSON.stringify(pins)}::jsonb)
+      AS pin("attachmentId" text, "packageName" text, "packageInstallId" text, "resolvedRevision" text, "bundleId" text)
+    JOIN project_package_attachments a ON a.id = pin."attachmentId" AND a.project_id = ${recipe.projectId}
+      AND a.package_name = pin."packageName" AND a.package_install_id = pin."packageInstallId"
+    JOIN package_installs i ON i.id = a.package_install_id AND i.resolved_revision = pin."resolvedRevision"
+    JOIN capability_imports b ON b.package_install_id = i.id AND b.capability_ref_id = pin."bundleId"
+    JOIN project_ready_capability_imports(${recipe.projectId}) ready ON ready.id = b.id AND ready.catalog_enabled
+    WHERE i.package_status = 'Installed' AND i.trust_status IN ('trusted','trusted_by_policy')
+    ORDER BY a.id, b.id FOR SHARE OF a, i, b
+  `);
+
+  if (rows.length !== pins.length) throw retryRefusal("retry_context_changed");
+}
+
 /** Only database state is read under lifecycle locks; package bytes were validated before this transaction. */
 export async function assertRetryRecipeCurrent(
   db: Db,
@@ -275,6 +295,7 @@ export async function assertRetryRecipeCurrent(
     throw retryRefusal("retry_context_changed");
   if (!(await retryGrantsCurrent(db, link, recipe.version === 2 ? recipe.projectAgentProfile : null)))
     throw retryRefusal("retry_context_changed");
+  await lockRetrySkillProviders(db, recipe);
   if (
     retryRecipeStrategy(recipe) === "fresh_qualification" &&
     (project.taskQualificationOverride ?? project.taskQualificationBaseline) !==

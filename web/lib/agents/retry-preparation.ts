@@ -24,7 +24,7 @@ import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { launchSourceHostIds } from "@/lib/tasks/launch-source-authority";
 import { prepareProjectSpecialistReplacement } from "./project-specialist-retry";
 import { buildOperationalContract } from "./launch-contract";
-import { retainedProjectAgentProfile } from "./project-instance-profile";
+import { assertRetainedAgentSkillPins, retainedProjectAgentProfile } from "./project-instance-profile";
 
 import {
   executionHostProjectGrants,
@@ -215,6 +215,20 @@ export async function prepareAgentRetry(
   if (context.effective.parsed.flow) reason = "retry_source_unsupported";
   if (!reason && !(await retryGrantsCurrent(db, context.link, source.projectAgentProfile)))
     reason = "retry_context_changed";
+  // Validate package bytes before preparation, outside the source and allocation locks.
+  if (!reason && source.projectAgentProfile?.selectedSkillPins?.length) {
+    try {
+      await assertRetainedAgentSkillPins(db, source.projectAgentProfile);
+    } catch (error) {
+      if (!(error instanceof MaisterError) || !["CONFIG", "PRECONDITION"].includes(error.code))
+        throw error;
+      log.warn(
+        { runId, projectId: source.projectId, reason: error.details?.reason },
+        "Agent retry refused because the selected skills changed",
+      );
+      reason = "retry_context_changed";
+    }
+  }
   const evidence =
     reason || replacement || strategy === "fresh_qualification"
       ? {}

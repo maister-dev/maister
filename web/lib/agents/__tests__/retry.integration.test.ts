@@ -14,6 +14,7 @@ import {
   getAgentRetryReceipt,
 } from "@/lib/agents/retry";
 import { parseAgentRetryRecipe } from "@/lib/agents/retry-snapshot";
+import { assertRetryRecipeCurrent } from "@/lib/agents/retry-ownership";
 import { prepareUndispatchedAgentFailure } from "@/lib/agents/finalization";
 import { getAgentRetryBatchOptions } from "@/lib/agents/retry-batch";
 import { runs, runSessions, platformAcpRunners, capabilityRecords, agentProjectMcpAdditions } from "@/lib/db/schema";
@@ -28,6 +29,7 @@ import { rearmAgentRetryCleanup } from "@/lib/agents/retry";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { seedAgentRun } from "@/test-support/agent-run-seed";
+import { seedReviewSkillPins } from "@/test-support/agent-grants";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
 import { qualificationFixture } from "@/test-support/task-qualification";
@@ -811,8 +813,7 @@ it.each(["absent", "captured"] as const)(
   },
 );
 
-it("refuses a retry whose frozen MCP permissions exceed the attachment after acceptance", async () => {
-  const source = await fixture("none");
+async function acceptRetryWithGrants(source: Awaited<ReturnType<typeof fixture>>) {
   const { rows: [binding] } = await database.pool.query<{
     agent_id: string;
     id: string;
@@ -840,6 +841,13 @@ it("refuses a retry whose frozen MCP permissions exceed the attachment after acc
   const accepted = await acceptAgentRetry(database.db, source.runId, source.userId, {
     runnerId: source.runnerId, requestKey: randomUUID(), previewFingerprint: options.previewFingerprint,
   });
+
+  return { accepted, profile };
+}
+
+it("refuses a retry whose frozen MCP permissions exceed the attachment after acceptance", async () => {
+  const source = await fixture("none");
+  const { accepted } = await acceptRetryWithGrants(source);
   await database.pool.query(
     "UPDATE agent_project_links SET tool_authority_override=$2 WHERE project_id=$1",
     [source.projectId, { withheldOptionalMcps: ["design"] }],
@@ -850,6 +858,64 @@ it("refuses a retry whose frozen MCP permissions exceed the attachment after acc
   expect((await database.pool.query("SELECT id FROM runs WHERE retry_of_run_id=$1", [source.runId])).rowCount)
     .toBe(0);
 });
+
+it.each(["untrusted", "changed", "unchanged"] as const)(
+  "checks the separately selected skill before retry allocation when the provider is %s",
+  async (state) => {
+    const source = await fixture("worktree");
+    const pins = await seedReviewSkillPins(database, source.projectId, path.join(root, source.projectId));
+
+    await database.pool.query(
+      "UPDATE agent_project_links SET selected_skill_pins=$2::jsonb WHERE project_id=$1",
+      [source.projectId, JSON.stringify(pins)],
+    );
+    const { accepted, profile } = await acceptRetryWithGrants(source);
+
+    expect(profile.selectedSkillPins).toEqual(pins);
+    const [intent] = await database.db.select().from(agentRetryIntents)
+      .where(eq(agentRetryIntents.id, accepted.retryIntentId));
+    const recipe = parseAgentRetryRecipe(intent.recipe);
+
+    if (recipe.version !== 2) throw new Error("Expected project retry recipe");
+    if (state === "untrusted")
+      await database.pool.query(
+        "UPDATE package_installs SET trust_status='untrusted' WHERE id=$1",
+        [pins[0].packageInstallId],
+      );
+    if (state === "changed")
+      await writeFile(path.join(root, source.projectId, "tools", "skills", "review", "SKILL.md"), "# Edited\n");
+    if (state === "untrusted")
+      await expect(database.db.transaction((tx) => assertRetryRecipeCurrent(tx, recipe)))
+        .rejects.toMatchObject({ details: { reason: "retry_context_changed" } });
+    if (state === "unchanged") {
+      await database.db.transaction(async (tx) => {
+        await assertRetryRecipeCurrent(tx, recipe);
+        await expect(database.pool.query(
+          "SELECT id FROM package_installs WHERE id=$1 FOR UPDATE NOWAIT",
+          [pins[0].packageInstallId],
+        )).rejects.toMatchObject({ code: "55P03" });
+      });
+    }
+
+    await runAgentRetryAdmissionSweep(database.db);
+    const receipt = await getAgentRetryReceipt(database.db, source.runId, accepted.retryIntentId, source.userId);
+
+    if (state === "unchanged") {
+      expect(receipt).toMatchObject({ intentState: "launched", runStatus: "Pending" });
+      const [successor] = await database.db.select().from(runs).where(eq(runs.retryOfRunId, source.runId));
+
+      expect(successor.id).toBe(receipt.runId);
+      expect(successor.projectAgentProfile?.selectedSkillPins).toEqual(pins);
+    } else {
+      expect(receipt).toMatchObject({ intentState: "refused", refusalReason: "retry_context_changed", runId: null });
+      const [refused] = await database.db.select().from(agentRetryIntents)
+        .where(eq(agentRetryIntents.id, accepted.retryIntentId));
+
+      expect(refused.allocation).toBeNull();
+      expect(await database.db.select().from(runs).where(eq(runs.retryOfRunId, source.runId))).toEqual([]);
+    }
+  },
+);
 
 it("IT-UX-14 accepts one immutable retry of a proven pre-work failure, converges replay and concurrent admission, and leaves a capacity-queued child visible", async () => {
   const snapshot = {
