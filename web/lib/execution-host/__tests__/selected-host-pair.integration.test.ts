@@ -58,6 +58,7 @@ import { verifyToken } from "@/lib/tokens/verify";
 import { reserveMediaPublication } from "@/lib/execution-host/media-publication-evidence";
 import { workspaceCaptureControl } from "@/lib/execution-host/workspace-capture-control";
 import {
+  agents,
   capabilityImports,
   projectDependencySetupReceipts,
   platformAcpRunners,
@@ -75,6 +76,7 @@ import {
   executionEventStreams,
   runs,
   tasks,
+  taskLaunchHostReservations,
   taskLaunchIntents,
   workspaces,
 } from "@/lib/db/schema";
@@ -382,6 +384,95 @@ it("IT-HPL-03 advances an eligible request past 100 earlier busy pins", async ()
     expect(blocked.total).toBe(100);
     },
   );
+}, 180_000);
+
+it("reclaims the same transferred host slot after agent pool admission is deferred", async () => {
+  await withSelectedHostCase("stage_d_reclaim_bound", async ({ database, root, resources }) => {
+    const db = database.db;
+    const { projectId, userId, repo, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
+    const supervisor = await startRealSupervisor({
+      env: { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }) },
+      fixtureAdapters: ["codex"],
+    });
+
+    resources.defer(() => supervisor.kill());
+    resources.defer(closeDb);
+    resources.defer(stopRuntimeEventConsumers);
+    resources.defer(() => { session.userId = ""; });
+    session.userId = userId;
+    const { hostKey } = await identityOf(supervisor.url);
+
+    vi.stubEnv("DB_URL", database.databaseUrl);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", supervisor.url);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", hostKey);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+    vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "3");
+    const registered = await ensureLocalExecutionDataPlane({ db });
+    if (registered.status !== "registered") throw new Error("The fixture supervisor refused registration");
+    const hostId = registered.host.id;
+    const actor = await interactiveTaskLaunchPrincipal();
+    const { agentId, installedPath } = await seedTaskAgentFlowFacadeFixture(database, {
+      projectId, flowId, root, triggers: ["manual"],
+    });
+    const source = join(installedPath, "maister-agents", "facade.md");
+    await writeFile(source, (await readFile(source, "utf8"))
+      .replace(/^flow:.*\n/mu, "").replace("workspace: worktree", "workspace: none"));
+    await db.update(agents).set({ workspace: "none" }).where(eq(agents.id, agentId));
+    const selection = { agentId, placement: { kind: "pinned", executionHostId: hostId } } as const;
+    const submit = async (number: number) => {
+      const [task] = await db.insert(tasks).values({
+        id: randomUUID(), projectId, number, title: "Agent pool wait", prompt: "Report", runnerId,
+      }).returning();
+      const preview = await taskLaunchV2Preview(db, task.id, selection);
+      const receipt = await acceptVersionedInteractiveTaskLaunch(db, actor, {
+        taskId: task.id, ...selection, expectedTaskRevision: preview.taskRevision,
+        expectedSettingsToken: preview.settingsToken,
+      }, randomUUID());
+
+      return receipt.requestId;
+    };
+    await seedRun(db, { projectId, runKind: "agent", agentWorkspace: "none", status: "Running" });
+    const owner = await submit(1);
+    const other = await submit(2);
+    await reconcilePendingTaskLaunchSources(db);
+    const bound = await prepareTaskLaunchIntent(db, owner);
+
+    expect(bound).toMatchObject({ state: "run_bound", snapshot: { workspace: "none" } });
+    if (!bound.runId) throw new Error("Expected a bound pending Run");
+    const runId = bound.runId;
+    const assignment = await getActiveAssignment(db, runId);
+    const reservations = () => db.select().from(taskLaunchHostReservations)
+      .where(eq(taskLaunchHostReservations.hostId, hostId));
+    const initial = await reservations();
+
+    expect(initial).toEqual([expect.objectContaining({
+      intentId: owner, state: "transferred", assignmentId: assignment?.id, runId,
+    })]);
+    await vi.waitFor(async () => {
+      await advanceAddressedWorkspaceAdmission(db, runId);
+      await projectExecutionEvents({ db, projector: canonicalLifecycleProjector, runId });
+      const [workspace] = await db.select().from(workspaces).where(eq(workspaces.runId, runId));
+      expect(workspace?.workspaceMaterializationGeneration).toBe(1);
+    }, { timeout: 15_000 });
+    vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "1");
+    expect((await tryStartRun(runId, { db })).started).toBe(false);
+    const [deferred] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, owner));
+
+    expect(deferred).toMatchObject({ state: "queued", reason: "launch_capacity_wait", runId });
+    vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "3");
+    expect(await prepareTaskLaunchIntent(db, other)).toMatchObject({
+      state: "queued", reason: "launch_execution_host_capacity", runId: null,
+    });
+    await vi.waitFor(async () => {
+      const [row] = await db.select({ due: sql<boolean>`${taskLaunchIntents.dueAt} <= clock_timestamp()` })
+        .from(taskLaunchIntents).where(eq(taskLaunchIntents.id, owner));
+      expect(row.due).toBe(true);
+    }, { timeout: 5_000 });
+    expect(await prepareTaskLaunchIntent(db, owner)).toMatchObject({ state: "run_bound", runId });
+    expect((await tryStartRun(runId, { db })).started).toBe(true);
+    expect(await getActiveAssignment(db, runId)).toMatchObject({ id: assignment?.id, executionHostId: hostId });
+    expect(await reservations()).toEqual(initial);
+  });
 }, 180_000);
 
 it("IT-HPL-03 yields the last slot to an equally ranked backlogged pool after a flow debit", async () => {
