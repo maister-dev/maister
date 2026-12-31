@@ -69,7 +69,11 @@ the recorded PR base takes precedence over the original launch default.
 
 A legacy local checkout compares the origin fetch URL and its single effective
 push URL with the recorded repository identity. Host names are normalized,
-but repository paths remain case-sensitive. The witness binds the permitted
+but repository paths remain case-sensitive. Absolute paths and `file:` URLs
+use explicit `file:` identities that retain the full path including any
+`.git` suffix. A historical path-only digest cannot distinguish those local
+destinations. Such a receipt requires a new verified publication.
+The witness binds the permitted
 delivery strategy. An original PR requires `pull_request`, while a branch
 without a PR requires `publish_branch`. A mismatch fails before claiming.
 
@@ -124,7 +128,14 @@ head as an exact lease and the immutable candidate commit. Sync retains
 the verified destination and records the resulting head for the next
 update. Recovery can replay a correction push only at the persisted
 push phase and candidate. It checks the repository before accepting a
-landed push.
+landed push. Before updating a correction, Web stores the claim, repository
+digest, remote, branch, prior head and candidate in
+`branchDelivery.pendingUpdate`. If the private checkout advances after
+a creation or update landed, recovery records the original candidate
+and returns `review_source_changed`. Review the newer commit against the
+verified publication before approving a separate push. A competing head
+cannot prove delivery even if it matches the newer checkout.
+
 After observing an absent destination and authorizing
 the effect, Web records the claim, repository digest, remote, branch and
 exact source commit in `branchDelivery.pendingCreation`. A retry can
