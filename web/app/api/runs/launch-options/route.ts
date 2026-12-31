@@ -63,6 +63,7 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
 import { automaticArmStateSql } from "@/lib/tasks/qualification-predicates";
 import { classifyTaskLaunchStatus } from "@/lib/tasks/task-next-action";
+import { activeTaskLaunches } from "@/lib/queries/task-launch-status";
 import {
   isEngineCompatible,
   isSchemaVersionSupported,
@@ -966,6 +967,7 @@ async function readLaunchOptions(
       : null,
   };
   const launchPreview = await taskLaunchPreviewState(client, task.id);
+  const activeIntent = (await activeTaskLaunches(client, [task.id])).get(task.id);
   const approvedHttpMcpRefs =
     !versioned && !captureEnabled && compatibleManifest
       ? await (async () => {
@@ -1164,18 +1166,9 @@ async function readLaunchOptions(
       }),
       linkTaskParticipation: assignedAgent?.taskParticipation ?? null,
       qualificationFreshness: launchPreview.qualification?.freshness ?? null,
-      activeIntentReason:
-        launchPreview.activeLaunch?.queueReason ??
-        launchPreview.activeLaunch?.reason ??
-        null,
-      activeIntentState:
-        launchPreview.activeLaunch?.state === "queued" ||
-        launchPreview.activeLaunch?.state === "preparing" ||
-        launchPreview.activeLaunch?.state === "run_bound" ||
-        launchPreview.activeLaunch?.state === "held"
-          ? launchPreview.activeLaunch.state
-          : null,
-      activeIntentBasis: launchPreview.activeLaunch?.basis ?? null,
+      activeIntentReason: activeIntent?.blockerReason ?? null,
+      activeIntentState: activeIntent?.state ?? null,
+      activeIntentBasis: activeIntent?.basisKind ?? null,
     }),
   };
 
@@ -1195,6 +1188,27 @@ async function readLaunchOptions(
     projectId: project.id,
     repoPath: project.repoPath,
   };
+}
+
+/** Existing requests stay visible when a new launch cannot mint a settings token. */
+async function readLaunchTracking(
+  db: Db,
+  projectId: string,
+  viewer: Readonly<{ userId: string; taskId: string }>,
+) {
+  return db.transaction(async (tx) => {
+    await assertTaskLaunchUserAuthority(tx, projectId, viewer.userId, ["launchRun"]);
+    const activeVersionedLaunch = await activeVersionedTaskLaunch(tx, projectId, viewer.taskId);
+    const receipt = activeVersionedLaunch?.receipt;
+    const host = schemaModule.executionHosts;
+    const [assignedHost] = receipt?.kind === "bound"
+      ? await tx.select({ id: host.id, displayName: host.displayName }).from(host).where(eq(host.id, receipt.actualExecutionHostId))
+      : [];
+    return {
+      ...(activeVersionedLaunch ? { activeVersionedLaunch } : {}),
+      ...(assignedHost ? { assignedHost } : {}),
+    };
+  });
 }
 
 async function finalizeLaunchOptions(
@@ -1219,6 +1233,7 @@ async function finalizeLaunchOptions(
     return {
       options: {
         ...options,
+        ...await readLaunchTracking(db, projectId, viewer),
         settingsToken: null,
         branches: [],
         branchesUnavailable: true,
@@ -1238,13 +1253,20 @@ async function finalizeLaunchOptions(
     projectId, slots: localPreview.isolationSlots, placement: null,
     flowRevisionId: localPreview.isolationFlowRevisionId,
   }) : undefined;
-  const selectedHostRunner = options.selectedFlowId && versionedPreview?.placement.kind === "pinned" && options.selectedProjectRunnerIds.length > 0
+  const workspace = options.assignedAgent
+    ? {
+        agentId: options.assignedAgent.agentId,
+        readOnlyCheckout: options.assignedAgent.workspace === "repo_read",
+        requiresRepositorySource: options.assignedAgent.workspace !== "none",
+      }
+    : placementFlow;
+  const selectedHostRunner = workspace && versionedPreview?.placement.kind === "pinned" && options.selectedProjectRunnerIds.length > 0
     ? await enrolledLaunchRunnerPreview(
         db,
         projectId,
         versionedPreview.placement.executionHostId,
         options.selectedProjectRunnerIds,
-        placementFlow,
+        workspace,
       )
     : null;
   const verifiedSource = versionedPreview && (await launchSourceHostIds(db, projectId, versionedPreview.placement))[0];
@@ -1263,22 +1285,10 @@ async function finalizeLaunchOptions(
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)
       : null,
   ]);
-  const { activeVersionedLaunch, assignedHost } = await db.transaction(async (tx) => {
-    await assertTaskLaunchUserAuthority(tx, projectId, viewer.userId, ["launchRun"]);
-    const activeVersionedLaunch = await activeVersionedTaskLaunch(tx, projectId, viewer.taskId);
-    const receipt = activeVersionedLaunch?.receipt;
-    const host = schemaModule.executionHosts;
-    const [assignedHost] = receipt?.kind === "bound"
-      ? await tx.select({ id: host.id, displayName: host.displayName }).from(host).where(eq(host.id, receipt.actualExecutionHostId))
-      : [];
-    return { activeVersionedLaunch, assignedHost };
-  });
-
   return {
     options: {
       ...options,
-      ...(activeVersionedLaunch ? { activeVersionedLaunch } : {}),
-      ...(assignedHost ? { assignedHost } : {}),
+      ...await readLaunchTracking(db, projectId, viewer),
       settingsToken:
         versionedPreview?.settingsToken ??
         localPreview?.metadataToken ??

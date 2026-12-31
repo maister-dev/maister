@@ -18,6 +18,7 @@ import {
   taskLaunchRequests,
   taskLaunchSourceWaits,
   executionHosts,
+  executionHostProjectReadiness,
   executionCommands,
   agentProjectLinks,
   runs,
@@ -31,6 +32,7 @@ import {
   hitlRequests,
   workspaces,
 } from "@/lib/db/schema";
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { readLocalOperationalBaselineCwd } from "@/lib/agents/operational-baseline";
 import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
 import { buildPromotionRequestBody } from "@/lib/runs/promotion-operation";
@@ -1169,14 +1171,19 @@ async function assertVersionedRetryEnvelope(intentId: string): Promise<void> {
 }
 
 async function assertRetryPromptAcknowledged(runId: string, pair: RemoteOperationalHostPair): Promise<void> {
-  const { tryStartRun } = await import("@/lib/scheduler");
-  const { startAgentSession } = await import("@/lib/agents/launch");
   const { retainedOperationDemand, compileOperationDemand } = await import("@/lib/execution-host/operation-demand");
   const demand = await retainedOperationDemand(database.db, runId);
   if (!demand) throw new Error("No retained demand for retry");
   const compiled = await compileOperationDemand(database.db, demand);
   if (!compiled) throw new Error("Retry operation demand did not compile");
   expect(compiled.operations).not.toContain("resolveWorkspaceRevision");
+  await assertRemotePromptAcknowledged(runId, pair);
+  expect(pair.forwardedCounts.get("resolveWorkspaceRevision") ?? 0).toBe(0);
+}
+
+async function assertRemotePromptAcknowledged(runId: string, pair: RemoteOperationalHostPair): Promise<void> {
+  const { tryStartRun } = await import("@/lib/scheduler");
+  const { startAgentSession } = await import("@/lib/agents/launch");
   const db = database.db;
   const run = await driveRemotePreparation(db, pair, runId, 15_000);
   expect((await tryStartRun(runId, { db })).started).toBe(true);
@@ -1187,7 +1194,6 @@ async function assertRetryPromptAcknowledged(runId: string, pair: RemoteOperatio
     eq(executionCommands.runId, runId), eq(executionCommands.kind, "session.prompt"),
   ));
   expect(prompts).toMatchObject([{ executionHostId: pair.hostId, state: "succeeded" }]);
-  expect(pair.forwardedCounts.get("resolveWorkspaceRevision") ?? 0).toBe(0);
 }
 
 it("keeps assigned reports manual under an automatic project merge policy", async () => {
@@ -1252,6 +1258,7 @@ it("uses the placement catalog when an assigned agent's runner is unknown locall
     const selected = await preview({ executionHostId: pair.hostId, runnerId: fixture.runnerId });
     expect(selected).toMatchObject({
       assignedAgent: { eligible: true, runnerId: fixture.runnerId }, placementV2: placement,
+      selectedHostRunner: { id: pair.hostId, readiness: "ready" },
       taskAgents: expect.arrayContaining([expect.objectContaining({ linkId: link.id, eligible: true })]),
       settingsToken: expect.any(String),
     });
@@ -1263,6 +1270,16 @@ it("uses the placement catalog when an assigned agent's runner is unknown locall
     }, randomUUID());
     expect(receipt.kind).toBe("pendingSource");
     await cancelVersionedInteractiveTaskLaunch(db, principal, receipt.requestId, receipt.stateVersion, randomUUID());
+    await db.update(platformAcpRunners).set({ readinessStatus: "Ready" }).where(eq(platformAcpRunners.id, fixture.runnerId));
+    await db.transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.update(executionHostProjectReadiness).set({ reason: "git_source_unavailable" })
+        .where(eq(executionHostProjectReadiness.hostId, pair.hostId));
+    });
+    expect(await preview({ executionHostId: pair.hostId })).toMatchObject({
+      placementV2: placement,
+      selectedHostRunner: { id: pair.hostId, readiness: "git_source_unavailable" },
+    });
   } finally {
     await db.update(platformAcpRunners).set({ readinessStatus: runner.readinessStatus }).where(eq(platformAcpRunners.id, fixture.runnerId));
     await db.update(agentProjectLinks).set({ taskParticipation: link.taskParticipation }).where(eq(agentProjectLinks.id, link.id));
@@ -1311,6 +1328,15 @@ it("keeps the pinned host during automatic admission when local runner readiness
   await reconcilePendingTaskLaunchSources(db);
   const [accepted] = await db.select().from(taskLaunchRequests).where(eq(taskLaunchRequests.id, receipt.requestId));
   expect(accepted, JSON.stringify(accepted.terminalWitness)).toMatchObject({ state: "accepted", policyHostId: pair.hostId });
+  const bound = await prepareTaskLaunchIntent(db, receipt.requestId);
+  if (!bound.runId) throw new Error(`Pinned agent did not bind: ${bound.reason}`);
+  await assertRemotePromptAcknowledged(bound.runId, pair);
+  const [intent] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, receipt.requestId));
+  expect(intent).toMatchObject({
+    preparationIdentity: { executionHostId: pair.hostId },
+    dispatchCommittedAt: expect.any(Date),
+    dispatchReceipt: { runId: bound.runId, addressedPreparation: { workspaceId: expect.any(String) } },
+  });
 });
 
 it.each(["legacy", "versioned"])("restarts a real NONE agent through a fresh scoped manual intent without Git or synthetic qualification (%s)", async (placement) => {
@@ -3829,6 +3855,16 @@ it("previews attachment branches and execution policy, keeping a disabled target
       settingsToken: expect.any(String),
     });
     expect(active.status).toBe(200);
+    await using resources = new AsyncDisposableStack();
+    const pair = await enableOutboundPlacement(resources, []);
+    const placement = { kind: "pinned" as const, executionHostId: pair.hostId };
+    const settings = await taskLaunchV2Preview(db, taskId, { placement });
+    const principal = await interactiveTaskLaunchPrincipal();
+    const receipt = await acceptVersionedInteractiveTaskLaunch(db, principal, {
+      taskId, placement, expectedTaskRevision: settings.taskRevision, expectedTargetRevision: settings.targetRevision,
+      expectedSettingsToken: settings.settingsToken,
+    }, randomUUID());
+    expect(receipt.kind).toBe("pendingSource");
     await db
       .update(projects)
       .set({ deliveryPolicyRestrictions: { allowedStrategies: ["merge"] } })
@@ -3838,17 +3874,29 @@ it("previews attachment branches and execution policy, keeping a disabled target
     expect(blocked.status).toBe(200);
     expect(await blocked.json()).toMatchObject({
       launchability: { launchable: false, reason: "delivery_policy_inconsistent" },
+      launchStatus: "launch_pending",
+      activeVersionedLaunch: { receipt: { kind: "pendingSource", requestId: receipt.requestId } },
       taskAgents: expect.arrayContaining([expect.objectContaining({ linkId: link.id })]),
       flows: expect.any(Array),
       settingsToken: null,
     });
+    await reconcilePendingTaskLaunchSources(db);
+    const held = await (await preview()).json();
+    expect(held).toMatchObject({
+      launchStatus: "paused",
+      activeVersionedLaunch: { receipt: { kind: "held", requestId: receipt.requestId, reason: "delivery_policy_restricted" } },
+      settingsToken: null,
+    });
+    await cancelVersionedInteractiveTaskLaunch(db, principal, receipt.requestId, held.activeVersionedLaunch.receipt.stateVersion, randomUUID());
     await db
       .update(agentProjectLinks)
       .set({ taskParticipation: "off" })
       .where(eq(agentProjectLinks.id, link.id));
     const disabled = await preview();
 
-    expect(await disabled.json()).toMatchObject({
+    const disabledOptions = await disabled.json();
+    expect(disabledOptions).not.toHaveProperty("activeVersionedLaunch");
+    expect(disabledOptions).toMatchObject({
       assignedAgent: { linkId: link.id, eligible: false },
       launchability: { launchable: false, reason: "target_ineligible" },
       flows: expect.any(Array),

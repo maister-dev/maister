@@ -148,6 +148,9 @@ vi.mock("@/lib/tasks/launch-preview", () => ({
     activeLaunch: null,
   }),
 }));
+vi.mock("@/lib/queries/task-launch-status", () => ({
+  activeTaskLaunches: async () => new Map(),
+}));
 vi.mock("@/lib/tasks/launch-authority", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/tasks/launch-authority")>()),
   assertTaskLaunchUserAuthority: async () => undefined,

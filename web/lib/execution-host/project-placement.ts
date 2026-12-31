@@ -12,7 +12,7 @@ import { PROJECT_DEFAULT_RUNNER_READINESS } from "../../../runtime/execution-hos
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import {
   executionAssignments, executionHostEnrollments, executionHostObservations, executionHostPressure,
-  executionHosts, platformAcpRunners, projects, taskLaunchHostReservations,
+  executionHosts, executionHostSlotReservations, platformAcpRunners, projects, runs, taskLaunchHostReservations,
   taskLaunchIntents,
 } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
@@ -91,7 +91,7 @@ export function effectiveTaskLaunchHostId(intent: Pick<Intent, "preparationIdent
 
 async function occupancy(db: Db, hostId: string, exceptIntentId: string | undefined, firstEffect?: Reservation): Promise<{ occupied: number; lastAssigned: number }> {
   const assignmentOrder = firstEffect ? sql`
-    ${executionAssignments.runId} <> ${firstEffect.runId}
+    ${executionAssignments.id} IS DISTINCT FROM ${firstEffect.assignmentId}
     AND NOT EXISTS (SELECT 1 FROM task_launch_host_reservations pending
       WHERE pending.run_id = ${executionAssignments.runId} AND pending.state = 'transferred'
         AND (pending.reserved_at, pending.intent_id) > (${firstEffect.reservedAt}, ${firstEffect.intentId})
@@ -245,7 +245,7 @@ export async function enrolledLaunchRunnerPreview(
   projectId: string,
   hostId: string,
   runnerIds: readonly string[],
-  flow?: FlowPlacement & Pick<PlacementDemand, "isolation">,
+  workspace?: InteractiveWorkspace,
   isolation?: PlacementDemand["isolation"],
 ) {
   const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, hostId));
@@ -254,7 +254,7 @@ export async function enrolledLaunchRunnerPreview(
   const result = await enrolledPlacementEvidence(db, host, {
     projectId,
     runnerIds,
-    ...flow,
+    ...workspace,
     ...(isolation === undefined ? {} : { isolation }),
   });
   const reason = runnerReadiness.safeParse(result.reason);
@@ -724,6 +724,30 @@ export async function selectTaskLaunchHost(db: Db, intent: Intent, request: Requ
     });
   if (request.policyKind === "pinned" && request.policyHostId)
     await assertEnrolledPlacementGrant(db, intent.projectId, request.policyHostId);
+  if (intent.runId) {
+    // A pool deferral releases preparation capacity, but the pending Run still
+    // owns its host debit. Exclude only its current transferred assignment.
+    const [row] = await db.select({ reservation: taskLaunchHostReservations })
+      .from(taskLaunchHostReservations)
+      .innerJoin(executionAssignments, eq(executionAssignments.id, taskLaunchHostReservations.assignmentId))
+      .innerJoin(executionHostSlotReservations, eq(executionHostSlotReservations.assignmentId, executionAssignments.id))
+      .innerJoin(runs, eq(runs.executionAssignmentId, executionAssignments.id))
+      .where(and(
+        eq(taskLaunchHostReservations.intentId, intent.id),
+        eq(taskLaunchHostReservations.runId, intent.runId),
+        eq(taskLaunchHostReservations.state, "transferred"),
+        eq(executionAssignments.executionHostId, taskLaunchHostReservations.hostId),
+        eq(executionAssignments.runId, intent.runId),
+        eq(executionAssignments.state, "active"),
+        eq(runs.id, intent.runId),
+      ));
+    if (!row || row.reservation.hostId !== effectiveTaskLaunchHostId(intent) ||
+        (request.policyKind === "pinned" && request.policyHostId !== row.reservation.hostId))
+      throw new MaisterError("CONFLICT", "The pending Run no longer owns its reserved supervisor", {
+        details: { reason: "workspace_preparation_changed", runId: intent.runId },
+      });
+    return reservedTaskLaunchCandidate(db, intent, row.reservation);
+  }
   return selectPlacement(db, taskDemand(intent, request.policyKind ?? undefined), await placementTargets(db, intent, request));
 }
 
@@ -774,6 +798,12 @@ function assertReservedDemand({ witness }: Reservation, candidate: Candidate): v
     });
 }
 
+async function reservedTaskLaunchCandidate(db: Db, intent: Intent, reservation: Reservation): Promise<Selection> {
+  const current = await candidateFor(db, taskDemand(intent, reservationPolicy(reservation)), reservation.hostId, reservation);
+  if (current.candidate) assertReservedDemand(reservation, current.candidate);
+  return current;
+}
+
 export async function assertProjectLaunchPlacementCurrent(db: Db, intent: Intent): Promise<void> {
   const [reservation] = await db.select().from(taskLaunchHostReservations)
     .where(eq(taskLaunchHostReservations.intentId, intent.id));
@@ -783,13 +813,11 @@ export async function assertProjectLaunchPlacementCurrent(db: Db, intent: Intent
       details: { reason: "workspace_preparation_changed" },
     });
   await assertEnrolledPlacementGrant(db, intent.projectId, reservation.hostId);
-  const policyKind = reservationPolicy(reservation);
-  const current = await candidateFor(db, taskDemand(intent, policyKind), reservation.hostId, reservation);
+  const current = await reservedTaskLaunchCandidate(db, intent, reservation);
   if (!current.candidate)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The reserved execution host cannot currently start this Run", {
       details: { reason: current.reason, hostId: reservation.hostId },
     });
-  assertReservedDemand(reservation, current.candidate);
 }
 
 /** Hold first delivery after a cap, scope or transport change. An attempted command still reconciles by its original receipt. */
@@ -803,13 +831,11 @@ export async function assertProjectLaunchFirstEffect(db: Db, runId: string, host
     throw new MaisterError("CONFLICT", "The first effect does not match its reserved supervisor", {
       details: { reason: "workspace_preparation_changed", runId, hostId },
     });
-  const policyKind = reservationPolicy(reservation);
-  const available = await candidateFor(db, taskDemand(intent, policyKind), hostId, reservation);
+  const available = await reservedTaskLaunchCandidate(db, intent, reservation);
   if (!available.candidate)
     throw new MaisterError("EXECUTOR_UNAVAILABLE", "The reserved supervisor is waiting to start this Run", {
       details: { reason: available.reason, runId, hostId },
     });
-  assertReservedDemand(reservation, available.candidate);
 }
 
 export async function reserveTaskLaunchHost(
