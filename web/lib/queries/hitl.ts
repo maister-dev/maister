@@ -88,6 +88,11 @@ const {
  * can also park before its assigned or Flow node question activates. */
 export function visibleFlowNodeQuestion() {
   return sql`${hitlRequests.supersededAt} IS NULL AND (
+    ${hitlRequests.kind} <> 'permission' OR NOT EXISTS (
+      SELECT 1 FROM runs budget_owner WHERE budget_owner.id=${hitlRequests.runId}
+        AND budget_owner.budget_state->'pauseCheckpoint' IS NOT NULL
+    )
+  ) AND (
     ${hitlRequests.assignedQuestionVersion} IS NULL OR ${hitlRequests.activationState}='active'
   ) AND (${hitlRequests.flowNodeAttemptId} IS NULL OR (
     ${hitlRequests.activationState}='active' AND EXISTS (

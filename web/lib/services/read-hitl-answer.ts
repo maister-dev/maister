@@ -83,7 +83,7 @@ export async function readHitlAnswer(
   await authorize();
   const [entry] = await db.select({
     question: hitlRequests, api: hitlApiAnswerReceipts, author: scratchRuns.createdByUserId,
-    runStatus: runs.status, dialog: scratchRuns.dialogStatus,
+    runStatus: runs.status, dialog: scratchRuns.dialogStatus, budgetState: runs.budgetState,
     currentStepId: runs.currentStepId, executionAssignmentId: runs.executionAssignmentId,
   }).from(hitlRequests).innerJoin(runs, eq(runs.id, hitlRequests.runId))
     .leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
@@ -107,10 +107,11 @@ export async function readHitlAnswer(
       (entry.runStatus !== "NeedsInput" || entry.dialog !== "NeedsInput")))) throw unavailableScratchRun();
   const identity = question.answerAttribution;
   if (!question.acceptedId || !question.answerAcceptedAt || (!api && !identity)) {
-    if (question.kind === "agent_question" && !question.supersededAt && !question.respondedAt) {
-      if (question.activationState === "pending_termination")
+    if (!question.supersededAt && !question.respondedAt) {
+      if ((question.kind === "agent_question" && question.activationState === "pending_termination") ||
+          (question.kind === "permission" && entry.budgetState?.pauseCheckpoint))
         return { state: "pending_termination", retryAllowed: false, nextAction: "wait" };
-      if (question.activationState === "failed")
+      if (question.kind === "agent_question" && question.activationState === "failed")
         return { state: "unanswered", retryAllowed: false, nextAction: "none" };
     }
     const state = question.supersededAt ? "superseded"

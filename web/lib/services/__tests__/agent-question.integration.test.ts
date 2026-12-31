@@ -3274,6 +3274,25 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
 
       expect(source.status).toBe(race === "running" ? "Running" : "NeedsInput");
       if (race === "permission") {
+        const [permission] = await db.select().from(schema.hitlRequests)
+          .where(and(eq(schema.hitlRequests.runId, runId), eq(schema.hitlRequests.kind, "permission")));
+        const read = await assignedAnswerReader(ctx.launchFix.userId, runId, permission.id);
+
+        expect(await read()).toEqual({ state: "pending_termination", nextAction: "wait", retryAllowed: false });
+        expect(await getHitlRequestsForRun(runId, projectId, {
+          db, viewerUserId: ctx.launchFix.userId,
+        })).toHaveLength(0);
+        await expect(respondToHitl({
+          runId, hitlRequestId: permission.id, body: { optionId: "allow" },
+        }, {
+          kind: "user", userId: ctx.launchFix.userId, label: "Admin", preauthorizedProjectId: projectId,
+        }, { db, executionHosts: ctx.hosts })).rejects.toMatchObject({
+          code: "CONFLICT", details: { reason: "not_awaiting_input" },
+        });
+        const [untouched] = await db.select().from(schema.hitlRequests)
+          .where(eq(schema.hitlRequests.id, permission.id));
+
+        expect(untouched.response).toBeNull();
         // The obligation must survive even when a subsequent meter read
         // would no longer select this Run.
         await db.update(schema.runs).set({

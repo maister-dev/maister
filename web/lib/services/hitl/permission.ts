@@ -338,10 +338,10 @@ async function claimPermissionRowInTx(params: {
         lockedRun.companyId,
       );
     }
-    if (lockedHitl.supersededAt)
+    if (lockedHitl.supersededAt || lockedRun.budgetState?.pauseCheckpoint)
       throw new MaisterError(
         "CONFLICT",
-        "permission was superseded by a checkpoint pause",
+        "A checkpoint pause owns this permission",
         { details: { reason: "not_awaiting_input" } },
       );
     const closed = lockedHitl.respondedAt
@@ -1018,7 +1018,7 @@ export async function handlePermissionResponse(
   const projectScratch =
     runRow.runKind === "scratch" && typeof runRow.projectId === "string";
   const claimUnderLock = Boolean(
-    projectScratch || args.recovery || hitlRow.acceptedId,
+    projectScratch || runRow.runKind === "agent" || args.recovery || hitlRow.acceptedId,
   );
   const initialAssignmentClaim = claimUnderLock
     ? null
