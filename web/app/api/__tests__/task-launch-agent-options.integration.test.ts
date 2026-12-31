@@ -9,9 +9,11 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { GET } from "@/app/api/task-launch-intents/options/route";
 import { POST } from "@/app/api/task-launch-intents/route";
+import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import {
   agents,
   agentProjectLinks,
+  platformAcpRunners,
   projects,
   tasks,
   taskLaunchIntents,
@@ -144,12 +146,14 @@ function launch(payload: object): Request {
 it("validates serialized agent and versioned launch options against session and token contracts", async () => {
   const taskId = await task();
   const flowTaskId = await task();
+  const pendingRunnerId = randomUUID();
   const [link] = await database.db.update(agentProjectLinks)
     .set({ taskParticipation: "manual" })
     .where(eq(agentProjectLinks.agentId, "launch-options:helper"))
     .returning();
 
   try {
+    await database.db.insert(platformAcpRunners).values(testPlatformRunnerRow(pendingRunnerId, "opencode"));
     await database.db.update(tasks).set({
       assignedAgentLinkId: link.id, targetRevision: 1, targetSource: "explicit",
     }).where(eq(tasks.id, taskId));
@@ -167,7 +171,9 @@ it("validates serialized agent and versioned launch options against session and 
 
       for (const [name, accept, params, expected] of [
         ["TaskLaunchOptions", "application/json", new URLSearchParams({ taskId }),
-          { target: { continuationSupport: { writableResumeSupported: expect.any(Boolean) } } }],
+          { target: { continuationSupport: { writableResumeSupported: true, notice: null } } }],
+        ["TaskLaunchOptions", "application/json", new URLSearchParams({ taskId, runnerId: pendingRunnerId }),
+          { target: { continuationSupport: { writableResumeSupported: false, notice: expect.any(String) } } }],
         ["TaskLaunchOptionsV2", TASK_LAUNCH_V2_MEDIA_TYPE,
           new URLSearchParams({ taskId: flowTaskId, flowId: fixture.flowId, placement: "anyEligible" }),
           { targetRevision: 0 }],
@@ -188,6 +194,7 @@ it("validates serialized agent and versioned launch options against session and 
       }
     }
   } finally {
+    await database.db.delete(platformAcpRunners).where(eq(platformAcpRunners.id, pendingRunnerId));
     await database.db.update(agentProjectLinks).set({ taskParticipation: "off" })
       .where(eq(agentProjectLinks.id, link.id));
   }
