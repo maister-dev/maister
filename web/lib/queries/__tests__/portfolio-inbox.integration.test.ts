@@ -34,6 +34,7 @@ let pool: StartedPostgresTestDb["pool"];
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
 let getCrossProjectHitlInbox: typeof import("@/lib/queries/portfolio").getCrossProjectHitlInbox;
+let getPortfolio: typeof import("@/lib/queries/portfolio").getPortfolio;
 let getHitlInbox: typeof import("@/lib/queries/hitl").getHitlInbox;
 let getInboxCardContext: typeof import("@/lib/queries/inbox-context").getInboxCardContext;
 let getRunDetail: typeof import("@/lib/queries/run").getRunDetail;
@@ -43,7 +44,7 @@ beforeAll(async () => {
     databaseName: "portfolio_inbox_test",
   });
 
-  ({ getCrossProjectHitlInbox } = await import("@/lib/queries/portfolio"));
+  ({ getCrossProjectHitlInbox, getPortfolio } = await import("@/lib/queries/portfolio"));
   ({ getHitlInbox } = await import("@/lib/queries/hitl"));
   ({ getInboxCardContext } = await import("@/lib/queries/inbox-context"));
   ({ getRunDetail } = await import("@/lib/queries/run"));
@@ -723,6 +724,18 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
       ],
     );
 
+    await db.insert(schema.assignments).values({
+      projectId: proj, runId: run, title: "Budget breach", actionKind: "budget_breach",
+      hitlRequestId: "hitl-budget-claimed",
+    });
+    const projectCard = async () => (await getPortfolio(admin, "admin")).projects.find((p) => p.id === proj);
+
+    expect(await projectCard()).toMatchObject({ pendingHitlCount: 0, need: null });
+    // A separate assignment without a HITL owner remains actionable on this Run.
+    await db.insert(schema.assignments).values({
+      projectId: proj, runId: run, title: "Take over", actionKind: "manual_takeover",
+    });
+    expect(await projectCard()).toMatchObject({ pendingHitlCount: 1, need: { runId: run, prompt: "Take over" } });
     await expect(getHitlInbox(proj)).resolves.toMatchObject({
       items: [],
       count: 0,
@@ -749,6 +762,7 @@ describe("getCrossProjectHitlInbox (M17 P5, integration)", () => {
 
     expect(projectInbox.items).toHaveLength(1);
     expect(projectInbox.items[0].claimStage).toBe("failed");
+    expect(await projectCard()).toMatchObject({ pendingHitlCount: 2 });
     expect(crossProjectInbox.items).toHaveLength(1);
     expect(crossProjectInbox.items[0].claimStage).toBe("failed");
   });

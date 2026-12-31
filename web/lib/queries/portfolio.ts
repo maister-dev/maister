@@ -408,7 +408,7 @@ export async function getPortfolio(
     backlogRows,
     activeRunRows,
     recentMergeRows,
-    needRows,
+    assignmentNeedRows,
     legacyNeedRows,
   ] = await Promise.all([
     getActiveAgentExecutions(client, projectIds),
@@ -521,6 +521,8 @@ export async function getPortfolio(
         projectId: assignments.projectId,
         runId: runs.id,
         prompt: assignments.title,
+        kind: hitlRequests.kind,
+        storedResponse: sql`CASE WHEN ${hitlRequests.kind} = 'budget_breach' THEN ${hitlRequests.response} END`,
         nativeKnowledge: runDisclosureGovernedSql(runs),
         capabilityAgent: activeSessionCapabilityAgent(runs.id),
         runnerSnapshot: activeSessionRunnerSnapshot(runs.id),
@@ -530,11 +532,19 @@ export async function getPortfolio(
       })
       .from(assignments)
       .innerJoin(runs, eq(runs.id, assignments.runId))
+      .leftJoin(hitlRequests, and(
+        eq(hitlRequests.id, assignments.hitlRequestId),
+        eq(hitlRequests.runId, runs.id),
+      ))
       .innerJoin(workspaces, eq(workspaces.runId, runs.id))
       .where(
         and(
           inArray(assignments.projectId, projectIds),
           inArray(assignments.status, ["open", "claimed"]),
+          or(
+            isNull(assignments.hitlRequestId),
+            and(isNotNull(hitlRequests.id), visibleFlowNodeQuestion(), visibleScratchQuestion(userId)),
+          ),
           inArray(runs.status, [...ACTIONABLE_ASSIGNMENT_RUN_STATUSES]),
           isNull(workspaces.removedAt),
           runIdVisibleToViewerSql(runs.id, userId),
@@ -564,6 +574,8 @@ export async function getPortfolio(
           inArray(runs.projectId, projectIds),
           inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
           isNull(hitlRequests.respondedAt),
+          visibleFlowNodeQuestion(),
+          visibleScratchQuestion(userId),
           isNull(workspaces.removedAt),
           runIdVisibleToViewerSql(runs.id, userId),
         ),
@@ -763,6 +775,9 @@ export async function getPortfolio(
 
   const needCountByProject = new Map<string, number>();
   const firstNeedByProject = new Map<string, PortfolioNeed>();
+  const needRows = assignmentNeedRows.filter(({ kind, storedResponse }) =>
+    kind === null || isInboxVisibleHitlRow({ kind, storedResponse }),
+  );
   const assignmentNeedRunIds = new Set(needRows.map((row) => row.runId));
   const recipient = { kind: "user" as const, userId };
   const readableNeeds = await readableKnowledgeRunIds(
@@ -1450,6 +1465,7 @@ export async function getCrossProjectHitlInbox(
       agentWorkspace: runs.agentWorkspace,
       workspaceId: workspaces.id,
       workspaceRemovedAt: workspaces.removedAt,
+      hasBranchContinuation: sql<boolean>`(${workspaces.branchDelivery}->>'continuationWitness') IS NOT NULL`,
       taskNumber: tasks.number,
       taskKey: projects.taskKey,
       taskTitle: tasks.title,
