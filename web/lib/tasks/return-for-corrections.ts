@@ -163,6 +163,12 @@ export type AgentTaskReturnPreview = Readonly<{
   branchContinuation?: BranchContinuationWitnessV1 | null;
 }>;
 
+// Only a verified continuation pins a destination. Fresh corrections resolve
+// the current task, attachment and project layers at preview and acceptance.
+function continuationDelivery(policy: StoredDeliveryPolicy | null | undefined) {
+  return policy ? { targetBranch: policy.targetBranch, deliveryPolicy: policy } : {};
+}
+
 function truncateUtf8(value: string, maxBytes: number): string {
   if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
   const buf = Buffer.from(value, "utf8").subarray(0, maxBytes - 3);
@@ -894,8 +900,6 @@ export async function previewAgentTaskReturn(
   const effectiveSeedReady = seed.seedReady || canUsePublishedSeed;
 
   // Compute current effective configuration fingerprint & fresh settings token.
-  // R11 / F21: Carry continuation deliveryPolicy & predecessor targetBranch
-  // identically through preview token generation and handoff submission.
   const handoffDeliveryPolicy: StoredDeliveryPolicy | null = branchContinuation
     ? {
         strategy: branchContinuation.predecessor.pr
@@ -907,8 +911,6 @@ export async function previewAgentTaskReturn(
         targetBranch: branchContinuation.target.branch,
       }
     : null;
-  const handoffTargetBranch =
-    eligibility.deliveryObligation === "code_delivery" ? handoffDeliveryPolicy?.targetBranch ?? priorTarget : undefined;
 
   const [additionalMcpRefs, effectiveProfile, handoffPreview] =
     await Promise.all([
@@ -921,10 +923,7 @@ export async function previewAgentTaskReturn(
         agentId: link.agentId,
         relaunchOfRunId: run.id,
         ...(effectiveSeedSha ? { baseCommit: effectiveSeedSha } : {}),
-        ...(handoffTargetBranch ? { targetBranch: handoffTargetBranch } : {}),
-        ...(handoffDeliveryPolicy
-          ? { deliveryPolicy: handoffDeliveryPolicy }
-          : {}),
+        ...continuationDelivery(handoffDeliveryPolicy),
       }, branchContinuation),
     ]);
 
@@ -1279,12 +1278,7 @@ export async function submitAgentTaskReturn(
       ...(preview.verifiedSeedSha
         ? { baseCommit: preview.verifiedSeedSha }
         : {}),
-      ...(preview.deliveryObligation === "code_delivery"
-        ? { targetBranch: preview.destination.targetBranch }
-        : {}),
-      ...(preview.handoffDeliveryPolicy
-        ? { deliveryPolicy: preview.handoffDeliveryPolicy }
-        : {}),
+      ...continuationDelivery(preview.handoffDeliveryPolicy),
     },
     requestKey,
     undefined,

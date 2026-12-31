@@ -2273,8 +2273,11 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
   expect(changedPolicy.destination).toMatchObject({
     targetBranch: "main", strategy: "publish_branch", trigger: "auto_on_ready", push: "on_success",
   });
+  const releaseBranch = `release-${devLinkId}`;
+
+  await gitIn(fixture.repo, ["branch", releaseBranch, headSha]);
   await database.db.update(agentProjectLinks).set({
-    deliveryPolicyOverride: null,
+    deliveryPolicyOverride: { strategy: "pull_request", targetBranch: releaseBranch },
   }).where(eq(agentProjectLinks.id, devLinkId));
 
   const preview = await previewAgentTaskReturn(database.db, principal, {
@@ -2283,6 +2286,7 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
     instructions: "Add null check",
   });
 
+  expect(preview.destination).toMatchObject({ strategy: "pull_request", targetBranch: releaseBranch });
   // Missing reopenCompletedTask -> refused cleanly.
   await expect(
     submitAgentTaskReturn(
@@ -2359,6 +2363,9 @@ it("IT-DAC-08: creates one reviewed successor via atomic handoff, reopens Done t
     .where(eq(taskLaunchIntents.id, submitted.receipt.intentId));
 
   expect(reopenedTask.status).toBe("InFlight");
+  expect(successorIntent.settingsSnapshot).toMatchObject({
+    deliveryPolicy: { targetBranch: releaseBranch, targetBranchOrigin: "link_override" },
+  });
   expect(reopenedTask.prompt).toBe("Original prompt untouched");
   expect(priorRun.status).toBe("Done");
   const reader = await requireActiveUserById(fixture.userId, database.db);
