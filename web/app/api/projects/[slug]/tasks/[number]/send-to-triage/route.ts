@@ -7,7 +7,7 @@ import { z } from "zod";
 import { taskMutationStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { isMaisterError } from "@/lib/errors";
-import { readBoundedJson } from "@/lib/http/bounded-json";
+import { readOptionalBoundedJson } from "@/lib/http/bounded-json";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { sendTaskToTriage } from "@/lib/services/triage";
 import { resolveProjectTaskByNumber } from "@/lib/social/task-lookup";
@@ -64,7 +64,7 @@ export async function POST(
     await requireProjectAction(resolved.project.id, "editTask");
 
     const parsed = bodySchema.safeParse(
-      req.body === null ? {} : await readBoundedJson(req, 4096),
+      await readOptionalBoundedJson(req, 4096),
     );
 
     if (!parsed.success)

@@ -216,7 +216,7 @@ function decide(input: TaskNextActionInput): TaskNextAction {
     case "Done":
       return {
         primary: "result",
-        secondary: ["new_attempt", "send_to_triage"],
+        secondary: ["new_attempt"],
       };
     case "Abandoned":
       return { primary: "abandoned", secondary: [] };

@@ -122,7 +122,7 @@ State → primary / secondary actions (owned by `taskNextAction`):
 | InFlight, Review | Open review | Complete (when completion evidence is ready) |
 | In delivery stage, complete non-code report | View result | Accept result on the report card |
 | InFlight, PR open / merged but not applied | Open PR; Complete when ready | Run again |
-| Done | Result card | Start a new attempt, Send to triage |
+| Done | Result card | Start a new attempt. Requeue for triage requires an open task. |
 | Abandoned | Status + reason | — |
 
 There is exactly one "Run again" entry (eligibility from

@@ -86,14 +86,14 @@ export function TaskAgentActions({
     consent.expectedInputRevision === triageReassignment.expectedInputRevision &&
     consent.expectedTargetRevision === triageReassignment.expectedTargetRevision;
 
-  async function post(url: string, body?: unknown): Promise<void> {
+  async function post(url: string, body: Record<string, unknown>): Promise<void> {
     setBusy(true);
     setError(null);
     try {
       const res = await fetch(url, {
         method: "POST",
         headers: { "content-type": "application/json" },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        body: JSON.stringify(body),
       });
 
       if (!res.ok) {
@@ -124,7 +124,7 @@ export function TaskAgentActions({
 
       return;
     }
-    void post(url);
+    void post(url, {});
   }
 
   const selectedAgent = agents.find((agent) => agent.id === agentId);

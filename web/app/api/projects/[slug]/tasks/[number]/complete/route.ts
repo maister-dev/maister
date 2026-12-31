@@ -1,7 +1,7 @@
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
-import { readBoundedJson } from "@/lib/http/bounded-json";
+import { readOptionalBoundedJson } from "@/lib/http/bounded-json";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import pino from "pino";
 import { z } from "zod";
@@ -62,7 +62,7 @@ export async function POST(
     let body: z.infer<typeof bodySchema>;
 
     try {
-      body = bodySchema.parse(req.body === null ? {} : await readBoundedJson(req, 65_536));
+      body = bodySchema.parse(await readOptionalBoundedJson(req, 65_536));
     } catch (err) {
       if (isMaisterError(err)) throw err;
       return NextResponse.json(

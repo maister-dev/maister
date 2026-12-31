@@ -16,7 +16,7 @@ import { evaluationParticipants, evaluationStudies, runs } from "@/lib/db/schema
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { lockOwningWorkspaceForUpdate } from "@/lib/runs/promote/workspace-lock";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { isJsonBodyTooLargeError, readBoundedJson } from "@/lib/http/bounded-json";
+import { isJsonBodyTooLargeError, readOptionalBoundedJson } from "@/lib/http/bounded-json";
 import { LIVE_EVALUATION_STUDY_STATUSES } from "@/lib/evaluations/membership";
 import {
   authorizeProjectScratchRun,
@@ -166,7 +166,7 @@ export async function PUT(
 
     try {
       body = putBodySchema.parse(
-        req.body === null ? {} : await readBoundedJson(req, 4096, undefined, { requireContentType: false }),
+        await readOptionalBoundedJson(req, 4096, { requireContentType: false }),
       );
     } catch (err) {
       if (isMaisterError(err)) throw err;

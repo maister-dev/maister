@@ -95,7 +95,7 @@ describe("taskNextAction (D10 state → actions)", () => {
     [
       "Done task",
       { taskStatus: "Done", latestRun: run("Done", true) },
-      { primary: "result", secondary: ["new_attempt", "send_to_triage"] },
+      { primary: "result", secondary: ["new_attempt"] },
     ],
     [
       "Abandoned task",

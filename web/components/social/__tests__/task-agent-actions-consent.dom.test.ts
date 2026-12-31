@@ -78,7 +78,7 @@ describe("TaskAgentActions browser reassignment consent (F15)", () => {
       host.querySelector("button")!.click();
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock.mock.calls[0]?.[1]?.body).toBeUndefined();
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body))).toEqual({});
   });
 
   it("keeps reassignment unchecked by default and sends revision-bound idempotent consent with stable key on retry", async () => {

@@ -7,7 +7,7 @@ import { taskMutationStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
-import { readBoundedJson } from "@/lib/http/bounded-json";
+import { readOptionalBoundedJson } from "@/lib/http/bounded-json";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
   previewAgentTaskReturn,
@@ -44,7 +44,7 @@ export async function POST(
   try {
     await requireActiveSession();
     const principal = await interactiveTaskLaunchPrincipal();
-    const rawBody = req.body === null ? {} : await readBoundedJson(req, 128 * 1024);
+    const rawBody = await readOptionalBoundedJson(req, 128 * 1024);
     const parsed = returnPreviewBodySchema.safeParse(rawBody);
 
     if (!parsed.success) {

@@ -179,6 +179,14 @@ test.describe("task detail around state and result (D10)", () => {
     await expect(
       main.getByRole("button", { name: /Start a new attempt/i }),
     ).toHaveCount(1);
+    await expect(main.getByRole("button", { name: "Send to triage" })).toHaveCount(0);
+    const refused = await page.request.post(
+      `/api/projects/${fx.projectSlug}/tasks/${seeded.number}/send-to-triage`,
+      { headers: { Origin: new URL(page.url()).origin }, data: {} },
+    );
+
+    expect(refused.status()).toBe(409);
+    expect(await refused.json()).toMatchObject({ details: { reason: "task_terminal" } });
     // A Done statement opens collapsed.
     await expect(main.getByTestId("task-statement")).not.toHaveAttribute(
       "open",
@@ -206,9 +214,29 @@ test.describe("task detail around state and result (D10)", () => {
         .getByRole("button", { name: /Launch/ }),
     ).toBeVisible();
     await main.getByTestId("task-more-actions").locator("> summary").click();
-    await expect(
-      main.getByRole("button", { name: "Send to triage" }),
-    ).toBeVisible();
+    const url = `/api/projects/${fx.projectSlug}/tasks/${seeded.number}/send-to-triage`;
+    const headers = { Origin: new URL(page.url()).origin, "content-type": "application/json" };
+
+    for (const [data, status] of [["{", 422], [" ".repeat(4097), 413]] as const) {
+      const refused = await page.request.post(url, { headers, data });
+
+      expect(refused.status()).toBe(status);
+    }
+
+    // The HTTP adapter may expose a zero-byte stream even without a body.
+    const empty = await page.request.post(url, { headers: { Origin: headers.Origin } });
+
+    expect(empty.status(), await empty.text()).toBe(200);
+    const posted = page.waitForResponse((response) =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === url,
+    );
+
+    await main.getByRole("button", { name: "Send to triage" }).click();
+    const result = await posted;
+
+    expect(result.status(), await result.text()).toBe(200);
+    expect(result.request().postDataJSON()).toEqual({});
+    expect(await result.json()).toEqual({ ok: true });
   });
 
   test("P-4: repetitive system events collapse into one row that keeps every entry", async ({
@@ -718,6 +746,10 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
 
     await expect(main.getByTestId("task-detail-launch-status")).toHaveCount(0);
     await checkWork("Promoted");
+    const menu = main.getByTestId("task-more-actions");
+
+    await menu.locator("> summary").click();
+    await expect(menu.getByRole("button", { name: "Send to triage" })).toHaveCount(0);
 
     // 4. Verify atomic audit row in task_activity.
     const audit = await withE2EDb(async (pool) => {
