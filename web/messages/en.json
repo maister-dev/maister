@@ -3298,6 +3298,7 @@
     "managePackages": "Manage packages"
   },
   "launch": {
+    "nonCodeReport": "Report only · no Git delivery",
     "waitForSource": "Branches are unavailable. You can queue this launch with the saved settings. The run will wait for repository verification.",
     "branchesUnavailable": "Repository branches are unavailable. Your settings are preserved.",
     "advanced": "Advanced launch options",
@@ -8139,6 +8140,8 @@
     "deliveryTriggerLabel": "Delivery trigger",
     "deliveryTargetBranchLabel": "Target branch override",
     "deliveryPolicyBlocked": "This delivery policy is unavailable for the agent. Check the strategy, target and project restrictions.",
+    "deliveryPolicyClear": "Clear saved Git policy",
+    "deliveryPolicyReport": "Report only. A person reviews and accepts the result. This agent won’t publish Git changes.",
     "deliveryPolicyEffectivePreview": "Effective delivery ({origin}): {summary}",
     "detachTitle": "Detach agent from project?",
     "detachBody": "Detaching {name} removes this agent binding and its schedules from the project. Existing runs remain readable.",
