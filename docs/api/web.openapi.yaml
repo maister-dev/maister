@@ -25846,6 +25846,8 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/TaskLaunchError"
+        "422":
+          $ref: "#/components/responses/TaskLaunchPrecondition"
         "409":
           description:
             Stale revision/state, changed key payload, competing work or committed dispatch; no
