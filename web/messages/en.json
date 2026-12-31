@@ -3635,6 +3635,7 @@
       "conflictNotAccepted": "This launch request was not accepted because earlier work already owns the task.",
       "openExistingRun": "Open existing run",
       "inspectExistingLaunch": "Review existing launch status",
+      "inspectHelperLaunch": "Review helper launch",
       "existingBasis": {
         "manual": "Existing work was authorized by a manual decision.",
         "automatic": "Existing work was authorized by automatic triage.",

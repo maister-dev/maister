@@ -2,7 +2,7 @@
 
 import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import type { ReactElement } from "react";
-import type { TaskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
+import type { TaskHelperTracking, TaskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
 import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
@@ -37,7 +37,6 @@ import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import {
   TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE,
   TASK_LAUNCH_V2_MEDIA_TYPE,
-  taskLaunchLifecycleSchema,
 } from "@/lib/tasks/launch-v2-receipt";
 
 type AgentWorkspace = "none" | "repo_read" | "worktree";
@@ -96,6 +95,7 @@ export function TaskAgentLaunchControl({
     snapshot: TaskLaunchOptionsSnapshot;
   } | null>(null);
   const [previewFailed, setPreviewFailed] = useState(false);
+  const [trackingOnly, setTrackingOnly] = useState(false);
   const [previewEnforcement, setPreviewEnforcement] = useState<Readonly<{
     key: string;
     refusal: NodeEnforcementRefusal;
@@ -118,8 +118,8 @@ export function TaskAgentLaunchControl({
   const replacementCurrent =
     replacement &&
     (replacement.versioned
-      ? intent.versionedReceipt?.requestId === replacement.intentId
-      : intent.receipt?.intentId === replacement.intentId)
+      ? intent.versionedReceipt?.requestId === replacement.intentId && intent.versionedReceipt.stateVersion === replacement.stateVersion
+      : intent.receipt?.intentId === replacement.intentId && intent.receipt.stateVersion === replacement.stateVersion)
       ? replacement
       : null;
   const tracking =
@@ -145,6 +145,14 @@ export function TaskAgentLaunchControl({
   ]);
   const currentPreview = preview?.key === key ? preview.snapshot : null;
   const latestSnapshot = currentPreview ?? preview?.snapshot ?? null;
+  const tracked = intent.versionedReceipt;
+  const trackedPlacement = tracked && "placement" in tracked
+    ? tracked.placement
+    : tracked?.kind === "held" && tracked.requestId === latestSnapshot?.activeVersionedLaunch?.receipt.requestId
+      ? latestSnapshot.activeLaunchPlacement
+      : undefined;
+  const missingPlacement = tracked?.kind === "held" && !trackedPlacement;
+  const trackingReady = tracking && Boolean(currentPreview) && !missingPlacement;
   // A legacy Flow helper accepts direct hosts only. Its versioned preview
   // explicitly negotiates enrollment and the same placement as an agent.
   const allowEnrolledHosts =
@@ -286,7 +294,13 @@ export function TaskAgentLaunchControl({
   if (previousHostScope !== hostScope) {
     setPreviousHostScope(hostScope);
     setPreview(null);
+    setTrackingOnly(false);
     resetHostChoices();
+  }
+  // A stale decision must return to its live receipt before another confirmation.
+  if (replacement && (!replacementCurrent || intent.errorReason === "launch_state_changed")) {
+    setReplacement(null);
+    setPreview(null);
   }
 
   useLayoutEffect(() => {
@@ -299,8 +313,14 @@ export function TaskAgentLaunchControl({
   }, [hostScope]);
 
   useEffect(() => {
-    if (!open || tracking || intent.attempt || intent.busy) return;
+    if (intent.errorReason === "launch_state_changed") void intent.refresh();
+  }, [intent.errorReason, intent.refresh]);
+
+  useEffect(() => {
+    if (!open || intent.attempt || intent.busy) return;
+    if (trackingReady) return;
     const controller = new AbortController();
+    const reconcile = intent.beginDiscovery();
 
     previewRequestRef.current = controller;
     const { deliveryPolicy, ...params } = selection;
@@ -388,10 +408,18 @@ export function TaskAgentLaunchControl({
           }
           throw new Error("Agent launch preview unavailable");
         }
-        const snapshot = (await response.json()) as TaskLaunchOptionsSnapshot;
-        const active = snapshot.activeVersionedLaunch
-          ? taskLaunchLifecycleSchema.parse(snapshot.activeVersionedLaunch)
-          : null;
+        const snapshot = (await response.json()) as TaskLaunchOptionsSnapshot | TaskHelperTracking;
+
+        if (controller.signal.aborted) return;
+        if ("trackingOnly" in snapshot) {
+          if (!snapshot.trackingOnly || snapshot.taskId !== taskId || !(snapshot.activeLaunch || snapshot.activeVersionedLaunch))
+            throw new Error("Helper tracking invalid");
+          reconcile(snapshot);
+          setTrackingOnly(true);
+          setReplacement(null);
+          setPreview(null);
+          return;
+        }
 
         if (
           snapshot.taskId !== taskId ||
@@ -426,14 +454,13 @@ export function TaskAgentLaunchControl({
         )
           throw new Error("Agent launch preview invalid");
         if (!controller.signal.aborted) {
+          reconcile(snapshot);
+          setTrackingOnly(false);
           setPreview({ key, snapshot });
           setPreviewFailed(false);
           setPreviewEnforcement(null);
           setPreviewRefusal(null);
           setHostPageError(false);
-          if (active) intent.observeLifecycle(active);
-          else if (snapshot.activeLaunch && !intent.attempt && !intent.busy)
-            intent.observe(snapshot.activeLaunch);
         }
       })
       .catch(() => {
@@ -451,7 +478,7 @@ export function TaskAgentLaunchControl({
     };
   }, [
     open,
-    tracking,
+    trackingReady,
     selection,
     key,
     taskId,
@@ -463,11 +490,9 @@ export function TaskAgentLaunchControl({
     useVersionedHostChoice,
     reload,
     replacementCurrent,
-    intent.receipt,
     intent.attempt,
     intent.busy,
-    intent.observe,
-    intent.observeLifecycle,
+    intent.beginDiscovery,
   ]);
 
   async function launch(): Promise<void> {
@@ -632,19 +657,18 @@ export function TaskAgentLaunchControl({
               intent={intent}
               open={open}
               receipt={intent.versionedReceipt}
-              onReplace={(receipt) => {
+              replacementBlocker={missingPlacement && !trackingOnly ? t(previewFailed ? "optionsError" : "loading") : undefined}
+              onReplace={trackingOnly ? undefined : (receipt) => {
                 setReplacement({
                   intentId: receipt.requestId,
                   stateVersion: receipt.stateVersion,
                   versioned: true,
-                  ...("placement" in receipt
-                    ? { placement: receipt.placement }
-                    : {}),
+                  placement: trackedPlacement,
                 });
-                if ("placement" in receipt && receipt.placement) {
+                if (trackedPlacement) {
                   setExecutionHostChoice(
-                    receipt.placement.kind === "pinned"
-                      ? receipt.placement.executionHostId
+                    trackedPlacement.kind === "pinned"
+                      ? trackedPlacement.executionHostId
                       : "anyEligible",
                   );
                 } else {
@@ -653,7 +677,7 @@ export function TaskAgentLaunchControl({
                 setHostChoiceTouched(false);
                 resetPreview();
               }}
-              onReset={newLaunch}
+              onReset={trackingOnly ? undefined : newLaunch}
             />
           ) : tracking ? (
             <TaskLaunchIntentStatus
@@ -668,9 +692,9 @@ export function TaskAgentLaunchControl({
                     { expectedStateVersion: intent.receipt.stateVersion },
                   );
               }}
-              onNewLaunch={newLaunch}
+              onNewLaunch={trackingOnly ? undefined : newLaunch}
               onRefresh={intent.refresh}
-              onReplace={() => {
+              onReplace={trackingOnly ? undefined : () => {
                 if (intent.receipt) {
                   setReplacement({
                     intentId: intent.receipt.intentId,

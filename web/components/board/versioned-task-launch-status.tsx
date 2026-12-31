@@ -32,7 +32,7 @@ export function VersionedTaskLaunchStatus({
   open: boolean;
   receipt: TaskLaunchV2Receipt;
   replacementBlocker?: string;
-  onReplace: (receipt: TaskLaunchV2Receipt) => void;
+  onReplace?: (receipt: TaskLaunchV2Receipt) => void;
   onReset?: () => void;
 }): ReactElement {
   const t = useTranslations("launch");
@@ -187,7 +187,7 @@ export function VersionedTaskLaunchStatus({
             {t("stageDCancel")}
           </Button>
         ) : null}
-        {canChange ? (
+        {canChange && onReplace ? (
           <Button
             disabled={busy || Boolean(replacementBlocker)}
             type="button"

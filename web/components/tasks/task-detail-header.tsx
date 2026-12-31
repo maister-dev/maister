@@ -78,6 +78,7 @@ export function TaskDetailHeader({
   editableTask,
   launchDisabledReason,
   hasPrimaryReservation,
+  trackHelper,
   launchStatusLabel,
   forceLaunchDisabledReason,
   latestRun,
@@ -97,6 +98,7 @@ export function TaskDetailHeader({
   editableTask: TaskEditableTarget;
   launchDisabledReason?: string;
   hasPrimaryReservation?: boolean;
+  trackHelper?: boolean;
   launchStatusLabel?: string;
   forceLaunchDisabledReason?: string;
   latestRun: LoadedTaskPageData["detail"]["runs"][number] | null;
@@ -173,6 +175,7 @@ export function TaskDetailHeader({
           latestRun={latestRun}
           launchDisabledReason={launchDisabledReason}
           hasPrimaryReservation={hasPrimaryReservation}
+          trackHelper={trackHelper}
           manualAgents={manualAgents}
           nextAction={nextAction}
           qualification={qualification}

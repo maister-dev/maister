@@ -195,6 +195,7 @@ export default async function TaskDetailPage({
         launchDisabledReason={launchDisabledReason}
         launchStatusLabel={launchStatusLabel}
         hasPrimaryReservation={Boolean(activeLaunchIntent && !activeLaunchIntent.auxiliary)}
+        trackHelper={activeLaunchIntent?.auxiliary}
         manualAgents={manualAgents}
         nameById={nameById}
         nextAction={nextAction}

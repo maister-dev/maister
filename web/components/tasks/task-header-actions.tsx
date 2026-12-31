@@ -12,6 +12,7 @@ type TaskDetail = NonNullable<Awaited<ReturnType<typeof getTaskDetail>>>;
 import Link from "next/link";
 
 import { TaskBacklogAdmission } from "@/components/agents/task-backlog-admission";
+import { TaskHelperTrackingControl } from "@/components/agents/task-helper-tracking-control";
 import { LaunchPopover } from "@/components/board/launch-popover";
 import { TaskCardEditModal } from "@/components/board/task-card-editing";
 import { TaskQueueControls } from "@/components/board/task-queue-controls";
@@ -74,6 +75,7 @@ export function TaskHeaderActions({
   latestPr,
   launchDisabledReason,
   hasPrimaryReservation,
+  trackHelper,
   forceLaunchDisabledReason,
   manualAgents,
   qualification,
@@ -91,6 +93,7 @@ export function TaskHeaderActions({
   latestPr: { url: string; number?: number | null } | null;
   launchDisabledReason?: string;
   hasPrimaryReservation?: boolean;
+  trackHelper?: boolean;
   forceLaunchDisabledReason?: string;
   manualAgents: TaskManualAgentOption[];
   qualification?: {
@@ -303,6 +306,7 @@ export function TaskHeaderActions({
           </span>
         ) : null}
         {renderAction(nextAction.primary, true)}
+        {trackHelper && canAct ? <TaskHelperTrackingControl taskId={detail.task.id} /> : null}
         {hasPrimaryReservation && canAct && nextAction.primary !== "launch" ? (
           <LaunchPopover
             trackingOnly

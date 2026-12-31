@@ -166,29 +166,7 @@ export function useLaunchOptions({
     setPreviewRequestVersion((version) => version + 1);
   }, []);
 
-  useEffect(() => {
-    if (
-      forceRelaunch ||
-      intent.receipt ||
-      intent.versionedReceipt ||
-      intent.attempt ||
-      intent.errorReason === "launch_not_found"
-    )
-      return;
-    if (options?.activeVersionedLaunch)
-      intent.observeLifecycle(options.activeVersionedLaunch);
-    else if (options?.activeLaunch) intent.observe(options.activeLaunch);
-  }, [
-    forceRelaunch,
-    options?.activeLaunch,
-    options?.activeVersionedLaunch,
-    intent.receipt,
-    intent.versionedReceipt,
-    intent.attempt,
-    intent.errorReason,
-    intent.observe,
-    intent.observeLifecycle,
-  ]);
+  const { beginDiscovery } = intent;
 
   useEffect(() => {
     if (
@@ -198,6 +176,7 @@ export function useLaunchOptions({
     )
       return;
     const controller = new AbortController();
+    const reconcile = beginDiscovery();
 
     // A competing launch may have committed since the original preview. Show
     // its actual admission basis rather than treating our losing click as accepted.
@@ -211,10 +190,8 @@ export function useLaunchOptions({
         const payload = (await response.json()) as LaunchOptions;
 
         if (controller.signal.aborted) return;
-        if (payload.activeVersionedLaunch)
-          intent.observeLifecycle(payload.activeVersionedLaunch);
-        else if (payload.activeLaunch) intent.observe(payload.activeLaunch);
-        else if (payload.competingLaunch) setOptions(payload);
+        reconcile(payload);
+        if (payload.competingLaunch) setOptions(payload);
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(statusUnavailableMessage);
@@ -224,8 +201,7 @@ export function useLaunchOptions({
   }, [
     forceRelaunch,
     intent.errorReason,
-    intent.observe,
-    intent.observeLifecycle,
+    beginDiscovery,
     open,
     setError,
     statusUnavailableMessage,
@@ -236,6 +212,7 @@ export function useLaunchOptions({
     if (!open || options || optionsError) return;
 
     const controller = new AbortController();
+    const reconcile = forceRelaunch ? null : beginDiscovery();
 
     fetch(`/api/runs/launch-options?taskId=${encodeURIComponent(taskId)}`, {
       signal: controller.signal,
@@ -251,6 +228,7 @@ export function useLaunchOptions({
       })
       .then((payload) => {
         if (payload === undefined || controller.signal.aborted) return;
+        reconcile?.(payload);
         setOptions(payload);
         setProjectDefault(payload.placementV2);
         setFlowId(payload.selectedFlowId);
@@ -283,6 +261,8 @@ export function useLaunchOptions({
     return () => controller.abort();
   }, [
     open,
+    beginDiscovery,
+    forceRelaunch,
     options,
     optionsError,
     taskId,
@@ -305,6 +285,7 @@ export function useLaunchOptions({
     if (!open || !options || !previewPending) return;
 
     const controller = new AbortController();
+    const reconcile = forceRelaunch ? null : beginDiscovery();
     const query = new URLSearchParams({ taskId });
 
     if (flowId) query.set("flowId", flowId);
@@ -359,6 +340,7 @@ export function useLaunchOptions({
       })
       .then((payload) => {
         if (payload === undefined || controller.signal.aborted) return;
+        reconcile?.(payload);
         const resolvedRunnerId = options.assignedAgent
           ? agentRunnerOverride || (payload.selectedRunnerId ?? "")
           : (flowRunnerDraft?.primaryRunnerId ?? payload.selectedRunnerId ?? "");
@@ -390,6 +372,8 @@ export function useLaunchOptions({
     open,
     options,
     previewPending,
+    beginDiscovery,
+    forceRelaunch,
     flowId,
     runnerId,
     agentRunnerOverride,

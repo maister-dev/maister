@@ -71,7 +71,15 @@ queued automation, a pause, stale qualification and capacity waits. The shared
 uses the project’s pinned triggers, workspace and Flow binding. A helper
 runs outside primary history. Each launch dialog offers cancellation only for
 its own kind of reservation. **Review existing launch status** remains
-available when a pause prevents starting new work. The clarification section links
+available when a pause prevents starting new work. **Review helper launch**
+opens a reserved helper directly for inspection or cancellation, even
+when the agent disappears from **Run agent** or its settings can no
+longer be previewed. In **Run agent**, an eligible helper keeps its
+selected supervisor when replacing a held
+request. A concurrent hold invalidates the previous decision and requires
+fresh confirmation against the updated status.
+
+The clarification section links
 active agent questions to the source Run. Answered entries display the
 selected continuation and its outcome. The [Inbox](../inbox.md) and Run show
 the actions currently allowed for a parked question.

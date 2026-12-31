@@ -29,6 +29,7 @@ import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capabil
 import { qualificationFixture } from "@/test-support/task-qualification";
 import { git } from "@/test-support/git-fixture";
 import { submitInstalledRun } from "@/test-support/submit-installed-run";
+import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, taskLaunchV2ReceiptSchema } from "@/lib/tasks/launch-v2-receipt";
 
 type Task = Readonly<{ taskId: string; number: number; title: string }>;
 let fixture: ManualTaskLaunchFixture;
@@ -1451,7 +1452,14 @@ test.describe("Manual task admission through the real browser and controlled pro
   test("tracks held launches from Board and Task Detail without unpausing", async ({ page, baseURL, browser }) => {
     const { origin, created } = await seedAssignedTask(page, baseURL!);
     const { label } = await seedPendingSupervisor(page);
-    const receipt = await submitInstalledRun(page, fixture.slug, "DAR-09 direct agent status", label);
+    const title = "DAR-09 direct agent status";
+    const prior = await submitInstalledRun(page, fixture.slug, title, label);
+
+    await cancelObserved(page, page.getByTestId("task-launch-dialog"), prior.requestId, 1);
+    const owner = await page.context().newPage();
+    const receipt = await submitInstalledRun(owner, fixture.slug, title, label);
+
+    expect(receipt.requestId).not.toBe(prior.requestId);
     const path = `/projects/${fixture.slug}/tasks/${created.number}`;
     const pause = await page.request.patch(`/api${path}`, {
       headers: { Origin: origin }, data: { queuePaused: true },
@@ -1463,6 +1471,13 @@ test.describe("Manual task admission through the real browser and controlled pro
 
     try {
       for (const url of [`/projects/${fixture.slug}`, path]) {
+        // This tab still has a terminal receipt for a different request.
+        await page.goto(url);
+        await page.getByRole("button", { name: "Review existing launch status" }).click();
+        const previousDialog = page.getByTestId("task-launch-dialog");
+
+        await expect(previousDialog.getByText("Launch needs review", { exact: true })).toBeVisible();
+        await expect(previousDialog.getByRole("button", { name: "Cancel launch" })).toBeEnabled();
         const viewer = await clean.newPage();
 
         await viewer.goto(url);
@@ -1506,6 +1521,21 @@ test.describe("Manual task admission through the real browser and controlled pro
     const receipt = await result.json();
 
     expect(receipt.kind).toBe("pendingSource");
+    // The previous release stored acknowledged helper receipts in the ordinary lane.
+    await expect(region.getByRole("button", { name: "Cancel launch" })).toBeVisible();
+    await page.evaluate((taskId) => {
+      const key = "maister.task-launch:" + taskId;
+      const raw = sessionStorage.getItem(key + ":auxiliary");
+
+      if (!raw || JSON.parse(raw).attempt) throw new Error("Missing acknowledged helper receipt");
+      sessionStorage.setItem(key + ":ordinary", raw);
+      sessionStorage.removeItem(key + ":auxiliary");
+    }, created.taskId);
+    await page.goto(`/projects/${fixture.slug}`);
+    const restored = await openLaunch(page, "DAR-09 direct agent status");
+
+    await expect(restored).toContainText("Another launch already owns this task");
+    await expect(restored.getByRole("button", { name: "Cancel launch" })).toHaveCount(0);
     const tab = await page.context().newPage();
 
     await tab.goto(`/projects/${fixture.slug}`);
@@ -1518,6 +1548,79 @@ test.describe("Manual task admission through the real browser and controlled pro
 
     expect((await rediscovered.json()).activeVersionedLaunch.receipt.requestId).toBe(receipt.requestId);
     await cancelObserved(tab, helperRegion(tab), receipt.requestId, 1);
+  });
+
+  test("tracks a held helper after its attachment disappears from the picker", async ({ page, baseURL }) => {
+    const helper = await pendingFlowTaskHelper(page, baseURL!);
+
+    await holdHelper(page, helper);
+    const agentsUrl = `/api/projects/${fixture.slug}/agents`;
+    const list = await page.request.get(agentsUrl);
+    const agents = await list.json() as { attached: { linkId: string; review: unknown }[] };
+    const review = agents.attached.find((row) => row.linkId === helper.devLinkId)?.review;
+    const disabled = await page.request.patch(`${agentsUrl}/${encodeURIComponent(helper.devAgentId)}`, {
+      headers: { Origin: helper.origin },
+      data: { enabled: false, review },
+    });
+
+    expect(disabled.status(), await disabled.text()).toBe(200);
+    const viewer = await page.context().newPage();
+
+    await viewer.goto(helper.path);
+    const retained = await viewer.request.get(helper.previewUrl, {
+      headers: { Accept: `${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json` },
+    });
+
+    expect(retained.status(), await retained.text()).toBe(200);
+    expect(await retained.json()).toMatchObject({
+      trackingOnly: true,
+      activeVersionedLaunch: { receipt: { kind: "held", requestId: helper.requestId } },
+    });
+    await viewer.getByRole("button", { name: "Review helper launch" }).click();
+    const status = viewer.getByTestId("helper-launch-tracking");
+
+    await expect(status.getByText("Launch needs review", { exact: true })).toBeVisible();
+    await expect(status.getByRole("button", { name: "Replace launch" })).toHaveCount(0);
+    await cancelObserved(viewer, status, helper.requestId, 2);
+    const next = await submitInstalledRun(viewer, fixture.slug, helper.title, helper.hostLabel);
+
+    expect(next.requestId).not.toBe(helper.requestId);
+    await cancelObserved(viewer, viewer.getByTestId("task-launch-dialog"), next.requestId, 1);
+  });
+
+  test("retains a held helper pin when replacing it in a new tab", async ({ page, baseURL }) => {
+    const helper = await pendingFlowTaskHelper(page, baseURL!);
+
+    await holdHelper(page, helper);
+    const tab = await page.context().newPage();
+
+    await tab.goto(helper.path);
+    await expect(tab.getByRole("button", { name: "Review helper launch" })).toBeVisible();
+    const response = await openHelper(tab, helper.devAgentId);
+
+    expect(await response.json()).toMatchObject({ activeLaunchPlacement: helper.placement });
+    await replaceHeldHelper(tab, helper);
+  });
+
+  test("requires a new decision after a stale helper replacement loses to a hold", async ({ page, baseURL }) => {
+    const helper = await pendingFlowTaskHelper(page, baseURL!);
+    const tab = await page.context().newPage();
+
+    await tab.goto(helper.path);
+    await openHelper(tab, helper.devAgentId);
+    const region = helperRegion(tab);
+
+    await region.getByRole("button", { name: "Replace launch", exact: true }).click();
+    await expect(region.getByRole("button", { name: "Launch", exact: true })).toBeEnabled();
+    await holdHelper(page, helper);
+    const stale = await submitHelper(tab);
+
+    expect(stale.status()).toBe(409);
+    expect(stale.request().postDataJSON().replacement).toEqual({ requestId: helper.requestId, expectedStateVersion: 1 });
+    await expect(region.getByText("Launch needs review", { exact: true })).toBeVisible();
+    await tab.getByRole("button", { name: "Run agent", exact: true }).click();
+    await tab.getByRole("button", { name: "Run agent", exact: true }).click();
+    await replaceHeldHelper(tab, helper);
   });
 
   test("E2E-DAR-09: surfaces Assigned · manual start, paused, stale, and automatic queued states across Board, Work, Task Detail, and Launch Dialog without spurious comments", async ({
@@ -1840,6 +1943,70 @@ async function cancelObserved(page: Page, region: Locator, requestId: string, st
 
 function helperRegion(page: Page): Locator {
   return page.getByRole("region", { name: "Launch this agent for the task", exact: true });
+}
+
+async function submitHelper(page: Page) {
+  const posted = page.waitForResponse((response) =>
+    response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/launch"),
+  );
+
+  await helperRegion(page).getByRole("button", { name: "Launch", exact: true }).click();
+  return posted;
+}
+
+async function pendingFlowTaskHelper(page: Page, baseURL: string) {
+  const { devAgentId, devLinkId } = await seedProjectDeveloper(null);
+  const created = await createTask(page, baseURL, "Helper on a Flow task", "Use a pinned helper");
+  const { hostId, label } = await seedPendingSupervisor(page);
+  const path = `/projects/${fixture.slug}/tasks/${created.number}`;
+
+  await page.goto(path);
+  const preview = await openHelper(page, devAgentId);
+
+  expect(preview.status(), await preview.text()).toBe(200);
+  await chooseSelectOption(helperRegion(page), /Supervisor/u, { value: hostId });
+  const posted = await submitHelper(page);
+
+  expect(posted.status(), await posted.text()).toBe(202);
+  const receipt = taskLaunchV2ReceiptSchema.parse(await posted.json());
+  const placement = { kind: "pinned", executionHostId: hostId } as const;
+
+  expect(receipt).toMatchObject({ kind: "pendingSource", placement, stateVersion: 1 });
+  return {
+    devAgentId, devLinkId, path, title: created.title, previewUrl: preview.url(),
+    placement, hostLabel: label, requestId: receipt.requestId, origin: new URL(baseURL).origin,
+  };
+}
+
+type FlowTaskHelper = Awaited<ReturnType<typeof pendingFlowTaskHelper>>;
+
+async function holdHelper(page: Page, helper: FlowTaskHelper): Promise<void> {
+  for (const queuePaused of [true, false]) {
+    const patch = await page.request.patch(`/api${helper.path}`, {
+      headers: { Origin: helper.origin }, data: { queuePaused },
+    });
+
+    expect(patch.status(), await patch.text()).toBe(200);
+    if (queuePaused) await awaitHeld(page, helper.requestId, "queue_paused");
+  }
+}
+
+async function replaceHeldHelper(tab: Page, helper: FlowTaskHelper): Promise<void> {
+  const region = helperRegion(tab);
+
+  await region.getByRole("button", { name: "Replace launch", exact: true }).click();
+  const replacement = await submitHelper(tab);
+
+  expect(replacement.request().postDataJSON()).toMatchObject({
+    replacement: { requestId: helper.requestId, expectedStateVersion: 2 },
+    placement: helper.placement,
+  });
+  expect(replacement.status(), await replacement.text()).toBe(202);
+  const receipt = taskLaunchV2ReceiptSchema.parse(await replacement.json());
+
+  expect(receipt.requestId).not.toBe(helper.requestId);
+  expect(receipt).toMatchObject({ kind: "pendingSource", placement: helper.placement });
+  await cancelObserved(tab, region, receipt.requestId, 1);
 }
 
 async function openHelper(page: Page, agentId: string) {

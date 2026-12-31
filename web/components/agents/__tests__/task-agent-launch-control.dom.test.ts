@@ -44,13 +44,16 @@ afterEach(() => {
 });
 
 describe("TaskAgentLaunchControl auxiliary helper path (F10)", () => {
-  it("restores an uncertain helper after reload and retries the original URL, body and key", async () => {
-    const endpoint = "/api/projects/demo/agents/project-team%3Adeveloper/launch";
+  it.each([
+    "/api/projects/demo/agents/project-team%3Adeveloper/launch",
+    "/api/task-launch-intents",
+  ])("restores an uncertain helper after reload and retries the original URL %s, body and key", async (endpoint) => {
     const attempt = {
       endpoint,
       key: "uncertain-helper-key",
       body: JSON.stringify({
         taskId: "task-1",
+        ...(endpoint === "/api/task-launch-intents" ? { agentId: "project-team:developer" } : {}),
         workspace: "worktree",
         expectedTaskRevision: 5,
         expectedSettingsToken: "reviewed",
@@ -73,7 +76,12 @@ describe("TaskAgentLaunchControl auxiliary helper path (F10)", () => {
     expect(retry).toBeDefined();
     expect(sessionStorage.getItem("maister.task-launch:task-1:ordinary")).toBeNull();
     expect(sessionStorage.getItem("maister.task-launch:task-1:auxiliary")).toBe(JSON.stringify({ attempt }));
-    const primary = JSON.stringify({ attempt: { ...attempt, endpoint: "/api/task-launch-intents" } });
+    const primary = JSON.stringify({
+      attempt: {
+        ...attempt, endpoint: "/api/task-launch-intents",
+        body: JSON.stringify({ taskId: "task-1", agentId: "project-team:developer", expectedTargetRevision: 2 }),
+      },
+    });
 
     sessionStorage.setItem("maister.task-launch:task-1:ordinary", primary);
     await act(async () => retry!.click());

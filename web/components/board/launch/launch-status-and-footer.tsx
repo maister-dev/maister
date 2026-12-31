@@ -78,12 +78,12 @@ export function LaunchTrackingView({
   assignedName?: string;
   replacementBlocker?: string;
   intent: ReturnType<typeof useTaskLaunchIntent>;
-  onReplaceVersioned: (
+  onReplaceVersioned?: (
     receipt: NonNullable<
       ReturnType<typeof useTaskLaunchIntent>["versionedReceipt"]
     >,
   ) => void;
-  onReplaceLegacy: () => void;
+  onReplaceLegacy?: () => void;
   onReset?: () => void;
 }): ReactElement {
   if (intent.versionedReceipt) {

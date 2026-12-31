@@ -350,6 +350,7 @@ it("keeps a held v2 replacement versioned and starts a new request after its suc
         settingsToken: "agent-settings",
         qualification: null,
         activeLaunch: null,
+        ...(!replaced ? { activeLaunchPlacement: placement } : {}),
         activeVersionedLaunch: replaced
           ? null
           : {

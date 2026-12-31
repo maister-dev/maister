@@ -1,6 +1,7 @@
 "use client";
 
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
+import type { TaskLaunchDiscovery } from "@/lib/tasks/launch-options";
 import type { TaskLaunchConflictReference } from "@/lib/tasks/launch-conflict";
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
 import type { TaskLaunchLifecycle, TaskLaunchV2Receipt } from "@/lib/tasks/launch-v2-receipt";
@@ -37,6 +38,7 @@ type TaskLaunchIntentController = LaunchClientState &
     refresh: () => Promise<void>;
     observe: (receipt: TaskLaunchReceipt) => void;
     observeLifecycle: (lifecycle: TaskLaunchLifecycle) => void;
+    beginDiscovery: () => (result: Omit<TaskLaunchDiscovery, "taskId">) => void;
     clearCompleted: () => void;
     inspectConflict: () => Promise<void>;
   }>;
@@ -175,9 +177,17 @@ function movePendingHelper(taskId: string): void {
   const raw = sessionStorage.getItem(primary);
 
   if (!raw || sessionStorage.getItem(helper) !== null) return;
-  const endpoint = storedLaunchState(taskId, primary).attempt?.endpoint;
+  const attempt = storedLaunchState(taskId, primary).attempt;
 
-  if (!endpoint?.startsWith("/api/projects/")) return;
+  if (!attempt) return;
+  if (!attempt.endpoint.startsWith("/api/projects/")) {
+    // Before assignment, explicit agent launches used the ordinary endpoint.
+    // Primary requests from the assignment form always include a target revision.
+    const body: unknown = JSON.parse(attempt.body);
+
+    if (!body || typeof body !== "object" || !("agentId" in body) ||
+        typeof body.agentId !== "string" || "expectedTargetRevision" in body) return;
+  }
   sessionStorage.setItem(helper, raw);
   sessionStorage.removeItem(primary);
 }
@@ -388,6 +398,37 @@ export function useTaskLaunchIntent(
   const refreshGeneration = useRef(0);
   const update = store.update;
 
+  // Only a fresh, purpose-filtered discovery may change the tracked request.
+  // Fence it against a POST (including an uncertain one) started during the read.
+  const beginDiscovery = useCallback(() => {
+    const token = store.mutationToken();
+
+    return (result: Omit<TaskLaunchDiscovery, "taskId">): void => {
+      const prior = store.getSnapshot();
+
+      if (prior.attempt || prior.busy || !store.isMutationCurrent(token)) return;
+      if (result.competingLaunch) {
+        if (prior.receipt || prior.versionedReceipt) store.beginMutation(INITIAL_STATE);
+        return;
+      }
+      const requestId = result.activeVersionedLaunch?.receipt.requestId ?? result.activeLaunch?.intentId;
+      const conflict = prior.conflict?.intentId === requestId ? prior.conflict : null;
+
+      if (result.activeVersionedLaunch) {
+        const current = taskLaunchLifecycleSchema.parse(result.activeVersionedLaunch);
+
+        if (prior.versionedReceipt?.requestId === current.receipt.requestId &&
+            prior.versionedReceipt.stateVersion >= current.receipt.stateVersion) return;
+        store.beginMutation({ ...INITIAL_STATE, conflict, versionedReceipt: current.receipt, versionedLifecycle: current });
+      } else if (result.activeLaunch) {
+        const receipt = readReceipt(result.activeLaunch, taskId);
+
+        if (prior.receipt?.intentId === receipt.intentId && prior.receipt.stateVersion >= receipt.stateVersion) return;
+        store.beginMutation({ ...INITIAL_STATE, conflict, receipt });
+      }
+    };
+  }, [store, taskId]);
+
   const observe = useCallback(
     (receipt: TaskLaunchReceipt): void => {
       const old = store.getSnapshot().receipt;
@@ -401,7 +442,7 @@ export function useTaskLaunchIntent(
       )
         return;
       if (store.getSnapshot().attempt || store.getSnapshot().busy) return;
-      update({ ...store.getSnapshot(), receipt });
+      update({ ...store.getSnapshot(), receipt, errorReason: null });
     },
     [store, update],
   );
@@ -642,6 +683,7 @@ export function useTaskLaunchIntent(
     ...state,
     submit,
     retryRequest,
+    beginDiscovery,
     refresh,
     observe,
     observeLifecycle,

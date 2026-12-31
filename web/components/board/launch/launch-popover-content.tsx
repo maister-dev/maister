@@ -419,7 +419,7 @@ export function LaunchPopoverContent({
         {options?.competingLaunch && !forceRelaunch ? null : (
           <LaunchConflictBanner busy={busy} intent={intent} />
         )}
-        {tracking ? (
+        {tracking && (intent.attempt || forceRelaunch || (options && !options.competingLaunch)) ? (
           <LaunchTrackingView
             assignedName={derived.assignedName}
             busy={busy}
