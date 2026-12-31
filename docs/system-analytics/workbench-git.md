@@ -314,6 +314,10 @@ is `CONFLICT`, the rest `PRECONDITION`), and an unknown run is 404 with
 - A panel PR merged on the provider **before** `pr/finalize` completes its task
   when finalize emits `run.done`; the earlier `run.pr_merged` skips silently
   because the Run is not yet `Done` (see [`tasks.md`](tasks.md#completion-after-a-confirmed-merge)).
+- If Review promotion verifies a merged PR still cached as closed, it
+  returns that PR to scanning. The scanner checks the promoted head and
+  integration target and delivers one merge event for the task even when
+  the provider has removed the source branch.
 
 ## Expectations
 

@@ -4,6 +4,8 @@
 // the real route over real git and real Postgres; the provider is stubbed at
 // the adapter seam.
 
+import type { Db } from "@/lib/execution-host/db";
+
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -691,9 +693,10 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
         // The legacy Flow fixture owns the task. An unassigned agent is auxiliary.
         if (runKind === "flow") {
           const taskId = run.taskId;
+          const database: Db = testDatabase.db;
 
           if (!taskId) throw new Error("Expected a task-backed fixture");
-          expect(await testDatabase.db.transaction((tx) =>
+          expect(await database.transaction((tx) =>
             completeTaskFromConfirmedMerge(taskId, run.runId, tx),
           )).toEqual({ kind: "apply", runId: run.runId });
           const [task] = await db.select({ status: fullSchema.tasks.status })
