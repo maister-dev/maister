@@ -283,7 +283,10 @@ export async function start(
       "MAISTER_KEEPALIVE_MINUTES is set in the supervisor environment but is no longer read here — it is a WEB variable (ADR-180)",
     );
   }
-  const app = Fastify({ logger: loggerConfig });
+  const app = Fastify({
+    logger: loggerConfig,
+    logController: new Fastify.LogController({ disableRequestLogging: true }),
+  });
   const hostState = bootExecutionHost({ runtimeRoot: root, logger });
   const companyBindingsOnTcp =
     listener.kind !== "workload" &&

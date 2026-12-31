@@ -523,13 +523,28 @@ each independently bounded by `MAISTER_ACP_HANDSHAKE_TIMEOUT_MS` (default 30 s),
 while each read-only permission probe is bounded to ten seconds; a timeout is an
 error and never produces fresh eligibility evidence.
 
-**Private project agent conversations.** The [ADR-258](decisions/adr-258.md)
+#### Private project agent conversations
+
+The [ADR-258](decisions/adr-258.md)
 candidate requires a signed Linux release running in local-direct mode.
 Installed isolation and live Claude execution remain unqualified. The
 enrolled `--workload-socket` service, relay, Windows and Darwin cannot
 advertise this driver. The [Ubuntu preflight](#installed-workload-isolation-preflight-on-ubuntu)
 uses temporary delegation for its own fixture. Passing that preflight or
 installing Bubblewrap in a container does not qualify a conversation host.
+
+Configure [systemd delegation](deployment.md#private-agent-conversations-on-linux)
+with `Delegate=cpu memory pids` and `DelegateSubgroup=supervisor`.
+The launcher resolves `workloads` beside the current process's cgroup.
+Docker's `--cgroupns=private` can hide that sibling.
+
+On a cold start, boot the direct service to initialize its identity. A
+missing conversation receipt initially prevents admission. Run the
+`smoke-acp-adapter.mjs --conversation` probe below in the delegated service
+context. After success, refresh diagnostics with `GET /diagnostics?refresh=1`
+and verify the matching `conversationV1` evidence before sending the
+first turn. A profile check also requests fresh diagnostics. Repeat the
+probe after changing the release, runner, model or effective isolation policy.
 
 Before attempting the probe, verify all of the following on the candidate.
 

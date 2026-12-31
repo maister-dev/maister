@@ -3,6 +3,7 @@ import type { SessionRegistry } from "./registry";
 import type { HostState } from "./host-state";
 import type { SessionProcess } from "./session-process";
 
+import { conversationSafeLogFields } from "./private-log-fields";
 import { SupervisorError, type SessionEvent } from "./types";
 import { retireExitedSessionProcess } from "./session-process-ownership";
 import { isOwnedDarwinSessionProcess } from "./session-process";
@@ -20,6 +21,7 @@ export type AttachHeartbeatOptions = {
 
 export function attachHeartbeat(opts: AttachHeartbeatOptions): void {
   const { sessionId, child, registry, logger } = opts;
+  const sessionPurpose = registry.get(sessionId)?.record.purpose;
   const removeGraceMs = opts.removeGraceMs ?? DEFAULT_REMOVE_GRACE_MS;
 
   const emitTerminal = (event: SessionEvent) => {
@@ -47,11 +49,11 @@ export function attachHeartbeat(opts: AttachHeartbeatOptions): void {
     if (entry.record.terminalPublished) return;
     if (opts.hostState && retireExitedSessionProcess(opts.hostState, entry))
       logger.debug(
-        {
+        conversationSafeLogFields(entry.record.purpose, {
           sessionId,
           runId: entry.record.runId,
           commandId: entry.record.createdByCommandId,
-        },
+        }),
         "session-process-natural-retirement-confirmed",
       );
     const intentional = entry.intentionalShutdown;
@@ -66,14 +68,14 @@ export function attachHeartbeat(opts: AttachHeartbeatOptions): void {
 
     if (treatAsExited) {
       logger.info(
-        {
+        conversationSafeLogFields(entry.record.purpose, {
           sessionId,
           code,
           signal,
           intentional,
           reason: entry.intentionalReason,
           stopReason: entry.record.hookHaltRule,
-        },
+        }),
         "session-exited",
       );
       emitTerminal({
@@ -88,7 +90,7 @@ export function attachHeartbeat(opts: AttachHeartbeatOptions): void {
           : {}),
       });
     } else {
-      logger.warn({ sessionId, code, signal }, "session-crashed");
+      logger.warn(conversationSafeLogFields(entry.record.purpose, { sessionId, code, signal }), "session-crashed");
       emitTerminal({
         type: "session.crashed",
         sessionId,
@@ -121,7 +123,7 @@ export function attachHeartbeat(opts: AttachHeartbeatOptions): void {
 
       entry.record.abortOutput?.(failure);
       logger.error(
-        { sessionId, code: failure.code, reason: failure.details?.reason },
+        conversationSafeLogFields(entry.record.purpose, { sessionId, code: failure.code, reason: failure.details?.reason }),
         "session-terminal-unavailable",
       );
     });
@@ -132,7 +134,7 @@ export function attachHeartbeat(opts: AttachHeartbeatOptions): void {
     settle(child.exitCode, child.signalCode);
   if (!isOwnedDarwinSessionProcess(child))
     child.once("error", (error: NodeJS.ErrnoException) => {
-      logger.warn({ sessionId, errno: error.code }, "session-error");
+      logger.warn(conversationSafeLogFields(sessionPurpose, { sessionId, errno: error.code }), "session-error");
       settle(null, null);
     });
 }
@@ -179,7 +181,7 @@ export function startHeartbeatWatcher(
           entry.record.signal = null;
           entry.record.monotonicId += 1;
           logger.warn(
-            { sessionId: entry.record.sessionId, pid: entry.record.pid },
+            conversationSafeLogFields(entry.record.purpose, { sessionId: entry.record.sessionId, pid: entry.record.pid }),
             "session-orphaned",
           );
           registry.emit(entry.record.sessionId, {

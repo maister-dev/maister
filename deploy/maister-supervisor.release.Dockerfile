@@ -37,7 +37,7 @@ RUN apt-get update  && apt-get install -y --no-install-recommends bubblewrap ca-
     && install -d -m 0700 -o maister-workload -g maister-workload /var/lib/maister-workload/operational-integrity \
     && install -d -m 0755 /run/maister-supervisor
 COPY --from=verified-release /installed/ /opt/maister/
-ENV NODE_ENV=production MAISTER_RUNTIME_ROOT=/var/lib/maister
+ENV NODE_ENV=production MAISTER_RUNTIME_ROOT=/var/lib/maister PATH="/opt/maister/supervisor/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 WORKDIR /opt/maister/supervisor
 USER node
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/node", "/opt/maister/supervisor/dist/main.js"]

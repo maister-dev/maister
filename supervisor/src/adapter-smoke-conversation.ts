@@ -163,12 +163,17 @@ async function confirmCleanText(
       else output += chunk.data.content.text;
     }
   });
+  const log = createWriteStream(devNull);
+  let isDrained = false;
   const stdoutSource = captureAcpFrames({
     source: transport.output,
     directory: root,
-    log: createWriteStream(devNull),
+    log,
     onFailure: fail,
-    onDrained: markDrained,
+    onDrained: () => {
+      isDrained = true;
+      markDrained();
+    },
   });
 
   try {
@@ -191,6 +196,7 @@ async function confirmCleanText(
       {
         adapter: "claude",
         acpSessionId,
+        purpose: request.purpose,
         stepId: request.stepId,
         prompt: "Reply with exactly " + readyText + ". Do not call any tools.",
       },
@@ -200,8 +206,27 @@ async function confirmCleanText(
     if (response.stopReason !== "end_turn" || output.trim() !== readyText)
       fail();
   } finally {
-    await transport.retire();
-    await drained;
+    try {
+      await transport.retire();
+    } finally {
+      // If createAcpConnection threw before the lazy captureAcpFrames generator
+      // started iterating, resume the stream so it drains to EOF and resolves
+      // onDrained; keep a bounded fallback so the SQLite lock can never hang.
+      if (!isDrained && !stdoutSource.destroyed) stdoutSource.resume();
+      if (!isDrained) {
+        let drainTimer: ReturnType<typeof setTimeout> | undefined;
+
+        await Promise.race([
+          drained,
+          new Promise<void>((resolve) => {
+            drainTimer = setTimeout(resolve, 5_000);
+            drainTimer.unref();
+          }),
+        ]);
+        if (drainTimer) clearTimeout(drainTimer);
+      }
+      log.end();
+    }
   }
   if (failed || record.hookHalted || pending.size(sessionId))
     throw new Error("Conversation clean text probe refused");

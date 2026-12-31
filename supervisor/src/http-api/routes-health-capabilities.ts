@@ -139,7 +139,8 @@ export function registerHealthCapabilitiesRoutes(ctx: HttpApiContext): void {
       hostState.countActiveCompanyBindings() > 0;
     const canPrepare =
       req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey &&
-      (workspaceSources.size > 0 ||
+      (isolation !== undefined ||
+        workspaceSources.size > 0 ||
         Boolean(process.env.MAISTER_WORKSPACE_DIRECTORIES) ||
         companyWorkspaceEnabled);
 

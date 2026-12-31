@@ -1324,11 +1324,7 @@ export class RuntimeObjectRegistry {
       });
       this.logger?.debug(
         {
-          objectId,
           generation: object.generation,
-          expectedBytes: object.sizeBytes,
-          observedBytes: object.sizeBytes,
-          responseBytes: range.length,
           hashAgreement: true,
         },
         "runtime-object-read-verified",
@@ -1344,13 +1340,7 @@ export class RuntimeObjectRegistry {
       ) {
         this.logger?.warn(
           {
-            objectId,
             generation: object.generation,
-            expectedBytes: object.sizeBytes,
-            observedBytes:
-              error instanceof RuntimeObjectIntegrityError
-                ? error.observedBytes
-                : null,
             hashAgreement:
               error instanceof RuntimeObjectIntegrityError
                 ? error.hashAgreement

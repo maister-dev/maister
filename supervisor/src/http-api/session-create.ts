@@ -12,6 +12,7 @@ import type { WorkspaceResolution } from "../workspace-registry";
 import type { HttpApiContext } from "./context";
 import type { ParsedCommand } from "./types";
 
+import { conversationSafeLogFields } from "../private-log-fields";
 import { randomUUID } from "node:crypto";
 
 import { WORKLOAD_WEB_ORIGIN_HEADER } from "../../../runtime/execution-host-address";
@@ -327,6 +328,7 @@ async function cleanupFailedAcpHandshake(
   args: {
     sessionId: string;
     runId: string;
+    purpose: StartSessionRequest["purpose"];
     createdByCommandId: string;
     err: unknown;
     onTerminated: () => void;
@@ -337,7 +339,7 @@ async function cleanupFailedAcpHandshake(
   const entry = ctx.registry.get(sessionId);
   const message = err instanceof Error ? err.message : String(err);
 
-  ctx.logger.warn({ sessionId, err: message }, "acp handshake failed");
+  ctx.logger.warn(conversationSafeLogFields(args.purpose, { sessionId, err: message }), "acp handshake failed");
   ctx.registry.markIntentionalShutdown(sessionId, "intentional");
   const termination = entry
     ? await terminateSessionProcess(entry, ctx.killGraceMs, ctx.logger)
@@ -345,12 +347,12 @@ async function cleanupFailedAcpHandshake(
 
   if (termination !== "confirmed") {
     ctx.logger.error(
-      {
+      conversationSafeLogFields(args.purpose, {
         sessionId,
         runId,
         stage: termination,
         killGraceMs: ctx.killGraceMs,
-      },
+      }),
       "session-create-exit-unconfirmed",
     );
     throw new UnsettledSessionCreateError({
@@ -439,7 +441,8 @@ async function attachCostAndHandshake(
   if (workspace.ownershipKind) {
     record.workspaceOwnershipKind = workspace.ownershipKind;
   }
-  await attachCost({
+  const costHandle = await attachCost({
+    purpose: request.purpose,
     sessionId,
     sessionName: record.sessionName,
     projectSlug: workspace.projectSlug,
@@ -468,6 +471,8 @@ async function attachCostAndHandshake(
       ctx.runtimeEvents.publishUsage(latest, cost);
     },
   });
+
+  record.recordPromptUsage = costHandle.recordResultUsage;
 
   if (!child.stdin) {
     throw new SupervisorError("SPAWN", "child has no stdin for ACP");
@@ -611,13 +616,13 @@ function recordProtectedPrelaunchRefusal(
       });
     } catch (receiptError) {
       logger.warn(
-        {
+        conversationSafeLogFields(envelope.payload.purpose, {
           commandId: envelope.command.id,
           err:
             receiptError instanceof Error
               ? receiptError.message
               : String(receiptError),
-        },
+        }),
         "protected-create-prelaunch-receipt-write-skipped",
       );
     }
@@ -794,6 +799,7 @@ export async function handleCreateSession(
         await cleanupFailedAcpHandshake(ctx, {
           sessionId,
           runId: workspace.runId,
+          purpose: request.purpose,
           createdByCommandId: spawned.record.createdByCommandId,
           err,
           admission,
@@ -816,7 +822,7 @@ export async function handleCreateSession(
       ctx.runtimeEvents.publishSessionCreated(record);
 
       ctx.logger.info(
-        {
+        conversationSafeLogFields(record.purpose, {
           sessionId,
           runId: workspace.runId,
           executionWorkspaceId: workspace.executionWorkspaceId,
@@ -827,7 +833,7 @@ export async function handleCreateSession(
           acpSessionId: handshake.acpSessionId,
           mcpServerCount: request.mcpServers?.length ?? 0,
           status: 201,
-        },
+        }),
         "http POST /sessions",
       );
 
@@ -846,11 +852,11 @@ export async function handleCreateSession(
       if (processState.phase === "unknown" || !isSupervisorError(error))
         throw error;
       ctx.logger.debug(
-        {
+        conversationSafeLogFields(request.purpose, {
           commandId: parsed.envelope.command.id,
           code: error.code,
           process: processState.phase,
-        },
+        }),
         "[FIX] session create rejection has quiescence evidence",
       );
       throw new SupervisorError(error.code, error.message, {

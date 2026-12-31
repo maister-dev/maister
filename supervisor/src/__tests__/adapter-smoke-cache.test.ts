@@ -17,7 +17,10 @@ import {
   writeAdapterSmokeCache,
   type AdapterSmokeCacheRead,
 } from "../adapter-smoke-cache";
-import { withSqliteFileLock as withAdapterSmokeCacheLock } from "../sqlite-file-lock";
+import {
+  SqliteFileLockTimeoutError,
+  withSqliteFileLock as withAdapterSmokeCacheLock,
+} from "../sqlite-file-lock";
 
 const checkedAt = "2026-07-07T09:00:00.000Z";
 const evaluatedAt = new Date("2026-07-11T09:00:00.000Z");
@@ -177,7 +180,9 @@ describe("adapter smoke diagnostics", () => {
       ]);
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 75));
+    await expect(
+      withAdapterSmokeCacheLock(cachePath, async () => "contended", 0),
+    ).rejects.toBeInstanceOf(SqliteFileLockTimeoutError);
     expect(genericSmokeEntered).toBe(false);
 
     releaseFirst?.();

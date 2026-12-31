@@ -525,7 +525,7 @@ describe("capability_guard interceptor (ADR-130)", () => {
     );
 
     expect(pending).toBe(0);
-    expect(aborts).toHaveLength(0);
+    expect(aborts).toHaveLength(1);
     expect(
       events.some((event) => event.type === "session.permission_request"),
     ).toBe(false);

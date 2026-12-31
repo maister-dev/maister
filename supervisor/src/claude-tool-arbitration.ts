@@ -70,6 +70,7 @@ export function conversationClaudeSettings(model: string) {
       permissions: {
         defaultMode: "default",
         disableBypassPermissionsMode: "disable",
+        disableAutoMode: "disable",
         allow: [],
         deny: [...CONVERSATION_DENY],
         ask: ["*"],

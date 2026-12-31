@@ -3,8 +3,13 @@ import type { HostState } from "./host-state";
 import type { OfflineIsolationDriver } from "./offline-session-launch";
 import type { VerifiedIsolationSource } from "./workload-profile";
 
-import { freshConversationSmoke } from "../../runtime/conversation-smoke";
+import { ConversationSessionSchema } from "../../runtime/conversation-session";
+import {
+  conversationPolicyDigest,
+  freshConversationSmoke,
+} from "../../runtime/conversation-smoke";
 import { isolationCapabilityDigest } from "../../runtime/execution-isolation";
+import { runnerSmokeProfileDigest } from "../../runtime/runner-smoke-profile";
 
 import {
   adapterSmokeCachePath,
@@ -38,7 +43,7 @@ export async function conversationDriver(
     buildId,
   };
   const capability = conversationIsolationCapability(state, buildId);
-  const verifiedIsolation: VerifiedIsolationSource = () => {
+  const readVerifiedReceipt = () => {
     try {
       const receipt = readConversationSmokeCacheSync(cachePath, installation);
 
@@ -51,7 +56,7 @@ export async function conversationDriver(
         return null;
       conversationRuntime();
 
-      return capability;
+      return receipt;
     } catch (cause) {
       logger.error(
         {
@@ -65,6 +70,8 @@ export async function conversationDriver(
       return null;
     }
   };
+  const verifiedIsolation: VerifiedIsolationSource = () =>
+    readVerifiedReceipt() ? capability : null;
 
   logger.debug(
     {
@@ -81,12 +88,20 @@ export async function conversationDriver(
       homeParent: await captureWorkspaceFileRoot(runtimeRoot),
       conversation: startConversationScope,
       assertRunnerReady(request, intent) {
-        const current = verifiedIsolation();
+        const receipt = readVerifiedReceipt();
+        const runner = ConversationSessionSchema.shape.runner.safeParse(
+          request.runner,
+        );
 
         if (
-          !current ||
+          !receipt ||
+          !runner.success ||
           request.purpose !== "project_agent_conversation" ||
-          isolationCapabilityDigest(current) !== intent.target.capabilityDigest
+          isolationCapabilityDigest(capability) !==
+            intent.target.capabilityDigest ||
+          receipt.runnerProfileDigest !==
+            runnerSmokeProfileDigest(runner.data) ||
+          receipt.policyDigest !== conversationPolicyDigest(intent.policyDigest)
         )
           isolationUnavailable();
       },

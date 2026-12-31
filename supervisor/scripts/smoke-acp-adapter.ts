@@ -85,8 +85,12 @@ export function parseArgs(
     requested.push(value);
   }
 
+  const envCachePath =
+    process.env.MAISTER_ADAPTER_SMOKE_CACHE_PATH?.trim() || undefined;
+  const resolvedCachePath = cachePath ?? envCachePath;
+
   if (conversationPath && (readOnlySession || capabilityEnforcement || !runnerPath ||
-      !(cachePath ?? process.env.MAISTER_ADAPTER_SMOKE_CACHE_PATH) ||
+      !resolvedCachePath ||
       requested.length !== 1 || requested[0] !== "claude")) {
     throw new Error("--conversation requires --cache, --runner and only claude");
   }
@@ -100,7 +104,7 @@ export function parseArgs(
   if (requested.length === 0) {
     return {
       adapters: defaultSmokeAdapters(),
-      cachePath: cachePath ?? process.env.MAISTER_ADAPTER_SMOKE_CACHE_PATH,
+      cachePath: resolvedCachePath,
       readOnlySession,
       capabilityEnforcement,
       runnerPath,
@@ -119,7 +123,7 @@ export function parseArgs(
 
       return value as ExecutorAgent;
     }),
-    cachePath: cachePath ?? process.env.MAISTER_ADAPTER_SMOKE_CACHE_PATH,
+    cachePath: resolvedCachePath,
     readOnlySession,
     capabilityEnforcement,
     runnerPath,

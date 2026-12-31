@@ -16,7 +16,7 @@ import type { Readable } from "node:stream";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { accessSync, constants, readFileSync, realpathSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { Socket } from "node:net";
 import { dirname, join, relative } from "node:path";
@@ -179,9 +179,13 @@ export function conversationRuntime() {
   const native = dirname(launcher);
   const manifest = adapterManifest();
   const modules = join(dirname(native), "node_modules");
-  const sdk = createRequire(manifest).resolve("@anthropic-ai/claude-agent-sdk");
-  const cli = createRequire(sdk).resolve(
-    "@anthropic-ai/claude-agent-sdk-linux-" + process.arch + "/claude",
+  const sdk = realpathSync(
+    createRequire(manifest).resolve("@anthropic-ai/claude-agent-sdk"),
+  );
+  const cli = realpathSync(
+    createRequire(sdk).resolve(
+      "@anthropic-ai/claude-agent-sdk-linux-" + process.arch + "/claude",
+    ),
   );
 
   // A checkout or a dependency symlink escaping the installed release is never mounted.
@@ -249,9 +253,79 @@ async function prepareConversation(input: ConversationScopeInput) {
   const verifier = await captureConversationVerifier();
 
   input.signal.throwIfAborted();
-  const directory = await mkdtemp("/tmp/maister-acp-");
+  const rawDirectory = await mkdtemp("/tmp/maister-acp-");
+  const directory = await realpath(rawDirectory).catch(async (cause: unknown) => {
+    await rm(rawDirectory, { recursive: true, force: true }).catch(() => {});
+    throw cause;
+  });
 
   return { runtime, verifier, directory };
+}
+
+function waitForStreamDrain(stream: Socket, timeoutMs: number): Promise<void> {
+  if (stream.destroyed || stream.readableEnded || timeoutMs <= 0) {
+    return Promise.resolve();
+  }
+
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      stream.off("end", finish);
+      stream.off("close", finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+
+    timer.unref();
+    stream.once("end", finish);
+    stream.once("close", finish);
+  });
+}
+
+const DISPOSE_GRACE_MS = 5_000;
+const SIGTERM_ESCALATION_MS = 500;
+const SIGKILL_ESCALATION_MS = 4_500;
+const IO_DRAIN_GRACE_MS = 1_500;
+
+/** Only a clean monitor refusal before provider authorization proves no start. */
+export function recordConversationMonitorExit({
+  owner,
+  scope,
+  authorizationSent,
+  code,
+  signal,
+}: Readonly<{
+  owner: DarwinOwnedScopeOwner;
+  scope: DarwinOwnedScopeRegistration | undefined;
+  authorizationSent: boolean;
+  code: number | null;
+  signal: NodeJS.Signals | null;
+}>): DarwinOwnedSessionRetirement {
+  const { lifecycle } = owner;
+
+  if (!lifecycle) return isolationUnavailable();
+  try {
+    if (signal != null) return isolationUnavailable();
+    if (!authorizationSent && !scope && code === 137 && lifecycle.recordPreflightNoStart) {
+      lifecycle.recordPreflightNoStart(owner);
+
+      return { exitCode: 137, signal: null };
+    }
+    if ((code !== 0 && code !== 137) || !scope)
+      return isolationUnavailable("Conversation retirement could not be verified");
+    const terminal = { exitCode: code, signal: null } as const;
+
+    lifecycle.recordVerifiedRetirement({ scope, terminal, authorizationSent });
+
+    return terminal;
+  } catch (cause) {
+    lifecycle.holdUncertainRetirement();
+
+    return isolationUnavailable("Conversation retirement unavailable", cause);
+  }
 }
 
 export async function startConversationScope(
@@ -276,34 +350,103 @@ export async function startConversationScope(
     limits: intent.policy.limits,
     socket: join(directory, "egress.sock"),
   };
-  const child = spawn(
-    "/usr/bin/python3",
-    ["-I", "-B", "-S", launcher, JSON.stringify(config)],
-    {
-      cwd: "/",
-      env: { LC_ALL: "C" },
-      stdio: ["pipe", "pipe", "pipe", "pipe"],
-    },
-  );
+  const spawnMonitor = () =>
+    spawn(
+      "/usr/bin/python3",
+      ["-I", "-B", "-S", launcher, JSON.stringify(config)],
+      {
+        cwd: "/",
+        env: { LC_ALL: "C" },
+        stdio: ["pipe", "pipe", "pipe", "pipe"],
+      },
+    );
+  let child: ReturnType<typeof spawnMonitor>;
+
+  try {
+    child = spawnMonitor();
+  } catch (cause) {
+    await rm(directory, { recursive: true, force: true }).catch(() => {});
+    lifecycle.recordPreflightNoStart?.(owner);
+
+    return isolationUnavailable("Conversation launcher failed to start", cause);
+  }
   const io = child.stdio[3];
   const abort = new AbortController();
+  const expiresMs = Date.parse(intent.expiresAt) - Date.now();
+  const lifetimeMs = Math.min(
+    300_000,
+    intent.policy.limits.timeoutMs,
+    Math.max(1, Number.isFinite(expiresMs) ? expiresMs : 1),
+  );
   const lifetime = AbortSignal.any([
     abort.signal,
     signal,
-    AbortSignal.timeout(Math.max(1, Date.parse(intent.expiresAt) - Date.now())),
+    AbortSignal.timeout(lifetimeMs),
   ]);
   const startup = AbortSignal.any([lifetime, AbortSignal.timeout(15_000)]);
   let listener: HostUnixEgressListener | undefined;
   let scope: DarwinOwnedScopeRegistration | undefined;
+  let bootstrapAuthorized = false;
   let authorizationSent = false;
   let stopping = false;
+  let stoppedAt: number | null = null;
+  let termTimer: ReturnType<typeof setTimeout> | undefined;
+  let killTimer: ReturnType<typeof setTimeout> | undefined;
+  let resourcesCleaned = false;
+
+  async function cleanupMonitorResources(): Promise<void> {
+    if (resourcesCleaned) return;
+    resourcesCleaned = true;
+    lifetime.removeEventListener("abort", stop);
+    abort.abort();
+    if (termTimer) {
+      clearTimeout(termTimer);
+      termTimer = undefined;
+    }
+    if (killTimer) {
+      clearTimeout(killTimer);
+      killTimer = undefined;
+    }
+    await listener?.close().catch(() => {});
+    await rm(directory, { recursive: true, force: true }).catch(() => {});
+  }
 
   function stop() {
     if (stopping || abort.signal.aborted) return;
     stopping = true;
+    stoppedAt = Date.now();
     child.stdin.end();
     abort.abort();
-    lifecycle?.requestRetirement();
+    if (bootstrapAuthorized) {
+      try {
+        lifecycle?.requestRetirement();
+      } catch {
+        // A superseding fence must not interrupt escalation. Only the
+        // monitor exit can prove retirement, otherwise the scope stays held.
+      }
+    }
+    if (child.exitCode === null && child.signalCode === null) {
+      termTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill("SIGTERM");
+          } catch {
+            /* already exited */
+          }
+        }
+      }, SIGTERM_ESCALATION_MS);
+      termTimer.unref();
+      killTimer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) {
+          try {
+            child.kill("SIGKILL");
+          } catch {
+            /* already exited */
+          }
+        }
+      }, SIGKILL_ESCALATION_MS);
+      killTimer.unref();
+    }
   }
   lifetime.addEventListener("abort", stop, { once: true });
   child.stdin.on("error", stop);
@@ -311,45 +454,76 @@ export async function startConversationScope(
   io?.on("error", stop);
   // The monitor's diagnostics can contain local paths. Drain them without forwarding.
   child.stderr.resume();
-  const retired = once(child, "exit")
-    .then(([code, reason]): DarwinOwnedSessionRetirement => {
-      if (reason != null || (code !== 0 && code !== 137) || !scope)
-        return isolationUnavailable(
-          "Conversation retirement could not be verified",
-        );
-      const terminal = { exitCode: code, signal: null } as const;
-
-      lifecycle.recordVerifiedRetirement({
-        scope,
-        terminal,
-        authorizationSent,
-      });
-
-      return terminal;
-    })
-    .finally(async () => {
-      lifetime.removeEventListener("abort", stop);
-      abort.abort();
-      await listener?.close();
-      await rm(directory, { recursive: true, force: true });
-    })
-    .catch((cause: unknown) => {
+  const verifiedRetirement = once(child, "exit").then(
+    ([code, reason]) => recordConversationMonitorExit({
+      owner, scope, authorizationSent, code, signal: reason,
+    }),
+    (cause: unknown) => {
       lifecycle.holdUncertainRetirement();
 
-      return isolationUnavailable("Conversation retirement unavailable", cause);
-    });
+      return isolationUnavailable("Conversation monitor unavailable", cause);
+    },
+  );
+  const retired = verifiedRetirement.then(
+    async (terminal) => {
+      await cleanupMonitorResources();
+
+      return terminal;
+    },
+    async (cause) => {
+      await cleanupMonitorResources();
+      throw cause;
+    },
+  );
 
   // Observe a termination during the asynchronous gate exchange immediately.
   void retired.catch(() => abort.abort());
-  async function dispose() {
+
+  async function disposeInternal(forceDestroyIo: boolean): Promise<void> {
     stop();
+    const elapsedMs = stoppedAt === null ? 0 : Date.now() - stoppedAt;
+    const waitMs = Math.max(0, DISPOSE_GRACE_MS - elapsedMs);
+    let retiredCleanly = false;
+    let waitTimer: ReturnType<typeof setTimeout> | undefined;
+
     try {
-      await retired;
+      const outcome =
+        waitMs === 0
+          ? "timed_out"
+          : await Promise.race([
+              retired.then(
+                () => "retired" as const,
+                () => "failed" as const,
+              ),
+              new Promise<"timed_out">((resolve) => {
+                waitTimer = setTimeout(() => resolve("timed_out"), waitMs);
+                waitTimer.unref();
+              }),
+            ]);
+
+      if (outcome === "timed_out") lifecycle?.holdUncertainRetirement();
+      retiredCleanly = outcome === "retired";
     } finally {
-      io?.destroy();
-      child.stderr.destroy();
-      child.stdout.destroy();
+      if (waitTimer) clearTimeout(waitTimer);
+      if (
+        !forceDestroyIo &&
+        retiredCleanly &&
+        io instanceof Socket &&
+        !io.destroyed &&
+        !io.readableEnded &&
+        (io.listenerCount("readable") > 0 || io.listenerCount("data") > 0)
+      ) {
+        io.end();
+        await waitForStreamDrain(io, IO_DRAIN_GRACE_MS);
+      }
+      if (io && !io.destroyed) io.destroy();
+      if (!child.stderr.destroyed) child.stderr.destroy();
+      if (!child.stdout.destroyed) child.stdout.destroy();
     }
+  }
+
+  function dispose(): Promise<void> {
+    return disposeInternal(false);
   }
 
   try {
@@ -378,6 +552,7 @@ export async function startConversationScope(
         (!authorizationSent || input.isCurrent()),
     });
     startup.throwIfAborted();
+    bootstrapAuthorized = true;
     child.stdin.write("S");
     const { worker } = z
       .strictObject({ worker: z.number().int().positive() })
@@ -425,7 +600,7 @@ export async function startConversationScope(
       dispose,
     };
   } catch (cause) {
-    await dispose();
+    await disposeInternal(true);
 
     return isolationUnavailable(
       "Conversation process authorization failed",

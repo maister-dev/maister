@@ -3,6 +3,7 @@ import type { HostState } from "./host-state";
 import type { ProducerFiles } from "./producer-files";
 import type { SessionRecord } from "./types";
 
+import { conversationSafeLogFields } from "./private-log-fields";
 import { FRAME_EVENT_ROWS, MAX_FRAME_SLICE_EVENT_ROWS } from "./outbox-budget";
 
 export type LogWriteAdmission = { kind: "capture" } | { kind: "drain" };
@@ -61,11 +62,11 @@ export function producerPressure(
         settled = true;
         if (pausedAt !== undefined)
           logger?.info(
-            {
+            conversationSafeLogFields(record.purpose, {
               sessionId: record.sessionId,
               runId: record.runId,
               pausedMs: Date.now() - pausedAt,
-            },
+            }),
             "producer-output-resumed",
           );
         pausedAt = undefined;
@@ -114,11 +115,11 @@ export function producerPressure(
             if (bounded && pausedAt === undefined) {
               pausedAt = Date.now();
               logger?.info(
-                {
+                conversationSafeLogFields(record.purpose, {
                   sessionId: record.sessionId,
                   runId: record.runId,
                   outboxRefusesFrames: state.runtimeEventOutboxRefusesFrames(),
-                },
+                }),
                 "producer-output-paused",
               );
             }

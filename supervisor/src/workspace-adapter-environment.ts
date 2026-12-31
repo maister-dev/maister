@@ -109,6 +109,7 @@ export function conversationAdapterEnvironment(
   return {
     HOME: home,
     CLAUDE_CONFIG_DIR: join(home, ".claude"),
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     PATH: "/usr/bin",
     TMPDIR: "/tmp",
     LANG: "C.UTF-8",

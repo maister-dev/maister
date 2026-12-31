@@ -7,6 +7,7 @@ import type { SessionRecord } from "./types";
 import type { ProcessGroupObservation } from "./workload-process-group";
 import type { SessionProcess } from "./session-process";
 
+import { conversationSafeLogFields } from "./private-log-fields";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { signalWindowsJob } from "./windows-process-job";
@@ -58,12 +59,7 @@ export function applyFence(args: {
   const stored = state.getFence(fence.runId);
 
   logger.debug(
-    {
-      runId: fence.runId,
-      commandEpoch: fence.assignmentEpoch,
-      hostEpoch: stored?.epoch ?? null,
-      assignmentId: fence.assignmentId,
-    },
+    { commandEpoch: fence.assignmentEpoch, hostEpoch: stored?.epoch ?? null },
     "fence-compare",
   );
 
@@ -139,13 +135,7 @@ export async function evictLowerEpochSessions(args: {
       continue;
 
     args.logger.info(
-      {
-        sessionId: create.hostSessionId,
-        commandId: create.commandId,
-        runId: args.runId,
-        sessionEpoch: create.fence.assignmentEpoch,
-        commandEpoch: args.epoch,
-      },
+      { sessionEpoch: create.fence.assignmentEpoch, commandEpoch: args.epoch },
       "pending-protected-create-fence-eviction-started",
     );
     const stopped = await create.stop({ fencedByEpoch: args.epoch });
@@ -153,12 +143,7 @@ export async function evictLowerEpochSessions(args: {
     if (stopped) {
       evictedIds.push(create.hostSessionId);
       args.logger.info(
-        {
-          sessionId: create.hostSessionId,
-          commandId: create.commandId,
-          runId: args.runId,
-          commandEpoch: args.epoch,
-        },
+        { commandEpoch: args.epoch },
         "pending-protected-create-evicted-by-fence",
       );
       continue;
@@ -202,12 +187,12 @@ export async function evictLowerEpochSessions(args: {
     const sessionId = entry.record.sessionId;
 
     args.logger.info(
-      {
+      conversationSafeLogFields(entry.record.purpose, {
         sessionId,
         runId: args.runId,
         sessionEpoch: entry.record.assignmentEpoch,
         commandEpoch: args.epoch,
-      },
+      }),
       "session-fence-eviction-started",
     );
 
@@ -241,7 +226,7 @@ export async function evictLowerEpochSessions(args: {
       );
     }
     args.logger.info(
-      { sessionId, runId: args.runId, commandEpoch: args.epoch },
+      conversationSafeLogFields(entry.record.purpose, { sessionId, runId: args.runId, commandEpoch: args.epoch }),
       "session-evicted-by-fence",
     );
     evictedIds.push(sessionId);
@@ -406,7 +391,7 @@ export async function terminateSessionProcess(
   )
     return waitForOwnedSessionProcessGroup(entry, termDeadline, logger);
   logger.warn(
-    { sessionId: entry.record.sessionId, killGraceMs },
+    conversationSafeLogFields(entry.record.purpose, { sessionId: entry.record.sessionId, killGraceMs }),
     "sigterm-grace-expired-sigkill",
   );
   requestOwnedSessionTermination(entry, "SIGKILL", logger);
@@ -482,14 +467,14 @@ async function waitForOwnedSessionProcessGroup(
   if ((await observeOwnedSessionProcessGroup(entry, 0)).state === "retired")
     return "confirmed";
   logger.warn(
-    {
+    conversationSafeLogFields(entry.record.purpose, {
       runId: entry.record.runId,
       sessionId: entry.record.sessionId,
       processGroup: entry.record.processGroup,
       observation,
       exitCode: entry.child.exitCode,
       signalCode: entry.child.signalCode,
-    },
+    }),
     "session-process-group-retirement-unconfirmed",
   );
 
@@ -519,7 +504,7 @@ export function requestOwnedSessionTermination(
     )
       throw error;
     logger.warn(
-      {
+      conversationSafeLogFields(entry.record.purpose, {
         runId: entry.record.runId,
         assignmentId: entry.record.assignmentId,
         assignmentEpoch: entry.record.assignmentEpoch,
@@ -527,7 +512,7 @@ export function requestOwnedSessionTermination(
         processGroup: entry.record.processGroup,
         signal,
         causeChain: safeErrorCauseChain(error),
-      },
+      }),
       "owned-session-signal-unconfirmed-awaiting-lifetime-proof",
     );
 

@@ -16,6 +16,7 @@ import type {
   IsolationIntent,
 } from "../../runtime/execution-isolation";
 
+import { conversationSafeLogFields } from "./private-log-fields";
 import { randomUUID } from "node:crypto";
 
 import pino from "pino";
@@ -549,11 +550,11 @@ export async function executeQualifiedProtectedCreate(
     const settled = terminateSessionProcess(entry, killGraceMs, logger).catch(
       (error: unknown) => {
         logger.warn(
-          {
+          conversationSafeLogFields(envelope.payload.purpose, {
             commandId: command.id,
             sessionId: entry.record.sessionId,
             cause: error instanceof Error ? error.name : typeof error,
-          },
+          }),
           "protected-create-retirement-unconfirmed",
         );
 
@@ -628,10 +629,10 @@ export async function executeQualifiedProtectedCreate(
       // The original committed reservation still guards this workspace. Keep
       // the native retirement observer attached even if this write is blocked.
       logger.warn(
-        {
+        conversationSafeLogFields(envelope.payload.purpose, {
           commandId: command.id,
           cause: holdError instanceof Error ? holdError.name : typeof holdError,
-        },
+        }),
         "protected-create-hold-write-unavailable",
       );
     }
@@ -706,10 +707,10 @@ export async function executeQualifiedProtectedCreate(
           if (entry) void stopNativeEntry(entry);
         } catch (error) {
           logger.warn(
-            {
+            conversationSafeLogFields(envelope.payload.purpose, {
               commandId: command.id,
               cause: error instanceof Error ? error.name : typeof error,
-            },
+            }),
             "protected-create-abort-owner-unavailable",
           );
         }

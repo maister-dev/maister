@@ -3,6 +3,7 @@ import type { HostEgressCatalogue } from "./host-egress-destination";
 import type { HostUnixEgressListener } from "./host-egress-listener";
 import type { LinuxPeerVerifier } from "./linux-egress-peer";
 
+import { ADDRCONFIG } from "node:dns";
 import { lookup } from "node:dns/promises";
 import { networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -86,7 +87,17 @@ export async function openConversationProviderEgress(
     async resolve(requestedHost, signal) {
       if (requestedHost !== host) unavailable();
       signal.throwIfAborted();
-      const addresses = await lookup(host, { all: true });
+      let addresses: readonly { address: string }[];
+
+      try {
+        addresses = await lookup(host, { all: true, hints: ADDRCONFIG });
+        if (!addresses.length) addresses = await lookup(host, { all: true });
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+
+        if (code !== "EAI_ADDRFAMILY" && code !== "ENOTFOUND") throw error;
+        addresses = await lookup(host, { all: true });
+      }
 
       signal.throwIfAborted();
       return addresses.map(({ address }) => address);

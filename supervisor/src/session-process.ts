@@ -4,6 +4,7 @@ import type { Logger } from "pino";
 import type { DarwinOwnedSessionTransport } from "./session-process-transport";
 import type { SessionRecord } from "./types";
 
+import { conversationSafeLogFields, PRIVATE_CONVERSATION_PURPOSE } from "./private-log-fields";
 import { EventEmitter } from "node:events";
 import { Writable } from "node:stream";
 
@@ -132,11 +133,11 @@ export function createOwnedDarwinSessionProcess(
       },
       (error: unknown) => {
         logger.warn(
-          {
+          conversationSafeLogFields(driver === "linux_bwrap" ? PRIVATE_CONVERSATION_PURPOSE : undefined, {
             commandId: owner.commandId,
             sessionId: hostSessionId,
             causeChain: safeErrorCauseChain(error),
-          },
+          }),
           "owned-darwin-session-retirement-unconfirmed",
         );
         events.emit("exit", null, null);
@@ -145,11 +146,11 @@ export function createOwnedDarwinSessionProcess(
     .finally(() => transport.dispose())
     .catch((error: unknown) => {
       logger.error(
-        {
+        conversationSafeLogFields(driver === "linux_bwrap" ? PRIVATE_CONVERSATION_PURPOSE : undefined, {
           commandId: owner.commandId,
           sessionId: hostSessionId,
           causeChain: safeErrorCauseChain(error),
-        },
+        }),
         "owned-darwin-session-cleanup-failed",
       );
     });

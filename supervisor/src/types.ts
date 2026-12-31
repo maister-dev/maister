@@ -1748,6 +1748,11 @@ export type SessionRecord = {
   // adapter never reported (no toolCall.locations) — the mount guard cannot
   // verify such a call, and L3 (terminal dirty check) is the backstop.
   contextMountFallbackWarned?: boolean;
+  // Private conversation sessions are strictly one-shot: remember the first
+  // admitted prompt commandId so a second distinct prompt cannot reuse the
+  // session, and record end-turn result.usage without emitting raw session.line.
+  conversationPromptCommandId?: string;
+  recordPromptUsage?: (result: unknown) => void;
   // Interrupt (session/cancel): set by POST /sessions/:id/cancel just before the
   // protocol-level cancel notification, so the in-flight prompt's `cancelled`
   // stop reason is classified as a user interrupt (turn ends, session stays

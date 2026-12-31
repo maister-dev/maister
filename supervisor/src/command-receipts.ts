@@ -10,6 +10,7 @@ import type {
 } from "./host-state";
 import type { CommandEnvelope, SupervisorErrorBody } from "./types";
 
+import { commandSafeLogFields } from "./private-log-fields";
 import { createHash } from "node:crypto";
 
 import {
@@ -161,7 +162,7 @@ export class CommandReceipts {
     const outcome = this.state.retireReceipt(commandId, proof);
 
     this.logger.info(
-      { commandId, outcome: outcome.outcome, phase: proof.expectedPhase },
+      { outcome: outcome.outcome, phase: proof.expectedPhase },
       "command-retirement",
     );
 
@@ -201,7 +202,7 @@ export class CommandReceipts {
 
     if (existing && existing.phase !== "accepted") {
       this.logger.info(
-        { commandId, kind: envelope.command.kind, phase: existing.phase },
+        commandSafeLogFields(envelope, { commandId, kind: envelope.command.kind, phase: existing.phase }),
         "command-replayed",
       );
 
@@ -219,7 +220,7 @@ export class CommandReceipts {
 
     if (joined) {
       this.logger.info(
-        { commandId, kind: envelope.command.kind },
+        commandSafeLogFields(envelope, { commandId, kind: envelope.command.kind }),
         "command-joined-inflight",
       );
 
@@ -266,7 +267,7 @@ export class CommandReceipts {
         args,
       );
       this.logger.warn(
-        { commandId, kind: envelope.command.kind },
+        commandSafeLogFields(envelope, { commandId, kind: envelope.command.kind }),
         "command-turn-lost",
       );
 
@@ -403,11 +404,11 @@ export class CommandReceipts {
       .catch((error) => {
         this.state.reportRuntimeStorageFailure(error);
         this.logger.error(
-          {
+          commandSafeLogFields(envelope, {
             commandId,
             kind: envelope.command.kind,
             err: error instanceof Error ? error.message : String(error),
-          },
+          }),
           "async-command-completion-persist-failed",
         );
       })
@@ -630,11 +631,11 @@ export class CommandReceipts {
       const safeMessage =
         err instanceof Error ? redactEvidenceText(err.message).text : String(err);
       this.logger.error(
-        {
+        commandSafeLogFields(envelope, {
           commandId: envelope.command.id,
           phase,
           err: safeMessage,
-        },
+        }),
         "command-receipt-write-failed",
       );
       throw new SupervisorError(
@@ -645,12 +646,12 @@ export class CommandReceipts {
     }
 
     this.logger.debug(
-      {
+      commandSafeLogFields(envelope, {
         commandId: envelope.command.id,
         kind: envelope.command.kind,
         phase,
         httpStatus: outcome.status,
-      },
+      }),
       "command-receipt",
     );
   }

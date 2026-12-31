@@ -22,6 +22,7 @@ import type { McpServerInput, StartSessionRequest } from "./types";
 import type { WorkspaceFileRoot } from "./workspace-file-root";
 
 import { readdir } from "node:fs/promises";
+import os from "node:os";
 
 import {
   ConversationSessionSchema,
@@ -135,7 +136,7 @@ export function assertOfflineReady(
 ): void {
   if (request.purpose === "project_agent_conversation") {
     if (
-      process.platform !== "linux" ||
+      os.platform() !== "linux" ||
       driver.conversation !== startConversationScope ||
       connectorOrigin != null ||
       !ConversationSessionSchema.safeParse(request).success ||

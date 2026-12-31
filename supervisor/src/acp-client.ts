@@ -54,6 +54,7 @@ import {
 } from "./guardrail-progress";
 import { resolveMcpEnvVariables, resolveMcpHeaders } from "./mcp-values";
 import { modelCatalogCache } from "./model-catalog/cache";
+import { conversationLogger, isPrivateConversation } from "./private-log-fields";
 import { harvestSessionModels } from "./model-catalog/harvest";
 import {
   pendingPermissions as defaultPendingPermissions,
@@ -448,12 +449,12 @@ export async function createAcpConnection(
     worktreePath,
     record,
     emitter,
-    logger,
   } = args;
+  const logger = conversationLogger(args.logger, record.purpose);
   const pendingPermissions =
     args.pendingPermissions ?? defaultPendingPermissions;
   const handshakeTimeoutMs = resolveAcpHandshakeTimeoutMs();
-  const conversation = record.purpose === "project_agent_conversation";
+  const conversation = isPrivateConversation(record.purpose);
   const conversationProfile = conversation
     ? record.enforcementProfile
     : undefined;
@@ -507,10 +508,20 @@ export async function createAcpConnection(
     emitter.emit(SESSION_EVENT_CHANNEL, event);
   };
 
-  const haltConversation = (): void => {
+  const haltConversation = (
+    message = "Conversation tool permission refused",
+  ): void => {
     if (record.hookHalted) return;
     record.hookHalted = true;
     emitHookTrip("capability_guard", null, "halt");
+    record.abortOutput?.(
+      new SupervisorError("ACP_PROTOCOL", message, {
+        details: {
+          reason: "required_output_incomplete",
+          outputFailure: "producer_update_invalid",
+        },
+      }),
+    );
     logger.warn(
       { purpose: record.purpose, rule: "capability_guard" },
       "Conversation tool refused",
@@ -1190,19 +1201,7 @@ export async function createAcpConnection(
           params.update.sessionUpdate === "tool_call_update")
       ) {
         if (conversationToolExecuted(params.update)) {
-          haltConversation();
-          record.abortOutput?.(
-            new SupervisorError(
-              "ACP_PROTOCOL",
-              "Conversation tool execution detected",
-              {
-                details: {
-                  reason: "required_output_incomplete",
-                  outputFailure: "producer_update_invalid",
-                },
-              },
-            ),
-          );
+          haltConversation("Conversation tool execution detected");
         }
 
         return;
@@ -1402,7 +1401,7 @@ export async function createAcpConnection(
       await applyClaudeMode(resumeSessionId, reportedSessionMode(resumeResp));
       const resumedModels = readSessionModels(resumeResp);
 
-      harvestSessionModels(
+      if (!conversation) harvestSessionModels(
         args.runner,
         resumedModels,
         modelCatalogCache,
@@ -1458,7 +1457,7 @@ export async function createAcpConnection(
   );
   const sessionModels = readSessionModels(newSessionResp);
 
-  harvestSessionModels(args.runner, sessionModels, modelCatalogCache, logger);
+  if (!conversation) harvestSessionModels(args.runner, sessionModels, modelCatalogCache, logger);
   await applyAndVerifyModel({
     connection,
     runner: args.runner,
@@ -1623,6 +1622,7 @@ export async function applyAndVerifyModel(args: ApplyModelArgs): Promise<void> {
 export async function sendPromptOnConnection(
   conn: AcpConnection,
   args: {
+    purpose?: SessionRecord["purpose"];
     adapter: ExecutorAgent;
     acpSessionId: string;
     stepId: string;
@@ -1642,8 +1642,9 @@ export async function sendPromptOnConnection(
     // never reclassified merely because this marker exists.
     checkpointStopReason?: () => HookRule | "checkpoint" | undefined;
   },
-  logger: Logger,
+  rootLogger: Logger,
 ): Promise<acp.PromptResponse> {
+  const logger = conversationLogger(rootLogger, args.purpose);
   // T5.4 / ADR-245: forward structured content blocks verbatim while
   // guaranteeing full authored text is included once when nonempty (never
   // silently overwritten by nonempty attachment-only contentBlocks).

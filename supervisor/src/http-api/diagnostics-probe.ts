@@ -29,6 +29,7 @@ import {
   smokeDiagnosticForAdapter,
 } from "../adapter-smoke-cache";
 import { allowedMcpDigests, probeHostGhCliReadiness } from "../mcp-workload";
+import * as conversationScope from "../conversation-scope";
 import {
   bundledWindowsAdapter,
   nativeAdapterLaunch,
@@ -251,11 +252,13 @@ async function probeAdapterVersion(
 // The private launcher loads the installed ACP package directly. Running a
 // different executable from PATH cannot attest to that version.
 export async function conversationAdapterVersion(): Promise<string | null> {
-  if (os.platform() !== "linux" ||
-      resolveAdapterBinary({ adapter: "claude" }).source === "override") return null;
-  const { conversationAdapterPackageVersion } = await import("../conversation-scope");
+  if (
+    os.platform() !== "linux" ||
+    resolveAdapterBinary({ adapter: "claude" }).source === "override"
+  )
+    return null;
   try {
-    return conversationAdapterPackageVersion();
+    return conversationScope.conversationAdapterPackageVersion();
   } catch {
     // A missing or incompatible adapter must never qualify the private purpose.
     return null;
@@ -280,7 +283,7 @@ export async function currentConversationSmoke(
 
   if (!latest || latest.adapterVersion !== evidence.adapterVersion) return null;
 
-  return freshConversationSmoke(latest, new Date())
+  return latest.status !== "ok" || freshConversationSmoke(latest, new Date())
     ? latest
     : { ...latest, status: "stale" };
 }

@@ -16,10 +16,12 @@ import type {
 } from "./session-process";
 import type { DarwinOwnedSessionTransport } from "./session-process-transport";
 
+import { conversationLogger } from "./private-log-fields";
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { createWriteStream, type WriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
+import os from "node:os";
 import { dirname, join } from "node:path";
 
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
@@ -637,7 +639,7 @@ export async function spawnSession(
     if (
       privateSession !== Boolean(conversationLaunch) ||
       (conversationLaunch &&
-        (process.platform !== "linux" ||
+        (os.platform() !== "linux" ||
           !hostState ||
           !registry ||
           protectedLaunch ||
@@ -669,7 +671,8 @@ export async function spawnSession(
       throw protectedLaunchUnavailable(
         "The protected native launcher is unavailable",
       );
-    const { sessionId, logger } = opts;
+    const { sessionId } = opts;
+    const logger = conversationLogger(opts.logger, opts.request.purpose);
     const workspace = opts.workspace;
 
     if (nativeLaunch && hostState) {

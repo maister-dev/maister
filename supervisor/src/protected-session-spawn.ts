@@ -211,10 +211,23 @@ export async function rejectProtectedSpawn(input: {
     } finally {
       clearTimeout(timer);
     }
+    let disposeTimer: ReturnType<typeof setTimeout> | undefined;
+
     try {
-      await transport.dispose();
+      await Promise.race([
+        transport.dispose(),
+        new Promise<never>((_resolve, reject) => {
+          disposeTimer = setTimeout(
+            () => reject(new Error("Protected spawn dispose timed out")),
+            Math.max(1, input.killGraceMs),
+          );
+          disposeTimer.unref();
+        }),
+      ]);
     } catch (error) {
       failures.push(error);
+    } finally {
+      clearTimeout(disposeTimer);
     }
   }
   let current: IsolationProcessScope | null = null;

@@ -673,6 +673,7 @@ class LifecycleAgent {
 
   async prompt(params) {
     if (this.conversation) {
+      await logInvocation({ method: "session/prompt" });
       if (!this.nativeModeApplied) throw new Error("Conversation permissions were not pinned");
       const marker = "Untrusted records and private question:\n";
       const text = steerText(params.prompt);

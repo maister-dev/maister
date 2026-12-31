@@ -140,6 +140,13 @@ export type WorkspaceRegistryOptions = {
   isWorkspaceLive?: (id: string) => boolean;
 };
 
+// Empty-directory adoption precedes session.create and has no purpose yet.
+function workspaceLogIdentity(handle: WorkspaceRow) {
+  return handle.kind === "directory"
+    ? { kind: handle.kind }
+    : { kind: handle.kind, executionWorkspaceId: handle.id, runId: handle.runId, projectSlug: handle.projectSlug };
+}
+
 export class WorkspaceRegistry {
   private readonly log: Logger;
   private readonly now: () => Date;
@@ -209,9 +216,7 @@ export class WorkspaceRegistry {
       }
       this.log.info(
         {
-          executionWorkspaceId: existing.id,
-          runId: payload.runId,
-          kind: existing.kind,
+          ...workspaceLogIdentity(existing),
           replayed: true,
         },
         "workspace-adopted",
@@ -243,10 +248,7 @@ export class WorkspaceRegistry {
     this.opts.state.insertWorkspace(handle);
     this.log.info(
       {
-        executionWorkspaceId: handle.id,
-        runId: payload.runId,
-        projectSlug: payload.projectSlug,
-        kind: handle.kind,
+        ...workspaceLogIdentity(handle),
         replayed: false,
       },
       "workspace-adopted",
@@ -324,7 +326,7 @@ export class WorkspaceRegistry {
     );
 
     if (released) {
-      this.log.info({ executionWorkspaceId: id }, "workspace-released");
+      this.log.info(workspaceLogIdentity(handle), "workspace-released");
     }
 
     return released;
@@ -373,8 +375,7 @@ export class WorkspaceRegistry {
     return resolution;
   }
 
-  // The message names only the offending path (operators need it); the
-  // configured roots and the repo path stay in the debug log.
+  // The path may identify a private Run. Never include it in supervisor logs.
   private reject(
     rule: WorkspaceRule,
     offendingPath: string,
@@ -385,7 +386,7 @@ export class WorkspaceRegistry {
     } = {},
   ): SupervisorError {
     this.log.debug(
-      { rule, path: offendingPath, ...context },
+      { rule },
       "workspace-rejected",
     );
 

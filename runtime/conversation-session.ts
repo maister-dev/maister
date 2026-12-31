@@ -25,7 +25,11 @@ export function conversationEnforcementProfile(): z.infer<typeof enforcement> {
 }
 
 const segment = z.string().regex(/^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$/u);
-const model = z.string().min(1).regex(/^[^\p{Cc}]+$/u);
+const model = z
+  .string()
+  .min(1)
+  .max(256)
+  .regex(/^[^\p{Cc}\s](?:[^\p{Cc}]*[^\p{Cc}\s])?$/u);
 
 /** Closed payload after the envelope parser has separated the mandatory isolation intent. */
 export const ConversationSessionSchema = z.strictObject({

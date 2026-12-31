@@ -34,7 +34,8 @@ export async function exerciseConversationAnswer(prompt: string) {
 
 async function exerciseScript(fixture: string, args: string[], prompt: string) {
   const root = await mkdtemp(join(tmpdir(), "conversation-acp-"));
-  const logger = pino({ level: "silent" });
+  const logs: string[] = [];
+  const logger = pino({ level: "debug" }, { write: (line) => logs.push(line) });
   const script = fileURLToPath(
     new URL("../../../test/fixtures/" + fixture, import.meta.url),
   );
@@ -110,13 +111,22 @@ async function exerciseScript(fixture: string, args: string[], prompt: string) {
       {
         adapter: "claude",
         acpSessionId,
+        purpose: record.purpose,
         stepId: record.stepId,
         prompt,
       },
       logger,
     );
 
-    return { events, aborts, pending: permissions.size(sessionId) };
+    return {
+      events,
+      aborts,
+      pending: permissions.size(sessionId),
+      logs: logs.join(""),
+      sessionId,
+      acpSessionId,
+      root,
+    };
   } finally {
     if (child.exitCode === null && child.signalCode === null)
       child.kill("SIGKILL");

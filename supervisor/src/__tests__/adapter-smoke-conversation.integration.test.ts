@@ -13,7 +13,6 @@ import { expect, it, vi } from "vitest";
 import { CONVERSATION_DIAGNOSTICS_HEADER } from "../../../runtime/conversation-smoke";
 import {
   isolationPolicyDigest,
-  parseEffectiveIsolationPolicy,
 } from "../../../runtime/isolation-access-policy";
 import { runConversationSmoke } from "../adapter-smoke";
 import {
@@ -29,40 +28,13 @@ import { isolationOwnerProof } from "../protected-isolation-pipeline";
 import * as releases from "../release-manifest";
 import { SupervisorDiagnosticsResponseSchema } from "../types";
 
+import { conversationPolicy as policy, conversationRunner as runner } from "./_fixtures/conversation-runner";
 import {
   bootHost,
   cleanupRuntimeRoot,
   fixtureIsolationCapability,
   fixtureSupervisorRelease,
 } from "./_fixtures/boot-host";
-
-const runner = {
-  version: 1,
-  runnerId: "claude-probe",
-  adapter: "claude",
-  capabilityAgent: "claude",
-  provider: { kind: "anthropic" },
-  model: "controlled",
-  permissionPolicy: "default",
-} as const;
-const policy = parseEffectiveIsolationPolicy({
-  version: 1,
-  workspace: "none",
-  network: "allowlist",
-  destinationIds: ["anthropic-api"],
-  serviceIds: [],
-  toolIds: [],
-  mcpIds: [],
-  readOnlyRootIds: [],
-  writableRootIds: [],
-  hardLimits: [],
-  limits: {
-    timeoutMs: 60000,
-    memoryBytes: 1073741824,
-    processes: 128,
-    cpuMillicores: 1000,
-  },
-});
 
 // Exercise the real wire, host stores, policy, probe and cache. The controlled
 // peer and simulated Linux installation cannot qualify physical isolation.

@@ -31,6 +31,7 @@ describe("addressed Claude permission mode", () => {
           ask: ["*"],
           defaultMode: "default",
           disableBypassPermissionsMode: "disable",
+          disableAutoMode: "disable",
         },
       },
     });

@@ -26,6 +26,8 @@ import {
   postJson,
   type BootedHost,
 } from "./_fixtures/boot-host";
+import { conversationIsolationCapability } from "./_fixtures/controlled-conversation-supervisor";
+import { materializeEmptyDirectory, addressedRequest, waitForWorkspaceReceipt } from "./_fixtures/prepare-workspace";
 import { bootTestHost, createRuntimeRoot } from "./_fixtures/owned-runtime";
 
 const runners = "MAISTER_STRUCTURED_ASK_FILE_RUNNERS";
@@ -453,6 +455,49 @@ describe("Stage B capability discovery", () => {
     const body = await response.json();
     expect(body).toMatchObject({ workspaceOutputVerification: 1 });
     expect(body).not.toHaveProperty("isolation");
+  });
+
+  it("advertises and completes direct empty-directory operations on an isolated host without repository or company bindings", async () => {
+    for (const variable of ["MAISTER_WORKSPACE_DIRECTORIES", "MAISTER_WORKSPACE_REPOSITORIES", "MAISTER_COMPANY_WORKSPACE_ENABLED"])
+      vi.stubEnv(variable, undefined);
+    let observation: IsolationCapability | null = null;
+    const runtimeRoot = await createRuntimeRoot("direct-conversation-");
+    const installedRelease = await fixtureSupervisorRelease(runtimeRoot);
+    const host = await bootTestHost({ runtimeRoot, installedRelease, verifiedIsolation: () => observation });
+    const { hostKey } = host.hostState;
+    const capabilities = async () => {
+      const response = await host.app.inject({
+        method: "GET", url: "/capabilities",
+        headers: { [profileHeader]: "2", [isolationHeader]: "1", [EXECUTION_HOST_KEY_HEADER]: hostKey },
+      });
+
+      expect(response.statusCode).toBe(200);
+      return response.json();
+    };
+
+    expect(await capabilities()).not.toHaveProperty("workspaceProtocol");
+    observation = conversationIsolationCapability(host.hostState, installedRelease.buildId);
+    expect(await capabilities()).toMatchObject({ isolation: observation, workspaceProtocol: [1] });
+    const { handle, generation } = await materializeEmptyDirectory(host);
+    const issuedAt = new Date().toISOString();
+    const owner = { kind: "workspaceOperation", hostKey, workspaceHandle: handle, workspaceGeneration: generation, claimId: randomUUID(), fence: 1 };
+    const dispositionId = randomUUID();
+    const payload = { generation, disposition: "empty_verified", quiescenceId: randomUUID() };
+    const preserved = await addressedRequest(host, `/v1/workspaces/${handle}/preserve`, {
+      workspaceProtocol: 1, command: { id: dispositionId, kind: "workspace.preserve", issuedAt }, owner, payload,
+    });
+    expect(preserved.status).toBe(202);
+    await preserved.body?.cancel();
+    const evidence = await waitForWorkspaceReceipt(host, dispositionId) as { result: { proof: string } };
+    expect(evidence).toMatchObject({ phase: "completed", result: { empty: true } });
+    const releaseId = randomUUID();
+    const released = await host.app.inject({
+      method: "DELETE", url: `/v1/workspaces/${handle}`, headers: { [EXECUTION_HOST_KEY_HEADER]: hostKey },
+      payload: { workspaceProtocol: 1, command: { id: releaseId, kind: "workspace.release", issuedAt }, owner,
+        payload: { ...payload, dispositionId, proof: evidence.result.proof } },
+    });
+    expect(released.statusCode).toBe(202);
+    expect(await waitForWorkspaceReceipt(host, releaseId)).toMatchObject({ phase: "completed", result: { removed: true } });
   });
 
   it("shares only current fixture qualification with explicitly addressed profile-v2 callers", async () => {

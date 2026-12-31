@@ -69,6 +69,16 @@ class GuardrailAgent {
       params._meta?.claudeCode?.options?.settings?.permissions?.ask?.includes(
         "*",
       ) === true;
+    if (scenario === "conversation_answer") {
+      return {
+        sessionId: `mock-${randomUUID()}`,
+        configOptions: [{
+          id: "model", type: "select", category: "model", name: "Model",
+          currentValue: "default",
+          options: [{ value: "default", name: "PRIVATE_MODEL_SENTINEL" }],
+        }],
+      };
+    }
     return { sessionId: `mock-${randomUUID()}` };
   }
 
@@ -242,7 +252,38 @@ class GuardrailAgent {
   async prompt(params) {
     const sessionId = params.sessionId;
 
-    if (scenario === "conversation_request") {
+    if (scenario === "conversation_answer") {
+      if (!this.sealed || !this.pinnedDefault) throw new Error("Missing conversation policy");
+      const promptText = Array.isArray(params.prompt)
+        ? params.prompt.map((b) => (b && typeof b.text === "string" ? b.text : "")).join("\n")
+        : "";
+      const resultMatch =
+        /"handle":"(E[1-9]\d*)"[^}]*"kind":"result"|"kind":"result"[^}]*"handle":"(E[1-9]\d*)"/.exec(
+          promptText,
+        );
+      const handle =
+        resultMatch?.[1] ??
+        resultMatch?.[2] ??
+        (/\bE[1-9]\d*\b/.exec(promptText)?.[0] ?? "E1");
+      const answer = JSON.stringify({
+        version: 1,
+        facts: [{ text: "Report", citations: [{ handle, span: null }] }],
+        rationale: [],
+        interpretations: [],
+        missingEvidence: [],
+        suggestions: [],
+        generalAdvice: null,
+        clarification: null,
+      });
+
+      await this.connection.sessionUpdate({
+        sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: answer },
+        },
+      });
+    } else if (scenario === "conversation_request") {
       if (!this.sealed || !this.pinnedDefault) throw new Error("Missing conversation policy");
       for (const sessionUpdate of ["agent_thought_chunk", "user_message_chunk", "agent_message_chunk"]) {
         await this.connection.sessionUpdate({

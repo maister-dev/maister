@@ -19,6 +19,7 @@ import { isolationPolicyDigest } from "../../runtime/isolation-access-policy";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import { conversationInstallationDigest } from "./adapter-smoke-cache";
+import * as conversationScope from "./conversation-scope";
 import {
   HOST_KEY_PATTERN,
   HOST_STATE_FILE,
@@ -88,8 +89,6 @@ export function installedConversationIdentity(): ConversationInstallation {
 export async function launchConversationProbe(
   input: ConversationProbeHost,
 ): Promise<ConversationProbeTransport> {
-  const { conversationIsolationCapability, startConversationScope } =
-    await import("./conversation-scope");
   const { installation, signal, policy, request, adapterVersion } = input;
   const { hostKey, buildId } = installation;
   const installationDigest = conversationInstallationDigest(installation);
@@ -129,7 +128,10 @@ export async function launchConversationProbe(
     const commandId = randomUUID();
     const at = new Date().toISOString();
     const id = request.executionWorkspaceId;
-    const capability = conversationIsolationCapability(state, buildId);
+    const capability = conversationScope.conversationIsolationCapability(
+      state,
+      buildId,
+    );
     const capabilityDigest = isolationCapabilityDigest(capability);
     const authorityDigest = workspaceEvidenceDigest({
       request,
@@ -235,7 +237,7 @@ export async function launchConversationProbe(
       workspace,
       assertCurrent,
     });
-    const transport = await startConversationScope({
+    const transport = await conversationScope.startConversationScope({
       request,
       intent,
       owner,

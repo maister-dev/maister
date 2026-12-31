@@ -4,6 +4,7 @@ import type { RegistryEntry } from "./registry";
 import type { SessionCreateFailure } from "../../runtime/session-create-failure";
 import type { SupervisorErrorDetails } from "./types";
 
+import { conversationSafeLogFields } from "./private-log-fields";
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 
 import { ownedSessionProcessGroupRetired } from "./execution-fence";
@@ -185,11 +186,11 @@ export async function settleRetiredSessionCreate(
     persistProtectedCreateRejection(state, rejection);
   else state.putReceipt(rejection);
   logger.info(
-    {
+    conversationSafeLogFields(record.purpose, {
       commandId: receipt.commandId,
       sessionId: record.sessionId,
       runId: record.runId,
-    },
+    }),
     "session-create-retirement-confirmed",
   );
 }
@@ -220,11 +221,11 @@ export function observeUnsettledSessionCreate(
       )
       .catch((error: unknown) => {
         input.logger.error(
-          {
+          conversationSafeLogFields(entry.record.purpose, {
             commandId: entry.record.createdByCommandId,
             sessionId: entry.record.sessionId,
             error: error instanceof Error ? error.name : typeof error,
-          },
+          }),
           "session-create-retirement-unconfirmed",
         );
       });

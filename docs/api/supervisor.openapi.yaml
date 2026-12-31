@@ -2345,7 +2345,7 @@ paths:
           in: header
           required: false
           description: |
-            Designed. A single value of 1 permits the optional
+            Implemented (ADR-258). A single value of 1 permits the optional
             adapters[].smoke.conversationV1 field. It grants no authority.
           schema: { type: string, enum: ["1"] }
         - name: refresh
@@ -2363,7 +2363,7 @@ paths:
           description: Runtime diagnostics snapshot.
           headers:
             Vary:
-              description: Designed. Keep diagnostic projections for different reader versions separate.
+              description: Implemented (ADR-258). Keep diagnostic projections for different reader versions separate.
               schema: { type: string, example: X-MAIster-Conversation-Diagnostics }
           content:
             application/json:
@@ -7087,34 +7087,38 @@ components:
         resume, additional credentials, package discovery or permission bypass.
       type: object
       additionalProperties: false
-      required: [purpose, agentKind, reapOnEndTurn, runner, enforcementProfile]
+      required: [purpose, executionWorkspaceId, stepId, agentKind, reapOnEndTurn, executor, runner, enforcementProfile]
       properties:
         purpose: { type: string, enum: [project_agent_conversation] }
-        executionWorkspaceId: { type: string }
-        stepId: { type: string }
+        executionWorkspaceId: { type: string, pattern: '^ws_[0-9a-f]{32}$' }
+        stepId: { type: string, pattern: '^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$' }
         sessionName: { type: string, enum: [default] }
         agentKind: { type: string, enum: [code_delivery] }
         reapOnEndTurn: { type: boolean, enum: [true] }
         executor:
           type: object
           additionalProperties: false
+          required: [agent, model]
           properties:
             agent: { type: string, enum: [claude] }
-            model: { type: string }
+            model: { type: string, minLength: 1, maxLength: 256, pattern: '^[^\x00-\x1f\x7f-\x9f\s](?:[^\x00-\x1f\x7f-\x9f]*[^\x00-\x1f\x7f-\x9f\s])?$' }
         runner:
           type: object
           additionalProperties: false
+          required: [version, runnerId, adapter, capabilityAgent, provider, permissionPolicy, model]
           properties:
-            version: { type: integer }
-            runnerId: { type: string }
+            version: { type: integer, enum: [1] }
+            runnerId: { type: string, pattern: '^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$' }
             adapter: { type: string, enum: [claude] }
             capabilityAgent: { type: string, enum: [claude] }
             provider:
               type: object
+              additionalProperties: false
+              required: [kind]
               properties:
                 kind: { type: string, enum: [anthropic] }
             permissionPolicy: { type: string, enum: [default] }
-            model: { type: string }
+            model: { type: string, minLength: 1, maxLength: 256, pattern: '^[^\x00-\x1f\x7f-\x9f\s](?:[^\x00-\x1f\x7f-\x9f]*[^\x00-\x1f\x7f-\x9f\s])?$' }
         enforcementProfile:
           type: object
           enum:

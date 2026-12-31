@@ -49,60 +49,8 @@ import {
   type BootedHost,
 } from "./_fixtures/boot-host";
 import { removeIsolationStoreSchema } from "./_fixtures/legacy-host-state";
+import { sealInput, addressedRequest, prepareAndRead, waitForWorkspaceReceipt } from "./_fixtures/prepare-workspace";
 import { bootTestHost, createRuntimeRoot } from "./_fixtures/owned-runtime";
-
-async function sealInput(
-  host: BootedHost,
-  owner: WorkspacePrepareReceipt["owner"],
-  kind: "capability_profile" | "capability_instructions" | "attachment",
-  content: string,
-  logicalName = kind === "capability_profile" ? "workspace-inputs.json" : "instructions.md",
-): Promise<{ objectId: string; sha256: string }> {
-  const objectId = randomUUID();
-  const sha256 = createHash("sha256").update(content).digest("hex");
-  const fence = {
-    hostKey: owner.hostKey,
-    runId: owner.runId,
-    assignmentId: owner.assignmentId,
-    assignmentEpoch: owner.assignmentEpoch,
-  };
-  const result = await postJson(
-    host.url + "/runtime-objects",
-    envelope("runtime_object.reserve", fence, {
-      objectId,
-      kind,
-      logicalName,
-      mimeType:
-        kind === "capability_profile" ? "application/json" : "text/markdown",
-      sizeBytes: Buffer.byteLength(content),
-      sha256,
-      generation: 1,
-      retentionClass: "run",
-    }),
-  );
-  expect(result.status).toBe(201);
-  const upload = await fetch(
-    `${host.url}/runtime-objects/${objectId}/content`,
-    {
-      method: "PUT",
-      headers: {
-        "content-type": "application/octet-stream",
-        "content-length": String(Buffer.byteLength(content)),
-        "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:`,
-        "x-maister-command-id": randomUUID(),
-        "x-maister-command-issued-at": new Date().toISOString(),
-        "x-maister-assignment-id": owner.assignmentId,
-        "x-maister-assignment-epoch": String(owner.assignmentEpoch),
-        "x-maister-object-generation": "1",
-        "x-maister-sha256": sha256,
-      },
-      body: content,
-    },
-  );
-  expect(upload.status).toBe(200);
-  await upload.body?.cancel();
-  return { objectId, sha256 };
-}
 
 it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs and executes bounded addressed workloads", async () => {
   const verifyNativeWrites =
@@ -1374,21 +1322,6 @@ it("IT-RPW-08 IT-EDGE-RPW-05 resumes after a pinned restart rescue without overw
   expect(await readFile(file, "utf8")).toBe("later work");
 }, 30_000);
 
-function addressedRequest(
-  host: BootedHost,
-  path: string,
-  body?: unknown,
-): Promise<Response> {
-  return fetch(host.url + path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: {
-      [EXECUTION_HOST_KEY_HEADER]: host.hostState.hostKey,
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
-
 it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace preparation across a host restart", async () => {
   const root = await createRuntimeRoot("stage-c-workspace-host-");
   const repository = join(root, "source");
@@ -2049,47 +1982,6 @@ it("IT-RPC-11 stops the exact checkout before delivery and recovers an existing 
   expect((await addressedRequest(restarted, route + "/stop", accepted)).status).toBe(202);
   expect(await waitForWorkspaceReceipt(restarted, accepted.command.id)).toEqual(result);
 }, 30_000);
-
-async function prepareAndRead(
-  host: BootedHost,
-  payload: WorkspacePrepareInput,
-  runId = randomUUID(),
-): Promise<WorkspacePrepareReceipt> {
-  const id = randomUUID();
-  const response = await addressedRequest(host, "/v1/workspaces/prepare", {
-    workspaceProtocol: 1,
-    command: {
-      id,
-      kind: "workspace.prepare",
-      issuedAt: new Date().toISOString(),
-    },
-    owner: {
-      kind: "assignment",
-      hostKey: host.hostState.hostKey,
-      runId,
-      assignmentId: randomUUID(),
-      assignmentEpoch: 1,
-    },
-    payload,
-  });
-  expect(response.status).toBe(202);
-  await response.body?.cancel();
-
-  return (await waitForWorkspaceReceipt(host, id)) as WorkspacePrepareReceipt;
-}
-
-async function waitForWorkspaceReceipt(host: BootedHost, id: string): Promise<unknown> {
-  return vi.waitFor(
-    async () => {
-      const record = await addressedRequest(host, `/v1/commands/${id}`);
-      expect(record.status).toBe(200);
-      const receipt = (await record.json()) as { phase: string };
-      expect(receipt.phase).not.toBe("accepted");
-      return receipt;
-    },
-    { timeout: 10_000 },
-  );
-}
 
 it("rejects an oversized addressed body before command admission", async () => {
   const root = await createRuntimeRoot("stage-c-request-limit-");

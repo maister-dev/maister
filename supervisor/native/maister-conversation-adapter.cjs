@@ -2,7 +2,6 @@
 
 // This entry point is mounted read-only as PID 1. It never runs on the host.
 const { strict: assert } = require("node:assert");
-const { once } = require("node:events");
 const fs = require("node:fs");
 const { networkInterfaces } = require("node:os");
 const { startConversationProxy } = require("./maister-conversation-proxy.cjs");
@@ -39,17 +38,18 @@ function verifyIsolation({ namespaces, uid, gid }) {
 }
 
 async function receiveAuthorization() {
-  const pidNamespace = fs.statSync("/proc/self/ns/pid", { bigint: true }).ino;
-  process.stdout.write(String(pidNamespace) + "\n");
   let buffer = "";
-  do {
-    const [chunk] = await once(process.stdin, "data");
-    process.stdin.pause();
+  // Keep stdin for ACP after the gate. Stream errors and premature close
+  // reject iteration, while a clean EOF is never an authorization frame.
+  for await (const chunk of process.stdin.iterator({ destroyOnReturn: false })) {
     buffer += chunk.toString("utf8");
     assert.ok(buffer.length <= 16384);
-    if (buffer.endsWith("\n")) return JSON.parse(buffer);
-    process.stdin.resume();
-  } while (true);
+    if (buffer.endsWith("\n")) {
+      process.stdin.pause();
+      return JSON.parse(buffer);
+    }
+  }
+  throw new Error("Missing conversation authorization");
 }
 
 // The adapter may start a single SDK CLI. No shell, secondary agent or MCP
@@ -69,14 +69,24 @@ function guardChildren(executable) {
 async function main() {
   const header = JSON.parse(process.argv[2]);
   verifyIsolation(header);
+  const pidNamespace = fs.statSync("/proc/self/ns/pid", { bigint: true }).ino;
+  process.stdout.write(String(pidNamespace) + "\n");
   const { env, settings } = await receiveAuthorization();
   assert.deepEqual(Object.keys(env).sort(), [
-    "ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", "HOME", "LANG", "PATH", "TMPDIR",
+    "ANTHROPIC_API_KEY",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "CLAUDE_CONFIG_DIR",
+    "HOME",
+    "LANG",
+    "PATH",
+    "TMPDIR",
   ]);
+  assert.equal(env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, "1");
   assert.equal(env.HOME, home);
   assert.equal(env.CLAUDE_CONFIG_DIR, config);
   assert.equal(settings.permissions.defaultMode, "default");
   assert.equal(settings.permissions.disableBypassPermissionsMode, "disable");
+  assert.equal(settings.permissions.disableAutoMode, "disable");
   assert.deepEqual(settings.permissions.allow, []);
   fs.mkdirSync(config, { mode: 0o700 });
   const path = config + "/settings.json";
@@ -84,11 +94,27 @@ async function main() {
   const applied = JSON.parse(fs.readFileSync(path, "utf8"));
   assert.deepEqual(applied, settings);
   const proxy = await startConversationProxy("/run/maister-egress/egress.sock");
-  const monitor = setInterval(guardChildren, 50, header.executable);
+  const monitor = setInterval(() => {
+    try {
+      guardChildren(header.executable);
+    } catch {
+      process.exit(125);
+    }
+  }, 50);
   try {
     Object.assign(process.env, env, { HTTPS_PROXY: proxy.url });
+    // FD 3 (process.stdout) carries strictly ACP NDJSON frames; suppress all
+    // console.* and adapter logger output before importing dist/lib.js.
+    const silent = () => {};
+    console.log = silent;
+    console.info = silent;
+    console.warn = silent;
+    console.debug = silent;
+    console.error = silent;
+    console.trace = silent;
+    const silentLogger = { log: silent, error: silent, warn: silent };
     const { serveAcp } = await import(header.adapter);
-    const service = serveAcp(undefined, { protocols: "v1" });
+    const service = serveAcp(silentLogger, { protocols: "v1" });
     try {
       process.stdout.write(JSON.stringify(applied) + "\n");
       process.stdin.resume();
@@ -102,7 +128,9 @@ async function main() {
   }
 }
 
-main().catch(() => {
+module.exports = { receiveAuthorization };
+
+if (require.main === module) main().catch(() => {
   // No stderr or provider exception text crosses the private control boundary.
   process.exit(125);
 });

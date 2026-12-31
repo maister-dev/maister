@@ -1,7 +1,12 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { z } from "zod";
 
-import { exerciseConversationAnswer } from "./_fixtures/conversation-acp";
+import { modelCatalogCache } from "../model-catalog/cache";
+
+import {
+  exerciseConversationAcp,
+  exerciseConversationAnswer,
+} from "./_fixtures/conversation-acp";
 
 async function scriptedAnswer(material: object) {
   const { events, aborts, pending } = await exerciseConversationAnswer(
@@ -132,4 +137,39 @@ it("does not use an earlier or unaccepted report as evidence of a later revision
     interpretations: [],
     missingEvidence: [expect.any(String)],
   });
+});
+
+it("answers only after the real zero-tool ACP gate and never publishes private session metadata", async () => {
+  const harvest = vi.spyOn(modelCatalogCache, "setMerged");
+
+  try {
+    const { events, aborts, pending, logs, sessionId, acpSessionId, root } =
+      await exerciseConversationAcp("conversation_answer");
+
+    expect(aborts).toEqual([]);
+    expect(pending).toBe(0);
+    expect(
+      events.filter((event) => event.type === "session.update"),
+    ).toMatchObject([
+      {
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { text: expect.stringContaining("Report") },
+        },
+      },
+    ]);
+    expect(harvest).not.toHaveBeenCalled();
+    expect(logs).toContain("acp prompt-sent");
+    for (const value of [
+      sessionId,
+      acpSessionId,
+      root,
+      "PRIVATE_MODEL_SENTINEL",
+      '"len":',
+      '"blocks":',
+    ])
+      expect(logs).not.toContain(value);
+  } finally {
+    harvest.mockRestore();
+  }
 });
