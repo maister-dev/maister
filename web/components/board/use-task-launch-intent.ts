@@ -602,8 +602,8 @@ export function useTaskLaunchIntent(
     if (!conflict?.intentId || inFlight.current) return;
     try {
       const response = await fetch(
-        `/api/task-launch-intents/${encodeURIComponent(conflict.intentId)}`,
-        { cache: "no-store", headers: { Accept: TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } },
+        `/api/runs/launch-options?taskId=${encodeURIComponent(taskId)}`,
+        { cache: "no-store" },
       );
       const payload = await launchResponse(response);
 
@@ -616,9 +616,19 @@ export function useTaskLaunchIntent(
 
         return;
       }
-      if (response.headers.get("content-type")?.startsWith(TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE))
-        observeLifecycle(taskLaunchLifecycleSchema.parse(payload));
-      else observe(readReceipt(payload, taskId));
+      // A losing primary click can conflict with a helper. Resolve purpose
+      // through the same discovery path as a fresh dialog before offering actions.
+      if (payload && typeof payload === "object" && "activeVersionedLaunch" in payload) {
+        const lifecycle = taskLaunchLifecycleSchema.parse(payload.activeVersionedLaunch);
+
+        if (lifecycle.receipt.requestId === conflict.intentId) observeLifecycle(lifecycle);
+      } else if (payload && typeof payload === "object" && "activeLaunch" in payload && payload.activeLaunch) {
+        const receipt = readReceipt(payload.activeLaunch, taskId);
+
+        if (receipt.intentId === conflict.intentId) observe(receipt);
+      } else {
+        update({ ...store.getSnapshot(), errorReason: "launch_status_unavailable" });
+      }
     } catch {
       if (store.isMutationCurrent(token))
         update({

@@ -6,11 +6,13 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { and, eq, inArray } from "drizzle-orm";
 
+import { projectAgentDefinitionReader } from "@/lib/agents/effective";
 import { getProjectAgentsView } from "@/lib/agents/project-links";
 import { listMentionCandidateAgents } from "@/lib/agents/summonability";
 import { getProjectRole } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { projectMembers, users } from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
 import { getPlatformStatus } from "@/lib/execution-host/platform-status";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { buildFlowNodeTooltipsFromManifest } from "@/lib/flows/graph/node-tooltips";
@@ -96,6 +98,31 @@ export async function loadTaskClarificationParticipants(
   return { nameById, recipientEligibleById };
 }
 
+async function manualTaskAgents(db: Db, projectId: string): Promise<TaskManualAgentOption[]> {
+  const [view, readPin] = await Promise.all([
+    getProjectAgentsView(projectId, db),
+    projectAgentDefinitionReader(db, projectId),
+  ]);
+  const options = await Promise.all(view.attached.map(async (row): Promise<TaskManualAgentOption | null> => {
+    if (!row.enabled || !row.agent.enabled || row.agent.quarantinedAt != null) return null;
+    const id = String(row.agent.id);
+
+    try {
+      const { parsed } = await readPin(id);
+
+      if (!parsed.triggers.includes("manual")) return null;
+
+      return { id, name: parsed.name, flowRef: parsed.flow, kind: parsed.kind, workspace: parsed.workspace };
+    } catch (error) {
+      // An unreadable pin remains manageable in project settings, but cannot launch.
+      if (isMaisterError(error) && ["PRECONDITION", "CONFIG"].includes(error.code)) return null;
+      throw error;
+    }
+  }));
+
+  return options.filter((option) => option !== null);
+}
+
 export async function loadTaskDetailPageData(
   slug: string,
   taskNumber: number,
@@ -130,7 +157,7 @@ export async function loadTaskDetailPageData(
     openBlocking,
     qualificationMap,
     mentionCandidatesRaw,
-    projectAgentsView,
+    manualAgents,
     loadedGraph,
     activeLaunches,
   ] = await Promise.all([
@@ -146,7 +173,7 @@ export async function loadTaskDetailPageData(
     countOpenBlockingClarifications(detail.task.id),
     getTaskQualificationSummaries(db, [detail.task.id]),
     canAct ? listMentionCandidateAgents(undefined, detail.project.id) : [],
-    canAct ? getProjectAgentsView(detail.project.id, db) : null,
+    canAct ? manualTaskAgents(db, detail.project.id) : [],
     detail.latestFlowRun && detail.latestFlowRun.runKind !== "agent"
       ? loadRunManifest(detail.latestFlowRun.id).then(async (loaded) => {
           if (!loaded?.compatible || !detail.latestFlowRun) return null;
@@ -207,33 +234,6 @@ export async function loadTaskDetailPageData(
   const mentionCandidates = mentionCandidatesRaw
     .filter((agent) => agent.summonable)
     .map((agent) => ({ id: agent.id, name: agent.name }));
-
-  // M34: attached agents with the `manual` trigger — "Run agent" candidates.
-  const manualAgents: TaskManualAgentOption[] = projectAgentsView
-    ? projectAgentsView.attached
-        .filter(
-          (row) =>
-            row.enabled &&
-            Boolean(row.agent.enabled) &&
-            row.agent.quarantinedAt == null &&
-            Array.isArray(row.agent.triggers) &&
-            row.agent.triggers.includes("manual"),
-        )
-        .map((row) => ({
-          id: String(row.agent.id),
-          name: String(row.agent.name),
-          flowRef:
-            typeof row.agent.flowRef === "string" ? row.agent.flowRef : null,
-          kind:
-            row.agent.kind === "operational" ? "operational" : "code_delivery",
-          workspace:
-            row.agent.workspace === "none" ||
-            row.agent.workspace === "repo_read" ||
-            row.agent.workspace === "worktree"
-              ? row.agent.workspace
-              : "worktree",
-        }))
-    : [];
 
   return {
     detail,

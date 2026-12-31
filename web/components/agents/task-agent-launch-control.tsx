@@ -263,6 +263,7 @@ export function TaskAgentLaunchControl({
     previewRefusal?.key === key ? previewRefusal.reason : null;
   const createDisabled =
     !currentPreview ||
+    Boolean(currentPreview.competingLaunch) ||
     previewFailed ||
     settingsStale ||
     Boolean(blockedIsolationSlot) ||
@@ -791,6 +792,9 @@ export function TaskAgentLaunchControl({
                 >
                   {t("strategyPublishBranch")}
                 </CheckboxField>
+              ) : null}
+              {currentPreview?.competingLaunch ? (
+                <p role="status">{t("admission.reason.alreadyReserved")}</p>
               ) : null}
               {currentPreview?.target ? (
                 <>
