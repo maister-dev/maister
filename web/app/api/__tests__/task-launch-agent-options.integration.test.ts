@@ -2,12 +2,16 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
+import SwaggerParser from "@apidevtools/swagger-parser";
+import Ajv, { type AnySchema } from "ajv";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { GET } from "@/app/api/task-launch-intents/options/route";
 import { POST } from "@/app/api/task-launch-intents/route";
 import {
+  agents,
+  agentProjectLinks,
   projects,
   tasks,
   taskLaunchIntents,
@@ -19,7 +23,9 @@ import { GET as EXTERNAL_OPTIONS } from "@/app/api/v1/ext/task-launch-intents/op
 import { POST as EXTERNAL_LAUNCH } from "@/app/api/v1/ext/task-launch-intents/route";
 import { issueToken } from "@/lib/tokens/issue";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
+import { TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
 import { qualificationFixture } from "@/test-support/task-qualification";
+import { seedTaskAgentFlowFacadeFixture } from "@/test-support/task-agent-flow-facade";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import {
@@ -33,7 +39,7 @@ let fixture: Awaited<ReturnType<typeof seedTaskLaunchFixture>>;
 let userId = "";
 let active = true;
 let number = 0;
-let agentInstallId = "";
+let facade: Awaited<ReturnType<typeof seedTaskAgentFlowFacadeFixture>>;
 
 vi.mock("next/server", async (original) => ({
   ...(await original<typeof import("next/server")>()),
@@ -59,18 +65,22 @@ beforeAll(async () => {
   const installed = path.join(root, "package");
 
   await mkdir(path.join(installed, "maister-agents"), { recursive: true });
-  for (const [stem, flow] of [
-    ["helper", ""],
-    ["driver", `flow: ${fixture.flowId}\n`],
-  ]) {
-    await writeFile(
-      path.join(installed, "maister-agents", `${stem}.md`),
-      `---\nname: ${stem}\ndescription: task delivery\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: read_only\nplatform_mcp: false\n${flow}---\nExecute the exact task request.\n`,
-    );
-  }
+  await writeFile(
+    path.join(installed, "maister-agents", "helper.md"),
+    `---
+name: helper
+description: task delivery
+kind: code_delivery
+workspace: worktree
+mode: session
+triggers: [manual]
+risk_tier: read_only
+platform_mcp: false
+---
+Execute the exact task request.
+`,
+  );
   const installId = randomUUID();
-
-  agentInstallId = installId;
 
   await database.pool.query(
     "INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status) VALUES($1,'local','launch-options','v1','fixture','{}','digest',$2,'Installed','trusted')",
@@ -80,21 +90,19 @@ beforeAll(async () => {
     "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,'launch-options')",
     [randomUUID(), fixture.projectId, installId],
   );
-  for (const stem of ["helper", "driver"]) {
-    await database.pool.query(
-      "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled,flow_ref) VALUES($1,'launch-options','v1','authored',$2,'task delivery','worktree','session','[\"manual\"]','read_only',$3,true,$4)",
-      [
-        `launch-options:${stem}`,
-        stem,
-        path.join(installed, "maister-agents", `${stem}.md`),
-        stem === "driver" ? fixture.flowId : null,
-      ],
-    );
-    await database.pool.query(
-      "INSERT INTO agent_project_links(id,agent_id,project_id) VALUES($1,$2,$3)",
-      [randomUUID(), `launch-options:${stem}`, fixture.projectId],
-    );
-  }
+  await database.db.insert(agents).values({
+    id: "launch-options:helper", packageName: "launch-options", versionLabel: "v1",
+    origin: "authored", name: "helper", description: "task delivery", workspace: "worktree",
+    mode: "session", triggers: ["manual"], riskTier: "read_only", enabled: true,
+    sourcePath: path.join(installed, "maister-agents", "helper.md"),
+  });
+  await database.db.insert(agentProjectLinks).values({
+    id: randomUUID(), agentId: "launch-options:helper", projectId: fixture.projectId,
+  });
+  facade = await seedTaskAgentFlowFacadeFixture(database, {
+    root, projectId: fixture.projectId, flowId: fixture.flowId, triggers: ["manual"],
+  });
+  await facade.attachFlow();
 }, 180_000);
 afterAll(async () => {
   await database?.stop();
@@ -132,6 +140,58 @@ function launch(payload: object): Request {
     body: JSON.stringify(payload),
   });
 }
+
+it("validates serialized agent and versioned launch options against session and token contracts", async () => {
+  const taskId = await task();
+  const flowTaskId = await task();
+  const [link] = await database.db.update(agentProjectLinks)
+    .set({ taskParticipation: "manual" })
+    .where(eq(agentProjectLinks.agentId, "launch-options:helper"))
+    .returning();
+
+  try {
+    await database.db.update(tasks).set({
+      assignedAgentLinkId: link.id, targetRevision: 1, targetSource: "explicit",
+    }).where(eq(tasks.id, taskId));
+    const token = await issueToken({
+      projectId: fixture.projectId, name: "Preview contracts", scopes: ["runs:launch"],
+    }, database.db);
+    const ajv = new Ajv({ strict: false, validateFormats: false, allErrors: true });
+
+    for (const [file, route, prefix] of [
+      ["web", GET, ""],
+      ["external/operations", EXTERNAL_OPTIONS, "/v1/ext"],
+    ] as const) {
+      const api = await SwaggerParser.dereference(path.resolve(`../docs/api/${file}.openapi.yaml`));
+      const { schemas } = (api as { components: { schemas: Record<string, AnySchema> } }).components;
+
+      for (const [name, accept, params, expected] of [
+        ["TaskLaunchOptions", "application/json", new URLSearchParams({ taskId }),
+          { target: { continuationSupport: { writableResumeSupported: expect.any(Boolean) } } }],
+        ["TaskLaunchOptionsV2", TASK_LAUNCH_V2_MEDIA_TYPE,
+          new URLSearchParams({ taskId: flowTaskId, flowId: fixture.flowId, placement: "anyEligible" }),
+          { targetRevision: 0 }],
+      ] as const) {
+        const headers = new Headers({ Accept: accept });
+
+        if (prefix) headers.set("Authorization", `Bearer ${token.secret}`);
+        const response = await route(new Request(
+          `http://localhost/api${prefix}/task-launch-intents/options?${params}`, { headers },
+        ));
+        const options: unknown = await response.json();
+
+        expect(response.status, JSON.stringify(options)).toBe(200);
+        expect(options).toMatchObject(expected);
+        const validate = ajv.compile(schemas[name]);
+
+        expect.soft(validate(options), `${file} ${name} ${JSON.stringify(validate.errors)}`).toBe(true);
+      }
+    }
+  } finally {
+    await database.db.update(agentProjectLinks).set({ taskParticipation: "off" })
+      .where(eq(agentProjectLinks.id, link.id));
+  }
+});
 
 it("previews none without a repository and accepts only the subsequent explicit session decision", async () => {
   const taskId = await task();
@@ -203,8 +263,8 @@ it("previews the declared Flow facade without inventing a standalone workspace o
   const taskId = await task();
   const selection = {
     taskId,
-    agentId: "launch-options:driver",
-    packageVersions: { [agentInstallId]: "keep" },
+    agentId: facade.agentId,
+    packageVersions: { [facade.packageInstallId]: "keep" },
     deliveryPolicy: {
       strategy: "publish_branch",
       push: "on_success",
@@ -336,7 +396,7 @@ it("uses the same facade target for bearer automation and cannot borrow the sess
     },
     database.db,
   );
-  const selection = { taskId, agentId: "launch-options:driver" };
+  const selection = { taskId, agentId: facade.agentId };
   const authorization = { Authorization: `Bearer ${token.secret}` };
   const read = async () => {
     const response = await EXTERNAL_OPTIONS(
@@ -407,7 +467,7 @@ it("R2-05 + R2-16: options route enforces transactional authorization, private c
   const res = await GET(
     preview({
       taskId,
-      agentId: "launch-options:driver",
+      agentId: facade.agentId,
     }),
   );
 

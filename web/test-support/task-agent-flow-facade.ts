@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 
 import { packageFlowAlias } from "../../runtime/package-names";
 import {
@@ -99,9 +99,11 @@ export async function seedTaskAgentFlowFacadeFixture(
 
   // Role-only callers can share a standalone Flow. Only its driving agent owns it.
   const attachFlow = async (): Promise<void> => {
+    // A qualified alias resolves through the package member's manifest name.
     const identity = {
       flowRefId: packageFlowAlias(packageName, member.id),
       source: path.join(installedPath, member.path),
+      manifest: sql`jsonb_set(manifest, '{name}', to_jsonb(${member.id}::text))`,
     };
 
     await database.db.transaction(async (tx) => {

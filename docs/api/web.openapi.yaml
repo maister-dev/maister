@@ -42413,9 +42413,10 @@ components:
         continuationSupport:
           type: object
           additionalProperties: false
-          required: [humanQuestionsSupported, notice]
+          required: [humanQuestionsSupported, writableResumeSupported, notice]
           properties:
             humanQuestionsSupported: { type: boolean }
+            writableResumeSupported: { type: boolean }
             notice: { type: string, nullable: true }
     TaskLaunchConflictReference:
       type: object
@@ -49285,7 +49286,7 @@ components:
         launchStatus:
           type: string
           nullable: true
-          enum: [assigned_manual_start, automatic_queued, paused, stale_qualification, capacity_wait, attachment_capacity_wait, null]
+          enum: [assigned_manual_start, launch_pending, automatic_queued, paused, stale_qualification, capacity_wait, attachment_capacity_wait, null]
         qualification:
           anyOf:
             - $ref: "#/components/schemas/TaskQualificationSummary"
@@ -67193,10 +67194,11 @@ components:
           items: { $ref: "#/components/schemas/ProjectExecutionHostChoice" }
     TaskLaunchOptionsV2:
       type: object
-      required: [taskId, taskRevision, settingsToken, placement, isolation]
+      required: [taskId, taskRevision, targetRevision, settingsToken, placement, isolation]
       properties:
         taskId: { type: string, minLength: 1 }
         taskRevision: { type: integer, minimum: 0 }
+        targetRevision: { type: integer, minimum: 0 }
         settingsToken: { type: string, minLength: 1 }
         placement: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
         isolation: { $ref: "#/components/schemas/ExecutionIsolationLaunchPreview" }

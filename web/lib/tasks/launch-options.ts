@@ -127,7 +127,7 @@ export type TaskLaunchOptionsTarget = Readonly<{
   autoPromote: boolean;
   continuationSupport?: Readonly<{
     humanQuestionsSupported: boolean;
-    writableResumeSupported?: boolean;
+    writableResumeSupported: boolean;
     notice: string | null;
   }>;
 }>;

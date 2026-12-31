@@ -5304,7 +5304,9 @@ paths:
         task owner may admit Structured Ask v2 when the selected host and
         actual runner advertise file delivery. The JSON request is limited to
         64 KiB. Legacy forms may not supply server checkpoint metadata or
-        declare `_agentResume`, `_closed` or `_audit` as answer fields.
+        declare `_agentResume`, `_closed`, `_audit` or `_delivery` as answer
+        fields. A previously stored form that explicitly declared `_delivery`
+        remains answerable.
 
         Under ADR-256, a primary assigned agent must supply a nonblank per-turn
         `requestKey` even when omitting `continuationVersion`. The supported
@@ -12462,6 +12464,11 @@ paths:
     get:
       operationId: externalHitlAnswerGet
       summary: Read the accepted answer, delivery status and continuation without replaying the answer
+      description: |
+        While the owning host is retiring the source session, an assigned
+        question reports `pending_termination` with `nextAction: wait` and
+        `retryAllowed: false`. It becomes answerable only after activation.
+        Superseded questions remain closed even if retirement is incomplete.
       x-maister-tool: hitl_answer_get
       x-credential-classes: [P]
       x-required-scope: hitl:read
@@ -16209,7 +16216,7 @@ components:
       additionalProperties: false
       required: [state, retryAllowed, nextAction]
       properties:
-        state: { type: string, enum: [open, unanswered, superseded, unknown] }
+        state: { type: string, enum: [open, unanswered, pending_termination, superseded, unknown] }
         retryAllowed: { type: boolean, enum: [false] }
         nextAction: { type: string, enum: [wait, open_web, none] }
         handoff: { type: string, pattern: "^/[^/]", maxLength: 2048 }
@@ -21252,9 +21259,10 @@ components:
         continuationSupport:
           type: object
           additionalProperties: false
-          required: [humanQuestionsSupported, notice]
+          required: [humanQuestionsSupported, writableResumeSupported, notice]
           properties:
             humanQuestionsSupported: { type: boolean }
+            writableResumeSupported: { type: boolean }
             notice: { type: string, nullable: true }
     TaskLaunchConflictReference:
       type: object
@@ -21738,10 +21746,11 @@ components:
     TaskLaunchOptionsV2:
       type: object
       additionalProperties: false
-      required: [taskId, taskRevision, settingsToken, placement, isolation]
+      required: [taskId, taskRevision, targetRevision, settingsToken, placement, isolation]
       properties:
         taskId: { type: string, minLength: 1 }
         taskRevision: { type: integer, minimum: 0 }
+        targetRevision: { type: integer, minimum: 0 }
         settingsToken: { type: string, minLength: 1 }
         placement: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
         isolation: { $ref: "#/components/schemas/ExecutionIsolationLaunchPreview" }
@@ -22263,6 +22272,10 @@ components:
         - blockedReason
         - nextActions
       properties:
+        backlogAdmission:
+          type: string
+          enum: [available, admitted]
+          description: Current input can be admitted manually or already carries a manual backlog decision. Execution authority is checked independently.
         sourceFailure:
           type: object
           additionalProperties: false
