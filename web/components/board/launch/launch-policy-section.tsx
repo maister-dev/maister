@@ -377,10 +377,7 @@ export function LaunchPolicySection({
               policy.execChecks !== "strict")
           }
           isSelected={policy.execCompletion}
-          onChange={(nextValue) => {
-            policy.setExecCompletion(nextValue);
-            policy.markExecutionEdit("autonomousCompletion");
-          }}
+          onChange={policy.setExecCompletion}
         >
           {t("allowAutonomousCompletion")}
         </CheckboxField>
@@ -428,10 +425,7 @@ export function LaunchPolicySection({
                 label={t("execChecks")}
                 options={execChecksOptions}
                 value={policy.execChecks}
-                onChange={(value) => {
-                  policy.setExecChecks(value);
-                  policy.markExecutionEdit("checks");
-                }}
+                onChange={policy.setExecChecks}
               />
             </div>
             <div className="flex flex-col gap-1">
@@ -440,10 +434,7 @@ export function LaunchPolicySection({
                 label={t("execHumanGate")}
                 options={execHumanGateOptions}
                 value={policy.execHumanGate}
-                onChange={(value) => {
-                  policy.setExecHumanGate(value);
-                  policy.markExecutionEdit("humanGate");
-                }}
+                onChange={policy.setExecHumanGate}
               />
             </div>
             {!isAssignedNonCode ? (
@@ -453,10 +444,7 @@ export function LaunchPolicySection({
                   label={t("execPromotion")}
                   options={execPromotionOptions}
                   value={policy.execPromotion}
-                  onChange={(value) => {
-                    policy.setExecPromotion(value);
-                    policy.markExecutionEdit("promotion");
-                  }}
+                  onChange={policy.setExecPromotion}
                 />
               </div>
             ) : null}

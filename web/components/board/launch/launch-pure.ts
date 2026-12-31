@@ -128,6 +128,8 @@ export type LaunchOptions = {
   executionHostOptions?: TaskLaunchHostOptions;
   placementV2?: TaskLaunchPlacementPolicy;
   activeVersionedLaunch?: TaskLaunchLifecycle;
+  activeLaunchPlacement?: TaskLaunchPlacementPolicy;
+  competingLaunch?: true;
   assignedHost?: { id: string; displayName: string };
   enrolledChoices?: Array<{ id: string; displayName: string }>;
   enrolledChoicesCursor?: string;
@@ -238,6 +240,7 @@ export type LaunchPreviewSelection = {
   executionHostId?: string;
   packageVersions?: string;
   draftKey?: string;
+  heldKey?: string;
 };
 
 export function launchHostValue(placement: TaskLaunchPlacementPolicy): string {
@@ -253,7 +256,8 @@ export function launchPreviewMatches(
     preview.runnerId === selection.runnerId &&
     preview.executionHostId === selection.executionHostId &&
     (preview.packageVersions ?? "") === (selection.packageVersions ?? "") &&
-    (preview.draftKey ?? "") === (selection.draftKey ?? "")
+    (preview.draftKey ?? "") === (selection.draftKey ?? "") &&
+    (!selection.heldKey || selection.heldKey === preview.heldKey)
   );
 }
 
@@ -285,6 +289,7 @@ export interface LaunchPopoverProps {
   label: string;
   disabledLabel: string;
   disabledReason?: string;
+  trackingOnly?: boolean;
   hasRuns?: boolean;
   // ADR-119: the runs-history "Run again" button. When true, the create gate
   // reads the `relaunch` (force) verdict and the POST carries allowConcurrent.

@@ -33,7 +33,7 @@ export function VersionedTaskLaunchStatus({
   receipt: TaskLaunchV2Receipt;
   replacementBlocker?: string;
   onReplace: (receipt: TaskLaunchV2Receipt) => void;
-  onReset: () => void;
+  onReset?: () => void;
 }): ReactElement {
   const t = useTranslations("launch");
   const [attempt, setAttempt] = useState(0);
@@ -205,7 +205,7 @@ export function VersionedTaskLaunchStatus({
             {t("stageDSuccessor")}
           </Button>
         ) : null}
-        {complete ? (
+        {complete && onReset ? (
           <Button disabled={busy} type="button" onClick={onReset}>
             {t("stageDNewLaunch")}
           </Button>

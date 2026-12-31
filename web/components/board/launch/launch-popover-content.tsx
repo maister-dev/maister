@@ -49,7 +49,7 @@ import { useIsClient } from "@/lib/use-is-client";
 
 export type LaunchTriggerProps = Pick<
   LaunchPopoverProps,
-  "label" | "disabledLabel" | "disabledReason" | "forceRelaunch"
+  "label" | "disabledLabel" | "disabledReason" | "trackingOnly" | "forceRelaunch"
 > & {
   disabled: boolean;
   buttonRef: Ref<HTMLButtonElement>;
@@ -61,12 +61,15 @@ export function LaunchPopoverTrigger({
   label,
   disabledLabel,
   disabledReason,
+  trackingOnly,
   forceRelaunch,
   disabled,
   buttonRef,
   error,
   onOpen,
 }: LaunchTriggerProps): ReactElement {
+  const t = useTranslations("launch");
+
   return (
     <span title={error ?? disabledReason}>
       <Button
@@ -80,7 +83,7 @@ export function LaunchPopoverTrigger({
         {forceRelaunch ? (
           <ArrowPathIcon aria-hidden="true" className="h-3.5 w-3.5" />
         ) : null}
-        {error ?? (disabledReason ? disabledLabel : label)}
+        {error ?? (trackingOnly ? t("admission.inspectExistingLaunch") : disabledReason ? disabledLabel : label)}
       </Button>
     </span>
   );
@@ -103,7 +106,9 @@ function useLaunchTrackingActions({
   intent,
   opts,
   setReplacement,
+  resetDraft,
 }: {
+  resetDraft: () => void;
   intent: ReturnType<typeof useTaskLaunchIntent>;
   opts: ReturnType<typeof useLaunchOptions>;
   setReplacement: (
@@ -121,6 +126,7 @@ function useLaunchTrackingActions({
         intentId: intent.receipt.intentId,
         stateVersion: intent.receipt.stateVersion,
       });
+      resetDraft();
       opts.setOptions(null);
       opts.setOptionsError(false);
     },
@@ -132,13 +138,15 @@ function useLaunchTrackingActions({
         stateVersion: receipt.stateVersion,
         versioned: true,
       });
-      if ("placement" in receipt)
-        opts.setExecutionHostId(launchHostValue(receipt.placement));
+      if (opts.trackedPlacement)
+        opts.setExecutionHostId(launchHostValue(opts.trackedPlacement));
+      resetDraft();
       opts.setOptions(null);
       opts.setOptionsError(false);
     },
     onResetTracking: () => {
       intent.clearCompleted();
+      resetDraft();
       opts.setOptions(null);
       opts.setOptionsError(false);
     },
@@ -150,6 +158,7 @@ export function LaunchPopoverContent({
   label,
   disabledLabel,
   disabledReason,
+  trackingOnly,
   hasRuns = true,
   forceRelaunch = false,
   dismissBoardDialog,
@@ -188,7 +197,6 @@ export function LaunchPopoverContent({
     (!replacement &&
       (intent.receipt !== null || Boolean(intent.versionedReceipt)));
 
-  const policy = useLaunchPolicy();
   const packageMessages = useMemo(
     () => ({
       setupFailed: t("admission.setupFailed"),
@@ -203,9 +211,7 @@ export function LaunchPopoverContent({
   const opts = useLaunchOptions({
     taskId,
     open,
-    trackedPlacement: tracking && intent.versionedReceipt && "placement" in intent.versionedReceipt
-      ? intent.versionedReceipt.placement
-      : undefined,
+    tracking,
     forceRelaunch,
     scheduleMode,
     busy,
@@ -215,8 +221,8 @@ export function LaunchPopoverContent({
     packageMessages,
     setBusy,
     setError,
-    onOptionsLoaded: policy.applyPolicyDefaults,
   });
+  const policy = useLaunchPolicy(opts.options);
   const invalidatePreview = useCallback(
     () => opts.setPreviewSelection(null),
     [opts.setPreviewSelection],
@@ -272,6 +278,8 @@ export function LaunchPopoverContent({
   });
 
   function closeLaunch(): void {
+    setReplacement(null);
+    policy.resetDraft();
     opts.resetOptionsState();
     bindings.resetBindings();
     submit.resetScheduleState();
@@ -283,7 +291,7 @@ export function LaunchPopoverContent({
   const dialogId = useId();
   const openerRef = useRef<HTMLButtonElement | null>(null);
   const disabled =
-    !isClient || busy || pending || (Boolean(disabledReason) && !tracking);
+    !isClient || busy || pending || (Boolean(disabledReason) && !trackingOnly && !tracking);
 
   useEffect(() => {
     if (open) focusLaunchDialog(dialogId);
@@ -297,6 +305,15 @@ export function LaunchPopoverContent({
   ]);
 
   const { options } = opts;
+  function replacementBlocker(): string | undefined {
+    if (trackingOnly) return disabledReason ?? t("admission.reason.alreadyReserved");
+    if (opts.optionsError) return t(opts.optionsErrorKey || "optionsError");
+    if (opts.loadingOptions || opts.previewPending) return t("loading");
+    if (options?.settingsToken === null && derived.launchVerdict && !derived.launchVerdict.launchable)
+      return launchVerdictReasonMessage(derived.launchVerdict, (key) => t(key));
+
+    return undefined;
+  }
   const branchOptions = deriveLaunchBranchOptions(
     options,
     policy.baseBranch,
@@ -343,7 +360,7 @@ export function LaunchPopoverContent({
   });
 
   const { onReplaceLegacy, onReplaceVersioned, onResetTracking } =
-    useLaunchTrackingActions({ intent, opts, setReplacement });
+    useLaunchTrackingActions({ intent, opts, setReplacement, resetDraft: policy.resetDraft });
 
   return (
     <>
@@ -353,6 +370,7 @@ export function LaunchPopoverContent({
           disabled={disabled}
           disabledLabel={disabledLabel}
           disabledReason={disabledReason}
+          trackingOnly={trackingOnly}
           error={error}
           forceRelaunch={forceRelaunch}
           label={label}
@@ -398,21 +416,19 @@ export function LaunchPopoverContent({
           ) : null}
           {!forceRelaunch ? <p>{t("taskSettingsScope")}</p> : null}
         </div>
-        <LaunchConflictBanner busy={busy} intent={intent} />
+        {options?.competingLaunch && !forceRelaunch ? null : (
+          <LaunchConflictBanner busy={busy} intent={intent} />
+        )}
         {tracking ? (
           <LaunchTrackingView
             assignedName={derived.assignedName}
             busy={busy}
             intent={intent}
             open={open}
-            replacementBlocker={
-              options?.settingsToken === null && derived.launchVerdict && !derived.launchVerdict.launchable
-                ? launchVerdictReasonMessage(derived.launchVerdict, (key) => t(key))
-                : undefined
-            }
+            replacementBlocker={replacementBlocker()}
             onReplaceLegacy={onReplaceLegacy}
             onReplaceVersioned={onReplaceVersioned}
-            onReset={onResetTracking}
+            onReset={trackingOnly ? undefined : onResetTracking}
           />
         ) : opts.loadingOptions ? (
           <p className="font-mono text-[12px] text-mute">{t("loading")}</p>
@@ -434,6 +450,10 @@ export function LaunchPopoverContent({
               {t("retryOptions")}
             </Button>
           </div>
+        ) : options?.competingLaunch && !forceRelaunch ? (
+          <p role="status">{t("admission.reason.alreadyReserved")}</p>
+        ) : trackingOnly ? (
+          <p role="status">{disabledReason ?? t("admission.reason.statusUnavailable")}</p>
         ) : options ? (
           <LaunchDialogOptionsForm
             allowFlowPublication={allowFlowPublication}

@@ -84,7 +84,7 @@ export function LaunchTrackingView({
     >,
   ) => void;
   onReplaceLegacy: () => void;
-  onReset: () => void;
+  onReset?: () => void;
 }): ReactElement {
   if (intent.versionedReceipt) {
     return (
@@ -116,7 +116,7 @@ export function LaunchTrackingView({
       }}
       onNewLaunch={onReset}
       onRefresh={intent.refresh}
-      onReplace={onReplaceLegacy}
+      onReplace={replacementBlocker ? undefined : onReplaceLegacy}
       onRetryRequest={intent.retryRequest}
     />
   );

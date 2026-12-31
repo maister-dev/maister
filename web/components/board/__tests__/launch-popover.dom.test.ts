@@ -146,6 +146,12 @@ describe("launch destination", () => {
 
         return Response.json({
           ...launchOptions,
+          branches: ["main", "release"],
+          defaultBaseBranch: requested ? "release" : "main",
+          deliveryPolicyDefault: {
+            ...launchOptions.deliveryPolicyDefault,
+            push: requested ? "on_success" : "never",
+          },
           settingsToken: requested
             ? `settings-${requested}`
             : "settings-default",
@@ -168,6 +174,17 @@ describe("launch destination", () => {
 
     vi.stubGlobal("fetch", request);
     await clickButton("Launch");
+    // Only the selected strategy should survive the placement and schedule previews.
+    const strategy = document.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"][aria-label="launch.strategy"]',
+    );
+
+    if (!strategy) throw new Error("The strategy selector is missing");
+    await act(async () => strategy.click());
+    const rebase = document.querySelector<HTMLElement>('[role="option"][data-key="v:rebase_merge"]');
+
+    if (!rebase) throw new Error("The rebase option is missing");
+    await act(async () => rebase.click());
     const hostSelect = () =>
       document.querySelector<HTMLButtonElement>(
         'button[aria-haspopup="listbox"][aria-label="launch.executionHost"]',
@@ -195,6 +212,8 @@ describe("launch destination", () => {
     expect(JSON.parse(String(submitted?.body))).toMatchObject({
       executionHostId: "host-b",
       expectedSettingsToken: "settings-host-b",
+      baseBranch: "release",
+      deliveryPolicy: { strategy: "rebase_merge", push: "on_success" },
     });
   });
 
