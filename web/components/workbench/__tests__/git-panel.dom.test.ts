@@ -516,31 +516,40 @@ describe("WorkbenchGitPanel", () => {
     });
   });
 
-  it("confirms an interrupted creation with the displayed destination and current commit", async () => {
+  it.each([
+    { scenario: "unchanged", head: "c".repeat(40), branch: "review/custom" },
+    { scenario: "new commit", head: "a".repeat(40), branch: "review/custom" },
+    { scenario: "new name", head: "c".repeat(40), branch: "review/other" },
+  ])("binds an interrupted creation confirmation to the displayed destination and commit ($scenario)", async ({ head, branch }) => {
     const pending = {
-      remote: "review", branch: "review/custom", head: "c".repeat(40),
+      remote: "team", branch: "review/custom", head: "c".repeat(40),
       attemptId: "b598e629-4929-4a78-ba43-a0a8e1ed3659",
     };
 
     states = [gitState({
       dirty: { tracked: 0, untracked: 0 },
+      head,
       pendingCreation: pending, remotes: ["origin", pending.remote],
       suggestedPublicBranch: pending.branch,
     })];
     render();
     await settle();
-    expect(must<HTMLInputElement>("git-panel-name").value).toBe(pending.branch);
+    const name = must<HTMLInputElement>("git-panel-name");
+
+    expect(name.value).toBe(pending.branch);
+    if (branch !== pending.branch) await type(name, branch);
     await click(must("git-panel-action-exportBranch"));
     const dialog = must("git-panel-creation-dialog");
 
-    expect(dialog.textContent).toContain("review/review/custom");
+    expect(dialog.textContent).toContain(`${pending.remote}/${pending.branch}`);
+    expect(dialog.textContent).toContain(`${pending.remote}/${branch}`);
     expect(dialog.textContent).toContain(pending.head.slice(0, 12));
-    expect(dialog.textContent).toContain("a".repeat(12));
+    expect(dialog.textContent).toContain(head.slice(0, 12));
     expect(posts()).toHaveLength(0);
     await click(must("git-panel-creation-confirm"));
     expect(posts()[0].body).toEqual({
-      remote: pending.remote, branchName: pending.branch,
-      reviewedCreation: { attemptId: pending.attemptId, head: "a".repeat(40) },
+      remote: pending.remote, branchName: branch,
+      reviewedCreation: { attemptId: pending.attemptId, head },
       force: false, snapshotDirty: false,
     });
   });

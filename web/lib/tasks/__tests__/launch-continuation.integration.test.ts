@@ -2968,6 +2968,18 @@ it("binds an interrupted correction to its reviewed commit and settles a verifie
     })).rejects.toThrow("connection lost before push");
     expect(await remoteHead(remote, publish.branchName)).toBeNull();
 
+    // A tab opened before this attempt still shows the generated destination
+    // and omits branchName. Even the same commit cannot authorize a new push.
+    const stale = { details: { reason: "review_source_changed" } };
+    const pending = (await reload()).pendingCreation;
+
+    await expect(exportWorkbenchBranch(succRunId, { ...publish, branchName: null }))
+      .rejects.toMatchObject(stale);
+    await expect(exportWorkbenchBranch(succRunId, publish)).rejects.toMatchObject(stale);
+    expect(await remoteHead(remote, original)).toBe(preservedSha);
+    expect(await remoteHead(remote, publish.branchName)).toBeNull();
+    expect((await reload()).pendingCreation).toEqual(pending);
+
     const changed = await commitFile(succWorkspace.worktreePath!, "change.txt", "more", "Further correction");
     const display = await reload();
 
@@ -2976,7 +2988,6 @@ it("binds an interrupted correction to its reviewed commit and settles a verifie
       remote: "origin", branch: publish.branchName, head: candidate,
     });
     const attemptId = display.pendingCreation!.attemptId;
-    const stale = { details: { reason: "review_source_changed" } };
 
     await expect(exportWorkbenchBranch(succRunId, { ...publish, branchName: null }))
       .rejects.toMatchObject(stale);
@@ -3028,6 +3039,47 @@ it("binds an interrupted correction to its reviewed commit and settles a verifie
     expect(settled).toMatchObject({ promotionState: "done", publishedBranch: publish.branchName });
     expect(settled.branchDelivery?.target).toEqual({ remote: "origin", remoteBranch: publish.branchName });
     expect(settled.branchDelivery?.pendingCreation).toBeUndefined();
+  } finally {
+    await gitIn(fixture.repo, ["remote", "remove", "origin"]);
+  }
+}, 60_000);
+
+it("reconciles a landed Workbench creation without another push or confirmation", async () => {
+  const { defaultWorkbenchLifecycleDeps } = await import("@/lib/workbench-lifecycle/deps");
+  const { succRunId, remote, state, candidate } = await prepareFreshCorrection();
+  const publish = {
+    remote: "origin", branchName: "review/landed", snapshotDirty: false, commitMessage: null,
+  };
+  const deps = defaultWorkbenchLifecycleDeps();
+
+  try {
+    await expect(exportWorkbenchBranch(succRunId, {
+      ...publish,
+      deps: {
+        ...deps,
+        recordPublished: async () => { throw new Error("interrupted after push"); },
+      },
+    })).rejects.toThrow("interrupted after push");
+    expect(await remoteHead(remote, publish.branchName)).toBe(candidate);
+
+    const result = await exportWorkbenchBranch(succRunId, {
+      ...publish,
+      branchName: null,
+      deps: {
+        ...deps,
+        pushBranch: async () => { throw new Error("unexpected second push"); },
+      },
+    });
+
+    expect(result.publishedBranch).toBe(publish.branchName);
+    expect(await remoteHead(remote, publish.branchName)).toBe(candidate);
+    expect(await remoteHead(remote, state.suggestedPublicBranch!)).toBeNull();
+    const [settled] = await database.db.select().from(workspaces).where(eq(workspaces.runId, succRunId));
+
+    expect(settled.branchDelivery?.pendingCreation).toBeUndefined();
+    expect(settled.branchDelivery?.publishedSource).toMatchObject({
+      branch: publish.branchName, head: candidate, remote: publish.remote,
+    });
   } finally {
     await gitIn(fixture.repo, ["remote", "remove", "origin"]);
   }

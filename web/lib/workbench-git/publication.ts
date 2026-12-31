@@ -326,8 +326,13 @@ export async function createFreshPublication(args: {
       details: { reason: "repository_identity_mismatch" },
     });
   }
-  if (review ? review.attemptId !== previous?.attemptId || review.head !== head
-    : previous && (!sameCandidate || previous.kind !== fence.kind)) {
+  // An older Workbench tab may still show the template and omit the name.
+  // Only readback of a landed ref or the original promotion may retry implicitly.
+  const newWorkbenchPush = fence.kind === "lifecycle" && args.observedHead === null;
+  const needsReview = previous && (newWorkbenchPush || !sameCandidate || previous.kind !== fence.kind);
+
+  if ((needsReview && !review) ||
+      (review && (review.attemptId !== previous?.attemptId || review.head !== head))) {
     throw new MaisterError("CONFLICT", "Review the interrupted publication and current commit again", {
       details: { reason: "review_source_changed" },
     });

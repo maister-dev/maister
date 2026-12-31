@@ -118,12 +118,13 @@ reconcile that attempt at the recorded commit without another push.
 A pre-existing equal ref without that evidence, a definitive rejection
 or a competing head cannot prove creation. Recording the verified
 publication consumes the pending attempt. Workbench shows the recorded
-destination while creation is unsettled. Changing the name or candidate
-requires explicit confirmation against the pending attempt and current
-commit, the same repository and remote, and proof that the previous ref
-is absent. A definitive collision leaves no new ownership. After a verified
-alternate export, promotion checks that publication instead of retrying
-the occupied destination.
+destination while creation is unsettled. A new Workbench push requires
+explicit confirmation of the name, pending attempt and current commit,
+the same repository and remote, and proof that the previous ref is absent.
+An unchanged promotion can retry against its own receipt. An already landed
+ref can be verified without another push. A definitive collision leaves no
+new ownership. After a verified alternate export, promotion checks that
+publication instead of retrying the occupied destination.
 
 ## Expectations
 
