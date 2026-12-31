@@ -147,6 +147,8 @@ export function GitPublishSection({
       setConfirmedCreation(creationKey);
       return;
     }
+    // Reconciliation clears pendingCreation. Keep the reviewed remote selected.
+    if (pending) setRemote(pending.remote);
     setConfirmedCreation(null);
     void mutate<{ publishedBranch?: string; publishedRef?: string }>(
       "exportBranch",

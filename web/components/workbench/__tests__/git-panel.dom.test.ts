@@ -570,6 +570,39 @@ describe("WorkbenchGitPanel", () => {
     });
   });
 
+  it("refreshes the reconciled destination and waits for a separate decision on the new commit", async () => {
+    const target = { remote: "team", branch: "review/landed" };
+    const token = "b".repeat(64);
+    const clean = {
+      remotes: ["origin", target.remote], suggestedPublicBranch: target.branch,
+      dirty: { tracked: 0, untracked: 0 },
+    };
+
+    states = [
+      gitState({
+        ...clean,
+        pendingCreation: { ...target, head: "c".repeat(40), attemptId: "b598e629-4929-4a78-ba43-a0a8e1ed3659" },
+      }),
+      gitState({
+        ...clean, publicBranch: target.branch, publishedRemote: target.remote,
+        publicationReviews: [{ remote: "origin", token: "d".repeat(64) }, { remote: target.remote, token }],
+      }),
+    ];
+    mutation = () => json({ code: "CONFLICT", details: { reason: "review_source_changed" } }, 409);
+    render();
+    await settle();
+    await click(must("git-panel-action-exportBranch"));
+    await click(must("git-panel-creation-confirm"));
+    expect(posts()).toHaveLength(1);
+    expect(must("git-panel-error").textContent).toBe("workbenchGit.errors.review_source_changed");
+    expect(must("git-panel-public-chip").textContent).toContain(target.branch);
+    mutation = () => json({ ok: true });
+    await click(must("git-panel-action-exportBranch"));
+    expect(posts()[1].body).toEqual({
+      remote: target.remote, branchName: target.branch, publicationReview: token, force: false, snapshotDirty: false,
+    });
+  });
+
   it("hides the name field once an upstream fixes the public name, and shows it in the chip", async () => {
     states = [
       gitState({

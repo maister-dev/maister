@@ -325,9 +325,14 @@ export function WorkbenchGitPanel({
 
       if (!res.ok) {
         const failure = (await readJson<ErrorBody>(res)) ?? {};
+        const reviewChanged =
+          (failure.details?.reason ?? failure.reason) === "review_source_changed";
 
         setError(errorText(failure));
-        if (path === "promote" && state?.branchContinuation) await load();
+        if (
+          (path === "promote" && state?.branchContinuation) ||
+          (path === "export-branch" && reviewChanged)
+        ) await load();
 
         return failure;
       }

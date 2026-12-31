@@ -106,6 +106,9 @@ An unknown value opens the default section.
    with the proposed ref and current commit. Confirmation sends the explicit
    name and `reviewedCreation` for the displayed attempt and current head.
    A refreshed commit or attempt invalidates the confirmation.
+   If an interrupted push already landed and the private branch moved, the
+   panel refreshes the published destination and keeps that remote selected.
+   The new commit requires another explicit Publish action.
    *(ADR-257 — Implemented)* When a Run carries a verified cross-run
    continuation witness (`git-state.branchContinuation`), the Publish section
    renders the existing-branch continuation block displaying the approved
