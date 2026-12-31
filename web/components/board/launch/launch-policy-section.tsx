@@ -80,6 +80,9 @@ export function LaunchPolicySection({
   const tRun = useTranslations("run");
 
   const isAssignedAgent = Boolean(options.assignedAgent);
+  const targetOverridden = isAssignedAgent
+    ? policy.targetBranchEdited
+    : policy.targetBranch !== (options.defaultTargetBranch ?? branchFallback(options));
   const isAssignedNonCode =
     options.assignedAgent?.workspace === "none" ||
     options.assignedAgent?.workspace === "repo_read";
@@ -228,7 +231,7 @@ export function LaunchPolicySection({
                   ) : null}
                 </span>
                 <LaunchSelect
-                  disabled={options.branchesUnavailable}
+                  disabled={options.branchesUnavailable || options.assignedAgent?.baseBranchFixed}
                   label={tRun("baseBranch")}
                   options={branchOptions}
                   value={
@@ -243,8 +246,7 @@ export function LaunchPolicySection({
                 <div className="flex flex-col gap-1">
                   <span className={FIELD_LABEL_CLASS}>
                     {tRun("targetBranch")}
-                    {policy.targetBranch !==
-                    (options.defaultTargetBranch ?? branchFallback(options)) ? (
+                    {targetOverridden ? (
                       <b className="ml-2 text-amber">{t("override")}</b>
                     ) : null}
                   </span>

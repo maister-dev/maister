@@ -65,8 +65,12 @@ export function useLaunchPolicy(options: LaunchOptions | null) {
   }, []);
 
   const fallback = options ? branchFallback(options) : "";
-  const baseBranch = draft.baseBranch ?? options?.defaultBaseBranch ?? fallback;
-  const targetBranch = draft.targetBranch ?? options?.defaultTargetBranch ?? fallback;
+  const defaultBase = options?.defaultBaseBranch ?? fallback;
+  const baseBranch = options?.assignedAgent?.baseBranchFixed ? defaultBase : draft.baseBranch ?? defaultBase;
+  const inheritedTarget = options?.assignedAgent?.targetBranchOrigin === "base_derived"
+    ? baseBranch
+    : options?.defaultTargetBranch ?? fallback;
+  const targetBranch = draft.targetBranch ?? inheritedTarget;
   const policyStrategy = draft.strategy ?? options?.deliveryPolicyDefault.strategy ?? "merge";
   const policyPush = draft.push ?? options?.deliveryPolicyDefault.push ?? "never";
   const policyTrigger = draft.trigger ?? options?.deliveryPolicyDefault.trigger ?? "manual";
@@ -183,6 +187,7 @@ export function useLaunchPolicy(options: LaunchOptions | null) {
     baseBranch,
     setBaseBranch: (baseBranch: string) => setDraft((current) => ({ ...current, baseBranch })),
     targetBranch,
+    targetBranchEdited: draft.targetBranch !== undefined,
     setTargetBranch: (targetBranch: string) => setDraft((current) => ({ ...current, targetBranch })),
     policyStrategy,
     setPolicyStrategy: (strategy: DeliveryPolicyStrategy) => setDraft((current) => ({ ...current, strategy })),

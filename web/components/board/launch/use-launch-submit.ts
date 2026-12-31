@@ -37,6 +37,7 @@ export function useLaunchSubmit({
   flowRunnerDraft,
   baseBranch,
   targetBranch,
+  targetBranchEdited,
   currentPolicy,
   currentExecutionPolicy,
   executionPolicyEdited,
@@ -65,6 +66,7 @@ export function useLaunchSubmit({
   flowRunnerDraft: FlowRunnerDraft | null;
   baseBranch: string;
   targetBranch: string;
+  targetBranchEdited: boolean;
   currentPolicy: DeliveryPolicy;
   currentExecutionPolicy: ExecutionPolicy;
   executionPolicyEdited: boolean;
@@ -141,10 +143,13 @@ export function useLaunchSubmit({
           workspace: options.assignedAgent.workspace ?? "worktree",
         }
       : null;
-    const deliveryPolicyOverride =
-      assignedAgent && !policyChanged(currentPolicy, options.deliveryPolicyDefault)
-        ? undefined
-        : currentPolicy;
+    // Send a selected target independently. An inherited target must retain
+    // its origin even when the operator edits the delivery strategy.
+    const deliveryPolicyOverride = assignedAgent
+      ? policyChanged(currentPolicy, { ...options.deliveryPolicyDefault, targetBranch })
+        ? { ...currentPolicy, targetBranch: null }
+        : undefined
+      : currentPolicy;
     const selection = buildLaunchBody({
       taskId,
       flowId,
@@ -152,7 +157,7 @@ export function useLaunchSubmit({
       runnerId: assignedAgent ? runnerId : "",
       initialRunnerId: assignedAgent ? options.selectedRunnerId : null,
       baseBranch: assignedAgent && baseBranch === options.defaultBaseBranch ? "" : baseBranch,
-      targetBranch: assignedAgent && targetBranch === options.defaultTargetBranch ? "" : targetBranch,
+      targetBranch: assignedAgent && !targetBranchEdited ? "" : targetBranch,
       deliveryPolicy: deliveryPolicyOverride,
       executionPolicy: assignedAgent && !executionPolicyEdited ? undefined : currentExecutionPolicy,
       packageVersions,
@@ -206,6 +211,7 @@ export function useLaunchSubmit({
     savingBinding,
     setSubmittedSettingsToken,
     targetBranch,
+    targetBranchEdited,
     taskId,
   ]);
 

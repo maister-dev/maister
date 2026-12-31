@@ -70,6 +70,7 @@ import { loadProjectMcpBindings, loadProjectMcpOverlays } from "@/lib/mcp/bindin
 import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
 import { resolveCurrentAgentMcps } from "@/lib/agents/project-instance-profile";
 import {
+  type DeliveryPolicy,
   deliveryPolicyForLaunch,
   snapshotResolvesTask,
   resolveLayeredDeliveryPolicy,
@@ -141,9 +142,9 @@ export type TaskAgentLaunchSnapshot = Readonly<{
 
 export type ResolvedAgentLaunchSettings = Omit<
   Extract<TaskLaunchSettingsV2Snapshot, { kind: "agent" }>,
-  "baseCommit"
+  "baseCommit" | "deliveryPolicy"
 > &
-  Readonly<{ agentSnapshot: TaskAgentLaunchSnapshot }>;
+  Readonly<{ agentSnapshot: TaskAgentLaunchSnapshot; deliveryPolicy: DeliveryPolicy }>;
 
 export function taskAgentIsolationCapture(settings: ResolvedAgentLaunchSettings): StoredIsolationCapture | null {
   const decision = settings.sessions[0]?.isolationDecision;
@@ -795,6 +796,10 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   const declaredRef =
     workspace === "repo_read" ? runtime.effective.parsed.workspaceRef : null;
 
+  // A fixed read-only source also owns the branch used for reachability at dispatch.
+  if (declaredRef && declaredRef !== "trigger" && selection.baseBranch && selection.baseBranch !== declaredRef)
+    throw launchRefusal("launch_target_unavailable", "PRECONDITION");
+
   const resolvedWorkspaceRef =
     declaredRef === "trigger"
       ? await resolveWorkspaceRefCommittish(db, {
@@ -828,7 +833,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
               }),
           trigger,
         })
-      : runtime.effective.parsed.workspaceRef;
+      : declaredRef;
   const baseBranch =
     selection.baseBranch ??
     (declaredRef === "trigger"
@@ -845,7 +850,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     selection.deliveryPolicy?.targetBranch ??
     task.targetBranch ??
     null;
-  const isNonCodeReport = runtime.effective.parsed.workspace !== "worktree";
+  const isNonCodeReport = workspace !== "worktree";
   const branchContinuation = options?.branchContinuation
     ? assertValidBranchContinuationWitness(options.branchContinuation)
     : null;

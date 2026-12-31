@@ -5,7 +5,9 @@ import type { TaskLaunchHostOptions } from "@/lib/execution-host/project-prefere
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
 import type {
   DeliveryPolicy,
+  DeliveryTargetOrigin,
   ProjectDeliveryPolicyRestrictions,
+  StoredDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
 import type {
   BudgetAxis,
@@ -34,6 +36,8 @@ export type LaunchAssignedAgentSummary = LaunchTaskAgentOption & {
   runnerId: string | null;
   workspace?: "none" | "repo_read" | "worktree";
   deliveryObligation?: "code_delivery" | "non_code_report" | null;
+  targetBranchOrigin?: DeliveryTargetOrigin;
+  baseBranchFixed?: boolean;
   continuationSupport: "supported" | "resume_unsupported" | "unavailable_pre_p3";
 };
 
@@ -322,7 +326,7 @@ export function buildLaunchBody(args: {
   initialRunnerId: string | null;
   baseBranch: string;
   targetBranch: string;
-  deliveryPolicy?: DeliveryPolicy;
+  deliveryPolicy?: StoredDeliveryPolicy;
   executionPolicy?: ExecutionPolicy;
   packageVersions?: Record<string, VersionChoice>;
 }): Record<string, unknown> {

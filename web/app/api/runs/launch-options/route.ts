@@ -1088,6 +1088,8 @@ async function readLaunchOptions(
       ? {
           assignedAgent: {
             ...assignedAgent,
+            targetBranchOrigin: assignedSettings?.deliveryPolicy.targetBranchOrigin,
+            baseBranchFixed: Boolean(assignedSettings?.agentSnapshot.workspaceRef),
             continuationSupport: assignedAgentContinuationSupport,
           },
         }
