@@ -88,7 +88,7 @@ export function TaskAgentLaunchControl({
   const [hostPageError, setHostPageError] = useState(false);
   const hostPageRequestRef = useRef<AbortController | null>(null);
   const previewRequestRef = useRef<AbortController | null>(null);
-  const hostScope = JSON.stringify([open, taskId, agentId, target.kind]);
+  const hostScope = JSON.stringify([taskId, agentId, target.kind]);
   const [previousHostScope, setPreviousHostScope] = useState(hostScope);
   const [reload, setReload] = useState(0);
   const [preview, setPreview] = useState<{
@@ -268,12 +268,16 @@ export function TaskAgentLaunchControl({
       Boolean(replacementCurrent.versioned) !==
         Boolean(currentPreview?.placementV2));
 
-  function resetHostChoices(): void {
+  function resetHostPage(): void {
     setExtraHosts(null);
-    setExecutionHostChoice("");
-    setHostChoiceTouched(false);
     setLoadingHosts(false);
     setHostPageError(false);
+  }
+
+  function resetHostChoices(): void {
+    resetHostPage();
+    setExecutionHostChoice("");
+    setHostChoiceTouched(false);
   }
 
   // Never issue the next preview with the previous scope's host selection.
@@ -291,7 +295,7 @@ export function TaskAgentLaunchControl({
       hostPageRequestRef.current?.abort();
       hostPageRequestRef.current = null;
     };
-  }, [hostScope]);
+  }, [hostScope, open]);
 
   useEffect(() => {
     if (!open || intent.pendingOwnership || intent.attempt || intent.busy) return;
@@ -618,7 +622,14 @@ export function TaskAgentLaunchControl({
         type="button"
         variant="secondary"
         onClick={() => {
-          if (!open && !tracking) resetPreview();
+          if (open) {
+            // Closing invalidates availability data. A replacement draft
+            // still belongs to its predecessor until a new decision.
+            setPreview(null);
+            setTrackingOnly(false);
+            if (replacementCurrent || preserveEdits) resetHostPage();
+            else resetHostChoices();
+          } else if (!tracking) resetPreview();
           setOpen(!open);
         }}
       >
