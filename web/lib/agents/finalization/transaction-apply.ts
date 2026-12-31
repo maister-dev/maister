@@ -53,7 +53,6 @@ import {
   executionCommands,
   hitlRequests,
   runs,
-  taskClarifications,
   workspaces,
 } from "@/lib/db/schema";
 import {
@@ -84,7 +83,7 @@ import {
   preparationFenced,
 } from "@/lib/agents/preparation-ownership";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
-import { settleSourceQuestionContinuations } from "@/lib/services/hitl/assigned-question-state";
+import { settleSourceQuestionContinuations, supersedeOpenAssignedQuestions } from "@/lib/services/hitl/assigned-question-state";
 
 import {
   finalizationProvenance,
@@ -698,28 +697,7 @@ export async function applyAgentFinalizationInTx(args: {
       );
   }
   if (opts.closeOpenHitl || terminalStatus === "Abandoned") {
-    // Preserve answered questions and immutable receipts on all abandonment paths.
-    const closed = await tx
-      .update(hitlRequests)
-      .set({ supersededAt: endedAt })
-      .where(
-        and(
-          eq(hitlRequests.runId, runId),
-          eq(hitlRequests.kind, "agent_question"),
-          isNotNull(hitlRequests.assignedQuestionVersion),
-          isNull(hitlRequests.respondedAt),
-          isNull(hitlRequests.supersededAt),
-        ),
-      )
-      .returning({ id: hitlRequests.id });
-
-    if (closed.length)
-      await tx.update(taskClarifications)
-        .set({ status: "cancelled", cancelReason: "session_ended" })
-        .where(and(
-          inArray(taskClarifications.sourceHitlRequestId, closed.map((row) => row.id)),
-          eq(taskClarifications.status, "open"),
-        ));
+    await supersedeOpenAssignedQuestions(tx, runId, endedAt);
   }
 
   if (opts.closeAssignments?.kind === "user") {

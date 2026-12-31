@@ -10,7 +10,7 @@ import type {
   PlacementReason,
 } from "@/lib/execution-host";
 
-import { and, eq, inArray, isNotNull, isNull, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { nextKeepaliveAt } from "./keepalive-config";
@@ -32,6 +32,7 @@ import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { closedAnswerResponse } from "@/lib/hitl-closed-answer";
+import { settleSourceQuestionContinuations, supersedeOpenAssignedQuestions } from "@/lib/services/hitl/assigned-question-state";
 import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import { RUN_SYNC_TERMINAL_PHASES } from "@/lib/db/schema";
 import {
@@ -1292,6 +1293,10 @@ export async function failResumedRun(
 
     if (rows[0].runKind === "flow")
       await closeFlowNodeQuestions(tx, runId, "run failed during resume");
+    if (rows[0].runKind === "agent") {
+      await settleSourceQuestionContinuations(tx, runId);
+      await supersedeOpenAssignedQuestions(tx, runId, new Date());
+    }
     await releaseAssignmentForRun(tx, runId, "failed");
 
     await emitWebhookEvent({
@@ -1564,18 +1569,8 @@ export async function abandonRunInTransaction(
     await closeFlowNodeQuestions(tx, runId, "run abandoned");
   }
   if (rows[0].runKind === "agent") {
-    await tx
-      .update(hitlRequests)
-      .set({ supersededAt: endedAt })
-      .where(
-        and(
-          eq(hitlRequests.runId, runId),
-          eq(hitlRequests.kind, "agent_question"),
-          isNotNull(hitlRequests.assignedQuestionVersion),
-          isNull(hitlRequests.respondedAt),
-          isNull(hitlRequests.supersededAt),
-        ),
-      );
+    await settleSourceQuestionContinuations(tx, runId);
+    await supersedeOpenAssignedQuestions(tx, runId, endedAt);
   }
   if (!hostLost) {
     await releaseSyncClaimOnTerminal(tx, runId, "CRASH");
@@ -1875,18 +1870,7 @@ export async function crashRunningRun(
           isNull(hitlRequests.assignedQuestionVersion),
         ),
       );
-    await tx
-      .update(hitlRequests)
-      .set({ supersededAt: closedAt })
-      .where(
-        and(
-          eq(hitlRequests.runId, runId),
-          eq(hitlRequests.kind, "agent_question"),
-          isNotNull(hitlRequests.assignedQuestionVersion),
-          isNull(hitlRequests.respondedAt),
-          isNull(hitlRequests.supersededAt),
-        ),
-      );
+    await supersedeOpenAssignedQuestions(tx, runId, closedAt);
 
     if (rows[0].runKind === "flow")
       await closeFlowNodeQuestions(tx, runId, "run crashed");

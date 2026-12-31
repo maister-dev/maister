@@ -7,7 +7,7 @@ import type { AnyColumn, SQL } from "drizzle-orm";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { agentTurns, executionCommands, hitlRequests, runs } from "@/lib/db/schema";
+import { agentTurns, executionCommands, hitlRequests, runs, taskClarifications } from "@/lib/db/schema";
 
 const log = pino({
   name: "assigned-question-state",
@@ -148,6 +148,31 @@ export async function clearSuppressedAssignedQuestionWakes(
     .returning({ id: runs.id });
 
   return cleared.length;
+}
+
+export async function supersedeOpenAssignedQuestions(tx: Db, runId: string, endedAt: Date): Promise<void> {
+  // Preserve answered questions and immutable receipts on all abandonment paths.
+  const closed = await tx
+    .update(hitlRequests)
+    .set({ supersededAt: endedAt })
+    .where(
+      and(
+        eq(hitlRequests.runId, runId),
+        eq(hitlRequests.kind, "agent_question"),
+        isNotNull(hitlRequests.assignedQuestionVersion),
+        isNull(hitlRequests.respondedAt),
+        isNull(hitlRequests.supersededAt),
+      ),
+    )
+    .returning({ id: hitlRequests.id });
+
+  if (closed.length)
+    await tx.update(taskClarifications)
+      .set({ status: "cancelled", cancelReason: "session_ended" })
+      .where(and(
+        inArray(taskClarifications.sourceHitlRequestId, closed.map((row) => row.id)),
+        eq(taskClarifications.status, "open"),
+      ));
 }
 
 /** Run finalization holds the source lock. A transferred question belongs
