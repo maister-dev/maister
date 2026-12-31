@@ -305,12 +305,22 @@ flowchart TD
 - (ADR-121, Implemented) The ext triage op accepts `priority` + `confidence`
   INDEPENDENTLY of the `flag`/verdict fields — settable alongside either, or alone
   (a body with only `priority`/`confidence` is a pure update that does NOT stamp
-  `triage_status`). `confidence` is ADVISORY only and MUST NEVER influence a
+  `triage_status`). When submitted with a [qualification](task-qualification.md),
+  queue edits share its request key and transaction. A retry returns the stored
+  receipt without overwriting later queue edits or repeating activity. Changing
+  a supplied value, clearing it or omitting it on retry conflicts with 409.
+  `confidence` is ADVISORY only and MUST NEVER influence a
   routing decision (INV-5); out-of-range → 422 `CONFIG`. See
   [`task-queue.md`](task-queue.md).
 
 ## Edge cases
 
+- Older qualification receipts omit queue edits from their payload digest.
+  The original, unexpired HTTP `Idempotency-Key` can still replay a mixed
+  submission because its operation record verifies the entire body. With
+  only the qualification key, a retry containing queue edits returns 409
+  `qualification_request_conflict` when the stored digest cannot verify
+  those fields. A matching assessment without queue fields remains replayable.
 - **`clarify` exceeds max rounds (3)** → fall back to `tasks.triage_status='flagged'`
   (held); reason recorded in the comment + `task_activity`. No
   `MaisterError` (a domain outcome, not a fault).

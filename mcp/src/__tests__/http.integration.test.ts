@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { buildCompiledMcp, connectHttpMcp } from "../../test-support/compiled-client";
+import { readyQualification } from "../../test-support/qualification";
 
 const initialize = {
   jsonrpc: "2.0",
@@ -216,6 +217,7 @@ it("exposes task_target_list and forwards structured routing and legacy triage_s
   });
 
   const structuredArgs = {
+    qualification: readyQualification,
     requestKey: "b486bbac-b29a-4e1d-a384-a07a4202ad50",
     expectedInputRevision: 1,
     expectedQualificationRevision: null,

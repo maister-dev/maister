@@ -1,7 +1,6 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import type { QueueWriteFields } from "@/lib/tasks/queue-fields";
 
 import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
@@ -13,6 +12,7 @@ import {
   type TaskQualificationAuthor,
 } from "@/lib/tasks/qualification";
 import { taskQualificationWriteSchema } from "@/lib/tasks/qualification-schema";
+import { hasQueueWriteFields, type QueueWriteFields } from "@/lib/tasks/queue-fields";
 import {
   assertTaskRoutingAuthority,
   lockPublicTaskRoutingAuthority,
@@ -154,6 +154,11 @@ export async function POST(
         kind: "extTriageTask" as const,
         destination: taskDestination(slug, taskId) + "/triage",
       };
+      // Preserve the distinction between a clear (null) and an omitted field.
+      const queueFields: QueueWriteFields = {
+        ...(body.priority !== undefined ? { priority: body.priority } : {}),
+        ...(body.confidence !== undefined ? { triageConfidence: body.confidence } : {}),
+      };
 
       if (
         body.qualification !== undefined ||
@@ -270,28 +275,13 @@ export async function POST(
                 taskId,
                 author,
                 request: request.data,
+                ...(hasQueueWriteFields(queueFields)
+                  ? { queueEdit: { fields: queueFields, actor: socialActorForToken(ctx.actor) } }
+                  : {}),
               });
 
               return async (tx) => {
                 const receipt = await prepared.apply(tx);
-
-                if (
-                  body.priority !== undefined ||
-                  body.confidence !== undefined
-                )
-                  await setTaskQueueFields(tx, {
-                    projectId: ctx.projectId,
-                    taskId,
-                    actor: socialActorForToken(ctx.actor),
-                    queueFields: {
-                      ...(body.priority !== undefined
-                        ? { priority: body.priority }
-                        : {}),
-                      ...(body.confidence !== undefined
-                        ? { triageConfidence: body.confidence }
-                        : {}),
-                    },
-                  });
 
                 return {
                   body: receipt,
@@ -344,16 +334,6 @@ export async function POST(
       // flow_id (the task ends with a non-null flow_id). `enqueue` + `flag` is
       // excluded by the mutual-exclusion above.
       const enqueue = body.enqueue === true;
-      // ADR-121 (F6): priority/confidence ride alongside whichever triage action
-      // the agent performs (flag / verdict / pure update) — never gated by `flag`.
-      // `null` = explicit clear (priority → 'normal', confidence → NULL); absent =
-      // leave unchanged.
-      const queueFields: QueueWriteFields = {};
-
-      if (body.priority !== undefined) queueFields.priority = body.priority;
-      if (body.confidence !== undefined) {
-        queueFields.triageConfidence = body.confidence;
-      }
 
       try {
         const actor = socialActorForToken(ctx.actor);

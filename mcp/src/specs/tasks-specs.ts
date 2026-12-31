@@ -84,6 +84,56 @@ const taskQualificationRouting = {
   ],
 };
 
+// Match the external ExtTriageBody variants even when MCP adds path and operation fields.
+const triageVerdict = {
+  anyOf: [
+    ...["flowId", "runnerId", "baseBranch", "targetBranch", "promotionMode"].map(
+      (field) => ({ required: [field] }),
+    ),
+    { required: ["enqueue"], properties: { enqueue: { type: "boolean", enum: [true] } } },
+  ],
+};
+const triageHold = {
+  required: ["flag"],
+  properties: { flag: { type: "boolean", enum: [true] } },
+};
+const triageVariants = [
+  {
+    anyOf: [triageVerdict, triageHold, { required: ["priority"] }, { required: ["confidence"] }],
+    not: {
+      anyOf: [
+        ...["qualification", "routing", "expectedInputRevision", "expectedQualificationRevision",
+          "expectedTargetRevision", "requestKey"].map((field) => ({ required: [field] })),
+        { allOf: [triageHold, triageVerdict] },
+      ],
+    },
+  },
+  {
+    required: ["qualification", "expectedInputRevision", "expectedQualificationRevision", "requestKey"],
+    properties: {
+      flowId: { type: "string", maxLength: 256 },
+      runnerId: { type: "string", maxLength: 256 },
+    },
+    not: {
+      anyOf: [
+        { required: ["flag"] },
+        { required: ["targetBranch"] },
+        { required: ["promotionMode"] },
+        { required: ["routing", "flowId"] },
+        { required: ["routing", "runnerId"] },
+        { required: ["routing", "enqueue"] },
+        {
+          required: ["routing"],
+          properties: {
+            routing: { type: "object", properties: { targetKind: { type: "string", enum: ["flow", "agent"] } } },
+            qualification: { type: "object", properties: { decision: { type: "string", not: { enum: ["ready"] } } } },
+          },
+        },
+      ],
+    },
+  },
+];
+
 const taskListSelector = { slug: { type: "string" } } as const;
 const activityFilters = {
   projectId: { type: "string" },
@@ -501,6 +551,8 @@ export const PROJECT_WORK_TOOL_SPECS: Record<string, ToolSpec> = {
         qualification: taskQualificationSchema,
       },
       required: ["slug", "taskId"],
+      additionalProperties: false,
+      oneOf: triageVariants,
     },
   },
   relation_list: {

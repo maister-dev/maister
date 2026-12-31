@@ -3,6 +3,7 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import type { PublicCredential } from "@/lib/tokens/verify";
+import type { QueueWriteFields } from "@/lib/tasks/queue-fields";
 import type {
   TaskQualificationMode,
   TaskQualificationValue,
@@ -31,8 +32,8 @@ import {
   taskLaunchRequests,
   workspaces,
 } from "@/lib/db/schema";
-import { validateVerdictRefs } from "@/lib/services/triage";
-import { recordTaskActivity, actorForUserId } from "@/lib/social/activity";
+import { setTaskQueueFields, validateVerdictRefs } from "@/lib/services/triage";
+import { recordTaskActivity, actorForUserId, type SocialActor } from "@/lib/social/activity";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { tokenHasExactScope, tokenHasScope } from "@/lib/tokens/scopes";
 import { lockPublicTaskRoutingAuthority } from "@/lib/tasks/qualifier-authority";
@@ -488,6 +489,7 @@ export async function prepareTaskQualification(
     taskId: string;
     author: TaskQualificationAuthor;
     request: TaskQualificationWrite;
+    queueEdit?: Readonly<{ fields: QueueWriteFields; actor: SocialActor }>;
     humanAuthoring?: Readonly<{
       requestDigest: string;
       evidenceSha: string | null;
@@ -503,6 +505,12 @@ export async function prepareTaskQualification(
     });
   const request = parsed.data;
 
+  const queueEdit = input.queueEdit;
+
+  if (queueEdit && author.kind === "user")
+    throw new MaisterError("CONFIG", "Only external triage can include a queue edit", {
+      details: { reason: "qualification_author_scope" },
+    });
   if (
     input.humanAuthoring &&
     (author.kind !== "user" ||
@@ -517,6 +525,8 @@ export async function prepareTaskQualification(
       .update(
         canonicalCommandJson({
           request,
+          // Keep historical no-edit digests stable. A clear is a distinct edit.
+          ...(queueEdit ? { queueFields: queueEdit.fields } : {}),
           author:
             author.kind === "agent_run"
               ? { kind: author.kind, runId: author.runId }
@@ -712,6 +722,10 @@ export async function prepareTaskQualification(
             { details: { reason: "qualification_request_conflict" } },
           );
 
+        log.debug(
+          { taskId: task.id, qualificationId: replay.id, queueEdit: !!queueEdit },
+          "task-qualification-replayed",
+        );
         return taskQualificationReceipt(replay);
       }
       await proof?.verify?.(tx);
@@ -874,10 +888,19 @@ export async function prepareTaskQualification(
           ...(routingApplication ? { routingApplication } : {}),
         },
       });
+      // The locked replay check above covers both the assessment and its queue activity.
+      if (queueEdit)
+        await setTaskQueueFields(tx, {
+          projectId: input.projectId,
+          taskId: task.id,
+          actor: queueEdit.actor,
+          queueFields: queueEdit.fields,
+        });
       log.info(
         {
           taskId: task.id,
           qualificationId: assessment.id,
+          queueEdit: !!queueEdit,
           revision: assessment.revision,
           inputRevision: current.inputRevision,
           state: assessment.publicationState,

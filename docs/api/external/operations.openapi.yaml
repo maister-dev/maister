@@ -23708,20 +23708,60 @@ components:
     ExtTriageBody:
       type: object
       description: |
-        (M34 — Implemented; ADR-112 `flag`/`enqueue` — Implemented) Triage body —
-        at least one field. Every provided field is allow-list validated. A
-        verdict body stamps `triage_status='triaged'`; a `flag: true` body
-        stamps `triage_status='flagged'`.
-
-        Cross-field rules (enforced server-side; OpenAPI 3.0 cannot express
-        them declaratively), violations → 422 `CONFIG`:
-          - `flag` is **mutually exclusive** with the verdict fields (`flowId`,
-            `runnerId`, `baseBranch`, `targetBranch`, `promotionMode`).
-          - `enqueue: true` is valid ONLY alongside a verdict that yields a
-            `flowId` (this body's `flowId` or the task's existing
-            `tasks.flow_id`); never with `flag`.
+        Submit a legacy verdict, hold, queue update or complete qualification.
+        Only a ready qualification can propose a live route. A structured
+        request key covers the complete assessment, including any supplied
+        priority and confidence. Exact replay returns the receipt without
+        applying those edits again. A different payload conflicts with 409.
       minProperties: 1
       additionalProperties: false
+      oneOf:
+        - anyOf:
+            - &triageVerdict
+              anyOf:
+                - required: [flowId]
+                - required: [runnerId]
+                - required: [baseBranch]
+                - required: [targetBranch]
+                - required: [promotionMode]
+                - required: [enqueue]
+                  properties: { enqueue: { type: boolean, enum: [true] } }
+            - &triageHold
+              required: [flag]
+              properties: { flag: { type: boolean, enum: [true] } }
+            - required: [priority]
+            - required: [confidence]
+          not:
+            anyOf:
+              - required: [qualification]
+              - required: [routing]
+              - required: [expectedInputRevision]
+              - required: [expectedQualificationRevision]
+              - required: [expectedTargetRevision]
+              - required: [requestKey]
+              - allOf: [*triageHold, *triageVerdict]
+        - required: [qualification, expectedInputRevision, expectedQualificationRevision, requestKey]
+          properties:
+            flowId: { type: string, maxLength: 256 }
+            runnerId: { type: string, maxLength: 256 }
+          not:
+            anyOf:
+              - required: [flag]
+              - required: [targetBranch]
+              - required: [promotionMode]
+              - required: [routing, flowId]
+              - required: [routing, runnerId]
+              - required: [routing, enqueue]
+              - required: [routing]
+                properties:
+                  routing:
+                    type: object
+                    properties:
+                      targetKind: { type: string, enum: [flow, agent] }
+                  qualification:
+                    type: object
+                    properties:
+                      decision: { type: string, not: { enum: [ready] } }
       properties:
         requestKey:
           type: string
@@ -23729,9 +23769,11 @@ components:
         expectedInputRevision:
           type: integer
           minimum: 1
+          maximum: 2147483647
         expectedQualificationRevision:
           type: integer
           minimum: 1
+          maximum: 2147483647
           nullable: true
         expectedTargetRevision:
           type: integer

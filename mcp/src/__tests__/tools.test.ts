@@ -8,6 +8,8 @@ import {
   type MockInstance,
 } from "vitest";
 
+import { readyQualification } from "../../test-support/qualification";
+
 import { dispatchTool, toolNamesForToolset, TOOL_SPECS } from "@/tools";
 import { TOOLSETS } from "@/toolsets";
 
@@ -1984,15 +1986,7 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
           expectedLinkRevision: 3,
           enqueue: false,
         },
-        qualification: {
-          schemaVersion: 1,
-          requestType: "feature",
-          decision: "ready",
-          checks: [],
-          reasonCodes: [],
-          nextActions: [],
-          evidenceRefs: [],
-        },
+        qualification: readyQualification,
       },
       ctx: httpCtx,
       baseUrl: BASE_URL,

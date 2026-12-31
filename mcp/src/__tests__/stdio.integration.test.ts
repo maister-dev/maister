@@ -6,12 +6,14 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createServer, type Server } from "node:http";
 
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   buildCompiledMcp,
   connectCompiledMcp,
 } from "../../test-support/compiled-client";
+import { readyQualification } from "../../test-support/qualification";
 
 import { isToolInToolset, TOOL_SPECS, toolNamesForToolset, toolSpecForToolset } from "@/tools";
 
@@ -1396,42 +1398,11 @@ describe("MCP stdio wire contract", () => {
   it("publishes and forwards a complete qualification without dropping a null revision", async () => {
     const { tools } = await client.listTools();
     const triage = tools.find((tool) => tool.name === "triage_set");
-    const qualification = {
-      schemaVersion: 1,
-      requestType: "feature",
-      decision: "ready",
-      checks: [
-        "goal_scope",
-        "acceptance",
-        "consistency",
-        "constraints_dependencies",
-        "duplicates",
-        "relevance",
-        "bug_evidence",
-      ].map((dimension) => ({
-        dimension,
-        state: dimension === "bug_evidence" ? "not_applicable" : "pass",
-        rationale:
-          dimension === "bug_evidence"
-            ? "This feature request does not report a bug."
-            : "The request is supported by the current repository assessment.",
-        evidenceIds: dimension === "bug_evidence" ? [] : ["repository-1"],
-      })),
-      reasonCodes: [],
-      nextActions: [],
-      evidenceRefs: [
-        {
-          id: "repository-1",
-          kind: "repository",
-          reference: "src/feature.ts@0123456789abcdef",
-        },
-      ],
-    };
     const verdict = {
       requestKey: "b486bbac-b29a-4e1d-a384-a07a4202ad48",
       expectedInputRevision: 3,
       expectedQualificationRevision: null,
-      qualification,
+      qualification: readyQualification,
       flowId: "aif-dev",
       runnerId: "claude-code",
       baseBranch: "main",
@@ -1507,6 +1478,7 @@ describe("MCP stdio wire contract", () => {
     });
 
     const structuredBody = {
+      qualification: readyQualification,
       requestKey: "b486bbac-b29a-4e1d-a384-a07a4202ad49",
       expectedInputRevision: 2,
       expectedQualificationRevision: null,
@@ -1518,9 +1490,28 @@ describe("MCP stdio wire contract", () => {
         enqueue: false,
       },
     };
+    if (!triage) throw new Error("triage_set is missing from the compiled catalog");
+    const validate = new AjvJsonSchemaValidator().getValidator(triage.inputSchema);
+    const target = { slug: "wire-project", taskId: "task-1" };
+
+    for (const body of [structuredBody, { priority: null }, { flag: true }, { flowId: "bugfix", enqueue: true }]) {
+      const validation = validate({ ...target, ...body });
+
+      expect(validation.valid, validation.errorMessage).toBe(true);
+    }
+    for (const body of [
+      { routing: structuredBody.routing },
+      { expectedTargetRevision: 0, confidence: 0.2 },
+      { ...structuredBody, flowId: "bugfix" },
+      { ...structuredBody, flag: true },
+      { ...structuredBody, qualification: { ...readyQualification, decision: "needs_review" } },
+      { flag: true, enqueue: true },
+    ]) {
+      expect(validate({ ...target, ...body }).valid).toBe(false);
+    }
     const triageRes = await client.callTool({
       name: "triage_set",
-      arguments: { slug: "wire-project", taskId: "task-1", ...structuredBody },
+      arguments: { ...target, ...structuredBody },
     });
     expect(triageRes.isError).not.toBe(true);
     expect(requests.at(-1)).toEqual({

@@ -748,6 +748,77 @@ it("requires an exact triage grant for structured submissions and receipt replay
   expect((await submit(personal.secret)).status).toBe(403);
 });
 
+it("binds queue edits to a structured triage request key without requiring an HTTP idempotency key", async () => {
+  const fx = await seedTaskTargetsFixture("queue-replay");
+  const personal = await fx.insertToken({
+    projectId: null, tokenKind: "user", ownerUserId: fx.memberId, scopes: ["tasks:triage"],
+  });
+  const submit = (value: unknown) => POST_TRIAGE(
+    new NextRequest(`http://test/api/v1/ext/projects/${fx.slug}/tasks/${fx.taskId}/triage`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${personal.secret}`, "Content-Type": "application/json" },
+      body: JSON.stringify(value),
+    }),
+    { params: Promise.resolve({ slug: fx.slug, taskId: fx.taskId }) },
+  );
+  const queueState = async () => (await database.pool.query<{
+    priority: string; confidence: number | null; activities: number;
+  }>(
+    `SELECT priority, triage_confidence::float AS confidence,
+            (SELECT count(*)::int FROM task_activity WHERE task_id=$1 AND event_kind='triage_set') AS activities
+     FROM tasks WHERE id=$1`, [fx.taskId],
+  )).rows[0];
+  const request = {
+    requestKey: randomUUID(), expectedInputRevision: 1, expectedQualificationRevision: null,
+    qualification: qualificationFixture(),
+    routing: { targetKind: "agent", attachmentId: fx.autoLink.linkId, expectedLinkRevision: 1, enqueue: false },
+    priority: "high", confidence: 0.8,
+  };
+  const validate = ajv.compile(extSchemas.ExtTriageBody);
+
+  for (const invalid of [
+    { routing: request.routing },
+    { expectedTargetRevision: 0, priority: "high" },
+    { ...request, flowId: fx.launchableFlowId },
+    { ...request, qualification: {
+      ...request.qualification, decision: "needs_review", reasonCodes: ["runtime_evidence_missing"],
+      nextActions: ["Provide a reproduction result"],
+    } },
+    { ...request, flag: false },
+    { flag: true, enqueue: true },
+    { flag: true, flowId: fx.launchableFlowId },
+  ]) {
+    expect((await submit(invalid)).status).toBe(422);
+    expect.soft(validate(invalid), JSON.stringify(invalid)).toBe(false);
+  }
+  extContract("ExtTriageBody", request);
+  const first = await submit(request);
+
+  expect(first.status).toBe(200);
+  const receipt = await first.json();
+
+  expect(await queueState()).toMatchObject({ priority: "high", confidence: 0.8 });
+  const manual = { priority: "low", confidence: 0.2 };
+
+  extContract("ExtTriageBody", manual);
+  expect((await submit(manual)).status).toBe(200);
+  const edited = await queueState();
+
+  expect(edited).toMatchObject(manual);
+  const replay = await submit(request);
+
+  expect(replay.status).toBe(200);
+  expect(await replay.json()).toEqual(receipt);
+  expect.soft(await queueState()).toEqual(edited);
+  for (const change of [{ priority: null }, { confidence: null }, { confidence: 0.9 }, { priority: undefined }]) {
+    const result = await submit({ ...request, ...change });
+
+    expect(result.status).toBe(409);
+    expect(await result.json()).toMatchObject({ details: { reason: "qualification_request_conflict" } });
+  }
+  expect(await queueState()).toEqual(edited);
+});
+
 it("keeps the session and external task create contracts distinct from revision-guarded edits", async () => {
   const fx = await seedTaskTargetsFixture("create");
   actingUserId = fx.memberId;

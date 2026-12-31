@@ -1063,9 +1063,13 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
     expect(props.ifHash.nullable).toBeUndefined();
   });
 
-  it("triage_set priority/confidence accept null (the clear path)", () => {
-    const props = toolSpec("triage_set").properties!;
+  it("triage_set mirrors the external verdict and qualification variants and accepts queue clears", () => {
+    const triage = toolSpec("triage_set");
+    const body = deref<JsonSchema>({ $ref: "#/components/schemas/ExtTriageBody" });
+    const props = triage.properties!;
 
+    expect(triage.oneOf).toHaveLength(2);
+    expect(triage.oneOf).toEqual(body.oneOf);
     expect(baseTypeSet({ type: props.priority.type }).has("string")).toBe(true);
     expect(props.priority.enum).toContain(null);
 
