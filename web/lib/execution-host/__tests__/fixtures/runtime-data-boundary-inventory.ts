@@ -3000,8 +3000,8 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "manager-flow-state",
       "needs-input.json and run-input artifacts the runner reads, under the web's MAISTER_RUNTIME_ROOT/.maister/<slug>/runs",
       [
-        ["escalateHookTrip", "node:fs/promises.unlink", "remove"],
-        ["escalateHookTrip", "lib/atomic.ts#atomicWriteJson", "wrapper"],
+        ["publishHookTrip", "node:fs/promises.unlink", "remove"],
+        ["publishHookTrip", "lib/atomic.ts#atomicWriteJson", "wrapper"],
       ],
     ),
     ...classified(
@@ -4695,6 +4695,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ]),
   ...wrappers("lib/runs/hook-trip.ts", "manager-flow-state", [
     ["escalateHookTrip", false],
+    ["publishHookTrip", false],
   ]),
   ...wrappers("lib/runs/keepalive-sweeper.ts", "manager-flow-state", [
     ["runSweepTick", false],
