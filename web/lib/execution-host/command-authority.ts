@@ -720,6 +720,7 @@ export async function admitsCommandEffect(
       .select({
         id: workspaces.id,
         actor: workspaces.promotionOwnerUserId,
+        hasBranchContinuation: sql<boolean>`(${workspaces.branchDelivery}->>'continuationWitness') IS NOT NULL`,
         projectId: runs.projectId,
         status: runs.status,
       })
@@ -741,7 +742,7 @@ export async function admitsCommandEffect(
 
     if (claim && (claim.status === "NeedsInput" || claim.status === "NeedsInputIdle")) {
       if (kind === "workspace.publish")
-        return !!claim.actor && admitsBudgetExport(db, command, claim.actor);
+        return !claim.hasBranchContinuation && !!claim.actor && admitsBudgetExport(db, command, claim.actor);
       if (kind === "workspace.preserve" || kind === "workspace.release")
         return admitsBudgetPreservation(db, command);
     }

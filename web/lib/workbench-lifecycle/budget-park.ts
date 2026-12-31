@@ -211,6 +211,14 @@ async function reserveExport(db: Db, runId: string, claim: BudgetExport) {
         budgetExportConflict();
       return { workspace, command: prior };
     }
+    // A staged Park from an older writer may predate the continuation guard.
+    // No command exists yet, so the operator can choose another disposition.
+    if (workspace.branchDelivery?.continuationWitness)
+      throw new MaisterError(
+        "PRECONDITION",
+        "An existing branch requires a confirmed continuation",
+        { details: { reason: "budget_export_rejected" } },
+      );
     if (
       workspace.removedAt ||
       workspace.lifecycleOperationState === "claiming" ||

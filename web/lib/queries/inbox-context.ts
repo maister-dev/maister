@@ -326,6 +326,7 @@ type PendingBudgetBreachRow = {
   budgetState: BudgetState | null;
   workspaceId: string | null;
   workspaceRemovedAt: Date | null;
+  hasBranchContinuation: boolean;
 };
 
 function zeroGateSummary(): BudgetBreachProgressDto["gates"] {
@@ -556,6 +557,7 @@ async function loadPendingBudgetBreach(
       budgetState: runs.budgetState,
       workspaceId: workspaces.id,
       workspaceRemovedAt: workspaces.removedAt,
+      hasBranchContinuation: sql<boolean>`(${workspaces.branchDelivery}->>'continuationWitness') IS NOT NULL`,
     })
     .from(hitlRequests)
     .innerJoin(runs, eq(runs.id, hitlRequests.runId))
@@ -728,6 +730,7 @@ export async function getInboxCardContext(
           parentRunId: budgetRow.parentRunId,
           agentWorkspace: budgetRow.agentWorkspace,
           agentKind: budgetRow.agentKind,
+          hasBranchContinuation: budgetRow.hasBranchContinuation,
           hasOwnedWorkspace:
             budgetRow.workspaceId !== null &&
             budgetRow.workspaceRemovedAt === null,

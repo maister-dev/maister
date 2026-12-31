@@ -1677,9 +1677,45 @@ it("IT-RPW-08 IT-EDGE-RPW-05 Gate Chat restores the sealed pause after each host
   await assertRestored();
 }, 150_000);
 
-it("IT-RPW-08 IT-EDGE-RPW-05 exports a clean budget park from its owner without committing dirty work", async () => {
+async function correctionWitness(
+  runId: string,
+  repository: string,
+  branch: string,
+  base: string,
+) {
+  const { buildAndVerifyBranchContinuationWitness } =
+    await import("@/lib/workbench-git/branch-continuation");
+
+  return buildAndVerifyBranchContinuationWitness({
+    preparationRemote: "origin",
+    preparationBranch: branch,
+    preparationCommitSha: base,
+    localBranch: null,
+    localDetached: true,
+    logicalRunId: runId,
+    publishedRemote: "origin",
+    publishedBranch: branch,
+    expectedPriorHead: base,
+    targetRemote: "origin",
+    targetBranch: "main",
+    expectedTargetCommit: base,
+    protectedBranches: ["main"],
+    predecessor: {
+      runId: randomUUID(),
+      workspaceId: randomUUID(),
+      publicationReceiptKind: "workspace_published",
+      publicationGeneration: null,
+      repositoryIdentity: repository,
+      publishedAt: new Date().toISOString(),
+      pr: null,
+    },
+  });
+}
+
+async function budgetParkFixture() {
   const {
     db,
+    base,
     runId,
     repository,
     readWorkspace,
@@ -1732,6 +1768,54 @@ it("IT-RPW-08 IT-EDGE-RPW-05 exports a clean budget park from its owner without 
       { db },
     );
 
+  return { db, runId, workspace, readWorkspace, repository, base, file, checkout,
+    before, branchName, respond, hitlRequestId };
+}
+
+it("keeps a deleted continuation branch absent and the budget checkpoint available", async () => {
+  const { db, runId, workspace, repository, base, checkout, branchName, respond, hitlRequestId } =
+    await budgetParkFixture();
+  const witness = await correctionWitness(runId, repository, branchName, base);
+
+  await git(repository, "branch", branchName, base);
+  await git(repository, "branch", "-D", branchName);
+  await git(checkout, "commit", "-am", "reviewed correction");
+  await db.update(runs).set({
+    runKind: "agent",
+    agentKind: "code_delivery",
+    agentWorkspace: "worktree",
+    deliveryPolicySnapshot: {
+      strategy: "publish_branch",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "main",
+    },
+  }).where(eq(runs.id, runId));
+  await db.update(workspaces).set({
+    branchDelivery: { target: null, error: null, continuationWitness: witness },
+  }).where(eq(workspaces.id, workspace.id));
+
+  await expect(respond()).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "existing_branch_confirmation_required" },
+  });
+  expect(await git(repository, "branch", "--list", branchName)).toBe("");
+  expect((await listCommandsForRun(db, runId)).map(({ kind }) => kind))
+    .not.toContain("workspace.publish");
+  const [gate] = await db.select({
+    response: hitlRequests.response,
+    respondedAt: hitlRequests.respondedAt,
+    status: runs.status,
+  }).from(hitlRequests).innerJoin(runs, eq(runs.id, hitlRequests.runId))
+    .where(eq(hitlRequests.id, hitlRequestId));
+
+  expect(gate).toEqual({ response: null, respondedAt: null, status: "NeedsInputIdle" });
+}, 90_000);
+
+it("IT-RPW-08 IT-EDGE-RPW-05 exports a clean budget park from its owner without committing dirty work", async () => {
+  const { db, runId, repository, readWorkspace, file, checkout, before, branchName, respond, base } =
+    await budgetParkFixture();
+
   await expect(respond()).rejects.toMatchObject({
     code: "PRECONDITION",
     details: { reason: "workspace_dirty" },
@@ -1740,7 +1824,29 @@ it("IT-RPW-08 IT-EDGE-RPW-05 exports a clean budget park from its owner without 
   expect(await readFile(file, "utf8")).toBe("work for handoff\n");
   await git(checkout, "commit", "-am", "explicit handoff");
   const head = await git(checkout, "rev-parse", "HEAD");
-  const response = await respond();
+  const witness = await correctionWitness(runId, repository, branchName, base);
+  const settle = retainedOperations.settleRetainedWorkspaceCommand;
+  const delivery = vi.spyOn(retainedOperations, "settleRetainedWorkspaceCommand")
+    .mockImplementationOnce(async (...args) => {
+      const [database, command] = args;
+      const assignment = await getLatestAssignment(database, runId);
+
+      expect(command.kind).toBe("workspace.publish");
+      expect(await admitsCommandEffect(database, command, assignment ?? undefined)).toBe(true);
+      // Recheck the exact same retained command under a late continuation fence.
+      await expect(database.transaction(async (tx) => {
+        await tx.update(workspaces).set({
+          branchDelivery: { target: null, error: null, continuationWitness: witness },
+        }).where(eq(workspaces.runId, runId));
+        expect(await admitsCommandEffect(tx, command, assignment ?? undefined)).toBe(false);
+        tx.rollback();
+      })).rejects.toBeInstanceOf(TransactionRollbackError);
+      return settle(...args);
+    });
+  const response = await respond().then((result) => {
+    expect(delivery).toHaveBeenCalled();
+    return result;
+  }).finally(() => delivery.mockRestore());
 
   expect(response.status, await response.clone().text()).toBe(200);
   expect(await response.json()).toMatchObject({
@@ -3469,32 +3575,7 @@ it("confirms and replays an existing branch update on the owning supervisor", as
   if (!handle) throw new Error("The continuation fixture has no checkout");
   const checkout = privateCheckoutPath(owner, handle);
   const branch = "feature/correction";
-  const { buildAndVerifyBranchContinuationWitness } =
-    await import("@/lib/workbench-git/branch-continuation");
-  const witness = buildAndVerifyBranchContinuationWitness({
-    preparationRemote: "origin",
-    preparationBranch: branch,
-    preparationCommitSha: base,
-    localBranch: null,
-    localDetached: true,
-    logicalRunId: runId,
-    publishedRemote: "origin",
-    publishedBranch: branch,
-    expectedPriorHead: base,
-    targetRemote: "origin",
-    targetBranch: "main",
-    expectedTargetCommit: base,
-    protectedBranches: ["main"],
-    predecessor: {
-      runId: randomUUID(),
-      workspaceId: randomUUID(),
-      publicationReceiptKind: "workspace_published",
-      publicationGeneration: null,
-      repositoryIdentity: repository,
-      publishedAt: new Date().toISOString(),
-      pr: null,
-    },
-  });
+  const witness = await correctionWitness(runId, repository, branch, base);
   const deliveryPolicy = {
     strategy: "publish_branch",
     push: "never",

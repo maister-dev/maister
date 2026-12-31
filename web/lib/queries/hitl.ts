@@ -360,6 +360,7 @@ export type HitlRowBase = {
   agentKind?: BudgetBreachAvailabilityContext["agentKind"];
   workspaceId: string | null;
   workspaceRemovedAt: Date | null;
+  hasBranchContinuation: boolean;
   taskNumber: number | null;
   taskKey: string | null;
   taskTitle: string | null;
@@ -433,6 +434,7 @@ export function mapRowsToHitlItems(
               parentRunId: row.parentRunId,
               agentWorkspace: row.agentWorkspace,
               agentKind: row.agentKind,
+              hasBranchContinuation: row.hasBranchContinuation,
               hasOwnedWorkspace:
                 row.workspaceId !== null && row.workspaceRemovedAt === null,
             })
@@ -624,6 +626,7 @@ export async function getHitlInbox(
       agentKind: runs.agentKind,
       workspaceId: workspaces.id,
       workspaceRemovedAt: workspaces.removedAt,
+      hasBranchContinuation: sql<boolean>`(${workspaces.branchDelivery}->>'continuationWitness') IS NOT NULL`,
       taskNumber: tasks.number,
       taskKey: projects.taskKey,
       taskTitle: tasks.title,

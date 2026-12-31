@@ -31,6 +31,7 @@ import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import { actorForUserId } from "@/lib/social/activity";
 import { addTaskComment } from "@/lib/social/comments";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
+import { assertIndependentPublicationAllowed } from "@/lib/workbench-git/branch-continuation";
 import { reviewBudgetExport } from "@/lib/workbench-lifecycle/budget-park";
 import {
   archiveWorkbench,
@@ -64,6 +65,7 @@ export async function loadBudgetBreachAvailabilityContext(args: {
     .select({
       id: workspaces.id,
       removedAt: workspaces.removedAt,
+      branchDelivery: workspaces.branchDelivery,
     })
     .from(workspaces)
     .where(eq(workspaces.runId, args.runId));
@@ -79,6 +81,7 @@ export async function loadBudgetBreachAvailabilityContext(args: {
     parentRunId: args.runRow.parentRunId ?? null,
     agentWorkspace: args.runRow.agentWorkspace ?? null,
     hasOwnedWorkspace: workspace !== null && workspace.removedAt === null,
+    hasBranchContinuation: Boolean(workspace?.branchDelivery?.continuationWitness),
   };
 }
 
@@ -268,6 +271,7 @@ export async function preflightParkExportBranch(args: {
       `workspace unavailable for budget park export: ${args.runId}`,
     );
   }
+  assertIndependentPublicationAllowed(workspace.branchDelivery);
   if (workspace.ownershipKind === "host_owned")
     return reviewBudgetExport(
       args.db,

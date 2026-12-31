@@ -71,6 +71,7 @@ export type BudgetBreachAvailabilityContext = {
   parentRunId: string | null;
   agentWorkspace: BudgetBreachAgentWorkspace;
   hasOwnedWorkspace: boolean;
+  hasBranchContinuation: boolean;
 };
 
 export type BudgetBreachAvailableOption = {
@@ -423,8 +424,8 @@ function buildAvailableOption(
     helperText: optionId,
     destructive: optionId === "abandon",
     dropAllowed: optionId === "abandon" && context.hasOwnedWorkspace,
-    requiresBranchName: optionId === "park",
-    modes: optionId === "park" ? ["snapshot", "export"] : [],
+    requiresBranchName: optionId === "park" && !context.hasBranchContinuation,
+    modes: optionId !== "park" ? [] : context.hasBranchContinuation ? ["snapshot"] : ["snapshot", "export"],
   };
 }
 
