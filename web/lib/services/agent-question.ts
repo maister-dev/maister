@@ -660,10 +660,15 @@ async function terminateSourceSession(
       executionRole: runs.executionRole,
       runKind: runs.runKind,
       status: runs.status,
+      budgetState: runs.budgetState,
       executionAssignmentId: runs.executionAssignmentId,
     })
     .from(runs)
     .where(eq(runs.id, sourceRunId));
+
+  // A retained checkpoint from an older worker owns the only command
+  // allowed to stop this prompt, even if a question raced its issue.
+  if (source?.budgetState?.pauseCheckpoint) return "pending";
 
   const nativeFlowQuestion =
     source?.runKind === "flow" &&

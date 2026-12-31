@@ -164,6 +164,7 @@ const PER_PASS_CONCURRENCY = 4;
 // Only the scan position is worker-local. On restart the first page is
 // revisited, while PostgreSQL retains every unparked obligation.
 const checkpointScanAfter = new WeakMap<HostDb, string>();
+const budgetScanAfter = new WeakMap<HostDb, string>();
 
 // ADR-166: the run's live host session, read through the client bound to its
 // assignment. It is deliberately NOT narrowed by stepId. A session's stepId is
@@ -1073,6 +1074,7 @@ type BudgetCandidate = {
 };
 
 async function fetchBudgetCandidates(db: Db): Promise<BudgetCandidate[]> {
+  const after = budgetScanAfter.get(db);
   // No project join here: the project slug is needed only on the rare ESCALATE
   // path (for the needs-input.json artifact dir) and is resolved lazily there —
   // keeping this candidate query a plain runs scan (the same shape the other
@@ -1112,8 +1114,15 @@ async function fetchBudgetCandidates(db: Db): Promise<BudgetCandidate[]> {
         excludeActiveSyncAttempt(db),
       ),
     )
-    .orderBy(asc(runs.startedAt))
+    // A full first page can contain only unmetered sessions. Retained
+    // budget checkpoints cannot be picked up by the permission scan.
+    .orderBy(sql`${runs.id} <= ${after ?? ""}`, asc(runs.id))
     .limit(PER_TICK_LIMIT);
+
+  if (rows.length === PER_TICK_LIMIT) {
+    budgetScanAfter.set(db, rows[rows.length - 1].id);
+    log.debug({ count: rows.length }, "[FIX:Y06] advanced budget sweep page");
+  } else budgetScanAfter.delete(db);
 
   return rows;
 }
@@ -1910,6 +1919,37 @@ async function recoverBudgetCheckpoint(
     source.agentPrompt.incarnationId === checkpoint.incarnationId ? source : null;
 }
 
+/** Older workers could commit a question while a budget checkpoint was
+ * being delivered. Under the Run lock, only an unanswered, unactivated
+ * question from this exact prompt may yield to its proven checkpoint. */
+async function pendingBudgetQuestions(
+  tx: HostDb,
+  runId: string,
+  source: NonNullable<Awaited<ReturnType<typeof captureAgentPauseSource>>>,
+): Promise<string[] | null> {
+  const requests = schemaModule.hitlRequests;
+  const pending = await tx.select({
+    id: requests.id,
+    kind: requests.kind,
+    matching: sql<boolean>`
+      ${requests.schema}->'agentPrompt' = ${JSON.stringify(source.agentPrompt)}::jsonb
+      AND ${requests.schema}->>'supervisorSessionId' = ${source.supervisorSessionId}
+      AND (${requests.kind} = 'permission' OR (
+        ${requests.kind} = 'agent_question' AND ${requests.activationState} = 'pending_termination'
+        AND ${requests.specialistAssignmentId} IS NULL AND ${requests.acceptedId} IS NULL
+        AND ${requests.response} IS NULL
+      ))`,
+  }).from(requests).where(and(
+    eq(requests.runId, runId),
+    isNull(requests.respondedAt),
+    isNull(requests.supersededAt),
+  )).for("update");
+
+  if (!pending.length || pending.some((row) => !row.matching)) return null;
+
+  return pending.filter((row) => row.kind === "agent_question").map((row) => row.id);
+}
+
 // PAUSE-FOR-BUDGET (run/task scope, any run_kind — ADR-106 M39 Phase 5): halt the
 // live session so spend stops (checkpoint), then pause with a budget_breach HITL —
 // status flip + node attempt + HITL row + assignment + run.needs_input +
@@ -2008,11 +2048,16 @@ async function actBudgetEscalate(
             eq(runs.executionAssignmentId, client.assignment.id),
             inArray(runs.status, ["Running", "NeedsInput"]),
             sql`${runs.budgetState}->'pauseCheckpoint' IS NULL`,
-          )).returning({ id: runs.id });
+          )).returning({ status: runs.status });
 
-          if (!recorded) throw new MaisterError("CONFLICT", "Budget checkpoint owner changed", {
-            details: { reason: "budget_checkpoint_owner_changed" },
-          });
+          if (
+            !recorded ||
+            (recorded.status === "NeedsInput" &&
+              !(await isAgentPermissionPause(tx, candidate.id, ownedSource.agentPrompt.commandId)))
+          )
+            throw new MaisterError("CONFLICT", "Budget checkpoint owner changed", {
+              details: { reason: "budget_checkpoint_owner_changed" },
+            });
         },
       } : undefined);
     } catch (err) {
@@ -2118,6 +2163,10 @@ async function actBudgetEscalate(
           (retained && current.budgetState?.pauseCheckpoint?.checkpointCommandId !== retained.checkpointCommandId)
         )
       ) return false;
+      const interrupted = source && current.status === "NeedsInput" &&
+        current.budgetState?.pauseCheckpoint?.promptCommandId === source.agentPrompt.commandId
+        ? await pendingBudgetQuestions(tx, candidate.id, source)
+        : null;
       const upd = await tx
         .update(runs)
         .set({
@@ -2135,24 +2184,12 @@ async function actBudgetEscalate(
             verdict.rung,
           ),
         })
-        // A run/task verdict is only ever reached for a Running candidate (Fix
-        // A) — CAS on the EXACT observed status. A parked WaitingOnChildren root
-        // has no → NeedsInput resume route, so it must never be paused here even
-        // defensively.
+        // A retained checkpoint can also own a matching permission or
+        // interrupted question. No other pause or parked parent can yield.
         .where(
           and(
             eq(runs.id, candidate.id),
-            eq(
-              runs.status,
-              source &&
-                (await isAgentPermissionPause(
-                  tx,
-                  candidate.id,
-                  source.agentPrompt.commandId,
-                ))
-                ? "NeedsInput"
-                : "Running",
-            ),
+            eq(runs.status, interrupted ? "NeedsInput" : "Running"),
           ),
         )
         .returning({ id: runs.id, projectId: runs.projectId });
@@ -2181,6 +2218,20 @@ async function actBudgetEscalate(
         prompt,
       });
       if (source) await supersedeAgentPausePermissions(tx, hitlRequestId);
+      if (interrupted?.length) {
+        const supersession = { supersededAt: new Date(), supersededByHitlRequestId: hitlRequestId };
+
+        await tx.update(hitlRequests).set(supersession).where(inArray(hitlRequests.id, interrupted));
+        await tx.update(schemaModule.taskClarifications).set({ ...supersession, status: "superseded" })
+          .where(and(
+            inArray(schemaModule.taskClarifications.sourceHitlRequestId, interrupted),
+            eq(schemaModule.taskClarifications.status, "open"),
+          ));
+        log.info(
+          { runId: candidate.id, hitlRequestId, count: interrupted.length },
+          "[FIX:Y05] budget checkpoint superseded overlapping pending questions",
+        );
+      }
 
       // Route the breach to a human + fire the escalation outbox events, all in
       // the SAME tx as the pause (ADR-086 exactly-once — a post-commit emit could

@@ -39,6 +39,7 @@ import { previewBudgetRestart } from "@/lib/tasks/launch-budget-restart";
 import { MaisterError } from "@/lib/errors";
 import { projectHitlAnswer } from "@/lib/hitl-answer-view";
 import { getBoardData } from "@/lib/queries/board";
+import { getRunDetail } from "@/lib/queries/run";
 import { requireActiveUserById } from "@/lib/authz";
 import { loadTaskDetailPageData } from "@/lib/queries/task-detail-page";
 import { getWorkTable } from "@/lib/queries/work-table";
@@ -450,11 +451,28 @@ it.each([
       await db.update(projects).set({ executionHostAutoPlacement: true })
         .where(eq(projects.id, fixture.projectId));
     }
+    // A fresh Run page must recover the exact confirmed request, even
+    // when the selected host can no longer issue a fresh preview.
+    const retryStored = async () => {
+      const detail = await getRunDetail(runId);
+      const pending = detail?.pendingHitls.find((row) => row.hitlRequestId === hitlRequestId);
+
+      expect(pending).toMatchObject({
+        answerState: "answer_stored", claimStage: "claimed", availableOptions: [],
+        storedResponse: { optionId: "restart", restartLaunch: first.request },
+      });
+      const saved = pending?.storedResponse;
+
+      if (!saved || !("restartLaunch" in saved)) throw new Error("Restart receipt missing");
+
+      return confirm(saved.restartLaunch);
+    };
+
     if (checkpointId) {
       hostFixture.fake.failOnce("checkpointSession", new MaisterError("EXECUTOR_UNAVAILABLE", "Transport deferred", {
         details: { reason: "waiting_for_transport_capability", operation: "checkpointSession" },
       }));
-      await expect(confirm(first.request)).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+      await expect(retryStored()).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
       const [held] = await db.select().from(hitlRequests).where(eq(hitlRequests.id, hitlRequestId));
 
       expect(held).toMatchObject({
@@ -462,7 +480,7 @@ it.each([
       });
       expect(hostFixture.fake.sessions.get(sessionId)?.status).toBe("live");
     }
-    await expect(confirm(first.request)).rejects.toMatchObject(withdrawn
+    await expect(retryStored()).rejects.toMatchObject(withdrawn
       ? { code: "PRECONDITION", details: { reason: "host_ineligible" } }
       : { code: "CONFLICT", details: { reason: "launch_settings_changed" } });
     const [gate] = await db.select().from(hitlRequests).where(eq(hitlRequests.id, hitlRequestId));

@@ -129,7 +129,10 @@ on the available retry or refresh control, and disables repeat submission
 while a POST is in flight. The per-project board uses the same card contract.
 A budget-breach claim at `stage: "failed"` remains replaceable despite its
 stored response; it keeps the existing authorized recovery options in the
-expanded card. Active and terminalized budget claims remain read-only.
+expanded card. Active claims are excluded from the Inbox and its counts.
+To retry an interrupted restart with its saved decision, open the
+[Run budget panel](runs/flow-run.md#budget-breach-panel). Terminal claims
+cannot be changed.
 
 A unified `HitlCard` (shared with the per-project board, which renders it without
 the project-group header) with three disclosure tiers:

@@ -65,7 +65,7 @@ export async function createHitlRequest(
   values: HitlInsertValues,
   options: CreateHitlRequestOptions = {},
 ): Promise<void> {
-  await assertHitlBudgetAdmission(tx, values.runId);
+  await assertHitlBudgetAdmission(tx, values);
   const { bound, uses } = await prepareStructuredQuestion(tx, values);
   await tx.insert(hitlRequests).values(bound);
   if (uses.length) await tx.insert(hitlMediaUses).values(uses);
@@ -87,7 +87,7 @@ export async function createHitlRequestIfAbsent<
   returning: T,
   options: CreateHitlRequestOptions = {},
 ): Promise<Record<string, unknown> | undefined> {
-  await assertHitlBudgetAdmission(tx, values.runId);
+  await assertHitlBudgetAdmission(tx, values);
   const { bound, uses } = await prepareStructuredQuestion(tx, values);
   const [inserted] = (await tx
     .insert(hitlRequests)
@@ -169,7 +169,7 @@ async function anchorStructuredAsk(
 }
 
 /** Caller transactions retain this Run lock through their pause/question writes. */
-async function assertHitlBudgetAdmission(tx: Db, runId: string): Promise<void> {
+async function assertHitlBudgetAdmission(tx: Db, { runId, kind }: HitlInsertValues): Promise<void> {
   const [run] = await tx
     .select({
       id: runs.id,
@@ -182,6 +182,10 @@ async function assertHitlBudgetAdmission(tx: Db, runId: string): Promise<void> {
     .where(eq(runs.id, runId))
     .for("no key update");
 
+  if (run?.budgetState?.pauseCheckpoint && kind === "agent_question")
+    throw new MaisterError("CONFLICT", "A budget checkpoint already owns this session", {
+      details: { reason: "budget_checkpoint_pending", runId },
+    });
   if (run && (await currentBudgetTermination(tx, run)))
     throw new MaisterError(
       "CONFLICT",

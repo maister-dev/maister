@@ -5362,7 +5362,8 @@ paths:
         "409":
           description: |
             A conflicting request (`agent_question_conflict`), a missing assigned
-            prompt (`assigned_question_source_missing`), an unproved checkpoint
+            prompt (`assigned_question_source_missing`), an in-progress budget
+            checkpoint (`budget_checkpoint_pending`), an unproved checkpoint
             (`agent_question_checkpoint_unproven`) or an unavailable Structured
             Ask version (`structured_ask_version_unavailable`).
           content:

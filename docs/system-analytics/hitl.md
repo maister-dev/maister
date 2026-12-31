@@ -82,7 +82,18 @@ run history and previously recorded HITL evidence remain readable.
     arrives during capture cannot take over the checkpoint. It stays off
     the pending list, rejects answers and reports `pending_termination`
     until the pause supersedes it. A checkout that cannot be verified
-    retains its slot while the sweep continues with other Runs.
+    retains its slot while the sweep continues with other Runs. Each full
+    budget page advances the scan by Run ID and wraps around, so even a
+    page of unmetered Runs cannot indefinitely delay a retained checkpoint.
+    The Run lock serializes checkpoint issue with question admission.
+    A pending question blocks issue. A retained budget checkpoint rejects
+    a new agent question with `409 CONFLICT` (`budget_checkpoint_pending`).
+    If older writers persisted both, question recovery defers to the
+    recorded command. Only after proving that checkpoint and capturing the
+    required snapshot does the budget decision supersede the unanswered
+    `pending_termination` question and its open task clarification. The
+    prompt and session must match. An active or answered question cannot
+    be replaced this way.
     The card shows the breached
     _scope_ (Run/Task/Tree), _meter_, current vs limit, node progress, diff
     counts, gate summary, wall-clock, and resume count. The human answers one
@@ -1031,7 +1042,10 @@ boolean | enum | array`; unknown type refused with `CONFIG` at Flow
   `CONFLICT`. Restart claims write `response.stage="claimed"` with
   `respondedAt IS NULL`; park claims write `response.stage="preserving"`
   because preservation is its first resumable phase. Same-payload retries
-  re-drive the recorded stage. A definitive preparation failure, including
+  re-drive the recorded stage. A fresh Run page offers **Retry delivery**
+  from the stored restart request, including its original revision and
+  settings token, even when no new preview or option is available.
+  A definitive preparation failure, including
   a stale placement preview or withdrawal of the selected host’s project
   grant (`host_ineligible`), releases only the matching restart claim as
   `failed`. Recovery checks the durable command ID against the Run,

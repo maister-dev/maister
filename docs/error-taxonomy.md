@@ -1431,6 +1431,7 @@ and the [external error mapper](../web/lib/tokens/ext-handler.ts) apply the
 | `PRECONDITION` | `cannot_downgrade_delivery_obligation` | Keep the required writable workspace for a code delivery. |
 | `CONFIG` | `unsupported_continuation_version`, `request_key_required`, `contradictory_triage_mode`, `continuation_instruction_invalid` | Use the [task human ask contract](system-analytics/external-operations.md#agent-clarification-request-implemented--adr-136) with a stable per-turn key. |
 | `CONFLICT` | `agent_question_conflict` | Replay the original open ask with its exact key and payload. |
+| `CONFLICT` | `budget_checkpoint_pending` | A budget checkpoint owns the prompt. No question was created. Resolve the budget decision before asking from a resumed turn. |
 | `NEEDS_INPUT` | `chosen_disposition_required` | Select a disposition for a `human_choice` ask. |
 | `CONFIG` | `invalid_chosen_disposition`, `disposition_escalation_forbidden` | Choose a permitted response, including `record_only` when further work should wait. |
 | `UNAUTHORIZED` | `new_attempt_requires_session_launch_authority`, `continuation_authority_required`, `stop_authority_required` | Use the signed-in project action with the required current grant. |

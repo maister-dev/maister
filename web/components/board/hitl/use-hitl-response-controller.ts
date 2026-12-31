@@ -569,13 +569,15 @@ export function useHitlResponseController({
     claimStage != null &&
     claimStage !== "failed" &&
     claimStage !== "relaunch_failed";
-  const disabled =
+  // A saved restart can be retried while its claim excludes new choices.
+  // Both actions require a hydrated, idle controller.
+  const retryDisabled =
     (kind === "budget_breach" && !ready) ||
     busy ||
     pending ||
     loadingBudgetRestart ||
-    !canAct ||
-    activeBudgetClaim;
+    !canAct;
+  const disabled = retryDisabled || activeBudgetClaim;
 
   const reviewSchema =
     schema &&
@@ -738,7 +740,6 @@ export function useHitlResponseController({
   return {
     requestKey,
     busy,
-    pending,
     responseInProgress,
     responseSlow,
     error,
@@ -749,6 +750,7 @@ export function useHitlResponseController({
     currentAnswer,
     isStored,
     retryPayload,
+    retryDisabled,
     storedActionRef,
     json,
     setJson,

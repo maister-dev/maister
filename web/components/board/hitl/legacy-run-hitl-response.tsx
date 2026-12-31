@@ -114,7 +114,6 @@ export function LegacyRunHitlResponse(
         additionalNote={props.additionalNote}
         answerAttribution={props.answerAttribution}
         answerState={props.answerState}
-        busy={ctrl.busy}
         canAct={props.canAct}
         currentAnswer={ctrl.currentAnswer}
         decisionControls={decisionControls}
@@ -125,10 +124,10 @@ export function LegacyRunHitlResponse(
         nodeQuestionAgent={ctrl.nodeQuestionAgent}
         operationStatus={operationStatus}
         options={props.options}
-        pending={ctrl.pending}
         refusal={ctrl.refusal}
         requestKey={requestKey}
         responseInProgress={ctrl.responseInProgress}
+        retryDisabled={ctrl.retryDisabled}
         retryPayload={ctrl.retryPayload}
         sessionEnded={ctrl.sessionEnded}
         specialized={ctrl.specialized}
