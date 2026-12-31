@@ -27,6 +27,7 @@ import {
   deriveLaunchHostOptions,
   launchRunnerResolutionWarnings,
   launchVerdictReasonMessage,
+  prPushWarningKey,
 } from "@/components/board/launch/launch-pure";
 import { LaunchRunnerSection } from "@/components/board/launch/launch-runner-section";
 import {
@@ -386,9 +387,11 @@ export function LaunchPopoverContent({
                   })}
               {policy.currentPolicy.strategy === "pull_request" ? (
                 <strong className="mt-1 block text-ink">
-                  {policy.currentPolicy.trigger === "auto_on_ready"
-                    ? t("prAutomaticPush")
-                    : t("prManualPush")}
+                  {t(prPushWarningKey(
+                    options.assignedAgent ? "agent" : "flow",
+                    policy.currentPolicy,
+                    policy.currentExecutionPolicy,
+                  ))}
                 </strong>
               ) : null}
             </p>

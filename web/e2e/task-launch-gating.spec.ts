@@ -634,11 +634,9 @@ test.describe("Manual task admission through the real browser and controlled pro
       /Runner \/ Model/,
       new RegExp(fixture.runnerId),
     );
-    const advanced = dialog.getByTestId("launch-advanced-options");
-
-    await advanced.locator("> summary").click();
-    await chooseLaunchOption(page, dialog, /Strategy/, /^Pull request$/);
+    await selectManualPrWithAutomaticPromotion(page, dialog);
     await expect(dialog.getByRole("button", { name: /^.*Push$/ })).toHaveCount(0);
+    await expect(dialog).toContainText("Lifting the hold lets the execution policy automatically push the source branch");
     await chooseLaunchOption(page, dialog, /Trigger/, /^Auto when ready$/);
     await expect(dialog).toContainText(
       "Automatically pushes the source branch when ready, then opens or updates the pull request.",
@@ -1008,6 +1006,10 @@ test.describe("Manual task admission through the real browser and controlled pro
         } else dialog = await openLaunch(page, task.title);
 
         await expect(dialog).toContainText(copy);
+        if (task === negative) {
+          await selectManualPrWithAutomaticPromotion(page, dialog);
+          await expect(dialog).toContainText("После снятия паузы политика выполнения разрешает автоматически отправить исходную ветку");
+        }
         await expect(page.getByTestId("task-qualification-dialog")).toHaveCount(
           0,
         );
@@ -1038,6 +1040,15 @@ test.describe("Manual task admission through the real browser and controlled pro
           "Разрешён один ручной запуск этой редакции.",
         );
         expect(receipt.basis).toBe("manual");
+        if (task === negative) {
+          expect(receipt.snapshot).toMatchObject({
+            autoPromote: false,
+            deliveryPolicy: { strategy: "pull_request", push: "never", trigger: "manual" },
+          });
+          expect(response.request().postDataJSON()).toMatchObject({
+            executionPolicy: { overrides: { promotion: "auto_on_ready" } },
+          });
+        }
         await expect(
           dialog.getByRole("status").filter({
             hasText:
@@ -1332,6 +1343,8 @@ test.describe("Manual task admission through the real browser and controlled pro
       "Assigned · manual start",
     );
     await expect(dialog.getByRole("button", { name: "Schedule run" })).toHaveCount(0);
+    await selectManualPrWithAutomaticPromotion(page, dialog);
+    await expect(dialog).toContainText("Creating or updating the pull request manually also pushes the source branch.");
     await page.keyboard.press("Escape");
 
     // 2. The paused state survives a locale change on Task Detail.
@@ -1673,6 +1686,13 @@ async function openLaunch(page: Page, title: string): Promise<Locator> {
   await expect(dialog).toBeVisible();
 
   return dialog;
+}
+
+async function selectManualPrWithAutomaticPromotion(page: Page, dialog: Locator): Promise<void> {
+  await dialog.getByTestId("launch-advanced-options").locator("> summary").click();
+  await chooseLaunchOption(page, dialog, /Strategy|Стратегия/u, /^Pull request$/);
+  await dialog.getByRole("button", { name: /^(Advanced|Подробнее) ▾$/u }).click();
+  await chooseLaunchOption(page, dialog, /Promotion|Промоушен/u, /^(Auto when ready|Авто при готовности)$/u);
 }
 
 async function chooseLaunchOption(

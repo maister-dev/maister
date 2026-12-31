@@ -21,6 +21,7 @@ import {
 import { KNOWN_API_ERROR_CODES } from "@/components/schedules/cron-summary-text";
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
 import { getBrowserTimezone } from "@/lib/run-schedules/timezones";
+import { launchAutoPromote } from "@/lib/runs/delivery-trigger";
 import { stableDraftIdempotencyKey } from "@/lib/scheduled-launches/draft";
 import { describeScheduledLaunchTime } from "@/lib/scheduled-launches/time";
 import { TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
@@ -178,7 +179,7 @@ export function useLaunchSubmit({
         ...(allowFlowPublication ? { allowFlowPublication } : {}),
         expectedTaskRevision: options.task.revision,
         expectedSettingsToken: options.settingsToken,
-        autoPromote: currentPolicy.trigger === "auto_on_ready",
+        autoPromote: launchAutoPromote(currentPolicy),
         ...(replacement
           ? { expectedStateVersion: replacement.stateVersion }
           : {}),

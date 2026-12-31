@@ -37,6 +37,7 @@ export type LaunchAssignedAgentSummary = LaunchTaskAgentOption & {
   continuationSupport: "supported" | "resume_unsupported" | "unavailable_pre_p3";
 };
 
+import { launchAutoPromote, unheldDeliveryTrigger } from "@/lib/runs/delivery-trigger";
 import { readLaunchErrorDetails } from "@/lib/runs/launch-progress";
 import { buildScheduledLaunchBody as buildSharedScheduledLaunchBody } from "@/lib/scheduled-launches/draft";
 
@@ -355,6 +356,17 @@ export function buildLaunchBody(args: {
   return body;
 }
 
+export function prPushWarningKey(
+  runKind: "flow" | "agent",
+  deliveryPolicy: DeliveryPolicy,
+  executionPolicy: ExecutionPolicy,
+): "prAutomaticPush" | "prManualPush" | "prPushAfterRelease" {
+  if (launchAutoPromote(deliveryPolicy)) return "prAutomaticPush";
+  const trigger = unheldDeliveryTrigger({ runKind, deliveryPolicySnapshot: deliveryPolicy, executionPolicy });
+
+  return trigger === "auto_on_ready" ? "prPushAfterRelease" : "prManualPush";
+}
+
 export function buildScheduledLaunchBody(args: {
   taskId: string;
   flowId: string;
@@ -387,7 +399,10 @@ export function buildScheduledLaunchBody(args: {
 
   return {
     ...shared,
-    launchRequest,
+    launchRequest: {
+      ...launchRequest,
+      autoPromote: launchAutoPromote(args.deliveryPolicy),
+    },
   };
 }
 

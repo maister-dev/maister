@@ -167,13 +167,19 @@ function mockPromote() {
 }
 
 describe("deliverRunIfAutoReady — C1 OR-combine with execution policy", () => {
-  it("auto-promotes when the EXECUTION policy is auto_on_ready even if delivery is manual", async () => {
+  it.each([manualDelivery.strategy, "pull_request"])("auto-promotes manual %s under execution policy only after the launch hold clears", async (strategy) => {
     const runId = await seedReviewRun({
       executionPolicy: { preset: "unattended" },
-      deliveryPolicySnapshot: manualDelivery,
+      deliveryPolicySnapshot: { ...manualDelivery, strategy },
     });
     const promote = mockPromote();
 
+    await db.update(schema.runs).set({
+      promotionHold: { source: "launch", createdAt: new Date().toISOString() },
+    }).where(eq(schema.runs.id, runId));
+    await deliverRunIfAutoReady(runId, db, promote);
+    expect(promote).not.toHaveBeenCalled();
+    await db.update(schema.runs).set({ promotionHold: null }).where(eq(schema.runs.id, runId));
     await deliverRunIfAutoReady(runId, db, promote);
 
     expect(promote).toHaveBeenCalledTimes(1);
@@ -378,6 +384,17 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-ED
 
     return runId;
   }
+
+  it("keeps a direct agent's PR manual even when the execution policy allows promotion", async () => {
+    const runId = await seedAgentReviewRun({
+      deliveryPolicySnapshot: { ...manualDelivery, strategy: "pull_request" },
+      executionPolicy: { preset: "unattended" },
+    });
+    const promote = mockPromote();
+
+    await deliverRunIfAutoReady(runId, db, promote);
+    expect(promote).not.toHaveBeenCalled();
+  });
 
   it("preserves the reviewer's concurrent partial-resolution decision on automatic refusal", async () => {
     const runId = await seedAgentReviewRun({

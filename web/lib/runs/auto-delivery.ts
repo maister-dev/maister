@@ -18,10 +18,8 @@ import {
   type ProjectDeliveryPolicyRestrictions,
   type StoredDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
-import {
-  autonomousCompletionFromSnapshot,
-  promotionFromSnapshot,
-} from "@/lib/runs/execution-policy";
+import { unheldDeliveryTrigger } from "@/lib/runs/delivery-trigger";
+import { autonomousCompletionFromSnapshot } from "@/lib/runs/execution-policy";
 import {
   promoteRun,
   promoteRunWithAutonomousEvidence,
@@ -139,21 +137,9 @@ export async function deliverRunIfAutoReady(
   }
 
   const isDirectAgent = run.runKind === "agent";
+  const triggerByDelivery = run.deliveryPolicySnapshot.trigger === "auto_on_ready";
 
-  // Direct-agent runs NEVER auto-merge or inherit Flow execution-policy
-  // auto-promotion; only explicitly authorized publish_branch / pull_request
-  // delivery triggers may proceed.
-  const triggerByDelivery =
-    run.deliveryPolicySnapshot.trigger === "auto_on_ready";
-  const triggerByExecutionPolicy =
-    !isDirectAgent &&
-    run.deliveryPolicySnapshot.strategy !== "publish_branch" &&
-    promotionFromSnapshot(run.executionPolicy) === "auto_on_ready";
-  const autoOnReady = triggerByDelivery || triggerByExecutionPolicy;
-
-  if (!autoOnReady) {
-    return;
-  }
+  if (unheldDeliveryTrigger(run) !== "auto_on_ready") return;
 
   // ADR-132/142/150: a launched-lineage run never auto-delivers.
   if (await isLaunchedLineageRun(db, runId)) {

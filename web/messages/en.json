@@ -3514,6 +3514,7 @@
     "strategyPublishBranch": "Publish branch",
     "prAutomaticPush": "Automatically pushes the source branch when ready, then opens or updates the pull request.",
     "prManualPush": "Creating or updating the pull request manually also pushes the source branch.",
+    "prPushAfterRelease": "This launch puts promotion on hold. Lifting the hold lets the execution policy automatically push the source branch and open or update the pull request. Manual delivery also pushes the branch.",
     "publishBranchSummary": "Creates a run from {base} and publishes its branch when ready.",
     "push": "Push",
     "pushNever": "Never",
