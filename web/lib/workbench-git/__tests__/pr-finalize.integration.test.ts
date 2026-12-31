@@ -23,6 +23,7 @@ import {
 } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
+import { completeTaskFromConfirmedMerge } from "@/lib/services/task-completion";
 import { promoteRun } from "@/lib/runs/promote";
 import { runPrStateScanJob } from "@/lib/scheduler/handlers/pr-state-scan";
 import {
@@ -653,6 +654,56 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
   });
 
   describe("from Review — it is promoteRun(pull_request)", () => {
+    it.each(["agent", "flow"] as const)(
+      "reconciles a cached closed PR merged before %s promotion after its branch is deleted",
+      async (runKind) => {
+        const run = await prRun({ status: "Review", runKind, prState: "closed" });
+
+        providerState = "merged";
+        providerHead = run.head;
+        await gitIn(repo.remote, ["branch", "-D", PUBLIC]);
+        await promoteRun(
+          run.runId,
+          { mode: "pull_request", reviewedTargetCommit: repo.baseSha },
+          { sessionUser: { id: OPERATOR }, authorize: async () => undefined },
+        );
+        expect((await runRow(db, run.runId)).status).toBe("Done");
+        expect(createOrUpdatePr).not.toHaveBeenCalled();
+        await expect(gitIn(repo.remote, ["rev-parse", "--verify", "refs/heads/" + PUBLIC]))
+          .rejects.toBeDefined();
+        const scan = () => runPrStateScanJob({
+          projectId: run.projectId,
+          db: testDatabase.db,
+          getPrState: async ({ prNumber }) => {
+            expect(prNumber).toBe(42);
+            return getPrState({ prNumber });
+          },
+        });
+
+        await scan();
+        await scan();
+        expect(await workspaceRow(db, run.workspaceId)).toMatchObject({
+          prNumber: 42, prUrl: PR_URL, prState: "merged",
+        });
+        expect((await webhookTypes(run.runId)).filter(({ type }) => type === "run.pr_merged"))
+          .toHaveLength(1);
+
+        // The legacy Flow fixture owns the task. An unassigned agent is auxiliary.
+        if (runKind === "flow") {
+          const taskId = run.taskId;
+
+          if (!taskId) throw new Error("Expected a task-backed fixture");
+          expect(await testDatabase.db.transaction((tx) =>
+            completeTaskFromConfirmedMerge(taskId, run.runId, tx),
+          )).toEqual({ kind: "apply", runId: run.runId });
+          const [task] = await db.select({ status: fullSchema.tasks.status })
+            .from(fullSchema.tasks).where(eq(fullSchema.tasks.id, taskId));
+
+          expect(task.status).toBe("Done");
+        }
+      },
+    );
+
     it.each([
       { number: 43, url: "https://github.com/acme/app/pull/43", reused: false },
       { number: 42, url: PR_URL, reused: true },

@@ -1069,7 +1069,7 @@ export async function promoteWorkspaceRun(
         ctx,
         db,
         claim,
-        pr: { url: merged.url, number: merged.number },
+        pr: { url: merged.url, number: merged.number, state: "merged" },
         attribution: null,
         sourceHead: claim.autonomous.head,
         autonomousObservation: await observeAutonomousCandidate(

@@ -226,7 +226,7 @@ export async function finalizeMergedRecordedPullRequest(args: {
     ctx: args.ctx,
     db,
     claim,
-    pr: { url: claim.workspace.prUrl, number: prNumber },
+    pr: { url: claim.workspace.prUrl, number: prNumber, state: pr.state },
     sourceHead: head,
     attribution: args.attribution,
   });
@@ -469,7 +469,7 @@ export async function finalizePullRequest(args: {
   ctx: PromoteRunContext;
   db: ExecutionDb;
   claim: FlowClaim;
-  pr: { url: string; number: number | null; state?: "open" };
+  pr: { url: string; number: number | null; state?: "open" | "merged" };
   sourceHead: string;
   attribution: PromotionAttribution | null;
   autonomousObservation?: WorkspacePublicationSnapshot | null;
@@ -588,7 +588,9 @@ export async function finalizePullRequest(args: {
     // Provider observations belong to one PR. A replacement must enter the scan
     // even when the previous Workbench PR was already closed.
     const changedPr = ws.prNumber !== pr.number || ws.prUrl !== pr.url;
-    const reopened = ws.prState === "closed" && pr.state === "open";
+    // The scanner owns merge evidence and the exactly-once completion event.
+    // Re-arm a stale closed observation even when the PR already merged again.
+    const rescan = changedPr || (ws.prState === "closed" && pr.state !== undefined);
 
     if (changedPr && ws.prUrl)
       log.info(
@@ -603,8 +605,8 @@ export async function finalizePullRequest(args: {
         scheduledRemovalAt,
         prUrl: pr.url,
         prNumber: pr.number,
-        ...(changedPr || reopened || args.addressedPublication ? { prState: "open" as const } : {}),
-        ...(changedPr || reopened ? { prHasConflicts: null, prMergedAt: null, prMergeCommitSha: null } : {}),
+        ...(rescan || args.addressedPublication ? { prState: pr.state === "merged" ? null : "open" as const } : {}),
+        ...(rescan ? { prHasConflicts: null, prMergedAt: null, prMergeCommitSha: null } : {}),
         // ADR-126 T11: the "auto" glyph datum (null for human/scratch callers).
         promotionLane,
       })
