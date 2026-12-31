@@ -6,9 +6,12 @@ import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 import { test, expect } from "@playwright/test";
+import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 
 import { chooseSelectOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
+import { loadBrowserBase } from "./_seed/fixtures";
 import { readFakeGhState } from "./_seed/fake-gh";
 import {
   seedManualTaskLaunchFixture,
@@ -21,6 +24,7 @@ import {
 import { STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
 import { readStubSessionRecords } from "./_seed/session-records";
 
+import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import { git } from "@/test-support/git-fixture";
 import { submitInstalledRun } from "@/test-support/submit-installed-run";
@@ -1299,9 +1303,31 @@ test.describe("Manual task admission through the real browser and controlled pro
     const { origin, created } = await seedAssignedTask(page, baseURL!);
 
     await enableAutomaticPlacement(page);
-    const receipt = await submitInstalledRun(page, fixture.slug, "DAR-09 direct agent status");
+    // A pinned, approved but disconnected host keeps source verification
+    // pending without depending on the global supervisor inventory.
+    const hostId = randomUUID();
+    const label = `Pending source ${fixture.taskKey}`;
 
-    expect(receipt.kind).toBe("pendingSource");
+    await withE2EDb((pool) => drizzle(pool).transaction(async (tx) => {
+      await declareStageDHostRegistryWriter(tx);
+      await tx.execute(sql`
+        INSERT INTO execution_hosts (id,host_key,display_name,kind,transport)
+        VALUES (${hostId},${`eh_${hostId.replaceAll("-", "")}`},${label},'outbound','{"kind":"outbound"}')
+      `);
+      await tx.execute(sql`
+        INSERT INTO execution_host_enrollments (host_id,instance_id,store_id)
+        VALUES (${hostId},${randomUUID()},${randomUUID()})
+      `);
+      await tx.execute(sql`
+        INSERT INTO execution_host_project_grants
+          (host_id,project_id,revision,approved_by_user_id,repository_id,source_revision,binding_digest)
+        SELECT ${hostId},id,1,${loadBrowserBase().users.admin.id},id,execution_host_source_revision::text,repeat('a',64)
+        FROM projects WHERE id = ${fixture.projectId}
+      `);
+    }));
+    const receipt = await submitInstalledRun(page, fixture.slug, "DAR-09 direct agent status", label);
+
+    expect(receipt).toMatchObject({ kind: "pendingSource", placement: { kind: "pinned", executionHostId: hostId } });
     const restrictions = await page.request.patch(`/api/projects/${fixture.slug}/settings`, {
       headers: { Origin: origin },
       data: { deliveryPolicyRestrictions: { allowedStrategies: ["pull_request"] } },
