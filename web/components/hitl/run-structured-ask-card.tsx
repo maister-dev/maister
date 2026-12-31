@@ -2,7 +2,7 @@
 
 import type {
   AssignedQuestionChosenDisposition,
-  AssignedQuestionContinuationView,
+  AssignedQuestionDisposition,
 } from "@/lib/hitl-assigned-question-view";
 import type { ReactElement } from "react";
 import type {
@@ -57,7 +57,7 @@ export function RunStructuredAskCard({
   pendingDelivery?: boolean;
   packageAnswerDelivery?: PackageAnswerDelivery;
   canRetryDelivery?: boolean;
-  assignedContinuation?: AssignedQuestionContinuationView | null;
+  assignedContinuation?: AssignedQuestionDisposition & { recoverableCheckpoint?: boolean } | null;
   onRespond?: () => void;
 }>): ReactElement {
   const t = useTranslations("structuredAsk");
@@ -97,7 +97,8 @@ export function RunStructuredAskCard({
     encodeURIComponent(requestId);
   const refresh = () => {
     if (onRespond) onRespond();
-    else router.refresh();
+    // A recorded disposition can open follow-up actions in the inspector.
+    if (!onRespond || assignedContinuation) router.refresh();
   };
 
   const lookup = useStructuredAskLookup(base + "/lookup");

@@ -1,10 +1,13 @@
 import { getTranslations } from "next-intl/server";
 
+import { ATTACHMENT_ELIGIBILITY_BLOCKERS } from "@/lib/tasks/execution-target-schema";
+
 export async function buildTaskReturnActionLabels() {
-  const [t, tRun, tLaunch] = await Promise.all([
+  const [t, tRun, tLaunch, tAttach] = await Promise.all([
     getTranslations("taskDetail"),
     getTranslations("run"),
     getTranslations("launch"),
+    getTranslations("agentsAttach"),
   ]);
 
   return {
@@ -28,6 +31,35 @@ export async function buildTaskReturnActionLabels() {
       seed_unpreserved: t("returnAction.seedBlocked"),
     },
     feedbackTooLong: t("returnAction.feedbackTooLong"),
+    authorKinds: {
+      former_user: t("returnAction.formerUser"),
+      system: t("returnAction.systemAuthor"),
+      agent: t("returnAction.agentAuthor"),
+    },
+    refusalReasons: {
+      ...Object.fromEntries(ATTACHMENT_ELIGIBILITY_BLOCKERS.map((reason) => [
+        reason,
+        tAttach("taskParticipationIneligible", {
+          blockers: tAttach(`blockerReason_${reason}`),
+        }),
+      ])),
+      retained_result_missing: t("returnAction.resultMissing"),
+      delivered_commit_unattributable: t("returnAction.commitUnverified"),
+      reopen_confirmation_required: t("returnAction.reopenConfirm"),
+      return_preview_changed: t("returnAction.previewChanged"),
+      feedback_source_unavailable: t("returnAction.feedbackUnavailable"),
+      promotion_in_progress: t("returnAction.promotionInProgress"),
+      competing_successor_active: t("returnAction.competingSuccessor"),
+      seed_unpreserved: t("returnAction.seedBlocked"),
+      unpreserved_workspace_changes: t("returnAction.seedBlocked"),
+      branch_continuation_unavailable: t("returnAction.branchUnavailable"),
+      assignment_changed: t("returnAction.assignmentChanged"),
+      target_unassigned: t("returnAction.assignmentChanged"),
+      target_ineligible: t("returnAction.assignmentChanged"),
+      run_status_ineligible: t("returnAction.runIneligible"),
+      not_latest_primary_run: t("returnAction.runIneligible"),
+      EXECUTOR_UNAVAILABLE: t("returnAction.executorUnavailable"),
+    },
     commentLimit: t("returnAction.commentLimit"),
     deliveryLabel: t("returnAction.deliveryLabel"),
     automatic: t("returnAction.automatic"),

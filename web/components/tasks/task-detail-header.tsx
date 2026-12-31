@@ -75,6 +75,7 @@ export function TaskDetailHeader({
   userId,
   detail,
   canAct,
+  canReturn,
   editableTask,
   launchDisabledReason,
   hasPrimaryReservation,
@@ -95,6 +96,7 @@ export function TaskDetailHeader({
   userId: string;
   detail: LoadedTaskPageData["detail"];
   canAct: boolean;
+  canReturn: boolean;
   editableTask: TaskEditableTarget;
   launchDisabledReason?: string;
   hasPrimaryReservation?: boolean;
@@ -203,7 +205,7 @@ export function TaskDetailHeader({
           labels={labels.resultCard}
           resolvingRun={resolvingRun}
           retainedReport={detail.latestAgentReport}
-          returnActionLabels={labels.returnAction}
+          returnActionLabels={canReturn && resolvingRun?.id === latestRun?.id ? labels.returnAction : undefined}
         />
       ) : detail.latestAgentReport?.obligation === "non_code_report" ? (
         <TaskNonCodeReportReviewCard
@@ -212,18 +214,14 @@ export function TaskDetailHeader({
           labels={labels.resultCard}
           report={detail.latestAgentReport}
           returnActionLabels={
-            latestRun?.id === detail.latestAgentReport.runId &&
-            (latestRun.status === "Review" || latestRun.status === "Done")
+            canReturn && latestRun?.id === detail.latestAgentReport.runId
               ? labels.returnAction
               : undefined
           }
           slug={slug}
           taskNumber={detail.task.number}
         />
-      ) : canAct &&
-        latestRun?.runKind === "agent" &&
-        latestRun.executionRole === "primary" &&
-        latestRun.status === "Review" ? (
+      ) : canReturn && latestRun ? (
         <div
           className="rounded-lg border border-line bg-paper p-3"
           data-testid="task-agent-review-return-bar"

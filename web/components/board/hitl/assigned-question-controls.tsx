@@ -3,6 +3,7 @@
 import type {
   AssignedQuestionChosenDisposition,
   AssignedQuestionContinuationView,
+  AssignedQuestionDisposition,
 } from "@/lib/hitl-assigned-question-view";
 import type {
   HitlStoredResponse,
@@ -38,7 +39,7 @@ export function AssignedQuestionDispositionPicker({
   disabled,
   onChange,
 }: Readonly<{
-  view: AssignedQuestionContinuationView;
+  view: AssignedQuestionDisposition;
   value: AssignedQuestionChosenDisposition | null;
   disabled: boolean;
   onChange: (next: AssignedQuestionChosenDisposition) => void;
@@ -67,7 +68,6 @@ export function AssignedQuestionDispositionPicker({
         aria-label={t("assignedQuestion.dispositionTitle")}
         className="grid gap-1.5"
         isDisabled={disabled}
-        name="assigned-question-disposition"
         value={value ?? ""}
         onChange={(nextValue) =>
           onChange(nextValue as AssignedQuestionChosenDisposition)

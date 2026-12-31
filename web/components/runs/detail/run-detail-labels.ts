@@ -598,14 +598,7 @@ export async function buildRunDetailTranslations(loaded: LoadedRunDetailOk) {
     resolvedSetLabels,
     gateDiffReviewLabels,
     reviewLabels,
-    returnActionLabels:
-      loaded.showReview &&
-      loaded.canAct &&
-      loaded.canReadRepoFiles &&
-      detail.runKind === "agent" &&
-      detail.executionRole === "primary"
-        ? await buildTaskReturnActionLabels()
-        : null,
+    returnActionLabels: loaded.canReturn ? await buildTaskReturnActionLabels() : null,
     terminalCauseLabels,
     timelineLabels,
     agentRunCenterLabels,

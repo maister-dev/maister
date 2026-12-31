@@ -61,6 +61,11 @@ export type AssignedQuestionContinuationView = Readonly<{
   recoverableCheckpoint: boolean;
 }>;
 
+export type AssignedQuestionDisposition = Pick<
+  AssignedQuestionContinuationView,
+  "requestedDisposition" | "feasibleDispositions" | "blockerReason"
+>;
+
 export type AssignedQuestionProjectionInput = Readonly<{
   assignedQuestionVersion: number | null | undefined;
   requestedDisposition: string | null | undefined;

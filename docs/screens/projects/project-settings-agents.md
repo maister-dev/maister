@@ -179,7 +179,12 @@ with a `min-w`. Forms (the modal) stay narrow (520–760px).
   - Close affordance: top-right **✕** (+ Esc + backdrop), `createPortal` to body
     (shared popup convention).
 
-The agent attachment editor uses the shared large modal. Its controls have labeled fields and selections, and the action row remains visible while the settings scroll.
+The agent attachment editor groups related settings in the shared large
+modal. The action row remains visible while the settings scroll. Only
+standalone sessions use the attachment concurrency limit. Flow-backed
+agents use the Flow pool and can select AI rebase and merge when the
+project permits it. Editing the tool list preserves the operator's strict
+enforcement choice while replacing entries.
 
 ### Project execution isolation restrictions (Implemented)
 

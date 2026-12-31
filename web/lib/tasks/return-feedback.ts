@@ -11,6 +11,7 @@ import pino from "pino";
 import { reviewComments, taskComments } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { compareThreadReplies, compareThreadRoots } from "@/lib/review-comments/order";
+import { resolveActorLabels } from "@/lib/social/actors";
 import { composeReworkPayload } from "@/lib/review-comments/serialize";
 
 const log = pino({ name: "task-return-feedback", level: process.env.LOG_LEVEL ?? "info" });
@@ -24,6 +25,7 @@ export type ReturnFeedbackReference = Readonly<{
   contentSha256: string;
   excerpt: string;
   authorLabel: string;
+  authorKind?: "former_user" | "agent" | "system";
 }>;
 
 function sha256Hex(value: string): string {
@@ -70,6 +72,7 @@ export async function previewCorrectionFeedback(
       .orderBy(asc(taskComments.createdAt), asc(taskComments.id)),
   ]);
 
+  const authorNames = await resolveActorLabels(taskCommentRows, db);
   const taskCommentById = new Map(taskCommentRows.map((row) => [row.id, row]));
 
   const availableComments: ReturnFeedbackReference[] = [
@@ -97,6 +100,9 @@ export async function previewCorrectionFeedback(
     }),
     ...taskCommentRows.map((row) => {
       const created = row.createdAt.toISOString();
+      const name = row.actorType === "user" && row.actorId ? authorNames.get(row.actorId) : null;
+      const authorKind = row.actorType === "user" ? "former_user" as const
+        : row.actorType === "agent" ? "agent" as const : "system" as const;
 
       return {
         id: row.id,
@@ -111,7 +117,8 @@ export async function previewCorrectionFeedback(
           }),
         ),
         excerpt: row.body.slice(0, 200),
-        authorLabel: row.actorType === "user" ? "Member" : row.actorType,
+        authorLabel: name ?? authorKind,
+        ...(!name && { authorKind }),
       };
     }),
   ];

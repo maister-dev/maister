@@ -653,6 +653,20 @@ test.describe("run git panel (ADR-181)", () => {
       ghState.creates.filter((req) => req.head === c.remoteBranch),
     ).toHaveLength(1);
     expect(ghState.views).toContain(c.prNumber);
+
+    // A published PR leaves the task in flight. Only the latest attempt
+    // may offer a correction, even if the predecessor's PR remains open.
+    await page.goto(`/runs/${c.runId}`);
+    await expect(page.getByTestId("task-return-action")).toBeVisible();
+    await page.goto(`/projects/${fx.projectSlug}/tasks/${taskNumber}`);
+    const pendingCorrection = responseTo(page, c.runId, "return-preview");
+
+    await page.getByRole("main").getByTestId("task-return-action").click();
+    expect((await pendingCorrection).status()).toBe(200);
+    await expect(page.getByTestId("task-return-reopen-confirm")).toHaveCount(0);
+    await page.goto(`/runs/${c.predecessorRunId}`);
+    await expect(runShell.getByTestId("run-header-status")).toBeVisible();
+    await expect(page.getByTestId("task-return-action")).toHaveCount(0);
   });
 });
 

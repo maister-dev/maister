@@ -89,6 +89,7 @@ import { readServerClockMs } from "@/lib/server-clock";
 import { PENDING_HITL_RUN_STATUS } from "@/lib/services/hitl/types";
 import { readPersonalReviewAnswer } from "@/lib/services/personal-hitl-review";
 import { loadTaskLaunchIntegrityLimit } from "@/lib/tasks/launch-events";
+import { canOfferTaskReturn } from "@/lib/tasks/return-eligibility";
 import { latestRunWaitId } from "@/lib/waits/session";
 import { statusPorcelain } from "@/lib/worktree";
 
@@ -235,6 +236,7 @@ export async function loadRunDetailLayoutData(
   const flowResultDegradations: FlowResultDegradationCode[] = [];
 
   const [
+    canReturn,
     productRunner,
     artifactLinks,
     handoff,
@@ -250,6 +252,7 @@ export async function loadRunDetailLayoutData(
     restartTarget,
     attentionProjects,
   ] = await Promise.all([
+    canOfferTaskReturn(db, role, user.id, runId, detail),
     productPresentation
       ? loadActiveRunSession(db, detail.runId).then(
           (active) => active?.runnerSnapshot ?? null,
@@ -711,6 +714,7 @@ export async function loadRunDetailLayoutData(
 
   return {
     kind: "ok" as const,
+    canReturn,
     detail,
     role,
     canAct,

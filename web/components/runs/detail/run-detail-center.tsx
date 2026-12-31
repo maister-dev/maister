@@ -25,6 +25,7 @@ import { RunSyncAttempt } from "@/components/runs/run-sync-attempt";
 import { RunTranscriptHistory } from "@/components/runs/run-transcript-history";
 import { TerminalCauseNotice } from "@/components/runs/terminal-cause-notice";
 import { WorkspaceIntegrityNotice } from "@/components/runs/workspace-integrity-notice";
+import { TaskReturnAction } from "@/components/tasks/task-return-action";
 import { WorkbenchLifecycleActions } from "@/components/workbench/lifecycle-actions";
 import { hasActiveGlobalRole, projectRolesForActions } from "@/lib/authz";
 import { isLiveRunStatus } from "@/lib/runs/live-inspector";
@@ -512,6 +513,9 @@ export function RunDetailTopBanners({
 
   return (
     <>
+      {translations.returnActionLabels && detail.status === "Done" ? (
+        <TaskReturnAction labels={translations.returnActionLabels} runId={detail.runId} />
+      ) : null}
       {productText ? (
         <section
           className="min-w-0 rounded-lg border border-line bg-paper p-3"

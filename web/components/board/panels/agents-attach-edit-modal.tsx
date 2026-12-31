@@ -28,7 +28,7 @@ import { useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { attachmentDeliveryPreview, isReportOnlyAttachment } from "@/components/board/panels/attachment-delivery-controls";
-import { AttachCapabilityControls } from "@/components/board/panels/agents-attach-capability-controls";
+import { AttachCapabilityControls, missingStrictAllowlist } from "@/components/board/panels/agents-attach-capability-controls";
 import { CronScheduleBuilder } from "@/components/schedules/cron-schedule-builder";
 import { EventTriggerPicker } from "@/components/schedules/event-trigger-picker";
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
@@ -311,6 +311,7 @@ export function AttachEditModal({
   );
   const valid =
     (!flowBacked || toolAuthorityOverride === null) &&
+    !missingStrictAllowlist(toolAuthorityOverride) &&
     (row.definitionUnavailable || nativeSubagentPolicy !== "forbidden" || prohibitionAvailable) &&
     (reportOnly || deliveryPolicyOverride === null ||
       attachmentDeliveryPreview(projectDelivery, deliveryPolicyOverride) !==
@@ -350,7 +351,7 @@ export function AttachEditModal({
             review,
             enabled: false,
             runnerOverrideId: runnerOverrideId === "" ? null : runnerOverrideId,
-            maxConcurrentRuns: parsedMaxConcurrentRuns,
+            ...(!flowBacked ? { maxConcurrentRuns: parsedMaxConcurrentRuns } : {}),
           },
           (created) => {
             review = created;
@@ -382,7 +383,7 @@ export function AttachEditModal({
                   ? { expectedLinkRevision: row.linkRevision }
                   : {}),
               }),
-          maxConcurrentRuns: parsedMaxConcurrentRuns,
+          ...(!flowBacked ? { maxConcurrentRuns: parsedMaxConcurrentRuns } : {}),
           ...(routeWhenTouched
             ? {
                 routeWhenOverride:
@@ -541,308 +542,327 @@ export function AttachEditModal({
       titleId="attach-edit-title"
       onClose={onClose}
     >
-      <CheckboxField
-        disabled={busy}
-        isSelected={enabled}
-        onChange={(nextValue) => setEnabled(nextValue)}
-      >
-        {t("linkEnabled")}
-      </CheckboxField>
-      {!attachAgentId ? (
-        <div
-          className="flex flex-col gap-1"
-          data-testid="agent-task-participation-control"
-        >
+      <details open className="group/section rounded-lg border border-line-soft p-3">
+        <summary className="cursor-pointer text-sm font-semibold text-ink">{t("generalRouting")}</summary>
+        <div className="mt-3 space-y-4">
+          <CheckboxField
+            disabled={busy}
+            isSelected={enabled}
+            onChange={(nextValue) => setEnabled(nextValue)}
+          >
+            {t("linkEnabled")}
+          </CheckboxField>
+          {!attachAgentId ? (
+            <div
+              className="flex flex-col gap-1"
+              data-testid="agent-task-participation-control"
+            >
+              <SelectField
+                disabled={
+                  busy || (!canParticipateInTasks && taskParticipation === "off")
+                }
+                label={t("taskParticipationLabel")}
+                options={[
+                  { value: "off", label: t("taskParticipationOff") },
+                  {
+                    value: "manual",
+                    label: t("taskParticipationManual"),
+                    disabled: !canParticipateInTasks || !enabled,
+                  },
+                  {
+                    value: "automatic",
+                    label: t("taskParticipationAutomatic"),
+                    disabled: !canParticipateInTasks || !enabled,
+                  },
+                ]}
+                size="sm"
+                value={taskParticipation}
+                onChange={(nextValue) =>
+                  setTaskParticipation(nextValue as AgentTaskParticipation)
+                }
+              />
+              {taskParticipation === "automatic" ? (
+                <p className="m-0 font-mono text-[11px] text-mute">
+                  {t("taskParticipationAutomaticHint")}
+                </p>
+              ) : null}
+              {!canParticipateInTasks && participationBlockers.length > 0 ? (
+                <p className="m-0 font-mono text-[11px] text-mute">
+                  {t("taskParticipationIneligible", {
+                    blockers: participationBlockers
+                      .map((blocker) => t(`blockerReason_${blocker}`))
+                      .join(", "),
+                  })}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+          {!attachAgentId ? (
+            <div
+              className="flex flex-col gap-1.5"
+              data-testid="agent-route-when-override-control"
+            >
+              <TextareaField
+                disabled={busy}
+                errorMessage={routeWhenInvalid ? t("routeWhenInvalid") : undefined}
+                isInvalid={routeWhenInvalid}
+                label={t("routeWhenLabel")}
+                maxLength={AGENT_ROUTE_WHEN_MAX_CHARS}
+                placeholder={row.definitionRouteWhen ?? t("routeWhenPlaceholder")}
+                size="sm"
+                testId="agent-route-when-override-input"
+                value={routeWhenOverrideInput}
+                onChange={(nextValue) => {
+                  setRouteWhenTouched(true);
+                  setRouteWhenOverrideInput(nextValue);
+                }}
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-mute">
+                <span data-testid="agent-route-when-source">
+                  {effectiveRoutePreview.source === "project_override"
+                    ? t("routeWhenSourceOverride", { pin: packagePinLabel })
+                    : effectiveRoutePreview.source === "definition"
+                      ? t("routeWhenSourceDefinition", { pin: packagePinLabel })
+                      : t("routeWhenSourceNone", { pin: packagePinLabel })}
+                </span>
+                {routeWhenOverrideInput.length > 0 ? (
+                  <Button
+                    data-testid="agent-route-when-restore-btn"
+                    disabled={busy}
+                    size="sm"
+                    type="button"
+                    variant="secondary"
+                    onClick={() => {
+                      setRouteWhenTouched(true);
+                      setRouteWhenOverrideInput("");
+                    }}
+                  >
+                    {t("routeWhenRestore")}
+                  </Button>
+                ) : null}
+              </div>
+              <p className="m-0 text-[11px] text-mute">{t("routeWhenHint")}</p>
+            </div>
+          ) : null}
+          {flowBacked ? (
+            <p className="m-0 text-xs text-mute">{t("flowPoolHint")}</p>
+          ) : (
+            <div
+              className="flex flex-col gap-1"
+              data-testid="agent-max-concurrent-runs-control"
+            >
+              <TextField
+                disabled={busy}
+                errorMessage={
+                  parsedMaxConcurrentRuns === "invalid"
+                    ? t("maxConcurrentRunsInvalid")
+                    : undefined
+                }
+                inputMode="numeric"
+                isInvalid={parsedMaxConcurrentRuns === "invalid"}
+                label={t("maxConcurrentRunsLabel")}
+                placeholder={t("maxConcurrentRunsPlaceholder")}
+                size="sm"
+                value={maxConcurrentRunsInput}
+                onChange={(nextValue) => setMaxConcurrentRunsInput(nextValue)}
+              />
+              <p className="m-0 text-[11px] text-mute">
+                {t("maxConcurrentRunsHint")}
+              </p>
+            </div>
+          )}
           <SelectField
-            disabled={
-              busy || (!canParticipateInTasks && taskParticipation === "off")
-            }
-            label={t("taskParticipationLabel")}
+            disabled={busy}
+            label={t("runnerOverride")}
+            testId="agent-runner-override"
             options={[
-              { value: "off", label: t("taskParticipationOff") },
+              { value: "", label: t("runnerNone") },
+              ...runners.map((runner) => ({
+                value: runner.id,
+                label: runner.label,
+              })),
+            ]}
+            size="sm"
+            value={runnerOverrideId}
+            onChange={(nextValue) => setRunnerOverrideId(nextValue)}
+          />
+          {(!reportOnly || (row.agent.workspace === "repo_read" && !row.agent.workspaceRef)) ? (
+            <TextField
+              disabled={busy}
+              label={t("branchBase")}
+              placeholder={rec?.branchBase ?? t("branchBaseInherit")}
+              size="sm"
+              testId="agent-branch-base"
+              value={branchBase}
+              onChange={(nextValue) => setBranchBase(nextValue)}
+            />
+          ) : null}
+          <SelectField
+            disabled={busy}
+            label={t("autoApply")}
+            options={[
+              { value: "", label: autoApplyInheritLabel },
+              { value: "off", label: t("autoApplyOff") },
+              { value: "permissions", label: t("autoApplyPermissions") },
+              { value: "full", label: t("autoApplyFull") },
+            ]}
+            size="sm"
+            value={autoApply}
+            onChange={(nextValue) => setAutoApply(nextValue as "" | AutoApplyMode)}
+          />
+          <SelectField
+            disabled={busy}
+            label={t("onBudgetBreach")}
+            options={[
+              { value: "", label: budgetInheritLabel },
+              { value: "escalate", label: t("budgetEscalate") },
+              { value: "terminate", label: t("budgetTerminate") },
               {
-                value: "manual",
-                label: t("taskParticipationManual"),
-                disabled: !canParticipateInTasks || !enabled,
-              },
-              {
-                value: "automatic",
-                label: t("taskParticipationAutomatic"),
-                disabled: !canParticipateInTasks || !enabled,
+                value: "terminate_restorable",
+                label: t("budgetTerminateRestorable"),
               },
             ]}
             size="sm"
-            value={taskParticipation}
+            value={onBudgetBreach}
             onChange={(nextValue) =>
-              setTaskParticipation(nextValue as AgentTaskParticipation)
+              setOnBudgetBreach(nextValue as "" | OnBudgetBreachMode)
             }
           />
-          {taskParticipation === "automatic" ? (
-            <p className="m-0 font-mono text-[11px] text-mute">
-              {t("taskParticipationAutomaticHint")}
-            </p>
-          ) : null}
-          {!canParticipateInTasks && participationBlockers.length > 0 ? (
-            <p className="m-0 font-mono text-[11px] text-mute">
-              {t("taskParticipationIneligible", {
-                blockers: participationBlockers
-                  .map((blocker) => t(`blockerReason_${blocker}`))
-                  .join(", "),
-              })}
-            </p>
-          ) : null}
         </div>
-      ) : null}
-      {!attachAgentId ? (
-        <div
-          className="flex flex-col gap-1.5"
-          data-testid="agent-route-when-override-control"
-        >
-          <TextareaField
-            disabled={busy}
-            errorMessage={routeWhenInvalid ? t("routeWhenInvalid") : undefined}
-            isInvalid={routeWhenInvalid}
-            label={t("routeWhenLabel")}
-            maxLength={AGENT_ROUTE_WHEN_MAX_CHARS}
-            placeholder={row.definitionRouteWhen ?? t("routeWhenPlaceholder")}
-            size="sm"
-            testId="agent-route-when-override-input"
-            value={routeWhenOverrideInput}
-            onChange={(nextValue) => {
-              setRouteWhenTouched(true);
-              setRouteWhenOverrideInput(nextValue);
+      </details>
+
+      <details open className="group/section rounded-lg border border-line-soft p-3">
+        <summary className="cursor-pointer text-sm font-semibold text-ink">{t("accessGrants")}</summary>
+        <div className="mt-3 space-y-4">
+          <section className="flex flex-col gap-2" data-testid="brain-section">
+            <span className={fieldLabel}>{t("brainSection")}</span>
+            <CheckboxField
+              disabled={busy}
+              isSelected={canReadBrain}
+              testId="brain-read"
+              onChange={(nextValue) => setCanReadBrain(nextValue)}
+            >
+              {t("brainRead")}
+            </CheckboxField>
+            <CheckboxField
+              disabled={busy}
+              isSelected={canWriteBrain}
+              testId="brain-write"
+              onChange={(nextValue) => setCanWriteBrain(nextValue)}
+            >
+              {t("brainWrite")}
+            </CheckboxField>
+            {!attachAgentId ? (
+              <>
+                <CheckboxField
+                  disabled={busy || sharesSession}
+                  isSelected={memoryEnabled && !sharesSession}
+                  testId="memory-enabled"
+                  onChange={(nextValue) => setMemoryEnabled(nextValue)}
+                >
+                  {t("memoryToggle")}
+                </CheckboxField>
+                {memoryEnabled && !sharesSession ? (
+                  <CheckboxField
+                    disabled={busy}
+                    isSelected={memoryWritePolicy === "review"}
+                    onChange={(nextValue) =>
+                      setMemoryWritePolicy(nextValue ? "review" : "auto")
+                    }
+                  >
+                    {t("reviewMemoryWrites")}
+                  </CheckboxField>
+                ) : null}
+                {sharesSession ? (
+                  <p className="m-0 font-mono text-[11px] text-mute">
+                    {t("memorySharedSession")}
+                  </p>
+                ) : null}
+              </>
+            ) : null}
+          </section>
+
+          {/* (ADR-156) Cross-project reach — a security grant, so the copy names
+                  the whole admitted set AND what it never admits. */}
+          <section
+            className="flex flex-col gap-2"
+            data-testid="cross-project-section"
+          >
+            <span className={fieldLabel}>{t("crossProjectSection")}</span>
+            <CheckboxField
+              disabled={busy || reachInert}
+              isSelected={crossProjectReach}
+              testId="cross-project-reach"
+              onChange={(nextValue) => setCrossProjectReach(nextValue)}
+            >
+              {t("crossProjectToggle")}
+            </CheckboxField>
+            <p className="m-0 font-mono text-[11px] text-mute">
+              {t("crossProjectAdmits")}
+            </p>
+            <p className="m-0 font-mono text-[11px] text-mute">
+              {t("crossProjectDenies")}
+            </p>
+            {/* State as a glyph, never a word: ✓ while the grant is live, and
+                    the amber reason whenever the control is inert — a disabled
+                    control without its reason teaches nothing (D22). */}
+            <p
+              aria-live="polite"
+              className="m-0 font-mono text-[11px]"
+              data-testid="cross-project-state"
+            >
+              {reachInert ? (
+                <span className="text-attention">
+                  <span aria-hidden="true">⚠</span> {t("crossProjectInert")}
+                </span>
+              ) : crossProjectReach ? (
+                <span className="text-good">
+                  <span aria-hidden="true">✓</span> {t("crossProjectActive")}
+                </span>
+              ) : null}
+            </p>
+          </section>
+        </div>
+      </details>
+
+      <details open className="group/section rounded-lg border border-line-soft p-3">
+        <summary className="cursor-pointer text-sm font-semibold text-ink">{t("capabilityDelivery")}</summary>
+        <div className="mt-3 space-y-4">
+          <AttachCapabilityControls
+            availableSkills={row.availableSkills ?? []}
+            busy={busy}
+            definitionUnavailable={row.definitionUnavailable}
+            deliveryPolicyOverride={deliveryPolicyOverride}
+            flowBacked={flowBacked}
+            inheritedSkillPins={row.inheritedSkillPins ?? []}
+            nativeSubagentPolicy={nativeSubagentPolicy}
+            nativeSubagentProhibitionAvailable={prohibitionAvailable}
+            toolAuthorityChanged={toolAuthorityChanged}
+            optionalMcpRefs={row.optionalMcpRefs ?? []}
+            projectDelivery={projectDelivery}
+            requiredMcpRefs={row.requiredMcpRefs ?? []}
+            selectedSkillDrift={row.selectedSkillDrift ?? []}
+            selectedSkillPins={selectedSkillPins}
+            toolAuthorityOverride={toolAuthorityOverride}
+            onDeliveryPolicyOverrideChange={(next) => {
+              setDeliveryPolicyTouched(true);
+              setDeliveryPolicyOverride(next);
+            }}
+            onNativeSubagentPolicyChange={(next) => {
+              setNativeSubagentTouched(true);
+              setNativeSubagentPolicy(next);
+            }}
+            onSelectedSkillPinsChange={(next) => {
+              setSelectedSkillPinsTouched(true);
+              setSelectedSkillPins(next);
+            }}
+            onToolAuthorityOverrideChange={(next) => {
+              setToolAuthorityTouched(true);
+              setToolAuthorityOverride(next);
             }}
           />
-          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-mute">
-            <span data-testid="agent-route-when-source">
-              {effectiveRoutePreview.source === "project_override"
-                ? t("routeWhenSourceOverride", { pin: packagePinLabel })
-                : effectiveRoutePreview.source === "definition"
-                  ? t("routeWhenSourceDefinition", { pin: packagePinLabel })
-                  : t("routeWhenSourceNone", { pin: packagePinLabel })}
-            </span>
-            {routeWhenOverrideInput.length > 0 ? (
-              <Button
-                data-testid="agent-route-when-restore-btn"
-                disabled={busy}
-                size="sm"
-                type="button"
-                variant="secondary"
-                onClick={() => {
-                  setRouteWhenTouched(true);
-                  setRouteWhenOverrideInput("");
-                }}
-              >
-                {t("routeWhenRestore")}
-              </Button>
-            ) : null}
-          </div>
-          <p className="m-0 text-[11px] text-mute">{t("routeWhenHint")}</p>
         </div>
-      ) : null}
-      <div
-        className="flex flex-col gap-1"
-        data-testid="agent-max-concurrent-runs-control"
-      >
-        <TextField
-          disabled={busy}
-          errorMessage={
-            parsedMaxConcurrentRuns === "invalid"
-              ? t("maxConcurrentRunsInvalid")
-              : undefined
-          }
-          inputMode="numeric"
-          isInvalid={parsedMaxConcurrentRuns === "invalid"}
-          label={t("maxConcurrentRunsLabel")}
-          placeholder={t("maxConcurrentRunsPlaceholder")}
-          size="sm"
-          value={maxConcurrentRunsInput}
-          onChange={(nextValue) => setMaxConcurrentRunsInput(nextValue)}
-        />
-        <p className="m-0 text-[11px] text-mute">
-          {t("maxConcurrentRunsHint")}
-        </p>
-      </div>
-      <SelectField
-        disabled={busy}
-        label={t("runnerOverride")}
-        testId="agent-runner-override"
-        options={[
-          { value: "", label: t("runnerNone") },
-          ...runners.map((runner) => ({
-            value: runner.id,
-            label: runner.label,
-          })),
-        ]}
-        size="sm"
-        value={runnerOverrideId}
-        onChange={(nextValue) => setRunnerOverrideId(nextValue)}
-      />
-      {(!reportOnly || (row.agent.workspace === "repo_read" && !row.agent.workspaceRef)) ? (
-        <TextField
-          disabled={busy}
-          label={t("branchBase")}
-          placeholder={rec?.branchBase ?? t("branchBaseInherit")}
-          size="sm"
-          testId="agent-branch-base"
-          value={branchBase}
-          onChange={(nextValue) => setBranchBase(nextValue)}
-        />
-      ) : null}
-      <SelectField
-        disabled={busy}
-        label={t("autoApply")}
-        options={[
-          { value: "", label: autoApplyInheritLabel },
-          { value: "off", label: t("autoApplyOff") },
-          { value: "permissions", label: t("autoApplyPermissions") },
-          { value: "full", label: t("autoApplyFull") },
-        ]}
-        size="sm"
-        value={autoApply}
-        onChange={(nextValue) => setAutoApply(nextValue as "" | AutoApplyMode)}
-      />
-      <SelectField
-        disabled={busy}
-        label={t("onBudgetBreach")}
-        options={[
-          { value: "", label: budgetInheritLabel },
-          { value: "escalate", label: t("budgetEscalate") },
-          { value: "terminate", label: t("budgetTerminate") },
-          {
-            value: "terminate_restorable",
-            label: t("budgetTerminateRestorable"),
-          },
-        ]}
-        size="sm"
-        value={onBudgetBreach}
-        onChange={(nextValue) =>
-          setOnBudgetBreach(nextValue as "" | OnBudgetBreachMode)
-        }
-      />
-
-      <section className="flex flex-col gap-2" data-testid="brain-section">
-        <span className={fieldLabel}>{t("brainSection")}</span>
-        <CheckboxField
-          disabled={busy}
-          isSelected={canReadBrain}
-          testId="brain-read"
-          onChange={(nextValue) => setCanReadBrain(nextValue)}
-        >
-          {t("brainRead")}
-        </CheckboxField>
-        <CheckboxField
-          disabled={busy}
-          isSelected={canWriteBrain}
-          testId="brain-write"
-          onChange={(nextValue) => setCanWriteBrain(nextValue)}
-        >
-          {t("brainWrite")}
-        </CheckboxField>
-        {!attachAgentId ? (
-          <>
-            <CheckboxField
-              disabled={busy || sharesSession}
-              isSelected={memoryEnabled && !sharesSession}
-              testId="memory-enabled"
-              onChange={(nextValue) => setMemoryEnabled(nextValue)}
-            >
-              {t("memoryToggle")}
-            </CheckboxField>
-            {memoryEnabled && !sharesSession ? (
-              <CheckboxField
-                disabled={busy}
-                isSelected={memoryWritePolicy === "review"}
-                onChange={(nextValue) =>
-                  setMemoryWritePolicy(nextValue ? "review" : "auto")
-                }
-              >
-                {t("reviewMemoryWrites")}
-              </CheckboxField>
-            ) : null}
-            {sharesSession ? (
-              <p className="m-0 font-mono text-[11px] text-mute">
-                {t("memorySharedSession")}
-              </p>
-            ) : null}
-          </>
-        ) : null}
-      </section>
-
-      {/* (ADR-156) Cross-project reach — a security grant, so the copy names
-              the whole admitted set AND what it never admits. */}
-      <section
-        className="flex flex-col gap-2"
-        data-testid="cross-project-section"
-      >
-        <span className={fieldLabel}>{t("crossProjectSection")}</span>
-        <CheckboxField
-          disabled={busy || reachInert}
-          isSelected={crossProjectReach}
-          testId="cross-project-reach"
-          onChange={(nextValue) => setCrossProjectReach(nextValue)}
-        >
-          {t("crossProjectToggle")}
-        </CheckboxField>
-        <p className="m-0 font-mono text-[11px] text-mute">
-          {t("crossProjectAdmits")}
-        </p>
-        <p className="m-0 font-mono text-[11px] text-mute">
-          {t("crossProjectDenies")}
-        </p>
-        {/* State as a glyph, never a word: ✓ while the grant is live, and
-                the amber reason whenever the control is inert — a disabled
-                control without its reason teaches nothing (D22). */}
-        <p
-          aria-live="polite"
-          className="m-0 font-mono text-[11px]"
-          data-testid="cross-project-state"
-        >
-          {reachInert ? (
-            <span className="text-attention">
-              <span aria-hidden="true">⚠</span> {t("crossProjectInert")}
-            </span>
-          ) : crossProjectReach ? (
-            <span className="text-good">
-              <span aria-hidden="true">✓</span> {t("crossProjectActive")}
-            </span>
-          ) : null}
-        </p>
-      </section>
-
-      <AttachCapabilityControls
-        availableSkills={row.availableSkills ?? []}
-        busy={busy}
-        definitionUnavailable={row.definitionUnavailable}
-        deliveryPolicyOverride={deliveryPolicyOverride}
-        flowBacked={flowBacked}
-        inheritedSkillPins={row.inheritedSkillPins ?? []}
-        nativeSubagentPolicy={nativeSubagentPolicy}
-        nativeSubagentProhibitionAvailable={prohibitionAvailable}
-        toolAuthorityChanged={toolAuthorityChanged}
-        optionalMcpRefs={row.optionalMcpRefs ?? []}
-        projectDelivery={projectDelivery}
-        requiredMcpRefs={row.requiredMcpRefs ?? []}
-        selectedSkillDrift={row.selectedSkillDrift ?? []}
-        selectedSkillPins={selectedSkillPins}
-        toolAuthorityOverride={toolAuthorityOverride}
-        onDeliveryPolicyOverrideChange={(next) => {
-          setDeliveryPolicyTouched(true);
-          setDeliveryPolicyOverride(next);
-        }}
-        onNativeSubagentPolicyChange={(next) => {
-          setNativeSubagentTouched(true);
-          setNativeSubagentPolicy(next);
-        }}
-        onSelectedSkillPinsChange={(next) => {
-          setSelectedSkillPinsTouched(true);
-          setSelectedSkillPins(next);
-        }}
-        onToolAuthorityOverrideChange={(next) => {
-          setToolAuthorityTouched(true);
-          setToolAuthorityOverride(next);
-        }}
-      />
+      </details>
 
       {configSchema.length > 0 ? (
         <section className="flex flex-col gap-2.5" data-testid="config-section">
@@ -859,258 +879,262 @@ export function AttachEditModal({
         </section>
       ) : null}
 
-      <div className="flex items-center justify-between">
-        <span className={fieldLabel}>{t("schedules")}</span>
-        <div className="flex gap-2">
-          <Button
-            disabled={busy}
-            size="sm"
-            type="button"
-            variant="secondary"
-            onClick={() =>
-              setSchedules((current) => [
-                ...current,
-                {
-                  uid: allocateScheduleDraftUid(),
-                  triggerType: "cron",
-                  cronExpr: "*/30 * * * *",
-                  timezone: "UTC",
-                  eventKinds: [],
-                  requestAtLaunch: "",
-                  reviewForAssignments: false,
-                  shareEventContext: false,
-                  enabled: true,
-                },
-              ])
-            }
-          >
-            {t("addCron")}
-          </Button>
-          <Button
-            disabled={busy}
-            size="sm"
-            type="button"
-            variant="secondary"
-            onClick={() =>
-              setSchedules((current) => [
-                ...current,
-                {
-                  uid: allocateScheduleDraftUid(),
-                  triggerType: "event",
-                  cronExpr: "",
-                  timezone: "UTC",
-                  eventKinds: [],
-                  requestAtLaunch: "",
-                  reviewForAssignments: false,
-                  shareEventContext: false,
-                  enabled: true,
-                },
-              ])
-            }
-          >
-            {t("addEvent")}
-          </Button>
-          <Button
-            disabled={busy}
-            size="sm"
-            type="button"
-            variant="secondary"
-            onClick={() =>
-              setSchedules((current) => [
-                ...current,
-                {
-                  uid: allocateScheduleDraftUid(),
-                  triggerType: "mention",
-                  cronExpr: "",
-                  timezone: "UTC",
-                  eventKinds: [],
-                  requestAtLaunch: "",
-                  reviewForAssignments: false,
-                  shareEventContext: false,
-                  enabled: true,
-                },
-              ])
-            }
-          >
-            {t("addMention")}
-          </Button>
-        </div>
-      </div>
-
-      {schedules.length === 0 ? (
-        <p className="m-0 text-[12px] text-mute">{t("noSchedules")}</p>
-      ) : null}
-      {schedules.map((schedule, index) => (
-        <article
-          key={schedule.uid}
-          className="rounded-[10px] border border-line-soft bg-ivory/40 p-3"
-        >
-          <div className="mb-2 flex items-center justify-between">
-            <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-2">
-              {schedule.triggerType === "mention"
-                ? t("mentionRow")
-                : schedule.triggerType === "cron"
-                  ? t("cronRow")
-                  : t("eventRow")}
-            </span>
-            <div className="flex items-center gap-2">
-              <CheckboxField
-                disabled={busy}
-                isSelected={schedule.enabled}
-                onChange={(nextValue) =>
-                  patchSchedule(index, { enabled: nextValue })
-                }
-              >
-                {t("scheduleEnabled")}
-              </CheckboxField>
+      <details open className="group/section rounded-lg border border-line-soft p-3">
+        <summary className="cursor-pointer text-sm font-semibold text-ink">{t("schedules")}</summary>
+        <div className="mt-3 space-y-4">
+          <div className="flex items-center justify-end">
+            <div className="flex gap-2">
               <Button
-                aria-label={t("removeSchedule")}
                 disabled={busy}
                 size="sm"
                 type="button"
                 variant="secondary"
                 onClick={() =>
-                  setSchedules((current) =>
-                    current.filter((_, i) => i !== index),
-                  )
+                  setSchedules((current) => [
+                    ...current,
+                    {
+                      uid: allocateScheduleDraftUid(),
+                      triggerType: "cron",
+                      cronExpr: "*/30 * * * *",
+                      timezone: "UTC",
+                      eventKinds: [],
+                      requestAtLaunch: "",
+                      reviewForAssignments: false,
+                      shareEventContext: false,
+                      enabled: true,
+                    },
+                  ])
                 }
               >
-                ✕
+                {t("addCron")}
+              </Button>
+              <Button
+                disabled={busy}
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={() =>
+                  setSchedules((current) => [
+                    ...current,
+                    {
+                      uid: allocateScheduleDraftUid(),
+                      triggerType: "event",
+                      cronExpr: "",
+                      timezone: "UTC",
+                      eventKinds: [],
+                      requestAtLaunch: "",
+                      reviewForAssignments: false,
+                      shareEventContext: false,
+                      enabled: true,
+                    },
+                  ])
+                }
+              >
+                {t("addEvent")}
+              </Button>
+              <Button
+                disabled={busy}
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={() =>
+                  setSchedules((current) => [
+                    ...current,
+                    {
+                      uid: allocateScheduleDraftUid(),
+                      triggerType: "mention",
+                      cronExpr: "",
+                      timezone: "UTC",
+                      eventKinds: [],
+                      requestAtLaunch: "",
+                      reviewForAssignments: false,
+                      shareEventContext: false,
+                      enabled: true,
+                    },
+                  ])
+                }
+              >
+                {t("addMention")}
               </Button>
             </div>
           </div>
-          {schedule.triggerType !== "mention" ? (
-            <div className="mb-3 text-xs text-ink">
-              <CheckboxField
-                aria-describedby={`schedule-review-help-${schedule.uid}`}
-                disabled={busy}
-                isSelected={schedule.reviewForAssignments}
-                onChange={(nextValue) =>
-                  patchSchedule(index, {
-                    reviewForAssignments: nextValue,
-                  })
-                }
-              >
-                {t("reviewForAssignments")}
-              </CheckboxField>
-              <p
-                className="mt-1 text-mute"
-                id={`schedule-review-help-${schedule.uid}`}
-              >
-                {t(
-                  schedule.triggerType === "event"
-                    ? "reviewEventForAssignmentsHint"
-                    : "reviewForAssignmentsHint",
-                )}
-              </p>
-              {schedule.triggerType === "event" ? (
-                <>
+
+          {schedules.length === 0 ? (
+            <p className="m-0 text-[12px] text-mute">{t("noSchedules")}</p>
+          ) : null}
+          {schedules.map((schedule, index) => (
+            <article
+              key={schedule.uid}
+              className="rounded-[10px] border border-line-soft bg-ivory/40 p-3"
+            >
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-2">
+                  {schedule.triggerType === "mention"
+                    ? t("mentionRow")
+                    : schedule.triggerType === "cron"
+                      ? t("cronRow")
+                      : t("eventRow")}
+                </span>
+                <div className="flex items-center gap-2">
                   <CheckboxField
-                    aria-describedby={`schedule-sharing-help-${schedule.uid}`}
-                    disabled={busy || !schedule.reviewForAssignments}
-                    isSelected={schedule.shareEventContext}
+                    disabled={busy}
+                    isSelected={schedule.enabled}
+                    onChange={(nextValue) =>
+                      patchSchedule(index, { enabled: nextValue })
+                    }
+                  >
+                    {t("scheduleEnabled")}
+                  </CheckboxField>
+                  <Button
+                    aria-label={t("removeSchedule")}
+                    disabled={busy}
+                    size="sm"
+                    type="button"
+                    variant="secondary"
+                    onClick={() =>
+                      setSchedules((current) =>
+                        current.filter((_, i) => i !== index),
+                      )
+                    }
+                  >
+                    ✕
+                  </Button>
+                </div>
+              </div>
+              {schedule.triggerType !== "mention" ? (
+                <div className="mb-3 text-xs text-ink">
+                  <CheckboxField
+                    aria-describedby={`schedule-review-help-${schedule.uid}`}
+                    disabled={busy}
+                    isSelected={schedule.reviewForAssignments}
                     onChange={(nextValue) =>
                       patchSchedule(index, {
-                        shareEventContext: nextValue,
+                        reviewForAssignments: nextValue,
                       })
                     }
                   >
-                    {t("shareEventContext")}
+                    {t("reviewForAssignments")}
                   </CheckboxField>
                   <p
                     className="mt-1 text-mute"
-                    id={`schedule-sharing-help-${schedule.uid}`}
+                    id={`schedule-review-help-${schedule.uid}`}
                   >
-                    {t("shareEventContextHint")}
+                    {t(
+                      schedule.triggerType === "event"
+                        ? "reviewEventForAssignmentsHint"
+                        : "reviewForAssignmentsHint",
+                    )}
                   </p>
-                </>
+                  {schedule.triggerType === "event" ? (
+                    <>
+                      <CheckboxField
+                        aria-describedby={`schedule-sharing-help-${schedule.uid}`}
+                        disabled={busy || !schedule.reviewForAssignments}
+                        isSelected={schedule.shareEventContext}
+                        onChange={(nextValue) =>
+                          patchSchedule(index, {
+                            shareEventContext: nextValue,
+                          })
+                        }
+                      >
+                        {t("shareEventContext")}
+                      </CheckboxField>
+                      <p
+                        className="mt-1 text-mute"
+                        id={`schedule-sharing-help-${schedule.uid}`}
+                      >
+                        {t("shareEventContextHint")}
+                      </p>
+                    </>
+                  ) : null}
+                </div>
               ) : null}
-            </div>
-          ) : null}
-          {schedule.triggerType === "mention" ? (
-            <p className="m-0 text-[12px] leading-[1.45] text-mute">
-              {t("mentionHint")}
-            </p>
-          ) : schedule.triggerType === "cron" ? (
-            <div className="flex flex-col gap-3">
-              <CronScheduleBuilder
-                showTimezone
-                cronExpr={schedule.cronExpr}
-                disabled={busy}
-                recommendedCron={rec?.cron ?? null}
-                timezone={schedule.timezone}
-                variant="compact"
-                onCronChange={(nextValue) =>
-                  patchSchedule(index, { cronExpr: nextValue })
-                }
-                onDraftInvalidChange={(invalid) =>
-                  setInvalidCronUids((prev) => {
-                    if (Boolean(prev[schedule.uid]) === invalid) return prev;
-                    const next = { ...prev };
-
-                    if (invalid) {
-                      next[schedule.uid] = true;
-                    } else {
-                      delete next[schedule.uid];
+              {schedule.triggerType === "mention" ? (
+                <p className="m-0 text-[12px] leading-[1.45] text-mute">
+                  {t("mentionHint")}
+                </p>
+              ) : schedule.triggerType === "cron" ? (
+                <div className="flex flex-col gap-3">
+                  <CronScheduleBuilder
+                    showTimezone
+                    cronExpr={schedule.cronExpr}
+                    disabled={busy}
+                    recommendedCron={rec?.cron ?? null}
+                    timezone={schedule.timezone}
+                    variant="compact"
+                    onCronChange={(nextValue) =>
+                      patchSchedule(index, { cronExpr: nextValue })
                     }
+                    onDraftInvalidChange={(invalid) =>
+                      setInvalidCronUids((prev) => {
+                        if (Boolean(prev[schedule.uid]) === invalid) return prev;
+                        const next = { ...prev };
 
-                    return next;
-                  })
-                }
-                onTimezoneChange={(nextValue) =>
-                  patchSchedule(index, { timezone: nextValue })
-                }
-              />
+                        if (invalid) {
+                          next[schedule.uid] = true;
+                        } else {
+                          delete next[schedule.uid];
+                        }
 
-              <div className="flex flex-col gap-1">
-                <TextareaField
-                  description={t("requestHint", {
-                    limit: SCHEDULED_REQUEST_MAX_CODE_POINTS,
-                  })}
-                  disabled={busy}
-                  errorMessage={
-                    requestErrors[index]
-                      ? t(
-                          requestErrors[index] === "length"
-                            ? "requestTooLong"
-                            : "requestInvalid",
-                          { limit: SCHEDULED_REQUEST_MAX_CODE_POINTS },
-                        )
-                      : null
+                        return next;
+                      })
+                    }
+                    onTimezoneChange={(nextValue) =>
+                      patchSchedule(index, { timezone: nextValue })
+                    }
+                  />
+
+                  <div className="flex flex-col gap-1">
+                    <TextareaField
+                      description={t("requestHint", {
+                        limit: SCHEDULED_REQUEST_MAX_CODE_POINTS,
+                      })}
+                      disabled={busy}
+                      errorMessage={
+                        requestErrors[index]
+                          ? t(
+                              requestErrors[index] === "length"
+                                ? "requestTooLong"
+                                : "requestInvalid",
+                              { limit: SCHEDULED_REQUEST_MAX_CODE_POINTS },
+                            )
+                          : null
+                      }
+                      label={t("requestAtLaunch")}
+                      rows={4}
+                      value={schedule.requestAtLaunch}
+                      onChange={(requestAtLaunch) =>
+                        patchSchedule(index, { requestAtLaunch })
+                      }
+                    />
+                    <span className="text-xs text-mute">
+                      {requestLengths[index]} / {SCHEDULED_REQUEST_MAX_CODE_POINTS}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <EventTriggerPicker
+                  allowedKinds={
+                    eventKinds as readonly import("@/lib/domain-events/taxonomy").DomainEventKind[]
                   }
-                  label={t("requestAtLaunch")}
-                  rows={4}
-                  value={schedule.requestAtLaunch}
-                  onChange={(requestAtLaunch) =>
-                    patchSchedule(index, { requestAtLaunch })
+                  availableFlows={availableFlows}
+                  disabled={busy}
+                  filters={schedule.eventFilters}
+                  recommendedEvents={rec?.events ?? null}
+                  recommendedFilters={rec?.eventFilters ?? null}
+                  selectedEvents={schedule.eventKinds}
+                  onEventsChange={(kinds) =>
+                    patchSchedule(index, { eventKinds: kinds })
+                  }
+                  onFiltersChange={(filters) =>
+                    patchSchedule(index, { eventFilters: filters })
                   }
                 />
-                <span className="text-xs text-mute">
-                  {requestLengths[index]} / {SCHEDULED_REQUEST_MAX_CODE_POINTS}
-                </span>
-              </div>
-            </div>
-          ) : (
-            <EventTriggerPicker
-              allowedKinds={
-                eventKinds as readonly import("@/lib/domain-events/taxonomy").DomainEventKind[]
-              }
-              availableFlows={availableFlows}
-              disabled={busy}
-              filters={schedule.eventFilters}
-              recommendedEvents={rec?.events ?? null}
-              recommendedFilters={rec?.eventFilters ?? null}
-              selectedEvents={schedule.eventKinds}
-              onEventsChange={(kinds) =>
-                patchSchedule(index, { eventKinds: kinds })
-              }
-              onFiltersChange={(filters) =>
-                patchSchedule(index, { eventFilters: filters })
-              }
-            />
-          )}
-        </article>
-      ))}
+              )}
+            </article>
+          ))}
+        </div>
+      </details>
 
       {error ? (
         <p

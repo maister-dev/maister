@@ -186,6 +186,7 @@ export default async function TaskDetailPage({
     <div className="flex flex-col gap-6">
       <TaskDetailHeader
         canAct={canAct}
+        canReturn={pageData.canReturn}
         detail={detail}
         editableTask={editableTask}
         forceLaunchDisabledReason={forceLaunchDisabledReason}

@@ -99,7 +99,10 @@ close the task. The accepted report stays readable without a checkout.
 **Return for corrections** opens a preview on an eligible primary result
 or in [Run Review](../runs/workbench.md). It identifies the responsible agent,
 the preserved starting point, delivery settings and eligible feedback.
-Select comments, add instructions, then refresh the preview after changes.
+The latest primary agent Run also supports this handoff while its PR is
+open and the task remains in flight. A superseded attempt cannot offer it.
+After edits to instructions or selected comments, the primary action
+refreshes the preview. Review the refreshed evidence before submitting.
 Confirm reopening a completed task and any proposed use of an existing
 branch separately. The accepted handoff queues a successor attempt. It
 preserves prior delivery records. Stale evidence or an active competing
@@ -124,7 +127,7 @@ State → primary / secondary actions (owned by `taskNextAction`):
 | InFlight, NeedsInput | Respond (HITL link) | — |
 | InFlight, Review | Open review | Complete (when completion evidence is ready) |
 | In delivery stage, complete non-code report | View result | Accept result on the report card |
-| InFlight, PR open / merged but not applied | Open PR; Complete when ready | Run again |
+| InFlight, PR open / merged but not applied | Open PR or complete when ready | Run again or return an eligible primary agent result for corrections |
 | Done | Result card | Start a new attempt. Requeue for triage requires an open task. |
 | Abandoned | Status + reason | — |
 

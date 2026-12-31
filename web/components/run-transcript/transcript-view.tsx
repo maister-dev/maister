@@ -773,6 +773,7 @@ export function TranscriptView({
           <RunStructuredAskCard
             key={message.id}
             answer={ask.answer}
+            assignedContinuation={ask.assignedDisposition}
             canAct={structuredAskActor.canAct}
             canRetryDelivery={ask.canRetryDelivery}
             declarationFingerprint={ask.declarationFingerprint}

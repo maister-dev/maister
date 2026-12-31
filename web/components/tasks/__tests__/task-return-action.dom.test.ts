@@ -39,6 +39,8 @@ const labels = {
   pushNever: "No merge push",
   branchReasons: { prior_head_changed: "Branch moved" },
   feedbackTooLong: "Shorten feedback",
+  authorKinds: { former_user: "Former member", system: "System", agent: "Agent" },
+  refusalReasons: { return_preview_changed: "Updated preview needed", EXECUTOR_UNAVAILABLE: "Host unavailable" },
   commentLimit: "Select up to 50 comments",
   deliveryLabel: "Delivery",
   automatic: "Automatic",
@@ -246,5 +248,68 @@ describe("TaskReturnAction existing-branch continuation UI (F21)", () => {
       expectedTargetRevision: 2,
       continueExistingBranch: true,
     });
+  });
+
+  it("retains selected feedback across refusals and requires fresh reopen consent after stale input", async () => {
+    const preview = {
+      reopenRequired: true,
+      availableComments: [{ id: "abc", kind: "task_comment", excerpt: "Check retries", authorLabel: "Avery" }],
+    };
+    const refusal = (reason: string, status: number) =>
+      Response.json({ code: "CONFLICT", details: { reason } }, { status });
+    const fetchMock = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(makePreview(preview)))
+      .mockResolvedValueOnce(refusal("feedback_too_large", 422))
+      .mockResolvedValueOnce(Response.json(makePreview(preview)))
+      .mockResolvedValueOnce(refusal("return_preview_changed", 409))
+      .mockResolvedValueOnce(Response.json(makePreview({ ...preview, previewDigest: "d".repeat(64) })))
+      .mockResolvedValueOnce(Response.json({ kind: "transferred" }));
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const render = (runId: string) =>
+      act(async () => root.render(createElement(TaskReturnAction, {
+        runId, labels: { ...labels },
+      })));
+    const element = (id: string) => host.querySelector<HTMLElement>(`[data-testid="task-return-${id}"]`)!;
+    const checkbox = (id: string) => element(id).querySelector<HTMLInputElement>("input")!;
+    const confirm = () => element("confirm") as HTMLButtonElement;
+    const click = (button: HTMLElement) => act(async () => button.click());
+
+    roots.push(root);
+    document.body.appendChild(host);
+    vi.stubGlobal("fetch", fetchMock);
+    await render("run-1");
+    await click(element("action"));
+    expect(confirm().disabled).toBe(true);
+    await click(checkbox("reopen-confirm"));
+    expect(confirm().disabled).toBe(false);
+    // A page refresh recreates the serializable labels while the form is open.
+    await render("run-1");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await click(checkbox("comment-abc"));
+    expect(confirm().disabled).toBe(true);
+    expect(checkbox("reopen-confirm").checked).toBe(false);
+    await click(element("refresh"));
+    expect(element("error").textContent).toBe("Shorten feedback");
+    expect(checkbox("comment-abc").checked).toBe(true);
+    await click(element("refresh"));
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({ feedbackCommentIds: ["abc"] });
+    await click(checkbox("reopen-confirm"));
+    await click(confirm());
+    expect(element("error").textContent).toBe("Updated preview needed");
+    expect(confirm().disabled).toBe(true);
+    await click(element("refresh"));
+    expect(checkbox("reopen-confirm").checked).toBe(false);
+    await click(checkbox("reopen-confirm"));
+    await click(confirm());
+    expect(JSON.parse(String(fetchMock.mock.calls[5][1]?.body))).toMatchObject({
+      feedbackCommentIds: ["abc"], expectedPreviewDigest: "d".repeat(64), reopenCompletedTask: true,
+    });
+    expect(element("submitted").textContent).toBe("Queued");
+    await render("run-2");
+    expect(element("submitted")).toBeNull();
+    await click(element("action"));
+    await render("run-3");
+    expect(element("dialog")).toBeNull();
   });
 });

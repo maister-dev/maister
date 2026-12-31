@@ -27,6 +27,7 @@ import {
   classifyManualTaskLaunchability,
 } from "@/lib/runs/launchability";
 import { resolveTaskLaunchConfig } from "@/lib/runs/task-launch-config";
+import { canOfferTaskReturn } from "@/lib/tasks/return-eligibility";
 import { activeTaskLaunches } from "@/lib/queries/task-launch-status";
 import { listTaskSpaceInitiatives } from "@/lib/spaces/initiatives";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
@@ -149,6 +150,7 @@ export async function loadTaskDetailPageData(
   );
 
   const [
+    canReturn,
     reviewed,
     initiatives,
     participants,
@@ -161,6 +163,9 @@ export async function loadTaskDetailPageData(
     loadedGraph,
     activeLaunches,
   ] = await Promise.all([
+    detail.latestFlowRun && detail.runs[0]
+      ? canOfferTaskReturn(db, role, user.id, detail.latestFlowRun.id, detail.runs[0])
+      : false,
     readProductTaskMaterials(detail.task.id, detail.project.id, user.id),
     listTaskSpaceInitiatives(db, user, detail.task.id),
     loadTaskClarificationParticipants(
@@ -237,6 +242,7 @@ export async function loadTaskDetailPageData(
 
   return {
     detail,
+    canReturn,
     role,
     canAct,
     reviewed,

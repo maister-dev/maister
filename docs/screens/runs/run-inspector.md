@@ -3,7 +3,7 @@
 The pending-input panel opens Structured Ask with the draft associated with
 that Run request. The transcript keeps the recorded decision after delivery.
 For versioned assigned primary task questions (ADR-256), the pending-input
-surface shares the Inbox disposition picker (`resume`, `new_attempt`,
+surface and actionable transcript card share the Inbox disposition picker (`resume`, `new_attempt`,
 `record_only`) and keeps answered recoverable `NeedsInputIdle` checkpoints
 visible with their saved answer, localized blocker explanation, and explicit
 **Retry resume** / **Resume session**, **Start new attempt**, and **End attempt**

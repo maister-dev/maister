@@ -1280,13 +1280,17 @@ test.describe("Manual task admission through the real browser and controlled pro
       await page.getByRole("button", { name: "Edit", exact: true }).click();
       const dialog = page.getByRole("dialog");
 
+      await expect(dialog.getByTestId("agent-max-concurrent-runs-control")).toHaveCount(flow ? 0 : 1);
       await expect(dialog.getByTestId("agent-selected-skills-control")).toBeVisible();
       await expect(dialog.getByTestId("agent-tool-authority-control")).toHaveCount(flow ? 0 : 1);
       await expect(dialog.getByTestId("agent-native-subagent-policy-control")).toHaveCount(flow ? 0 : 1);
       if (!flow) await dialog.getByText("Deny all external MCP servers", { exact: true }).click();
       const attachment = await save(dialog.getByRole("button", { name: "Save", exact: true }));
 
-      if (flow) expect(attachment).not.toHaveProperty("toolAuthorityOverride");
+      if (flow) {
+        expect(attachment).not.toHaveProperty("maxConcurrentRuns");
+        expect(attachment).not.toHaveProperty("toolAuthorityOverride");
+      }
       else expect(attachment.toolAuthorityOverride).toEqual({ allowedMcpServers: [] });
       await page.goto(`${route}?tab=definition`);
       await page.getByRole("button", { name: "Edit instance" }).click();

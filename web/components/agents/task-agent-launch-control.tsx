@@ -870,18 +870,7 @@ export function TaskAgentLaunchControl({
                     <p>{t("nonCodeReport")}</p>
                   )}
                   <p role="note">{t(`admission.${explanation}`)}</p>
-                  {currentPreview.target.continuationSupport &&
-                  !currentPreview.target.continuationSupport
-                    .humanQuestionsSupported ? (
-                    <p
-                      className="rounded-md border border-line bg-ivory/60 px-2.5 py-1.5 text-xs text-ink-2"
-                      role="note"
-                    >
-                      {t("assignedAgentPreP3Notice")}
-                    </p>
-                  ) : currentPreview.target.continuationSupport &&
-                    currentPreview.target.continuationSupport
-                      .writableResumeSupported === false ? (
+                  {currentPreview.target.continuationSupport?.writableResumeSupported === false ? (
                     <p
                       className="rounded-md border border-attention/40 bg-attention-soft px-2.5 py-1.5 text-xs text-attention"
                       role="note"

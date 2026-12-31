@@ -547,7 +547,7 @@ export function AgentsAttachPanel({
                         : ""}
                     </span>
                   ) : null}
-                  {row.maxConcurrentRuns != null ? (
+                  {!row.agent.flowRef && row.maxConcurrentRuns != null ? (
                     <span
                       className="ml-1 mt-1 inline-flex items-center rounded-full border border-line bg-ivory px-2 py-0.5 font-mono text-[10px] font-semibold text-ink-2"
                       data-testid={`agent-max-concurrent-${row.agent.id}`}

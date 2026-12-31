@@ -162,18 +162,12 @@ export function LaunchRunnerSection({
                 </Link>
               </p>
             ) : null}
-            {options.assignedAgent.continuationSupport ===
-            "unavailable_pre_p3" ? (
-              <span className="text-[11px] leading-snug text-mute">
-                {t("assignedAgentPreP3Notice")}
-              </span>
-            ) : options.assignedAgent.continuationSupport ===
-              "resume_unsupported" ? (
+            {options.assignedAgent.continuationSupport === "resume_unsupported" ? (
               <span
                 className="text-[11px] leading-snug text-attention"
                 data-testid="launch-assigned-agent-resume-unsupported"
               >
-                {t("assignedAgentResumeUnsupportedNotice")}
+                {t("writableResumeUnsupportedNotice")}
               </span>
             ) : null}
           </div>

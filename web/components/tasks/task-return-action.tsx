@@ -5,12 +5,12 @@ import type { DeliveryPolicyStrategy } from "@/lib/runs/delivery-policy";
 
 import { ArrowUturnLeftIcon } from "@heroicons/react/24/outline";
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useRef, useState, useTransition } from "react";
+import { useEffect, useEffectEvent, useId, useRef, useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { TextareaField } from "@/components/ui/text-field";
-import { readApiErrorBody } from "@/lib/api-error";
+import { readApiErrorBody, type ApiErrorBody } from "@/lib/api-error";
 
 export type TaskReturnActionLabels = {
   refreshPreview: string;
@@ -24,6 +24,8 @@ export type TaskReturnActionLabels = {
   pushNever: string;
   branchReasons: Record<string, string>;
   feedbackTooLong: string;
+  refusalReasons: Record<string, string>;
+  authorKinds: Record<"former_user" | "agent" | "system", string>;
   commentLimit: string;
   deliveryLabel: string;
   automatic: string;
@@ -108,6 +110,7 @@ type ReturnPreviewResponse = {
     kind: "review_comment" | "task_comment";
     excerpt: string;
     authorLabel: string;
+    authorKind?: keyof TaskReturnActionLabels["authorKinds"];
   }>;
   previewDigest: string;
 };
@@ -132,17 +135,37 @@ function deliveryEffect(
   return `${labels.manual} · ${destination.push === "on_success" ? labels.pushOnSuccess : labels.pushNever}`;
 }
 
+function refusalMessage(
+  failure: ApiErrorBody,
+  labels: TaskReturnActionLabels,
+  generic: string,
+): string {
+  const reason = failure?.details?.reason;
+
+  if (reason === "feedback_too_large") return labels.feedbackTooLong;
+  if (reason && Object.hasOwn(labels.refusalReasons, reason)) return labels.refusalReasons[reason];
+  if (failure?.code === "EXECUTOR_UNAVAILABLE") return labels.refusalReasons.EXECUTOR_UNAVAILABLE;
+
+  return generic;
+}
+
+type TaskReturnProps = {
+  runId: string;
+  labels: TaskReturnActionLabels;
+};
+
 /**
  * ADR-255 (P8 / DAC-10): session-only "Return for corrections" preview and
  * confirmation control mounted beside Task Result and Run Review surfaces.
  */
-export function TaskReturnAction({
+export function TaskReturnAction(props: TaskReturnProps): ReactElement {
+  return <RunReturnAction key={props.runId} {...props} />;
+}
+
+function RunReturnAction({
   runId,
   labels,
-}: {
-  runId: string;
-  labels: TaskReturnActionLabels;
-}): ReactElement {
+}: TaskReturnProps): ReactElement {
   const router = useRouter();
   const [, startTransition] = useTransition();
   const panelId = useId();
@@ -200,6 +223,10 @@ export function TaskReturnAction({
     buttonRef.current?.focus();
   }
 
+  const showPreviewError = useEffectEvent((failure: ApiErrorBody) => {
+    setError(refusalMessage(failure, labels, labels.errorPreview));
+  });
+
   // Typing and comment selection are local. A full preview reads Git and
   // verifies the owning supervisor, so only open, branch change or refresh it.
   useEffect(() => {
@@ -221,9 +248,7 @@ export function TaskReturnAction({
 
           if (signal.aborted) return;
           if (res.status === 401 || res.status === 403) setPreview(null);
-          setError(failure?.details?.reason === "feedback_too_large"
-            ? labels.feedbackTooLong
-            : labels.errorPreview);
+          showPreviewError(failure);
 
           return;
         }
@@ -234,7 +259,7 @@ export function TaskReturnAction({
         setPreviewForKey(key);
         requestKeyRef.current = createRequestKey();
       } catch {
-        if (!signal.aborted) setError(labels.errorPreview);
+        if (!signal.aborted) showPreviewError(null);
       } finally {
         if (!signal.aborted) setLoadingPreview(false);
       }
@@ -243,7 +268,7 @@ export function TaskReturnAction({
     void loadPreview(request.body, request.key);
 
     return () => controller.abort();
-  }, [request, runId, labels.feedbackTooLong, labels.errorPreview]);
+  }, [request, runId]);
 
   function toggleComment(id: string): void {
     setError(null);
@@ -283,9 +308,7 @@ export function TaskReturnAction({
       if (!res.ok) {
         const failure = await readApiErrorBody(res);
 
-        setError(failure?.details?.reason === "feedback_too_large"
-          ? labels.feedbackTooLong
-          : labels.errorSubmit);
+        setError(refusalMessage(failure, labels, labels.errorSubmit));
         if (res.status === 409 || res.status === 422) {
           setPreviewForKey(null);
           setConfirmedDigest(null);
@@ -310,6 +333,7 @@ export function TaskReturnAction({
     }
   }
 
+  const needsPreview = !preview || previewForKey !== currentInputKey;
   const canSubmit =
     Boolean(preview?.seedReady) &&
     (!continueExistingBranch || Boolean(preview?.existingBranchOption?.eligible && preview.branchContinuation)) &&
@@ -431,10 +455,8 @@ export function TaskReturnAction({
                   data-testid="task-return-blocked"
                   role="alert"
                 >
-                  {preview.blockers.some((reason) => reason === "promotion_in_progress" ||
-                    reason === "competing_successor_active")
-                    ? labels.conflictingLaunch
-                    : labels.seedBlocked}
+                  {preview.blockers.map((reason) => refusalMessage({ details: { reason } }, labels, labels.seedBlocked))
+                    .filter((message, index, all) => all.indexOf(message) === index).join(" ") || labels.seedBlocked}
                 </p>
               ) : null}
 
@@ -461,7 +483,7 @@ export function TaskReturnAction({
                         >
                           <span className="flex flex-col gap-0.5">
                             <span className="font-mono text-[10.5px] text-mute">
-                              {comment.authorLabel}
+                              {comment.authorKind ? labels.authorKinds[comment.authorKind] : comment.authorLabel}
                             </span>
                             <span className="text-[12px] text-ink">
                               {comment.excerpt}
@@ -474,7 +496,9 @@ export function TaskReturnAction({
                 )}
               </div>
 
-              {selectedIds.length >= 50 ? <p role="status">{labels.commentLimit}</p> : null}
+              {selectedIds.length >= 50 ? (
+                <p className="m-0 text-[11.5px] text-attention" role="status">{labels.commentLimit}</p>
+              ) : null}
 
               <TextareaField
                 disabled={submitting}
@@ -595,7 +619,7 @@ export function TaskReturnAction({
               disabled={submitting || loadingPreview || invalidInstructions}
               size="sm"
               type="button"
-              variant="secondary"
+              variant={needsPreview ? "primary" : "secondary"}
               onClick={() => requestPreview(continueExistingBranch)}
             >
               {loadingPreview ? labels.loadingPreview : labels.refreshPreview}
@@ -605,7 +629,7 @@ export function TaskReturnAction({
               disabled={!canSubmit}
               size="sm"
               type="button"
-              variant="primary"
+              variant={needsPreview ? "secondary" : "primary"}
               onClick={() => void handleSubmit()}
             >
               {submitting ? labels.submitting : labels.submit}

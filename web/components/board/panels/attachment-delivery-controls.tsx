@@ -224,7 +224,7 @@ export function AttachmentDeliveryControls({
             {
               value: "ai_rebase_merge",
               label: strategyLabel("ai_rebase_merge"),
-              disabled: true,
+              disabled: !projectDelivery.flowBacked || !strategyAllowed("ai_rebase_merge"),
             },
             {
               value: "publish_branch",

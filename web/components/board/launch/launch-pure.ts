@@ -38,7 +38,7 @@ export type LaunchAssignedAgentSummary = LaunchTaskAgentOption & {
   deliveryObligation?: "code_delivery" | "non_code_report" | null;
   targetBranchOrigin?: DeliveryTargetOrigin;
   baseBranchFixed?: boolean;
-  continuationSupport: "supported" | "resume_unsupported" | "unavailable_pre_p3";
+  continuationSupport: "supported" | "resume_unsupported";
 };
 
 import { launchAutoPromote, unheldDeliveryTrigger } from "@/lib/runs/delivery-trigger";

@@ -91,6 +91,7 @@ function Harness({
     deliveryPolicyOverride: delivery as never,
     projectDelivery: publish
       ? {
+          flowBacked,
           mainBranch: "main",
           strategy: "merge",
           push: "never",
@@ -101,6 +102,7 @@ function Harness({
           allowAutoTrigger: true,
         }
       : {
+          flowBacked,
           mainBranch: "main",
           strategy: "pull_request",
           push: "never",
@@ -183,6 +185,26 @@ describe("AttachCapabilityControls (F19)", () => {
     ).toContain(
       "strategyPublishBranch · pushOnSuccess · triggerAutoOnReady · main",
     );
+  });
+
+  it.each([true, false])("offers AI rebase only to a permitted Flow attachment (flow=%s)", async (flowBacked) => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+
+    roots.push(root);
+    document.body.appendChild(host);
+    await act(async () => root.render(createElement(Harness, {
+      flowBacked, publish: true, onSnapshot: () => undefined,
+    })));
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '[data-testid="agent-delivery-strategy-select"] button[aria-haspopup="listbox"]',
+    )!;
+
+    await act(async () => trigger.click());
+    const option = document.querySelector<HTMLElement>('[role="option"][data-key="v:ai_rebase_merge"]');
+
+    expect(option).not.toBeNull();
+    expect(option?.getAttribute("aria-disabled") === "true").toBe(!flowBacked);
   });
 
   it("keeps only compatible controls and a way to clear old grants on Flow-backed attachments", () => {
@@ -309,6 +331,15 @@ describe("AttachCapabilityControls (F19)", () => {
     expect(denyAll.checked).toBe(true);
     act(() => denyAll.click());
     expect(latest.toolAuth).toEqual({ allowedTools: ["Read", "Bash"] });
+    const strict = findInputByTestId(host, "agent-tool-authority-strict");
+
+    act(() => strict.click());
+    act(() => setInputValue(allowedToolsInput, ""));
+    expect(strict.checked).toBe(true);
+    expect(host.textContent).toContain("strictNeedsAllowlist");
+    act(() => setInputValue(allowedToolsInput, "Read"));
+    expect(latest.toolAuth).toEqual({ allowedTools: ["Read"], strictEnforcement: true });
+    expect(host.textContent).not.toContain("strictNeedsAllowlist");
     const mcpInput = findInputByTestId(host, "agent-allowed-mcps-input");
 
     for (const character of "github,linear") {

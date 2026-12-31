@@ -243,7 +243,8 @@ source fingerprint, `reviewedTargetCommit` and `confirmExistingBranchUpdate`
 together. For an existing PR, the confirmation names that PR. Neither a branch
 update nor a PR update can bypass a changed integration target.
 
-For a primary project-agent Run in Review, authorized readers can open the
+For the latest primary project-agent Run in Review or Done, including a Run
+with an open PR on an in-flight task, authorized readers can open the
 [Return for corrections preview](../projects/task-detail.md) beside the delivery
 controls. The preview rechecks the actor, responsible agent, feedback and
 preserved source. Auxiliary Runs cannot change task resolution or start this

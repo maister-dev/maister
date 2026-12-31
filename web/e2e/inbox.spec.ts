@@ -634,6 +634,8 @@ test.describe("Inbox card redesign", () => {
     const task1Id = randomUUID();
     const run1Id = randomUUID();
     const hitl1Id = randomUUID();
+    const transcriptRunId = randomUUID();
+    const transcriptQuestionId = randomUUID();
 
     const task2Id = randomUUID();
     const run2Id = randomUUID();
@@ -956,6 +958,45 @@ test.describe("Inbox card redesign", () => {
           ],
         );
 
+        const transcriptTaskId = randomUUID();
+        const transcriptOwner = await seedParkedPrimaryRun({
+          taskId: transcriptTaskId,
+          taskNumber: 4,
+          title: "Review the migration window",
+          prompt: "Check the selected maintenance window",
+          runId: transcriptRunId,
+        });
+        const structuredAsk = {
+          kind: "structured_ask",
+          version: 1,
+          sections: [{
+            title: "Deployment",
+            questions: [{ id: "window", type: "text", label: "Maintenance window", required: true }],
+          }],
+        };
+        const prompt = "When should the migration run?";
+
+        await client.query(
+          `INSERT INTO hitl_requests(
+             id,run_id,task_id,step_id,kind,activation_state,retrigger_mode,
+             assigned_question_version,assigned_question_turn_ordinal,assigned_question_request_key,
+             assigned_question_payload_digest,requested_disposition,prompt,schema
+           ) VALUES ($1,$2,$3,'agent','agent_question','active','agent',1,0,
+             'dac06-transcript',$4,'human_choice',$5,$6::jsonb)`,
+          [transcriptQuestionId, transcriptRunId, transcriptTaskId, digest64, prompt,
+            JSON.stringify({ ...JSON.parse(checkpointSchema(transcriptOwner, "window")), structuredAsk })],
+        );
+        await client.query(
+          `INSERT INTO task_clarifications(id,task_id,seq,source_hitl_request_id,origin_run_id,origin_agent_id,origin_kind,question,question_schema,retrigger_mode)
+           VALUES ($1,$2,1,$3,$4,$5,'agent_run',$6,$7::jsonb,'agent')`,
+          [randomUUID(), transcriptTaskId, transcriptQuestionId, transcriptRunId, agentId, prompt, JSON.stringify(structuredAsk)],
+        );
+        await client.query(
+          `INSERT INTO run_messages(id,run_id,sequence,role,content,projection_tool_key)
+           VALUES ($1,$2,1,'system','{}',$3)`,
+          [randomUUID(), transcriptRunId, `structured-ask:${transcriptQuestionId}`],
+        );
+
         // Separate retry and end paths so a queued resume cannot race a stop.
         for (const { taskId, taskNumber, title, runId, questionId, disposition } of [
           {
@@ -1035,6 +1076,30 @@ test.describe("Inbox card redesign", () => {
     await page.locator('input[name="password"]').fill(adminPassword);
     await page.locator('form button[type="submit"]').click();
     await page.waitForURL((url) => !url.pathname.startsWith("/login"));
+
+    await page.goto(`/runs/${transcriptRunId}`);
+    const transcript = page.getByTestId("run-transcript-history");
+    const answer = transcript.getByRole("textbox", { name: "Maintenance window" });
+    const sendAnswer = transcript.locator('button[type="submit"]');
+
+    await answer.fill("Sunday");
+    await sendAnswer.click();
+    await expect(transcript.getByText("Select how the assigned agent should continue before submitting.")).toBeVisible();
+    await expect(answer).toHaveValue("Sunday");
+    await transcript.getByText("Record answer only", { exact: true }).click();
+    const answered = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === `/api/runs/${transcriptRunId}/hitl/${transcriptQuestionId}/respond`,
+    );
+
+    await sendAnswer.click();
+    const recorded = await answered;
+
+    expect(recorded.status(), await recorded.text()).toBe(200);
+    expect(recorded.request().postDataJSON()).toMatchObject({
+      response: { answers: { window: "Sunday" } }, chosenDisposition: "record_only",
+    });
+    await expect(transcript.getByTestId("assigned-question-disposition-picker")).toHaveCount(0);
+    await expect(page.getByTestId("assigned-question-checkpoint").first()).toBeVisible();
 
     await page.goto("/inbox");
 

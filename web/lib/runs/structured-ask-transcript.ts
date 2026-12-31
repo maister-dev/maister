@@ -5,6 +5,8 @@ import type { Db } from "@/lib/execution-host/db";
 import type { PackageAnswerDelivery, VersionedStructuredAsk, VersionedStructuredAskQuestion } from "@/lib/structured-ask";
 import type { HumanAnswerAttribution } from "@/lib/hitl-response-contract";
 
+import { projectAssignedQuestionContinuationView, type AssignedQuestionDisposition } from "@/lib/hitl-assigned-question-view";
+import { activeSessionCapabilityAgent, activeSessionRunnerSnapshot } from "@/lib/runs/active-run-session";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { z } from "zod";
 import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
@@ -30,6 +32,7 @@ export type TranscriptStructuredAsk = {
   pendingDelivery: boolean;
   packageAnswerDelivery?: PackageAnswerDelivery;
   canRetryDelivery?: boolean;
+  assignedDisposition?: AssignedQuestionDisposition;
   answer?: {
     response: { answers: Record<string, unknown> };
     note?: string | null;
@@ -141,10 +144,14 @@ export async function readTranscriptStructuredAsks(
   if (!messageIds.length) return new Map();
   const { rows } = await db.execute(sql`
     SELECT m.id AS message_id, h.id, h.prompt, h.schema, h.response, h.responded_at, h.activation_state,
-      h.superseded_at, h.kind, h.additional_note, h.answer_attribution, h.flow_node_attempt_id, h.scratch_question_source, r.status
+      h.superseded_at, h.kind, h.additional_note, h.answer_attribution, h.flow_node_attempt_id, h.scratch_question_source, runs.status,
+      h.assigned_question_version, h.requested_disposition,
+      CASE WHEN h.assigned_question_version = 1 AND h.response IS NULL THEN
+        COALESCE(${activeSessionRunnerSnapshot(runs.id)}->>'adapter', ${activeSessionCapabilityAgent(runs.id)})
+      END AS adapter
     FROM run_messages m
     JOIN hitl_requests h ON h.run_id=m.run_id AND m.projection_tool_key = ${HITL_MARKER} || h.id
-    JOIN runs r ON r.id=h.run_id
+    JOIN runs ON runs.id=h.run_id
     WHERE m.run_id=${runId} AND m.role='system'
       AND m.id IN (${sql.join(
         messageIds.map((id) => sql`${id}`),
@@ -202,7 +209,30 @@ export async function readTranscriptStructuredAsks(
         }
       : undefined;
 
+    // Keep this in the bounded base page too. Reference enrichment can be
+    // omitted for a large page, but an actionable answer still needs a choice.
+    const disposition = active && row.response === null && row.assigned_question_version === 1
+      ? projectAssignedQuestionContinuationView({
+          assignedQuestionVersion: 1,
+          requestedDisposition: String(row.requested_disposition),
+          chosenDisposition: null,
+          continuationOutcome: null,
+          continuationReason: null,
+          successorRunId: null,
+          respondedAt: null,
+          runStatus: String(row.status),
+          adapter: typeof row.adapter === "string" ? row.adapter : null,
+        })
+      : null;
+
     result.set(row.message_id, {
+      ...(disposition && {
+        assignedDisposition: {
+          requestedDisposition: disposition.requestedDisposition,
+          feasibleDispositions: disposition.feasibleDispositions,
+          blockerReason: disposition.blockerReason,
+        },
+      }),
       id: row.id,
       prompt: row.prompt,
       schema: safeForm,

@@ -43,6 +43,24 @@ function parseCsvList(raw: string): string[] | undefined {
   return items.length > 0 ? items : undefined;
 }
 
+// Preserve separators while editing, but replace the local text when the
+// parent resets or replaces the parsed list.
+function useListDraft(value: readonly string[] | undefined): [string, (raw: string) => void] {
+  const [raw, setRaw] = useState((value ?? []).join(", "));
+  const external = (value ?? []).join(", ");
+  const edited = (parseCsvList(raw) ?? []).join(", ");
+
+  if (edited !== external) setRaw(external);
+
+  return [raw, setRaw];
+}
+
+export function missingStrictAllowlist(override: AgentToolAuthorityOverride | null): boolean {
+  return override?.strictEnforcement === true &&
+    override.allowedTools === undefined &&
+    override.allowedMcpServers === undefined;
+}
+
 function normalizeToolAuthorityOverride(
   next: AgentToolAuthorityOverride,
 ): AgentToolAuthorityOverride | null {
@@ -56,8 +74,7 @@ function normalizeToolAuthorityOverride(
     ...(next.allowedMcpServers !== undefined
       ? { allowedMcpServers: next.allowedMcpServers }
       : {}),
-    ...(next.strictEnforcement === true &&
-    (next.allowedTools || next.allowedMcpServers)
+    ...(next.strictEnforcement === true
       ? { strictEnforcement: true }
       : {}),
   };
@@ -165,12 +182,8 @@ export function AttachCapabilityControls({
   const currentToolOverride: AgentToolAuthorityOverride =
     toolAuthorityOverride ?? {};
   const withheldSet = new Set(currentToolOverride.withheldOptionalMcps ?? []);
-  const [toolsText, setToolsText] = useState(
-    (currentToolOverride.allowedTools ?? []).join(", "),
-  );
-  const [mcpText, setMcpText] = useState(
-    (currentToolOverride.allowedMcpServers ?? []).join(", "),
-  );
+  const [toolsText, setToolsText] = useListDraft(currentToolOverride.allowedTools);
+  const [mcpText, setMcpText] = useListDraft(currentToolOverride.allowedMcpServers);
   const denyExternalMcps = currentToolOverride.allowedMcpServers?.length === 0;
   const hasAllowlist =
     currentToolOverride.allowedTools !== undefined ||
@@ -377,6 +390,11 @@ export function AttachCapabilityControls({
             >
               {t("toolAuthorityStrict")}
             </CheckboxField>
+            {missingStrictAllowlist(toolAuthorityOverride) ? (
+              <p className="m-0 text-xs text-attention" role="alert">
+                {t("strictNeedsAllowlist")}
+              </p>
+            ) : null}
             <TextField
               disabled={busy}
               label={t("toolAuthorityAllowedTools")}
@@ -457,9 +475,6 @@ export function AttachCapabilityControls({
               </div>
             ) : null}
             {(() => {
-              const withheldSet = new Set(
-                currentToolOverride.withheldOptionalMcps ?? [],
-              );
               const candidateMcps = [
                 ...new Set([
                   ...requiredMcpRefs,

@@ -459,7 +459,7 @@ export async function evaluateC2Candidate(
     return {
       kind: "give-up",
       reason: "auto_launch_attempts_exhausted",
-      detail: `${failures} flow runs failed since this enqueue was armed`,
+      detail: `${failures} primary runs failed since this enqueue was armed`,
     };
   }
 
