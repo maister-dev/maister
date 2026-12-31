@@ -134,9 +134,9 @@ export async function publicationRepositoryDigest(projectRepoPath: string, remot
   return (await publicationDestination(projectRepoPath, remote))?.digest;
 }
 
-// Use a command-scoped remote so Git cannot resolve a modified alias between
-// verification and push. Keep raw URLs out of argv, diagnostics and receipts.
-async function reviewedPushDestination(repo: string, remote: string, digest: string) {
+// Pin reads and pushes to the verified URL even if the alias is changed
+// before Git starts. Keep raw URLs out of argv, diagnostics and receipts.
+async function reviewedDestination(repo: string, remote: string, digest: string) {
   const destination = await publicationDestination(repo, remote);
 
   if (!destination || destination.digest !== digest)
@@ -232,7 +232,7 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
   );
 
   const destination = args.repositoryDigest
-    ? await reviewedPushDestination(repo, remote, args.repositoryDigest)
+    ? await reviewedDestination(repo, remote, args.repositoryDigest)
     : { name: remote, env: NETWORK_GIT_ENV };
 
   try {
@@ -807,6 +807,7 @@ export type RemoteBranchHeadArgs = {
   projectRepoPath: string;
   remote: string;
   branch: string;
+  repositoryDigest?: string;
 };
 
 export async function remoteBranchHead(
@@ -821,15 +822,18 @@ export async function remoteBranchHead(
   const branch = validate(branchNameSchema, args.branch, "branch");
 
   log.debug({ projectRepoPath: repo, remote, branch }, "remoteBranchHead");
+  const destination = args.repositoryDigest
+    ? await reviewedDestination(repo, remote, args.repositoryDigest)
+    : { name: remote, env: NETWORK_GIT_ENV };
 
   try {
     const { stdout } = await execFileAsync(
       "git",
-      ["-C", repo, "ls-remote", "--exit-code", "--heads", "--", remote, `refs/heads/${branch}`],
+      ["-C", repo, "ls-remote", "--exit-code", "--heads", "--", destination.name, `refs/heads/${branch}`],
       {
         signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
         maxBuffer: EXEC_MAX_BUFFER,
-        env: NETWORK_GIT_ENV,
+        env: destination.env,
       },
     );
     const exact = stdout.split("\n").find((line) => line.endsWith(`\trefs/heads/${branch}`));

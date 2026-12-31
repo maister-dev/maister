@@ -35,6 +35,7 @@ import {
 } from "@/lib/db/schema";
 import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { promoteRun } from "@/lib/runs/promote";
+import { loadGitState } from "@/lib/workbench-git/read-model";
 import { operationalContractFixture } from "@/test-support/operational-agent";
 import {
   addRunWorktree,
@@ -184,7 +185,6 @@ it("blocks Git delivery of a Scratch that retained private memory", async () => 
   const run = await seedParkedScratch();
   const lifecycle = await import("@/lib/workbench-lifecycle/service");
   const git = await import("@/lib/workbench-git/service");
-  const { loadGitState } = await import("@/lib/workbench-git/read-model");
   const { finalizeParkedPullRequest } = await import("@/lib/runs/promote");
   const ctx = {
     sessionUser: { id: "user-1" },
@@ -1206,7 +1206,7 @@ describe("publish under a public branch name", () => {
     );
   });
 
-  it("reconciles a pushed continuation after PR lookup fails without pushing twice", async () => {
+  async function preparePrContinuation() {
     const { captureBranchContinuationWitness } =
       await import("@/lib/tasks/launch-continuation");
     const provider = await import("@/lib/workbench-git/pull-request");
@@ -1269,7 +1269,6 @@ describe("publish under a public branch name", () => {
       expectedPriorHead: prior,
       expectedPrNumber: 42,
     };
-    const { loadGitState } = await import("@/lib/workbench-git/read-model");
     const readReview = async () => (await loadGitState({
       db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
     })).branchContinuation?.reviewedSource ?? undefined;
@@ -1286,6 +1285,71 @@ describe("publish under a public branch name", () => {
         { sessionUser: { id: "user-1" }, authorize: async () => undefined },
         db,
       );
+    return { provider, git, promote, runId, workspaceId, prior, candidate, remoteBranch, initialReview, confirmation, path, prUrl };
+  }
+
+  it("pins a continuation to the reviewed repository across PR verification, push and readback", async () => {
+    const { provider, git, promote, workspaceId, prior, candidate, remoteBranch } = await preparePrContinuation();
+    const other = join(root, "substituted.git");
+    const setOrigin = (url: string) => gitIn(repo.parent, ["remote", "set-url", "origin", url]);
+
+    await gitIn(root, ["clone", "--bare", repo.remote, other]);
+    const readPr = vi.spyOn(provider, "readRecordedPullRequest")
+      .mockImplementationOnce(async () => {
+        await setOrigin(other);
+        return { state: "open", headSha: prior, baseRef: "refs/heads/main" };
+      })
+      .mockResolvedValueOnce({ state: "open", headSha: prior, baseRef: "refs/heads/main" })
+      .mockResolvedValueOnce({ state: "open", headSha: prior, baseRef: "refs/heads/main" })
+      .mockResolvedValue({ state: "open", headSha: candidate, baseRef: "refs/heads/main" });
+    const originalPush = git.pushBranch;
+    const push = vi.spyOn(git, "pushBranch");
+    const changed = { details: { reason: "repository_identity_mismatch" } };
+
+    try {
+      await expect(promote("pull_request")).rejects.toMatchObject(changed);
+      expect(push).not.toHaveBeenCalled();
+      expect(await remoteHead(other, remoteBranch)).toBe(prior);
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
+      expect((await workspaceRow(db, workspaceId)).branchDelivery?.continuationReceipt).toBeUndefined();
+
+      // Repoint after the final target check, immediately before real Git I/O.
+      await setOrigin(repo.remote);
+      push.mockImplementationOnce(async (args) => {
+        await setOrigin(other);
+        await originalPush(args);
+      });
+      await expect(promote("pull_request")).rejects.toMatchObject(changed);
+      expect(await remoteHead(other, remoteBranch)).toBe(prior);
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
+
+      // Give the other repository the same candidate. Its successful readback
+      // must never serve as evidence about the reviewed destination.
+      await gitIn(repo.parent, ["push", "origin", `${candidate}:refs/heads/${remoteBranch}`]);
+      await setOrigin(repo.remote);
+      push.mockImplementationOnce(async (args) => {
+        await originalPush(args);
+        await setOrigin(other);
+      });
+      await expect(promote("pull_request")).rejects.toMatchObject(changed);
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(candidate);
+      expect((await workspaceRow(db, workspaceId)).branchDelivery?.continuationReceipt)
+        .toMatchObject({ state: "indeterminate", observedHead: null });
+      await setOrigin(repo.remote);
+      await promote("pull_request");
+      expect(push).toHaveBeenCalledTimes(2);
+      expect((await workspaceRow(db, workspaceId)).branchDelivery?.continuationReceipt)
+        .toMatchObject({ state: "verified", observedHead: candidate });
+    } finally {
+      readPr.mockRestore();
+      push.mockRestore();
+    }
+  });
+
+  it("reconciles a pushed continuation after PR lookup fails without pushing twice", async () => {
+    const { provider, git, promote, runId, workspaceId, prior, candidate, remoteBranch, initialReview, confirmation, path, prUrl } =
+      await preparePrContinuation();
+
     expect(initialReview?.head).toBe(candidate);
     await expect(promoteRun(runId, {
       deliveryPolicyOverride: { strategy: "pull_request" },

@@ -21,6 +21,7 @@ import type {
 import { and, eq } from "drizzle-orm";
 
 import { normalizePublicationOrigin } from "../../../../runtime/workspace-publication";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { requireLegacyWorkspacePaths } from "@/lib/execution-host/legacy-workspace";
@@ -376,6 +377,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
       }),
     ]);
     const expectedRepo = witness.predecessor.repositoryIdentity;
+    const repositoryDigest = retryDigest(expectedRepo);
     const normalizedFetch = originUrl
       ? normalizePublicationOrigin(originUrl)
       : null;
@@ -482,6 +484,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
       projectRepoPath: workspace.parentRepoPath,
       remote: target.remote,
       branch: target.remoteBranch,
+      repositoryDigest,
     });
 
     if (!preRemoteHead) {
@@ -558,10 +561,18 @@ export async function executeLocalBranchContinuationUpdate(args: {
     // Pre-effect original open PR verification (when PR destination).
     const expectedPr = witness.predecessor.pr;
     const expectedBaseRef = witness.target.ref;
+    // A project without a stored URL normally resolves origin on each call.
+    // Keep both provider reads on the destination validated above.
+    const prProject = { provider: project?.provider, repoUrl: project?.repoUrl ?? originUrl };
+
+    if (expectedPr && (!prProject.repoUrl || normalizePublicationOrigin(prProject.repoUrl) !== expectedRepo))
+      throw new MaisterError("PRECONDITION", "The pull request repository changed since review", {
+        details: { reason: "repository_identity_mismatch" },
+      });
 
     if (expectedPr && !reconcileOnly) {
       const prePr = await readRecordedPullRequest({
-        project,
+        project: prProject,
         parentRepoPath: workspace.parentRepoPath,
         prNumber: expectedPr.number,
       });
@@ -623,6 +634,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
         projectRepoPath: workspace.parentRepoPath,
         remote: witness.target.remote,
         branch: witness.target.branch,
+        repositoryDigest,
       });
 
       if (!expectedTargetCommit || observedTargetCommit !== expectedTargetCommit) {
@@ -647,6 +659,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
           sourceCommit: candidate,
           remoteBranch: target.remoteBranch,
           requireExistingLeaseSha: witness.published.expectedPriorHead,
+          repositoryDigest,
         });
       } catch (err) {
         pushError = err;
@@ -658,7 +671,12 @@ export async function executeLocalBranchContinuationUpdate(args: {
       projectRepoPath: workspace.parentRepoPath,
       remote: target.remote,
       branch: target.remoteBranch,
+      repositoryDigest,
     }).catch((readErr) => {
+      // A matching commit in a substituted repository proves nothing about
+      // the original push. Keep the receipt retryable at its pinned identity.
+      if (isMaisterError(readErr) && readErr.details?.reason === "repository_identity_mismatch")
+        pushError = readErr;
       log.error(
         {
           runId,
@@ -783,7 +801,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
 
       try {
         postPr = await readRecordedPullRequest({
-          project,
+          project: prProject,
           parentRepoPath: workspace.parentRepoPath,
           prNumber: expectedPr.number,
         });

@@ -226,7 +226,7 @@ export async function verifyPublishedSource(
   const repositoryDigest = await publicationRepositoryDigest(projectRepoPath, remote);
 
   if (!repositoryDigest) return undefined;
-  const observed = await remoteBranchHead({ projectRepoPath, remote, branch });
+  const observed = await remoteBranchHead({ projectRepoPath, remote, branch, repositoryDigest });
 
   if (observed !== head)
     throw new MaisterError("CONFLICT", "The published branch no longer matches the pushed commit", {
@@ -292,7 +292,7 @@ export async function updateCorrectionPublication(args: {
 }): Promise<PublishedSource> {
   const { projectRepoPath, remote, branch, head } = args;
   const prior = await requireCorrectionSource(projectRepoPath, remote, branch, args.prior);
-  const observed = await remoteBranchHead({ projectRepoPath, remote, branch });
+  const observed = await remoteBranchHead({ projectRepoPath, remote, branch, repositoryDigest: prior.repositoryDigest });
 
   if (observed !== head) {
     if (observed !== prior.head || (args.confirmedHead && args.confirmedHead !== prior.head))
@@ -407,7 +407,7 @@ export async function createFreshPublication(args: {
     });
   }
   if (previous && previous.branch !== branch &&
-      await remoteBranchHead({ projectRepoPath, remote, branch: previous.branch }) !== null) {
+      await remoteBranchHead({ projectRepoPath, remote, branch: previous.branch, repositoryDigest }) !== null) {
     throw new MaisterError("CONFLICT", "Reconcile the previous publication before choosing another branch", {
       details: { reason: "public_name_fixed" },
     });

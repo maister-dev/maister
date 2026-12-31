@@ -88,7 +88,11 @@ confirmation to the displayed Run, candidate head, target head, destination,
 PR, receipt and observed remote state. Both local and supervisor-owned
 checkouts bind `reviewedSource.head` and `reviewedSource.fingerprint`. A changed observation or a dirty checkout
 invalidates the dialog. Web rechecks the reviewed source and target at
-admission. The [supervisor](../../supervisor/src/workspace-publish.ts) verifies
+admission. For local continuations, each remote head check and the leased
+push use the verified repository URL for that command. If the remote
+changes after the push, a matching commit in the other repository cannot
+confirm delivery. Restore the original destination to reconcile the receipt.
+The [supervisor](../../supervisor/src/workspace-publish.ts) verifies
 the candidate, review digest, destination lease, linked PR and the separate
 `updateExisting.baseRef` and `baseCommit` immediately before a new effect.
 An older command without the base pair may reconcile an observed push only.

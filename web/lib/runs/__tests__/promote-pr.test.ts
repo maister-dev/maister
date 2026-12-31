@@ -426,6 +426,7 @@ describe("promoteRun — pull_request happy path (github)", () => {
       projectRepoPath: "/repos/demo",
       remote: "origin",
       branch: "feature/DEMO-5-ship-it",
+      repositoryDigest: "a".repeat(64),
     });
     const pushOrder = vi.mocked(pushBranch).mock.invocationCallOrder[0];
     const verifiedOrder =
