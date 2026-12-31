@@ -111,7 +111,17 @@ witness before accepting the decision, before reserving a new command and
 again at the supervisor command authority boundary.
 
 With continuation off, a correction uses a distinct public name and a
-create-only lease. After observing an absent destination and authorizing
+create-only lease. Before publication, Workbench binds its displayed
+candidate, repository, remote, naming inputs and existing publication to
+the review. The request includes the chosen name even without edits.
+The lifecycle owner rechecks the review before pushing. Later updates
+to this correction’s own branch require the same repository, its recorded
+head as an exact lease and the immutable candidate commit. Sync retains
+the verified destination and records the resulting head for the next
+update. Recovery can replay a correction push only at the persisted
+push phase and candidate. It checks the repository before accepting a
+landed push.
+After observing an absent destination and authorizing
 the effect, Web records the claim, repository digest, remote, branch and
 exact source commit in `branchDelivery.pendingCreation`. A retry can
 reconcile that attempt at the recorded commit without another push.

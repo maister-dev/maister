@@ -72,6 +72,7 @@ import {
   createFreshPublication,
   recordPublished,
   requiresNewPublication,
+  updateCorrectionPublication,
   type PublishedTarget,
 } from "@/lib/workbench-git/publication";
 import {
@@ -335,6 +336,8 @@ export async function promotePullRequestSideEffect(args: {
     };
     const projectRepoPath = workspace.parentRepoPath;
 
+    let source: PublishedTarget["source"];
+
     if (createOnly) {
       await createFreshPublication({
         database: db, workspaceId: workspace.id,
@@ -342,6 +345,11 @@ export async function promotePullRequestSideEffect(args: {
         projectRepoPath, remote: "origin", branch: publicBranch, localBranch: workspace.branch, head: sourceHead,
         observedHead: await remoteBranchHead({ projectRepoPath, remote: "origin", branch: publicBranch }),
         authorize, push: pushBranch,
+      });
+    } else if (claim.run.executionWitness?.predecessorHandoff) {
+      source = await updateCorrectionPublication({
+        projectRepoPath, remote: "origin", branch: publicBranch, localBranch: workspace.branch,
+        head: sourceHead, prior: workspace.branchDelivery?.publishedSource, authorize, push: pushBranch,
       });
     } else {
       await authorize();
@@ -359,7 +367,7 @@ export async function promotePullRequestSideEffect(args: {
       workspaceId: workspace.id,
       remote: "origin",
       branch: publicBranch,
-      localSource: { projectRepoPath: workspace.parentRepoPath, head: sourceHead },
+      ...(source ? { source } : { localSource: { projectRepoPath, head: sourceHead } }),
       at: new Date(),
       fence: { kind: "promotion", attemptId: claim.attemptId },
     });

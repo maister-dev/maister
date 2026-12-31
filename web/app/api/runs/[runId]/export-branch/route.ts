@@ -26,6 +26,7 @@ const exportBodySchema = z
       .optional()
       .transform((value) => value ?? null),
     snapshotDirty: z.boolean().default(false),
+    publicationReview: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     reviewedCreation: z.strictObject({
       attemptId: z.uuid(),
       head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
@@ -73,6 +74,7 @@ export async function POST(
     const common = {
       remote: parsed.remote ?? "origin",
       branchName: parsed.branchName ?? null,
+      ...(parsed.publicationReview ? { publicationReview: parsed.publicationReview } : {}),
       ...(parsed.reviewedCreation ? { reviewedCreation: parsed.reviewedCreation } : {}),
       snapshotDirty: parsed.snapshotDirty ?? false,
       commitMessage: parsed.commitMessage ?? null,

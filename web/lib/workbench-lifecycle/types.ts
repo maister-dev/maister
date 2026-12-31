@@ -332,6 +332,7 @@ export type ExportWorkbenchBranchInput = {
   remote: string;
   // ADR-181 D4: the public name, when no upstream fixes it yet; null → template.
   branchName?: string | null;
+  publicationReview?: string;
   /** Explicit re-review of a prior create-only attempt against the live candidate. */
   reviewedCreation?: { attemptId: string; head: string };
   snapshotDirty: boolean;

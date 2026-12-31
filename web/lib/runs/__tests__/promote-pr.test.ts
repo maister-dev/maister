@@ -194,8 +194,7 @@ vi.mock("@/lib/repo-source", async (importOriginal) => ({
 }));
 
 vi.mock("@/lib/worktree/remotes", () => ({
-  getRemoteUrl: async () => dbState.tables.projects[0].repoUrl,
-  getRemotePushUrls: async () => [dbState.tables.projects[0].repoUrl],
+  publicationRepositoryDigest: async () => "a".repeat(64),
   remoteBranchHead: vi.fn(async () => "source-head-000"),
 }));
 

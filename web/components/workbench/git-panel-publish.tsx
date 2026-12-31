@@ -36,6 +36,7 @@ export function GitPublishSection({
         : (state.remotes[0] ?? null)),
   );
   const remote = pending?.remote ?? selectedRemote;
+  const publicationReview = state.publicationReviews?.find((review) => review.remote === remote)?.token;
   const [editedName, setNameValue] = useState<string | null>(null);
   const nameValue = editedName ?? state.suggestedPublicBranch ?? "";
   const [confirmedCreation, setConfirmedCreation] = useState<string | null>(null);
@@ -50,6 +51,7 @@ export function GitPublishSection({
   const [forceTarget, setForceTarget] = useState<{
     ref: string;
     head: string;
+    review: string;
   } | null>(null);
   const [publishedRef, setPublishedRef] = useState<string | null>(null);
   const [handoffOpen, setHandoffOpen] = useState(false);
@@ -92,6 +94,10 @@ export function GitPublishSection({
     (state.publicBranch !== null && state.publishedRemote === remote) ||
     (state.upstream != null && state.upstream.remote === remote &&
       state.upstream.branch === state.suggestedPublicBranch));
+  const forceReview = JSON.stringify([runId, remote, nameValue.trim(), state.head, publicationReview]);
+
+  if (forceTarget && forceTarget.review !== forceReview)
+    setForceTarget(null);
 
   function confirmBranchContinuation(): void {
     if (!continuation || !reviewKey || confirmedReview !== reviewKey || busy)
@@ -147,7 +153,9 @@ export function GitPublishSection({
       "export-branch",
       {
         remote: remote ?? "origin",
-        ...(!nameFixed && requested !== "" && (pending || requested !== suggested)
+        ...(publicationReview
+          ? { publicationReview, branchName: nameFixed ? suggested : requested }
+          : !nameFixed && requested !== "" && (pending || requested !== suggested)
           ? { branchName: requested }
           : {}),
         ...(pending ? { reviewedCreation: { attemptId: pending.attemptId, head: state.head } } : {}),
@@ -162,7 +170,7 @@ export function GitPublishSection({
           failure.canForce &&
           typeof failure.remoteHead === "string" &&
           typeof failure.remoteRef === "string"
-          ? { ref: failure.remoteRef, head: failure.remoteHead }
+          ? { ref: failure.remoteRef, head: failure.remoteHead, review: forceReview }
           : null,
       );
     });
@@ -385,6 +393,7 @@ export function GitPublishSection({
           id: "exportBranch",
           tone: primary,
           blockedBy: dirtyCount > 0 ? t("hint.commitOrDiscardFirst")
+            : state.publicationReviews && (!publicationReview || !nameValue.trim()) ? t("publish.reviewRequired")
             : pending && !creationKey ? t("publish.reviewRequired") : null,
           icon: <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />,
           onClick: () => publish(),

@@ -16209,6 +16209,9 @@ paths:
         `workspaces.published_branch`, `published_remote` and `published_at`
         recorded; a crash in between is idempotent on retry (the upstream now
         fixes the same name, the push is a no-op, the record is written).
+        Corrections push the immutable reviewed commit with a create-only
+        lease or the exact prior publication head. An interrupted creation
+        retains its own review and readback rules.
       operationId: exportRunWorkbenchBranch
       parameters:
         - name: runId
@@ -16234,7 +16237,16 @@ paths:
                     (ADR-181 — Implemented) Public branch name override (validated
                     by `branchNameSchema`; used only as a remote ref name).
                     When omitted, use the public name suggested by git-state for
-                    this remote. A replacement creation requires an explicit name.
+                    this remote. A correction push requires an explicit name.
+                publicationReview:
+                  type: string
+                  pattern: "^[0-9a-f]{64}$"
+                  description: |
+                    For a correction without a pending creation, send the
+                    selected remote's token from git-state and the displayed
+                    branchName. The server compares the current candidate,
+                    naming inputs, repository and previous publication under
+                    the claim. A stale review returns 409 review_source_changed.
                 reviewedCreation:
                   type: object
                   additionalProperties: false
@@ -51769,6 +51781,18 @@ components:
             rendered for this run. Null when the template
             renders no valid name (the publish then needs a `branchName`) or
             the run has no workspace row.
+        publicationReviews:
+          type: array
+          description: |
+            Correction publication reviews for the current commit, one per
+            verifiable remote. Unavailable remotes cannot receive a push.
+          items:
+            type: object
+            required: [remote, token]
+            additionalProperties: false
+            properties:
+              remote: { type: string }
+              token: { type: string, pattern: "^[0-9a-f]{64}$" }
         pendingCreation:
           type: object
           additionalProperties: false

@@ -28,7 +28,13 @@ import { requireLegacyWorkspacePaths } from "@/lib/execution-host/legacy-workspa
 import { RetainedWorkspacePublishSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { commitsFromSnapshot } from "@/lib/runs/execution-policy";
 import { syncRunTarget } from "@/lib/runs/sync-target";
-import { createFreshPublication, defaultPublicationRemote, requiresNewPublication, verifyPublishedSource } from "@/lib/workbench-git/publication";
+import {
+  createFreshPublication,
+  defaultPublicationRemote,
+  requiresNewPublication,
+  updateCorrectionPublication,
+  verifyPublishedSource,
+} from "@/lib/workbench-git/publication";
 import {
   deliveryHistoryStats,
   listRemotes,
@@ -411,17 +417,6 @@ export async function publishWorkspaceDelivery(args: {
     const { remote, remoteBranch } = publication;
     const projectRepoPath = workspace.parentRepoPath;
 
-    const prior = verifiedCorrectionPublication(claim);
-    if (prior?.head === commit) {
-      await authorizePromotionEffect(db, claim, ctx);
-      const source = await verifyPublishedSource(projectRepoPath, remote, remoteBranch, commit);
-
-      if (!source || source.repositoryDigest !== prior.repositoryDigest)
-        throw new MaisterError("CONFLICT", "The correction publication destination changed", {
-          details: { reason: "repository_identity_mismatch" },
-        });
-      return { commit, diffStat, publication: { ...publication, source } };
-    }
     if (requiresNewPublication(claim.run, workspace, remote, remoteBranch)) {
       await createFreshPublication({
         database: db, workspaceId: workspace.id,
@@ -431,6 +426,14 @@ export async function publishWorkspaceDelivery(args: {
         authorize: () => authorizePromotionEffect(db, claim, ctx),
         push: pushBranch,
       });
+    } else if (claim.run.executionWitness?.predecessorHandoff) {
+      const source = await updateCorrectionPublication({
+        projectRepoPath, remote, branch: remoteBranch, localBranch: workspace.branch,
+        head: commit, prior: verifiedCorrectionPublication(claim) ?? undefined,
+        authorize: () => authorizePromotionEffect(db, claim, ctx), push: pushBranch,
+      });
+
+      return { commit, diffStat, publication: { ...publication, source } };
     } else {
       await authorizePromotionEffect(db, claim, ctx);
       await pushBranch({ projectRepoPath, remote, branch: workspace.branch, remoteBranch, setUpstream: true });

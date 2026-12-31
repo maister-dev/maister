@@ -23,6 +23,7 @@ export type GitState = {
   publishedRemote: string | null;
   publishedAt: string | null;
   suggestedPublicBranch: string | null;
+  publicationReviews?: { remote: string; token: string }[];
   pendingCreation?: { attemptId: string; remote: string; branch: string; head: string };
   upstream: { remote: string; branch: string } | null;
   remotes: string[];

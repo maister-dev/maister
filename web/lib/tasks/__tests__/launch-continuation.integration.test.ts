@@ -2986,6 +2986,7 @@ it("binds an interrupted correction to its reviewed commit and settles a verifie
     expect(collision.branchDelivery?.pendingCreation).toBeUndefined();
     await expect(exportWorkbenchBranch(succRunId, {
       ...publish,
+      publicationReview: state.publicationReviews?.[0]?.token,
       deps: {
         ...defaultWorkbenchLifecycleDeps(),
         pushBranch: async () => { throw new Error("connection lost before push"); },
@@ -3080,6 +3081,7 @@ it("reconciles a landed Workbench creation without another push or confirmation"
   try {
     await expect(exportWorkbenchBranch(succRunId, {
       ...publish,
+      publicationReview: state.publicationReviews?.[0]?.token,
       deps: {
         ...deps,
         recordPublished: async () => { throw new Error("interrupted after push"); },
@@ -3129,12 +3131,14 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
   try {
     await expect(exportWorkbenchBranch(succRunId, {
       remote: "origin", branchName: predecessorBranch, snapshotDirty: false,
+      publicationReview: state.publicationReviews?.[0]?.token,
       commitMessage: null, force: true, expectedHead: preservedSha,
     })).rejects.toMatchObject({ code: "CONFLICT" });
     // A pre-existing equal SHA is not a receipt for this Run.
     await gitIn(fixture.repo, ["push", "origin", `${candidate}:refs/heads/feature/unowned`]);
     await expect(exportWorkbenchBranch(succRunId, {
       remote: "origin", branchName: "feature/unowned", snapshotDirty: false,
+      publicationReview: state.publicationReviews?.[0]?.token,
       commitMessage: null, force: false,
     })).rejects.toMatchObject({ details: { reason: "fresh_branch_required" } });
 
@@ -3189,8 +3193,13 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
       interruption.mockRestore();
       push.mockRestore();
     }
+    const settled = await loadGitState({
+      db: database.db, runId: succRunId, viewerUserId: fixture.userId, origin: "http://localhost",
+    });
     const retry = await exportWorkbenchBranch(succRunId, {
-      remote: "origin", branchName: null, snapshotDirty: false, commitMessage: null, force: false,
+      remote: "origin", branchName: settled.suggestedPublicBranch,
+      publicationReview: settled.publicationReviews?.[0]?.token,
+      snapshotDirty: false, commitMessage: null, force: false,
     });
 
     expect(retry.publishedBranch).toBe(state.suggestedPublicBranch);
@@ -3469,4 +3478,151 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
     code: "PRECONDITION",
     details: { reason: "knowledge_reference_unavailable" },
   });
+}, 60_000);
+
+it("rejects stale Workbench correction previews after template, checkout or publication changes", async () => {
+  const { succRunId, succWorkspace, remote, state, candidate } = await prepareFreshCorrection();
+  const [project] = await database.db.select().from(projects).where(eq(projects.id, fixture.projectId));
+  const publish = {
+    remote: "origin", branchName: state.suggestedPublicBranch, snapshotDirty: false, commitMessage: null,
+    publicationReview: state.publicationReviews?.[0]?.token,
+  };
+  const stale = { code: "CONFLICT", details: { reason: "review_source_changed" } };
+
+  try {
+    await database.db.update(projects).set({ publicBranchTemplate: "changed/{task_key}-{slug}" })
+      .where(eq(projects.id, fixture.projectId));
+    await expect(exportWorkbenchBranch(succRunId, publish)).rejects.toMatchObject(stale);
+    await expect(exportWorkbenchBranch(succRunId, {
+      ...publish, branchName: null, publicationReview: undefined,
+    })).rejects.toMatchObject(stale);
+    const changed = await loadGitState({
+      db: database.db, runId: succRunId, viewerUserId: fixture.userId, origin: "http://localhost",
+    });
+
+    expect(changed.suggestedPublicBranch).not.toBe(state.suggestedPublicBranch);
+    expect(await remoteHead(remote, state.suggestedPublicBranch!)).toBeNull();
+    expect(await remoteHead(remote, changed.suggestedPublicBranch!)).toBeNull();
+    await database.db.update(projects).set({ publicBranchTemplate: project.publicBranchTemplate })
+      .where(eq(projects.id, fixture.projectId));
+    const otherBranch = "review/from-other-tab";
+    const { POST } = await import("@/app/api/runs/[runId]/export-branch/route");
+    const origin = new URL(process.env.AUTH_URL || "http://localhost").origin;
+    const published = await POST(new Request(`${origin}/api/runs/${succRunId}/export-branch`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ ...publish, branchName: otherBranch }),
+    }), { params: Promise.resolve({ runId: succRunId }) });
+
+    expect(published.status, await published.clone().text()).toBe(200);
+    expect(await published.json()).toMatchObject({ publishedBranch: otherBranch });
+    await expect(exportWorkbenchBranch(succRunId, { ...publish, branchName: otherBranch }))
+      .rejects.toMatchObject(stale);
+    const current = await loadGitState({
+      db: database.db, runId: succRunId, viewerUserId: fixture.userId, origin: "http://localhost",
+    });
+
+    await commitFile(succWorkspace.worktreePath!, "after.txt", "new", "Further correction");
+    await expect(exportWorkbenchBranch(succRunId, {
+      ...publish, branchName: otherBranch, publicationReview: current.publicationReviews?.[0]?.token,
+    })).rejects.toMatchObject(stale);
+    await expect(exportWorkbenchBranch(succRunId, {
+      ...publish, branchName: null, publicationReview: undefined,
+    })).rejects.toMatchObject(stale);
+    expect(await remoteHead(remote, otherBranch)).toBe(candidate);
+    expect(await remoteHead(remote, state.suggestedPublicBranch!)).toBeNull();
+  } finally {
+    await database.db.update(projects).set({ publicBranchTemplate: project.publicBranchTemplate })
+      .where(eq(projects.id, fixture.projectId));
+    await gitIn(fixture.repo, ["remote", "remove", "origin"]);
+  }
+}, 60_000);
+
+it("pins a verified correction update to its recorded repository and head after a private advance", async () => {
+  const { promoteRun } = await import("@/lib/runs/promote");
+  const { succRunId, succWorkspace, remote, state, candidate, preservedSha, headSha } = await prepareFreshCorrection();
+  const branch = "review/custom";
+  const other = path.join(root, randomUUID() + ".git");
+  const promote = () => promoteRun(
+    succRunId, {}, { sessionUser: { id: fixture.userId }, authorize: async () => undefined }, database.db,
+  );
+
+  try {
+    await exportWorkbenchBranch(succRunId, {
+      remote: "origin", branchName: branch, snapshotDirty: false, commitMessage: null,
+      publicationReview: state.publicationReviews?.[0]?.token,
+    });
+    const changed = await commitFile(succWorkspace.worktreePath!, "after.txt", "new", "Further correction");
+
+    await gitIn(root, ["init", "--bare", "-b", "main", other]);
+    await gitIn(fixture.repo, ["remote", "set-url", "origin", other]);
+    await gitIn(fixture.repo, ["push", "origin", `${headSha}:refs/heads/main`, `${candidate}:refs/heads/${branch}`]);
+    await expect(promote()).rejects.toMatchObject({ details: { reason: "repository_identity_mismatch" } });
+    expect(await remoteHead(other, branch)).toBe(candidate);
+    expect(await remoteHead(remote, branch)).toBe(candidate);
+    await gitIn(fixture.repo, ["remote", "set-url", "origin", remote]);
+    await gitIn(remote, ["update-ref", `refs/heads/${branch}`, preservedSha, candidate]);
+    await expect(promote()).rejects.toMatchObject({ details: { reason: "prior_head_changed" } });
+    expect(await remoteHead(remote, branch)).toBe(preservedSha);
+    await gitIn(remote, ["update-ref", `refs/heads/${branch}`, candidate, preservedSha]);
+    await promote();
+    expect(await remoteHead(remote, branch)).toBe(changed);
+    expect(await remoteHead(other, branch)).toBe(candidate);
+  } finally {
+    await gitIn(fixture.repo, ["remote", "remove", "origin"]);
+  }
+}, 60_000);
+
+it("binds a correction sync to the verified publication and retains the new lease", async () => {
+  const { syncRunTarget } = await import("@/lib/runs/sync-target");
+  const { runSyncRecoverySweep } = await import("@/lib/runs/sync-recovery");
+  const { succRunId, succWorkspace, remote, state, candidate } = await prepareFreshCorrection();
+  const branch = "review/sync";
+  const other = path.join(root, randomUUID() + ".git");
+  const sync = () => syncRunTarget({
+    runId: succRunId, actor: { type: "user", id: fixture.userId }, strategy: "merge",
+    admission: "workbench", push: true, agent: false, db: database.db,
+  });
+
+  try {
+    await exportWorkbenchBranch(succRunId, {
+      remote: "origin", branchName: branch, snapshotDirty: false, commitMessage: null,
+      publicationReview: state.publicationReviews?.[0]?.token,
+    });
+    await commitFile(fixture.repo, "advance.txt", "target", "Advance target");
+    await gitIn(fixture.repo, ["push", "origin", "main"]);
+    await gitIn(root, ["clone", "--bare", remote, other]);
+    await gitIn(fixture.repo, ["remote", "set-url", "origin", other]);
+    await expect(sync()).rejects.toMatchObject({ details: { reason: "repository_identity_mismatch" } });
+    expect(await remoteHead(other, branch)).toBe(candidate);
+    expect(await remoteHead(remote, branch)).toBe(candidate);
+    await gitIn(fixture.repo, ["remote", "set-url", "origin", remote]);
+    const [before] = await database.db.select().from(workspaces).where(eq(workspaces.id, succWorkspace.id));
+    const result = await sync();
+
+    expect(result.pushed).toBe(true);
+    const [settled] = await database.db.select().from(workspaces).where(eq(workspaces.id, succWorkspace.id));
+    const head = await remoteHead(remote, branch);
+
+    expect(head).not.toBe(candidate);
+    expect(settled.branchDelivery?.publishedSource).toMatchObject({ branch, head, remote: "origin" });
+    expect(await remoteHead(other, branch)).toBe(candidate);
+
+    // Crash after the remote accepted the sync, before the lifecycle transaction settled.
+    await database.pool.query(
+      `UPDATE workspaces SET lifecycle_operation_name = 'sync', lifecycle_operation_state = 'claiming',
+       lifecycle_operation_attempt_id = $1, lifecycle_operation_expected_run_status = 'Review',
+       lifecycle_operation_claimed_at = now(), lifecycle_operation_lease_expires_at = now() + interval '10 minutes',
+       branch_delivery = $2 WHERE id = $3`, [randomUUID(), before.branchDelivery, succWorkspace.id],
+    );
+    await database.pool.query("UPDATE run_sync_attempts SET phase = 'pushing', pushed = false WHERE id = $1",
+      [result.attemptId]);
+    await runSyncRecoverySweep({ db: database.db, executionHosts: hostFixture.hosts });
+    const [recovered] = await database.db.select().from(workspaces).where(eq(workspaces.id, succWorkspace.id));
+
+    expect(recovered.branchDelivery?.publishedSource).toEqual(settled.branchDelivery?.publishedSource);
+    expect(recovered.lifecycleOperationState).toBe("none");
+  } finally {
+    await gitIn(fixture.repo, ["remote", "remove", "origin"]);
+  }
 }, 60_000);

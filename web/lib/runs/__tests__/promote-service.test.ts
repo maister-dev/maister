@@ -18,6 +18,7 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertEvidenceReady } from "@/lib/flows/graph/evidence-readiness";
+import { promoteRun } from "@/lib/runs/promote";
 import { readWorktreeProvenanceForPromotion } from "@/lib/worktree-provenance";
 import {
   branchExists,
@@ -366,8 +367,6 @@ function seedAgentRun(): string {
 }
 
 async function callPromote(runId: string, input: Record<string, unknown>) {
-  const { promoteRun } = await import("../promote");
-
   return promoteRun(runId, input as never, ctx() as never);
 }
 
@@ -1002,8 +1001,6 @@ describe("promoteRun — happy path (flow local_merge)", () => {
     );
     syncTargetMock.syncRunTarget.mockClear();
 
-    const { promoteRun } = await import("../promote");
-
     await promoteRun(
       runId,
       { reviewedTargetCommit: "tip00000" } as never,
@@ -1033,8 +1030,6 @@ describe("promoteRun — happy path (flow local_merge)", () => {
       new MaisterError("CONFLICT", "rebase conflict"),
     );
     syncTargetMock.syncRunTarget.mockClear();
-
-    const { promoteRun } = await import("../promote");
 
     await promoteRun(
       runId,

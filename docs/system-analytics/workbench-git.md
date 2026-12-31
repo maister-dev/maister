@@ -317,7 +317,9 @@ is `CONFLICT`, the rest `PRECONDITION`), and an unknown run is 404 with
 - If Review promotion verifies a merged PR still cached as closed, it
   returns that PR to scanning. The scanner checks the promoted head and
   integration target and delivers one merge event for the task even when
-  the provider has removed the source branch.
+  the provider has removed the source branch. Each provider reply is
+  conditional on the promotion state and attempt observed at the start of
+  the scan. A delayed read from a claim cannot undo its finalization.
 
 ## Expectations
 

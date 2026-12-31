@@ -516,6 +516,22 @@ describe("WorkbenchGitPanel", () => {
     });
   });
 
+  it("submits the displayed correction name and review for the selected remote even without edits", async () => {
+    const token = "a".repeat(64);
+
+    states = [gitState({
+      dirty: { tracked: 0, untracked: 0 },
+      publicationReviews: [{ remote: "team", token: "b".repeat(64) }, { remote: "origin", token }],
+    })];
+    render();
+    await settle();
+    await click(must("git-panel-action-exportBranch"));
+    expect(posts()[0].body).toEqual({
+      remote: "origin", branchName: PUBLIC, publicationReview: token,
+      snapshotDirty: false, force: false,
+    });
+  });
+
   it.each([
     { scenario: "unchanged", head: "c".repeat(40), branch: "review/custom" },
     { scenario: "new commit", head: "a".repeat(40), branch: "review/custom" },

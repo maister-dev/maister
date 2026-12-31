@@ -28,10 +28,13 @@ import { assertNativeProjectPublication } from "@/lib/brain/knowledge-project-pu
 import { MaisterError } from "@/lib/errors";
 import {
   assertDedicatedPublicBranch,
+  correctionPublicationReview,
   createFreshPublication,
   defaultPublicationRemote,
   requiresNewPublication,
   resolveWorkspacePublishName,
+  updateCorrectionPublication,
+  type PublishedTarget,
 } from "@/lib/workbench-git/publication";
 import {
   branchNameSchema,
@@ -504,6 +507,15 @@ export async function exportWorkbenchBranch(
   });
   const publicBranch = publication.name;
   const createOnly = requiresNewPublication(ctx.run, workspace, remote, publicBranch);
+  const correction = Boolean(ctx.run.executionWitness?.predecessorHandoff);
+  const requiresReview = correction && !workspace.branchDelivery?.pendingCreation;
+  const staleReview = () => new MaisterError("CONFLICT", "Review the current correction publication again", {
+    details: { reason: "review_source_changed" },
+  });
+
+  if ((requiresReview && (!args.publicationReview || !args.branchName || args.snapshotDirty)) ||
+      (!requiresReview && args.publicationReview))
+    throw staleReview();
   if (args.reviewedCreation && (!createOnly || !args.branchName || args.force || args.snapshotDirty)) {
     throw new MaisterError("CONFLICT", "Review this branch creation again", {
       details: { reason: "review_source_changed" },
@@ -588,7 +600,22 @@ export async function exportWorkbenchBranch(
         attemptId: claim.attemptId,
       });
       await assertNativeProjectPublication(db, ctx.run);
+      if (requiresReview) {
+        // The lifecycle slot may have changed hands since the initial read.
+        const latest = await deps.loadContext(runId);
+        const review = await correctionPublicationReview({
+          runId, remote, workspace: requireWorkspace(latest), project: latest.project, task: latest.task, head,
+        });
+
+        if (review !== args.publicationReview) {
+          log.warn({ runId, workspaceId: workspace.id, attemptId: claim.attemptId },
+            "[FIX:Y02] refused stale correction publication");
+          throw staleReview();
+        }
+      }
     };
+
+    let source: PublishedTarget["source"];
 
     try {
       if (createOnly) {
@@ -599,6 +626,13 @@ export async function exportWorkbenchBranch(
           remote, branch: publicBranch, localBranch: workspace.branch, head,
           reviewedCreation: args.reviewedCreation,
           observedHead, authorize, push: deps.pushBranch,
+        });
+      } else if (correction) {
+        source = await updateCorrectionPublication({
+          projectRepoPath: workspace.parentRepoPath,
+          remote, branch: publicBranch, localBranch: workspace.branch,
+          head, prior: workspace.branchDelivery?.publishedSource,
+          confirmedHead: args.expectedHead, authorize, push: deps.pushBranch,
         });
       } else {
         await authorize();
@@ -620,7 +654,7 @@ export async function exportWorkbenchBranch(
       workspaceId: workspace.id,
       remote,
       branch: publicBranch,
-      localSource: { projectRepoPath: workspace.parentRepoPath, head },
+      ...(source ? { source } : { localSource: { projectRepoPath: workspace.parentRepoPath, head } }),
       at: new Date(),
       fence: { kind: "lifecycle", attemptId: claim.attemptId },
     });

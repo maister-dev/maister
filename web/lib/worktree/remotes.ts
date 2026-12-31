@@ -1,6 +1,7 @@
 import "server-only";
 
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
 import { currentBranchName } from "./branches";
@@ -28,6 +29,8 @@ import {
 import { statusPorcelain } from "./working-tree";
 
 import { MaisterError } from "@/lib/errors";
+import { retryDigest } from "@/lib/agents/retry-digest";
+import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
 import { executeRepositoryGit } from "@/lib/project-config-persistence/git-process";
 import { redactUrl } from "@/lib/repo-source";
 import {
@@ -47,6 +50,8 @@ export type PushBranchArgs = {
   // Always pushed as the refspec `refs/heads/<branch>:refs/heads/<remoteBranch>`,
   // so a run's internal branch can be published under a public name.
   remoteBranch?: string;
+  /** A reviewed correction may only push to this single fetch/push identity. */
+  repositoryDigest?: string;
   force?: boolean;
   // ADR-181 D4 / ADR-141: with `force`, an EXPLICIT-SHA lease on the remote ref,
   // captured by the caller BEFORE the push (`null` = expect the ref absent).
@@ -111,6 +116,47 @@ function isNonFastForwardPush(stderrText: string): boolean {
     lower.includes("stale info") ||
     (lower.includes("[rejected]") && lower.includes("failed to push"))
   );
+}
+
+async function publicationDestination(projectRepoPath: string, remote: string) {
+  const [destinations, fetchUrl] = await Promise.all([
+    getRemotePushUrls({ projectRepoPath, name: remote }),
+    getRemoteUrl({ projectRepoPath, name: remote }),
+  ]);
+  const identity = destinations.length === 1 && normalizePublicationOrigin(destinations[0]);
+
+  if (!identity || !fetchUrl || normalizePublicationOrigin(fetchUrl) !== identity) return undefined;
+
+  return { digest: retryDigest(identity), url: destinations[0] };
+}
+
+export async function publicationRepositoryDigest(projectRepoPath: string, remote: string): Promise<string | undefined> {
+  return (await publicationDestination(projectRepoPath, remote))?.digest;
+}
+
+// Use a command-scoped remote so Git cannot resolve a modified alias between
+// verification and push. Keep raw URLs out of argv, diagnostics and receipts.
+async function reviewedPushDestination(repo: string, remote: string, digest: string) {
+  const destination = await publicationDestination(repo, remote);
+
+  if (!destination || destination.digest !== digest)
+    throw new MaisterError("CONFLICT", "The correction publication destination changed", {
+      details: { reason: "repository_identity_mismatch" },
+    });
+  const name = `maister-${randomUUID()}`;
+  const index = Number(NETWORK_GIT_ENV.GIT_CONFIG_COUNT ?? 0);
+
+  return {
+    name,
+    env: {
+      ...NETWORK_GIT_ENV,
+      GIT_CONFIG_COUNT: String(index + 2),
+      [`GIT_CONFIG_KEY_${index}`]: `remote.${name}.url`,
+      [`GIT_CONFIG_VALUE_${index}`]: destination.url,
+      [`GIT_CONFIG_KEY_${index + 1}`]: `remote.${name}.pushurl`,
+      [`GIT_CONFIG_VALUE_${index + 1}`]: destination.url,
+    },
+  };
 }
 
 // THE push primitive (ADR-181 D4): publish, branch sync and promotion all put a
@@ -185,6 +231,10 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
     "pushBranch",
   );
 
+  const destination = args.repositoryDigest
+    ? await reviewedPushDestination(repo, remote, args.repositoryDigest)
+    : { name: remote, env: NETWORK_GIT_ENV };
+
   try {
     const pushArgs = [
       "-C",
@@ -194,13 +244,13 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       ...(requireCreation ? ["--porcelain"] : []),
       ...(setUpstream ? ["--set-upstream"] : []),
       "--end-of-options",
-      remote,
+      destination.name,
       `${sourceRef}:refs/heads/${remoteBranch}`,
     ];
     const { stdout, stderr } = await execFileAsync("git", pushArgs, {
       signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
       maxBuffer: EXEC_MAX_BUFFER,
-      env: NETWORK_GIT_ENV,
+      env: destination.env,
     });
 
     // An equal existing head yields a successful "up to date" even with an
@@ -212,7 +262,7 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       });
     }
 
-    log.debug({ stdout, stderr }, "pushBranch done");
+    log.debug({ stdout: redactUrl(stdout), stderr: redactUrl(stderr) }, "pushBranch done");
   } catch (err) {
     if (err instanceof GitPushRejectedError) throw err;
     // git stderr embeds the resolved remote URL mid-message, which may carry

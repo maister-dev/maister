@@ -18,7 +18,7 @@ import {
   deriveWorkbenchGitActions,
   type WorkbenchGitAction,
 } from "@/lib/workbench-git/policy";
-import { resolveWorkspacePublishName } from "@/lib/workbench-git/publication";
+import { correctionPublicationReview, resolveWorkspacePublishName } from "@/lib/workbench-git/publication";
 import { pullRequestDefaults } from "@/lib/workbench-git/pull-request";
 import { isTaskResolutionFrozen } from "@/lib/runs/promote/workspace-lock";
 import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
@@ -87,6 +87,7 @@ export type GitStateResponse = {
   handoffRemote?: string | null;
   handoffAt?: string | null;
   suggestedPublicBranch: string | null;
+  publicationReviews?: { remote: string; token: string }[];
   pendingCreation?: { attemptId: string; remote: string; branch: string; head: string };
   upstream: BranchUpstream | null;
   remotes: string[];
@@ -528,6 +529,18 @@ export async function loadGitState(args: {
   }
 
   const newestRescue = git.rescueRefs[0] ?? null;
+  const publicationReviews: { remote: string; token: string }[] = [];
+
+  if (legacyWorkspace && git.head && run.executionWitness?.predecessorHandoff &&
+      !legacyWorkspace.branchDelivery?.continuationWitness && !pending) {
+    for (const remote of remotes) {
+      const token = await read("remotes", () => correctionPublicationReview({
+        runId: run.id, remote, workspace: legacyWorkspace, project, task, head: git.head!,
+      }));
+
+      if (token) publicationReviews.push({ remote, token });
+    }
+  }
 
   const continuationWitness =
     workspace?.branchDelivery?.continuationWitness ?? null;
@@ -669,6 +682,7 @@ export async function loadGitState(args: {
       ? new Date(workspace.handoffAt).toISOString()
       : facts.handoffAt,
     suggestedPublicBranch,
+    ...(run.executionWitness?.predecessorHandoff && legacyWorkspace && !pending ? { publicationReviews } : {}),
     ...(pending ? { pendingCreation: {
       attemptId: pending.attemptId, remote: pending.remote, branch: pending.branch, head: pending.head,
     } } : {}),

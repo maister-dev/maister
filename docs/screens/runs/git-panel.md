@@ -98,6 +98,9 @@ An unknown value opens the default section.
    head as the lease, and a remote that moved on asks again with its new head. A
    secondary **Handoff branch…** action opens the existing handoff form (remote
    + handoff branch name), unchanged.
+   For a correction, publishing sends the displayed name even when untouched
+   and the selected remote’s review token. A different repository, commit,
+   naming template or intervening publication requires a fresh review.
    After an interrupted create-only correction, the form shows the pending
    destination. The confirmation dialog compares the previous ref and commit
    with the proposed ref and current commit. Confirmation sends the explicit

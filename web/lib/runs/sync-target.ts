@@ -47,6 +47,8 @@ import {
 import {
   publishedTarget,
   recordPublished,
+  requireCorrectionSource,
+  updateCorrectionPublication,
   type PublishedTarget,
 } from "@/lib/workbench-git/publication";
 import { lifecycleClaimIsStale } from "@/lib/runs/lifecycle-claim";
@@ -90,6 +92,7 @@ import {
   inspectDeliveryBase,
   localBranchHead,
   mergeFromRef,
+  pushBranch,
   rebaseOntoRef,
   remoteBranchHead,
   remoteTrackingBranchHead,
@@ -362,6 +365,41 @@ export async function pushWithLease(
       ? { remote: target.remote, remoteBranch: target.remoteBranch }
       : {}),
   });
+}
+
+/** A sync can rewrite history, but never adopt a new repository or a newer remote lease. */
+export async function pushSyncPublication(args: {
+  db: Db;
+  runId: string;
+  worktree: string;
+  branch: string;
+  remoteShaBefore: string | null;
+  target: PublishedTarget;
+  head: string;
+  onCorrectionPushed?: () => void;
+}): Promise<{ pushed: true; source?: PublishedTarget["source"] } | { pushed: false; leaseFailed: true }> {
+  const { db, runId, worktree, branch, remoteShaBefore, target, head } = args;
+  const authorize = async () => assertNativeProjectPublication(() => db, await loadRun(db, runId));
+
+  if (!target.source) {
+    await authorize();
+    return pushWithLease(worktree, branch, remoteShaBefore, target);
+  }
+  if (remoteShaBefore !== target.source.head)
+    throw new MaisterError("CONFLICT", "The published correction head changed", {
+      details: { reason: "prior_head_changed" },
+    });
+  const source = await updateCorrectionPublication({
+    projectRepoPath: worktree, remote: target.remote, branch: target.remoteBranch,
+    localBranch: branch, head, prior: target.source, confirmedHead: remoteShaBefore,
+    authorize,
+    push: async (input) => {
+      await pushBranch(input);
+      args.onCorrectionPushed?.();
+    },
+  });
+
+  return { pushed: true, source };
 }
 
 // The SHA an update applies onto, as the last fetch left it.
@@ -702,6 +740,7 @@ async function settleAttempt(
         workspaceId: claim.workspaceId,
         remote: args.pushedTo.remote,
         branch: args.pushedTo.remoteBranch,
+        source: args.pushedTo.source,
         at: args.now(),
         fence: { kind: "lifecycle", attemptId: claim.lifecycleAttemptId },
       });
@@ -958,9 +997,14 @@ export async function syncRunTarget(
     publishedRemote: workspace.publishedRemote as string | null,
   });
 
-  if (input.push ?? published) assertIndependentPublicationAllowed(workspace.branchDelivery);
-  if (input.push ?? published)
+  if (input.push ?? published) {
+    assertIndependentPublicationAllowed(workspace.branchDelivery);
     await assertNativeProjectPublication(() => db, run);
+    if (run.executionWitness?.predecessorHandoff)
+      pushTarget.source = await requireCorrectionSource(
+        repo, pushTarget.remote, pushTarget.remoteBranch, workspace.branchDelivery?.publishedSource,
+      );
+  }
   let remoteShaBefore: string | null = null;
   let remoteShaIndeterminate = false;
 
@@ -981,6 +1025,10 @@ export async function syncRunTarget(
   // publication has would leave the branch. Refused BEFORE anything moves,
   // unless a human confirmed exactly that head. Onto the publication the update
   // brings them in, and without a push nothing leaves.
+  if (pushTarget.source && remoteShaBefore !== pushTarget.source.head)
+    throw new MaisterError("CONFLICT", "The published correction head changed", {
+      details: { reason: "prior_head_changed" },
+    });
   if ((input.push ?? published) && published && syncRef.kind === "branch") {
     await assertPushKeepsPublication({
       runId,
@@ -999,6 +1047,15 @@ export async function syncRunTarget(
   // 3. THE CLAIM (one FOR UPDATE tx): double fence + attempt allocation + slot.
   const claim: Claim = await db.transaction(async (tx: Db) => {
     const ws = await loadWorkspaceForUpdate(tx, runId);
+
+    if (pushTarget.source && (
+      ws.publishedRemote !== pushTarget.remote || ws.publishedBranch !== pushTarget.remoteBranch ||
+      ws.branchDelivery?.publishedSource?.repositoryDigest !== pushTarget.source.repositoryDigest ||
+      ws.branchDelivery?.publishedSource?.head !== pushTarget.source.head
+    ))
+      throw new MaisterError("CONFLICT", "The correction publication changed before sync", {
+        details: { reason: "review_source_changed" },
+      });
     // The run is re-read UNDER ITS OWN LOCK and re-validated here. The gate above
     // ran on a lock-free select, and a git exec plus a network ls-remote have
     // executed since — a window wide enough for the user to hit Abandon. `runs` is
@@ -1481,13 +1538,9 @@ export async function syncRunTarget(
       // The LAST cancellation checkpoint before the only irreversible act in the
       // whole sync.
       await advancePhaseOrCancel(db, claim, runId, "pushing", { headShaAfter });
-      await assertNativeProjectPublication(() => db, await loadRun(db, runId));
-      const push = await pushWithLease(
-        worktree,
-        branch,
-        remoteShaBefore,
-        pushTarget,
-      );
+      const push = await pushSyncPublication({
+        db, runId, worktree, branch, remoteShaBefore, target: pushTarget, head: headShaAfter,
+      });
 
       if (!push.pushed) {
         await failAttempt(
@@ -1501,6 +1554,7 @@ export async function syncRunTarget(
           `force-with-lease push rejected — ${branch} moved on origin; the local rebase result is kept, retry the sync`,
         );
       }
+      pushTarget.source = push.source;
       pushed = true;
     }
 
@@ -1977,6 +2031,8 @@ async function driveSyncResolver(
   // attempt `failed` (the ledger would contradict the remote, and a retry would
   // rebase from state that is no longer what origin has).
   let pushCommitted = false;
+  let correctionAwaitingReadback = false;
+  let pushedTo: PublishedTarget | undefined;
   let headShaAfter: string | null = null;
 
   try {
@@ -2054,14 +2110,12 @@ async function driveSyncResolver(
       }
 
       // The last cancellation checkpoint before the irreversible push.
-      await advancePhaseOrCancel(db, claim, runId, "pushing");
-      await assertNativeProjectPublication(() => db, await loadRun(db, runId));
-      const push = await pushWithLease(
-        worktree,
-        branch,
-        args.remoteShaBefore,
-        args.pushTarget,
-      );
+      await advancePhaseOrCancel(db, claim, runId, "pushing", { headShaAfter });
+      const push = await pushSyncPublication({
+        db, runId, worktree, branch, remoteShaBefore: args.remoteShaBefore,
+        target: args.pushTarget, head: headShaAfter,
+        onCorrectionPushed: () => { correctionAwaitingReadback = true; },
+      });
 
       if (!push.pushed) {
         await teardownSession();
@@ -2081,6 +2135,7 @@ async function driveSyncResolver(
           `force-with-lease push rejected — ${branch} moved on origin; retry the sync`,
         );
       }
+      pushedTo = { ...args.pushTarget, source: push.source };
       pushed = true;
       // The remote now carries the resolved commit — irreversible from here.
       pushCommitted = true;
@@ -2107,7 +2162,7 @@ async function driveSyncResolver(
       headMoved: true,
       headShaAfter,
       pushed,
-      pushedTo: args.pushTarget,
+      pushedTo,
       now,
       flipRunningToReview: true,
     });
@@ -2128,7 +2183,8 @@ async function driveSyncResolver(
     // the remote branch/PR, and the ledger would all disagree, and a retry would
     // rebase from a base origin no longer has. A landed push is never rolled
     // back; the post-push bookkeeping below is best-effort and reconcilable.
-    if (!settled && !pushCommitted) {
+    // Recovery re-verifies the exact commit. Never roll it back on a failed readback.
+    if (!settled && !pushCommitted && !correctionAwaitingReadback) {
       await failResolver({
         db,
         claim,
@@ -2170,6 +2226,7 @@ async function driveSyncResolver(
         // null over it if that ever stops holding.
         headShaAfter: headShaAfter ?? undefined,
         pushed: true,
+        pushedTo,
         now,
         flipRunningToReview: true,
       }).catch(() => undefined);

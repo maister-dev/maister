@@ -10,14 +10,13 @@ import type { WorkspaceBranchDeliveryRecord } from "./branch-continuation";
 import { and, eq, gt, sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
-import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { getDb } from "@/lib/db/client";
 import { workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { branchNameSchema } from "@/lib/git-ref-names";
 import { RELEASED_LIFECYCLE_CLAIM } from "@/lib/runs/lifecycle-claim";
-import { GitPushRejectedError, getRemotePushUrls, getRemoteUrl, remoteBranchHead } from "@/lib/worktree/remotes";
+import { GitPushRejectedError, isCommitAncestor, publicationRepositoryDigest, remoteBranchHead } from "@/lib/worktree/remotes";
 import {
   DEFAULT_PUBLIC_BRANCH_TEMPLATE,
   attemptFromBranch,
@@ -236,14 +235,84 @@ export async function verifyPublishedSource(
   return { remote, branch, head, repositoryDigest };
 }
 
-async function publicationRepositoryDigest(projectRepoPath: string, remote: string): Promise<string | undefined> {
-  const [destinations, fetchUrl] = await Promise.all([
-    getRemotePushUrls({ projectRepoPath, name: remote }),
-    getRemoteUrl({ projectRepoPath, name: remote }),
-  ]);
-  const identity = destinations.length === 1 && normalizePublicationOrigin(destinations[0]);
-  if (!identity || !fetchUrl || normalizePublicationOrigin(fetchUrl) !== identity) return undefined;
-  return retryDigest(identity);
+/** A user can edit the suggested name, but the facts behind the suggestion must still match. */
+export async function correctionPublicationReview(input: {
+  runId: string;
+  remote: string;
+  head: string;
+  workspace: WorkspacePublishNameInput["workspace"] & { id: string; parentRepoPath: string; publishedAt?: Date | null };
+  project: WorkspacePublishNameInput["project"];
+  task: WorkspacePublishNameInput["task"];
+}): Promise<string | null> {
+  const { workspace, remote, project, task } = input;
+  const repositoryDigest = await publicationRepositoryDigest(workspace.parentRepoPath, remote);
+
+  if (!repositoryDigest) return null;
+
+  return retryDigest({
+    runId: input.runId, workspaceId: workspace.id, head: input.head, remote, repositoryDigest,
+    branch: workspace.branch, publishedRemote: workspace.publishedRemote ?? null,
+    publishedBranch: workspace.publishedBranch ?? null, publishedAt: workspace.publishedAt?.toISOString() ?? null,
+    source: workspace.branchDelivery?.publishedSource ?? null, pending: workspace.branchDelivery?.pendingCreation ?? null,
+    template: project?.publicBranchTemplate ?? null, taskKey: project?.taskKey ?? null,
+    number: task?.number ?? null, title: task?.title ?? null, prUrl: workspace.prUrl ?? null,
+  });
+}
+
+function correctionDestinationChanged(): MaisterError {
+  return new MaisterError("CONFLICT", "The correction publication destination changed", {
+    details: { reason: "repository_identity_mismatch" },
+  });
+}
+
+/** Fail before worktree edits as well as when the push is about to run. */
+export async function requireCorrectionSource(
+  projectRepoPath: string,
+  remote: string,
+  branch: string,
+  prior: PublishedSource | undefined,
+): Promise<PublishedSource> {
+  if (!prior || prior.remote !== remote || prior.branch !== branch ||
+    prior.repositoryDigest !== await publicationRepositoryDigest(projectRepoPath, remote))
+    throw correctionDestinationChanged();
+  return prior;
+}
+
+/** A correction's recorded public name is only usable with its original repository and lease. */
+export async function updateCorrectionPublication(args: {
+  projectRepoPath: string;
+  remote: string;
+  branch: string;
+  localBranch: string;
+  head: string;
+  prior: PublishedSource | undefined;
+  confirmedHead?: string;
+  authorize: () => Promise<void>;
+  push: (input: PushBranchArgs) => Promise<void>;
+}): Promise<PublishedSource> {
+  const { projectRepoPath, remote, branch, head } = args;
+  const prior = await requireCorrectionSource(projectRepoPath, remote, branch, args.prior);
+  const observed = await remoteBranchHead({ projectRepoPath, remote, branch });
+
+  if (observed !== head) {
+    if (observed !== prior.head || (args.confirmedHead && args.confirmedHead !== prior.head))
+      throw new MaisterError("CONFLICT", "The published correction head changed", {
+        details: { reason: "prior_head_changed" },
+      });
+    if (!args.confirmedHead && !await isCommitAncestor({ projectRepoPath, ancestor: prior.head, descendant: head }))
+      throw new GitPushRejectedError("The correction would replace published history");
+    await args.authorize();
+    await args.push({
+      projectRepoPath, remote, branch: args.localBranch, remoteBranch: branch,
+      sourceCommit: head, requireExistingLeaseSha: prior.head, repositoryDigest: prior.repositoryDigest,
+    });
+  } else {
+    await args.authorize();
+  }
+  const source = await verifyPublishedSource(projectRepoPath, remote, branch, head);
+
+  if (!source || source.repositoryDigest !== prior.repositoryDigest) throw correctionDestinationChanged();
+  return source;
 }
 
 export function defaultPublicationRemote(remotes: string[]): string | null {
@@ -366,7 +435,7 @@ export async function createFreshPublication(args: {
   try {
     await args.push({
       projectRepoPath, remote, branch: args.localBranch, remoteBranch: branch,
-      sourceCommit: head, force: true, leaseSha: null,
+      sourceCommit: head, force: true, leaseSha: null, repositoryDigest,
     });
   } catch (error) {
     // A confirmed lease rejection (including a concurrent equal ref) rules
