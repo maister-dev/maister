@@ -138,6 +138,15 @@ export type ExistingBranchUpdateConfirmation = z.infer<
 >;
 
 export type WorkspaceBranchDeliveryRecord = {
+  /** Persisted only after proving the destination absent under a live claim. */
+  pendingCreation?: Readonly<{
+    kind: "lifecycle" | "promotion";
+    attemptId: string;
+    remote: string;
+    branch: string;
+    head: string;
+    repositoryDigest: string;
+  }>;
   publishedSource?: Readonly<{
     remote: string;
     branch: string;

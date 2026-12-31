@@ -191,17 +191,7 @@ export async function markPromotionFailed(
 
     if (!ws || ws.promotionAttemptId !== attemptId) return;
     const mergedBranchDelivery = branchDelivery
-      ? {
-          ...branchDelivery,
-          ...(branchDelivery.continuationWitness === undefined &&
-          ws.branchDelivery?.continuationWitness !== undefined
-            ? { continuationWitness: ws.branchDelivery.continuationWitness }
-            : {}),
-          ...(branchDelivery.continuationReceipt === undefined &&
-          ws.branchDelivery?.continuationReceipt !== undefined
-            ? { continuationReceipt: ws.branchDelivery.continuationReceipt }
-            : {}),
-        }
+      ? { ...ws.branchDelivery, ...branchDelivery }
       : undefined;
     await tx
       .update(workspaces)
@@ -563,6 +553,7 @@ export async function publicBranchForPromotion(
       publishedBranch: claim.workspace.publishedBranch,
       publishedRemote: claim.workspace.publishedRemote,
       prUrl: claim.workspace.prUrl,
+      branchDelivery: claim.workspace.branchDelivery,
     },
     project,
     task,

@@ -69,6 +69,7 @@ import { assertPushKeepsPublication } from "@/lib/runs/publication-guard";
 import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { closingReferenceForRun } from "@/lib/tasks/external-source/service";
 import {
+  createFreshPublication,
   recordPublished,
   requiresNewPublication,
   type PublishedTarget,
@@ -303,11 +304,10 @@ export async function promotePullRequestSideEffect(args: {
     const publicBranch = await publicBranchForPromotion(db, claim, project);
 
     assertDedicatedPublicBranch(publicBranch, project?.mainBranch, workspace.baseBranch, claim.resolvedTarget);
-    const forcedPr = requiresNewPublication(claim.run, workspace, "origin", publicBranch)
-      ? { leaseSha: null }
-      : squashesRunHistory(claim)
-        ? await guardForcedPrPush(claim, runId, publicBranch)
-        : null;
+    const createOnly = requiresNewPublication(claim.run, workspace, "origin", publicBranch);
+    const forcedPr = !createOnly && squashesRunHistory(claim)
+      ? await guardForcedPrPush(claim, runId, publicBranch)
+      : null;
 
     await squashForCommitPolicy(claim, runId, delivery.base);
 
@@ -329,17 +329,31 @@ export async function promotePullRequestSideEffect(args: {
       );
     }
 
-    await assertNativeProjectPublication(() => db, claim.run);
-    await authorizePromotionEffect(db, claim, ctx);
-    await pushBranch({
-      projectRepoPath: workspace.parentRepoPath,
-      remote: "origin",
-      branch: workspace.branch,
-      remoteBranch: publicBranch,
-      setUpstream: true,
-      // A fresh correction requires absence, a squash the exact pre-squash lease.
-      ...(forcedPr ? { force: true, leaseSha: forcedPr.leaseSha } : {}),
-    });
+    const authorize = async (): Promise<void> => {
+      await assertNativeProjectPublication(() => db, claim.run);
+      await authorizePromotionEffect(db, claim, ctx);
+    };
+    const projectRepoPath = workspace.parentRepoPath;
+
+    if (createOnly) {
+      await createFreshPublication({
+        database: db, workspaceId: workspace.id,
+        fence: { kind: "promotion", attemptId: claim.attemptId },
+        projectRepoPath, remote: "origin", branch: publicBranch, localBranch: workspace.branch, head: sourceHead,
+        observedHead: await remoteBranchHead({ projectRepoPath, remote: "origin", branch: publicBranch }),
+        authorize, push: pushBranch,
+      });
+    } else {
+      await authorize();
+      await pushBranch({
+        projectRepoPath,
+        remote: "origin",
+        branch: workspace.branch,
+        remoteBranch: publicBranch,
+        setUpstream: true,
+        ...(forcedPr ? { force: true, leaseSha: forcedPr.leaseSha } : {}),
+      });
+    }
     await recordPublished({
       database: db,
       workspaceId: workspace.id,

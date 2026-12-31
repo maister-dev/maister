@@ -1,32 +1,30 @@
 import "server-only";
 
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { TaskLaunchExecutionWitness } from "@/lib/tasks/execution-witness-types";
 import type { BranchUpstream } from "@/lib/worktree";
 import type { PrResult } from "@/lib/runs/pr-adapter";
+import type { PushBranchArgs } from "@/lib/worktree/remotes";
 import type { WorkspaceBranchDeliveryRecord } from "./branch-continuation";
 
-import { and, eq, gt, sql } from "drizzle-orm";
+import { and, eq, gt, sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { branchNameSchema } from "@/lib/git-ref-names";
 import { RELEASED_LIFECYCLE_CLAIM } from "@/lib/runs/lifecycle-claim";
-import { getRemotePushUrls, getRemoteUrl, remoteBranchHead } from "@/lib/worktree/remotes";
+import { GitPushRejectedError, getRemotePushUrls, getRemoteUrl, remoteBranchHead } from "@/lib/worktree/remotes";
 import {
   DEFAULT_PUBLIC_BRANCH_TEMPLATE,
   attemptFromBranch,
   renderPublicBranchName,
 } from "@/lib/workbench-git/public-branch-name";
 
-// FIXME(any): dual drizzle-orm peer-dep variants — callers pass their own
-// drizzle handle (the app client, a transaction, or a test container's).
-type Db = any;
-
-const { workspaces } = schemaModule as unknown as Record<string, any>;
+type Db = Pick<ExecutionDb, "update">;
 
 const log = pino({
   name: "workbench-git-publication",
@@ -172,6 +170,7 @@ export type WorkspacePublishNameInput = PublicationRun & {
     publishedBranch?: string | null;
     publishedRemote?: string | null;
     prUrl?: string | null;
+    branchDelivery?: WorkspaceBranchDeliveryRecord | null;
   };
   project?: {
     publicBranchTemplate?: string | null;
@@ -188,12 +187,14 @@ export function resolveWorkspacePublishName(input: WorkspacePublishNameInput): {
   name: string;
   source: PublishNameSource;
 } {
+  const pending = input.workspace.branchDelivery?.pendingCreation;
+
   return resolvePublishName({
     runId: input.runId,
     executionWitness: input.executionWitness,
     internalBranch: input.workspace.branch,
     remote: input.remote,
-    requested: input.requested,
+    requested: input.requested ?? (pending?.remote === input.remote ? pending.branch : null),
     template: input.project?.publicBranchTemplate,
     taskKey:
       input.task && input.project?.taskKey
@@ -223,19 +224,26 @@ export async function verifyPublishedSource(
   branch: string,
   head: string,
 ): Promise<PublishedSource | undefined> {
-  const [destinations, fetchUrl] = await Promise.all([
-    getRemotePushUrls({ projectRepoPath, name: remote }),
-    getRemoteUrl({ projectRepoPath, name: remote }),
-  ]);
-  const identity = destinations.length === 1 && normalizePublicationOrigin(destinations[0]);
-  if (!identity || !fetchUrl || normalizePublicationOrigin(fetchUrl) !== identity) return undefined;
+  const repositoryDigest = await publicationRepositoryDigest(projectRepoPath, remote);
+
+  if (!repositoryDigest) return undefined;
   const observed = await remoteBranchHead({ projectRepoPath, remote, branch });
 
   if (observed !== head)
     throw new MaisterError("CONFLICT", "The published branch no longer matches the pushed commit", {
       details: { reason: "prior_head_changed" },
     });
-  return { remote, branch, head, repositoryDigest: retryDigest(identity) };
+  return { remote, branch, head, repositoryDigest };
+}
+
+async function publicationRepositoryDigest(projectRepoPath: string, remote: string): Promise<string | undefined> {
+  const [destinations, fetchUrl] = await Promise.all([
+    getRemotePushUrls({ projectRepoPath, name: remote }),
+    getRemoteUrl({ projectRepoPath, name: remote }),
+  ]);
+  const identity = destinations.length === 1 && normalizePublicationOrigin(destinations[0]);
+  if (!identity || !fetchUrl || normalizePublicationOrigin(fetchUrl) !== identity) return undefined;
+  return retryDigest(identity);
 }
 
 export function defaultPublicationRemote(remotes: string[]): string | null {
@@ -268,10 +276,89 @@ export type RecordPublishedInput = {
   fence: { kind: "lifecycle" | "promotion"; attemptId: string };
 };
 
+function publicationFence(claim: RecordPublishedInput["fence"]): SQL[] {
+  return claim.kind === "lifecycle"
+    ? [
+        eq(workspaces.lifecycleOperationAttemptId, claim.attemptId),
+        eq(workspaces.lifecycleOperationState, "claiming"),
+        gt(workspaces.lifecycleOperationLeaseExpiresAt, new Date()),
+      ]
+    : [
+        eq(workspaces.promotionAttemptId, claim.attemptId),
+        eq(workspaces.promotionState, "claiming"),
+      ];
+}
+
+/** A fresh correction may reconcile only its own pinned, create-only attempt. */
+export async function createFreshPublication(args: {
+  database: ExecutionDb;
+  workspaceId: string;
+  fence: RecordPublishedInput["fence"];
+  projectRepoPath: string;
+  remote: string;
+  branch: string;
+  localBranch: string;
+  head: string;
+  observedHead: string | null;
+  authorize: () => Promise<void>;
+  push: (input: PushBranchArgs) => Promise<void>;
+}): Promise<void> {
+  const { database, workspaceId, fence, projectRepoPath, remote, branch, head } = args;
+  const repositoryDigest = await publicationRepositoryDigest(projectRepoPath, remote);
+
+  if (!repositoryDigest) {
+    throw new MaisterError("PRECONDITION", "The correction requires one verifiable Git destination", {
+      details: { reason: "repository_identity_mismatch" },
+    });
+  }
+  await args.authorize();
+  const owner = and(eq(workspaces.id, workspaceId), ...publicationFence(fence));
+
+  if (args.observedHead !== null) {
+    const [row] = await database.select({ delivery: workspaces.branchDelivery })
+      .from(workspaces).where(owner);
+    const previous: WorkspaceBranchDeliveryRecord["pendingCreation"] = row?.delivery?.pendingCreation;
+
+    if (previous?.attemptId && previous.kind === fence.kind && previous.remote === remote &&
+        previous.branch === branch && previous.repositoryDigest === repositoryDigest &&
+        previous.head === head && args.observedHead === head) {
+      log.info({ workspaceId, previousAttemptId: previous.attemptId, attemptId: fence.attemptId },
+        "reconciled interrupted branch creation");
+      return;
+    }
+    throw new MaisterError("CONFLICT", "Choose a new public branch for this correction", {
+      details: { reason: "fresh_branch_required" },
+    });
+  }
+
+  const pendingCreation = { ...fence, remote, branch, head, repositoryDigest };
+  const [saved] = await database.update(workspaces).set({
+    branchDelivery: sql`coalesce(${workspaces.branchDelivery}, '{"target":null,"error":null}'::jsonb) || ${JSON.stringify({ pendingCreation })}::jsonb`,
+  }).where(owner).returning({ id: workspaces.id });
+
+  if (!saved) throw new MaisterError("CONFLICT", "Publication claim lost before branch creation");
+  try {
+    await args.push({
+      projectRepoPath, remote, branch: args.localBranch, remoteBranch: branch,
+      sourceCommit: head, force: true, leaseSha: null,
+    });
+  } catch (error) {
+    // A confirmed lease rejection (including a concurrent equal ref) rules
+    // out ownership. Transport uncertainty retains the attempt for readback.
+    if (error instanceof GitPushRejectedError) {
+      await database.update(workspaces).set({
+        branchDelivery: sql`${workspaces.branchDelivery} - 'pendingCreation'`,
+      }).where(and(eq(workspaces.id, workspaceId),
+        sql`${workspaces.branchDelivery}->'pendingCreation'->>'attemptId' = ${fence.attemptId}`));
+    }
+    throw error;
+  }
+}
+
 // ADR-181 D4 step 6 — the ONE writer of `published_branch/remote/at`, run only
 // AFTER the push succeeded, under the claim that pushed. A push that landed
-// while this write failed is recovered by the retry: the upstream names the
-// same branch, the push is a no-op, and this records it.
+// while this write failed is recovered through the upstream for ordinary
+// Runs, or the persisted create-only attempt for a fresh correction.
 export async function recordPublished(
   args: RecordPublishedInput,
 ): Promise<void> {
@@ -279,17 +366,6 @@ export async function recordPublished(
   const source = args.localSource
     ? await verifyPublishedSource(args.localSource.projectRepoPath, args.remote, args.branch, args.localSource.head)
     : args.source;
-  const fence =
-    args.fence.kind === "lifecycle"
-      ? [
-          eq(workspaces.lifecycleOperationAttemptId, args.fence.attemptId),
-          eq(workspaces.lifecycleOperationState, "claiming"),
-          gt(workspaces.lifecycleOperationLeaseExpiresAt, new Date()),
-        ]
-      : [
-          eq(workspaces.promotionAttemptId, args.fence.attemptId),
-          eq(workspaces.promotionState, "claiming"),
-        ];
   const rows = await client
     .update(workspaces)
     .set({
@@ -297,10 +373,15 @@ export async function recordPublished(
       publishedRemote: args.remote,
       publishedAt: args.at,
       branchDelivery: source
-        ? sql`coalesce(${workspaces.branchDelivery}, '{"target":null,"error":null}'::jsonb) || ${JSON.stringify({ publishedSource: source })}::jsonb`
+        ? sql`coalesce(${workspaces.branchDelivery} - 'pendingCreation', '{"target":null,"error":null}'::jsonb) || ${JSON.stringify({ publishedSource: source })}::jsonb`
         : sql`${workspaces.branchDelivery} - 'publishedSource'`,
     })
-    .where(and(eq(workspaces.id, args.workspaceId), ...fence))
+    .where(and(
+      eq(workspaces.id, args.workspaceId),
+      ...publicationFence(args.fence),
+      sql`(${workspaces.branchDelivery}->'pendingCreation' IS NULL OR
+        ${workspaces.branchDelivery}->'pendingCreation' @> ${JSON.stringify(source ?? null)}::jsonb)`,
+    ))
     .returning({ id: workspaces.id });
 
   if (rows.length === 0) {

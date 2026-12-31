@@ -2796,9 +2796,59 @@ it("IT-DAC-09: reconstructs preserved snapshot worktree in isolation, blocks una
       remote: "origin", branchName: predecessorBranch, snapshotDirty: false,
       commitMessage: null, force: true, expectedHead: preservedSha,
     })).rejects.toMatchObject({ code: "CONFLICT" });
-    await deliverRunIfAutoReady(succRunId, database.db);
-    expect(await remoteHead(remote, predecessorBranch)).toBe(preservedSha);
-    expect(await remoteHead(remote, state.suggestedPublicBranch!)).toBe(candidate);
+    // A pre-existing equal SHA is not a receipt for this Run.
+    await gitIn(fixture.repo, ["push", "origin", `${candidate}:refs/heads/feature/unowned`]);
+    await expect(exportWorkbenchBranch(succRunId, {
+      remote: "origin", branchName: "feature/unowned", snapshotDirty: false,
+      commitMessage: null, force: false,
+    })).rejects.toMatchObject({ details: { reason: "fresh_branch_required" } });
+
+    const publication = await import("@/lib/workbench-git/publication");
+    const { promoteRun } = await import("@/lib/runs/promote");
+    const git = await import("@/lib/worktree");
+    const push = vi.spyOn(git, "pushBranch");
+    const interruption = vi.spyOn(publication, "verifyPublishedSource")
+      .mockRejectedValueOnce(new Error("interrupted after Git created the ref"));
+    const retryDelivery = () => promoteRun(
+      succRunId, {}, { sessionUser: { id: fixture.userId }, authorize: async () => undefined }, database.db,
+    );
+
+    try {
+      await deliverRunIfAutoReady(succRunId, database.db);
+      expect(await remoteHead(remote, predecessorBranch)).toBe(preservedSha);
+      expect(await remoteHead(remote, state.suggestedPublicBranch!)).toBe(candidate);
+      const [interrupted] = await database.db.select().from(workspaces).where(eq(workspaces.id, succWorkspace.id));
+
+      expect(interrupted.publishedBranch).toBeNull();
+      expect(interrupted.branchDelivery?.pendingCreation).toMatchObject({
+        attemptId: interrupted.promotionAttemptId, kind: "promotion",
+        branch: state.suggestedPublicBranch, remote: "origin", head: candidate,
+      });
+      expect(push).toHaveBeenCalledOnce();
+      // An unrelated advance after the interruption must not be credited to this attempt.
+      const competing = await commitFile(fixture.repo, "competitor.txt", "competing edit", "Competing publication");
+      const publicRef = `refs/heads/${state.suggestedPublicBranch}`;
+
+      await gitIn(fixture.repo, ["push", "origin", `+${competing}:${publicRef}`]);
+      await expect(retryDelivery()).rejects.toMatchObject({ details: { reason: "fresh_branch_required" } });
+      expect(await remoteHead(remote, state.suggestedPublicBranch!)).toBe(competing);
+      await gitIn(remote, ["update-ref", publicRef, candidate, competing]);
+      await database.db.update(workspaces).set({
+        promotionState: "claiming", promotionClaimedAt: new Date(0),
+      }).where(eq(workspaces.id, succWorkspace.id));
+      await retryDelivery();
+      expect(push).toHaveBeenCalledOnce();
+      const [recovered] = await database.db.select().from(workspaces).where(eq(workspaces.id, succWorkspace.id));
+
+      expect(recovered.branchDelivery?.pendingCreation).toBeUndefined();
+      expect(recovered).toMatchObject({
+        promotionState: "done", publishedBranch: state.suggestedPublicBranch,
+        branchDelivery: { publishedSource: { head: candidate } },
+      });
+    } finally {
+      interruption.mockRestore();
+      push.mockRestore();
+    }
     const retry = await exportWorkbenchBranch(succRunId, {
       remote: "origin", branchName: null, snapshotDirty: false, commitMessage: null, force: false,
     });

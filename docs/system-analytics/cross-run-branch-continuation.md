@@ -107,8 +107,13 @@ issue-closing instruction. Confirmation authorizes one candidate. Ordinary
 export, handoff and sync pushes remain unavailable after verification.
 
 With continuation off, a correction uses a distinct public name and a
-create-only lease. Retry can verify the same recorded candidate, but a
-different existing head requires a new destination.
+create-only lease. After observing an absent destination and authorizing
+the effect, Web records the claim, repository digest, remote, branch and
+exact source commit in `branchDelivery.pendingCreation`. A retry can
+reconcile that attempt at the recorded commit without another push.
+A pre-existing equal ref without that evidence, a definitive rejection
+or a competing head cannot prove creation. Recording the verified
+publication consumes the pending attempt.
 
 ## Expectations
 

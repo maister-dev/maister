@@ -28,13 +28,14 @@ import { requireLegacyWorkspacePaths } from "@/lib/execution-host/legacy-workspa
 import { RetainedWorkspacePublishSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { commitsFromSnapshot } from "@/lib/runs/execution-policy";
 import { syncRunTarget } from "@/lib/runs/sync-target";
-import { defaultPublicationRemote, requiresNewPublication, verifyPublishedSource } from "@/lib/workbench-git/publication";
+import { createFreshPublication, defaultPublicationRemote, requiresNewPublication, verifyPublishedSource } from "@/lib/workbench-git/publication";
 import {
   deliveryHistoryStats,
   listRemotes,
   promoteLocalMerge,
   promoteRebaseMerge,
   pushBranch,
+  remoteBranchHead,
   resolveBaseCommit,
   squashRunBranch,
   statusPorcelain,
@@ -369,7 +370,7 @@ export async function publishWorkspaceDelivery(args: {
     const [saved] = await db
       .update(workspaces)
       .set({
-        branchDelivery: { target: publication, error: null },
+        branchDelivery: { ...workspace.branchDelivery, target: publication, error: null },
         promotionClaimedAt: new Date(),
       })
       .where(
@@ -391,20 +392,22 @@ export async function publishWorkspaceDelivery(args: {
 
     // Revalidate live authority immediately before the external Git push
     // (ADR-255 EDGE-DAD-02: concurrent cancel/hold/revocation must halt before effect).
-    await authorizePromotionEffect(db, claim, ctx);
+    const { remote, remoteBranch } = publication;
+    const projectRepoPath = workspace.parentRepoPath;
 
-    // A normal push is idempotent at the same SHA and refuses to overwrite
-    // commits added to the public branch while the delivery was interrupted.
-    await pushBranch({
-      projectRepoPath: workspace.parentRepoPath,
-      remote: publication.remote,
-      branch: workspace.branch,
-      remoteBranch: publication.remoteBranch,
-      setUpstream: true,
-      ...(requiresNewPublication(claim.run, workspace, publication.remote, publication.remoteBranch)
-        ? { force: true, leaseSha: null }
-        : {}),
-    });
+    if (requiresNewPublication(claim.run, workspace, remote, remoteBranch)) {
+      await createFreshPublication({
+        database: db, workspaceId: workspace.id,
+        fence: { kind: "promotion", attemptId: claim.attemptId },
+        projectRepoPath, remote, branch: remoteBranch, localBranch: workspace.branch, head: commit,
+        observedHead: await remoteBranchHead({ projectRepoPath, remote, branch: remoteBranch }),
+        authorize: () => authorizePromotionEffect(db, claim, ctx),
+        push: pushBranch,
+      });
+    } else {
+      await authorizePromotionEffect(db, claim, ctx);
+      await pushBranch({ projectRepoPath, remote, branch: workspace.branch, remoteBranch, setUpstream: true });
+    }
 
     const source = await verifyPublishedSource(
       workspace.parentRepoPath, publication.remote, publication.remoteBranch, commit,

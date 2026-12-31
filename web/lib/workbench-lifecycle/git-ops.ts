@@ -30,6 +30,7 @@ import { assertNativeProjectPublication } from "@/lib/brain/knowledge-project-pu
 import { MaisterError } from "@/lib/errors";
 import {
   assertDedicatedPublicBranch,
+  createFreshPublication,
   defaultPublicationRemote,
   requiresNewPublication,
   resolveWorkspacePublishName,
@@ -565,14 +566,6 @@ export async function exportWorkbenchBranch(
       branch: publicBranch,
     });
 
-    if (createOnly && observedHead !== null) {
-      throw new MaisterError(
-        "CONFLICT",
-        "Choose a new public branch for this correction",
-        { details: { reason: "fresh_branch_required" } },
-      );
-    }
-
     log.info(
       {
         runId,
@@ -590,23 +583,35 @@ export async function exportWorkbenchBranch(
     // Nothing undoes the push: re-prove the slot after the snapshot and the
     // network read, so a publish whose lease lapsed never pushes.
     const head = await deps.headCommit({ worktreePath: workspace.worktreePath });
-    await deps.renewLifecycleOperationLease({
-      workspaceId: workspace.id,
-      attemptId: claim.attemptId,
-    });
-    try {
-      await assertNativeProjectPublication(db, ctx.run);
-      await deps.pushBranch({
-        projectRepoPath: workspace.parentRepoPath,
-        remote,
-        branch: workspace.branch,
-        remoteBranch: publicBranch,
-        setUpstream: true,
-        force: createOnly || args.force,
-        // The explicit-SHA lease is the confirmed head: a remote that moved on
-        // since is refused, naming its new head for a fresh confirmation.
-        ...(createOnly ? { leaseSha: null } : args.force ? { leaseSha: args.expectedHead } : {}),
+    const authorize = async (): Promise<void> => {
+      await deps.renewLifecycleOperationLease({
+        workspaceId: workspace.id,
+        attemptId: claim.attemptId,
       });
+      await assertNativeProjectPublication(db, ctx.run);
+    };
+
+    try {
+      if (createOnly) {
+        await createFreshPublication({
+          database: db(), workspaceId: workspace.id,
+          fence: { kind: "lifecycle", attemptId: claim.attemptId },
+          projectRepoPath: workspace.parentRepoPath,
+          remote, branch: publicBranch, localBranch: workspace.branch, head,
+          observedHead, authorize, push: deps.pushBranch,
+        });
+      } else {
+        await authorize();
+        await deps.pushBranch({
+          projectRepoPath: workspace.parentRepoPath,
+          remote,
+          branch: workspace.branch,
+          remoteBranch: publicBranch,
+          setUpstream: true,
+          force: args.force,
+          ...(args.force ? { leaseSha: args.expectedHead } : {}),
+        });
+      }
     } catch (err) {
       throw namingRemoteHead(err, observedHead, `${remote}/${publicBranch}`);
     }
