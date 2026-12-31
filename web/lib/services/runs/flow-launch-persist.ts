@@ -46,6 +46,7 @@ import { MaisterError } from "@/lib/errors";
 import { isPrimaryFlowServerSourceKind } from "@/lib/tasks/launch-server-source";
 import { nativeKnowledgeCaptureAtLaunch } from "@/lib/brain/knowledge-launch-capture";
 import { admitDelegatedChild } from "@/lib/orchestrator/admission";
+import { flowLaunchAutoPromote } from "@/lib/runs/delivery-trigger";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { logExecPolicyAction } from "@/lib/runs/exec-policy-audit";
 import {
@@ -372,7 +373,7 @@ export async function persistFlowLaunchInTx(args: {
               reason: `launched evaluation participant (study ${evaluationHoldStudyId})`,
               createdAt: new Date().toISOString(),
             }
-          : input.autoPromote === false
+          : !flowLaunchAutoPromote({ agentId, autoPromote: input.autoPromote, deliveryPolicy })
             ? {
                 source: "launch" as const,
                 createdAt: new Date().toISOString(),

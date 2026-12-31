@@ -80,6 +80,7 @@ import {
   inspectFlowRunners,
   type FlowRunnerInspection,
 } from "@/lib/acp-runners/flow-preflight";
+import { flowLaunchAutoPromote } from "@/lib/runs/delivery-trigger";
 import { assertFlowStaticEnforcement } from "@/lib/acp-runners/enforcement-preflight";
 import { runnerAdmissionError } from "@/lib/flows/runner-admission-error";
 import { resolveConsensusAgentSlots } from "@/lib/flows/graph/consensus/agent-slots";
@@ -1422,7 +1423,11 @@ async function resolveFlowLaunchSettingsForSource(
         }
       : {}),
     promotionMode: legacyPromotionModeFromStrategy(deliveryPolicy.strategy),
-    autoPromote: selection.autoPromote ?? true,
+    autoPromote: flowLaunchAutoPromote({
+      agentId: execution?.agentId,
+      autoPromote: selection.autoPromote,
+      deliveryPolicy,
+    }),
     brainContext: selection.brainContext ?? null,
     packageVersions: selection.packageVersions ?? {},
     ...(source ? { serverExecution: source } : {}),

@@ -7,6 +7,20 @@ export function launchAutoPromote(policy: { trigger: DeliveryPolicyTrigger }): b
   return policy.trigger === "auto_on_ready";
 }
 
+/**
+ * Flow-backed agents do not submit the ordinary launch form's hold. Keep
+ * their reviewed trigger authoritative even on a Flow that promotes on
+ * readiness, including when binding a previously accepted decision.
+ */
+export function flowLaunchAutoPromote(input: {
+  agentId?: string | null;
+  autoPromote?: boolean;
+  deliveryPolicy: { trigger: DeliveryPolicyTrigger };
+}): boolean {
+  return input.autoPromote !== false &&
+    (!input.agentId || launchAutoPromote(input.deliveryPolicy));
+}
+
 /** Promotion holds take precedence. This is the trigger once the hold is absent. */
 export function unheldDeliveryTrigger(run: {
   runKind: string;

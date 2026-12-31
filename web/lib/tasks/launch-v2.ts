@@ -913,11 +913,7 @@ async function acceptVersionedTaskLaunch(
       const allowsPrimaryFlowStamp =
         previewSourceKind === null ||
         isPrimaryFlowServerSourceKind(previewSourceKind);
-      if (
-        reservationLane === "ordinary" &&
-        allowsPrimaryFlowStamp &&
-        effectiveFlowId !== null
-      ) {
+      if (allowsPrimaryFlowStamp && effectiveFlowId !== null) {
         return buildTaskLaunchExecutionWitness({
           role: "primary",
           task: previewServerSource

@@ -11,7 +11,7 @@ import SwaggerParser from "@apidevtools/swagger-parser";
 import Ajv, { type AnySchema } from "ajv";
 import { NextRequest } from "next/server";
 import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 
 import {
   tasks,
@@ -39,6 +39,14 @@ import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capabil
 import { readLocalOperationalBaselineCwd } from "@/lib/agents/operational-baseline";
 import { readBindingImpact } from "@/lib/agents/binding-review";
 import { updateAgentLink } from "@/lib/agents/project-links";
+import { createPlanAgentTaskLaunchSource } from "@/lib/domain-events/plan-launch-authority";
+import { createDelegatedTaskLaunchSource } from "@/lib/orchestrator/delegated-launch-authority";
+import { delegationLaunchOperation, delegationPlanRevision } from "@/lib/orchestrator/launch-operation";
+import { issueOrchestratorRunToken } from "@/lib/agents/tokens";
+import { establishExecutionChildAdmission } from "@/lib/tasks/qualification-admission";
+import { addTaskRelation } from "@/lib/social/relations";
+import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
+import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
 import { buildPromotionRequestBody } from "@/lib/runs/promotion-operation";
 import { budgetRestartPreviewSchema } from "@/lib/tasks/launch-budget-restart-contract";
@@ -96,6 +104,7 @@ import * as taskLaunchFirstDispatch from "@/lib/tasks/launch-first-dispatch";
 import * as taskAgentDefinition from "@/lib/tasks/launch-agent-definition";
 import { taskLaunchErrorResponse } from "@/lib/tasks/launch-http";
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
+import { expectWebPostReceipt } from "@/test-support/web-api-contract";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import {
   startMainPostgresTestDb,
@@ -103,7 +112,7 @@ import {
 } from "@/test-support/pg-container";
 import { fakeExecutionHosts, scriptAgentTurn } from "@/test-support/fake-execution-host";
 import { git } from "@/test-support/git-fixture";
-import { serverTaskLaunchRequest } from "@/lib/tasks/launch-intent";
+import { acceptServerTaskLaunch, serverTaskLaunchRequest } from "@/lib/tasks/launch-intent";
 import { agentWorkdirPath } from "@/lib/agents/workspace-paths";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
@@ -115,6 +124,8 @@ import {
 import { taskAgentPreparationWorkspace } from "@/lib/tasks/launch-agent-execution";
 import { loadTaskLaunchIntegrityLimit } from "@/lib/tasks/launch-events";
 import { updateIntegritySettings } from "@/lib/workspace-integrity/settings";
+import { tryStartRun } from "@/lib/scheduler";
+import { assertAcceptedTaskLaunchServerSource } from "@/lib/tasks/launch-server-source";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 
 const missingAgentAsset = vi.hoisted(() => ({
@@ -705,6 +716,9 @@ it.each([
   const accepted = await send(key, body);
   const receipt = await accepted.json();
   expect(accepted.status, JSON.stringify(receipt)).toBe(202);
+  const operation = "/api/projects/{slug}/agents/{agentId}/launch";
+
+  if (version === 2) expectWebPostReceipt(operation, accepted, receipt);
   const link = and(eq(agentProjectLinks.agentId, agentId), eq(agentProjectLinks.projectId, fixture.projectId));
   try {
     await db.update(agentProjectLinks).set({ enabled: false }).where(link);
@@ -712,6 +726,7 @@ it.each([
     const result = await replay.json();
     expect(replay.status, JSON.stringify(result)).toBe(202);
     expect(result).toEqual(receipt);
+    if (version === 2) expectWebPostReceipt(operation, replay, result);
     expect(replay.headers.get("Location")).toEqual(accepted.headers.get("Location"));
     const changed = await send(key, { ...body, expectedTaskRevision: preview.taskRevision + 1 });
     expect(changed.status).toBe(409);
@@ -730,12 +745,25 @@ it.each([
   }
 });
 
-it("records a task-bound Flow-driving agent as a manual source-backed Flow intent with the reviewed attachment policy", async ({ onTestFinished }) => {
+it.each(["manual", "auto_on_ready"] as const)("records a task-bound Flow-driving agent as a manual source-backed Flow intent with the reviewed attachment policy (%s)", async (trigger) => {
   const body = await request("worktree");
   await assignToDelivery(body.taskId);
   const { db } = database;
   const link = { projectId: fixture.projectId, agentId: "launch-agents:facade" };
-  const policy = { targetBranch: "release/v2", strategy: "pull_request" } as const;
+  const [defaults] = await db.select({ executionPolicyDefault: projects.executionPolicyDefault })
+    .from(projects).where(eq(projects.id, fixture.projectId));
+  await db.update(projects).set({
+    executionPolicyDefault: { preset: "supervised", overrides: { promotion: "auto_on_ready" } },
+  }).where(eq(projects.id, fixture.projectId));
+  onTestFinished(async () => {
+    await db.update(projects).set(defaults).where(eq(projects.id, fixture.projectId));
+  });
+  const automatic = trigger === "auto_on_ready";
+  const policy = {
+    targetBranch: automatic ? "release/v3" : "release/v2",
+    strategy: "pull_request",
+    ...(automatic ? { trigger } : {}),
+  } as const;
   const update = async (deliveryPolicyOverride: typeof policy | null): Promise<void> =>
     updateAgentLink({
       ...link,
@@ -753,7 +781,8 @@ it("records a task-bound Flow-driving agent as a manual source-backed Flow inten
   expect(options.status, JSON.stringify(preview)).toBe(200);
   expect(preview.target).toMatchObject({
     kind: "flow", flowId: fixture.flowId, targetBranch: policy.targetBranch,
-    deliveryPolicy: { ...policy, trigger: "manual", push: "never" },
+    deliveryPolicy: { ...policy, trigger, push: "never" },
+    autoPromote: automatic,
   });
   expect(preview.placementV2).toBeUndefined();
   const { POST } =
@@ -821,6 +850,24 @@ it("records a task-bound Flow-driving agent as a manual source-backed Flow inten
     targetBranch: policy.targetBranch,
     deliveryPolicySnapshot: { ...preview.target.deliveryPolicy, targetBranchOrigin: "link_override" },
   });
+  expect(intent.settingsSnapshot).toMatchObject({ autoPromote: automatic });
+  const restore = new Error("restore the pending helper for teardown");
+  await expect(db.transaction(async (tx) => {
+    const [review] = await tx.update(runs).set({ status: "Review" }).where(eq(runs.id, bound.runId!))
+      .returning({ hold: runs.promotionHold });
+    const promote = vi.fn();
+
+    await deliverRunIfAutoReady(bound.runId!, tx, promote);
+    if (automatic) {
+      expect(review.hold).toBeNull();
+      expect(promote).toHaveBeenCalledExactlyOnceWith(bound.runId,
+        { targetBranch: policy.targetBranch, autoOnReady: true }, expect.anything(), tx);
+    } else {
+      expect(review.hold).toMatchObject({ source: "launch" });
+      expect(promote).not.toHaveBeenCalled();
+    }
+    throw restore;
+  })).rejects.toBe(restore);
 });
 
 async function assignToDelivery(taskId: string): Promise<typeof agentProjectLinks.$inferSelect> {
@@ -1389,6 +1436,15 @@ async function fixedReportTask(): Promise<{
   const { db } = database;
   const { taskId } = await request("none");
   const link = await attachReportAgent("repo_read");
+  // Both local and addressed preparation require the report source only.
+  const [original] = await db.select({ deliveryPolicyDefault: projects.deliveryPolicyDefault })
+    .from(projects).where(eq(projects.id, fixture.projectId));
+  onTestFinished(async () => {
+    await db.update(projects).set(original).where(eq(projects.id, fixture.projectId));
+  });
+  await db.update(projects).set({
+    deliveryPolicyDefault: { strategy: "merge", push: "never", trigger: "manual", targetBranch: "deleted-release" },
+  }).where(eq(projects.id, fixture.projectId));
   const [task] = await db.update(tasks).set({
     assignedAgentLinkId: link.id, targetRevision: 1, targetSource: "explicit",
   }).where(eq(tasks.id, taskId)).returning();
@@ -2315,7 +2371,6 @@ it("dispatches a qualified domain-event-only NONE agent with its actual stored t
   const { domainEvents } = await import("@/lib/db/schema");
   const { createStandaloneAgentTaskLaunchSource } =
     await import("@/lib/agents/flow-launch-authority");
-  const { acceptServerTaskLaunch } = await import("@/lib/tasks/launch-intent");
   const { prepareTaskQualification } =
     await import("@/lib/tasks/qualification");
   const { qualificationFixture } =
@@ -2628,14 +2683,75 @@ async function runningExecutionParentFixture() {
   return { parent, parentTaskId: parentRequest.taskId };
 }
 
+it.each(["execution_plan", "delegated_child"] as const)(
+  "revalidates a pre-override %s Flow agent source without accepting policy changes",
+  async (kind) => {
+    const { parent, parentTaskId } = await runningExecutionParentFixture();
+    const { taskId } = await request("worktree");
+    const db: Db = database.db;
+    const { projectId } = fixture;
+    const parentRunId = parent.runId!;
+    onTestFinished(async () => {
+      await db.transaction((tx) => abandonRunInTransaction(tx, parentRunId));
+    });
+    const agentId = "launch-agents:facade";
+    const token = await issueOrchestratorRunToken({ projectId, runId: parentRunId, db });
+    const operationKey = randomUUID();
+    const body = {
+      target: { agentId }, mode: "task" as const,
+      title: "Agent request", prompt: "Implement this exact task",
+    };
+    const operation = delegationLaunchOperation("delegate", token.tokenId, parentRunId, operationKey, body);
+
+    await addTaskRelation({
+      projectId, fromTaskId: parentTaskId, toTaskId: taskId, kind: "parent_of",
+      actor: { type: "system", id: null },
+    }, db);
+    await db.transaction(async (tx) => {
+      await tx.update(tasks).set({ delegationSpec: { agentId } }).where(eq(tasks.id, taskId));
+      await establishExecutionChildAdmission(tx, {
+        projectId, parentRunId, childTaskId: taskId, planRevision: delegationPlanRevision(operation),
+      });
+      await tx.update(tasks).set({ launchMode: kind === "execution_plan" ? "auto" : "manual" })
+        .where(eq(tasks.id, taskId));
+    });
+
+    const source = kind === "execution_plan"
+      ? await createPlanAgentTaskLaunchSource(db, projectId, taskId)
+      : await createDelegatedTaskLaunchSource(db, await tokenTaskLaunchPrincipal(db, token.secret),
+          projectId, taskId, body, operationKey);
+    const { agentDeliveryPolicyOverride, ...execution } = source.snapshot.execution;
+    const legacy = { ...source.snapshot, execution };
+
+    expect(agentDeliveryPolicyOverride).toBeNull();
+    const historicalSource = { ...source, snapshot: legacy };
+    const accepted = await acceptServerTaskLaunch(db, historicalSource,
+      await serverTaskLaunchRequest(db, historicalSource, { taskId, agentId }), operationKey);
+    const bound = await prepareTaskLaunchIntent(db, accepted.intentId);
+
+    expect(bound.state).toBe("run_bound");
+    expect((await tryStartRun(bound.runId!, { db })).started).toBe(true);
+    onTestFinished(async () => {
+      await db.transaction((tx) => abandonRunInTransaction(tx, bound.runId!));
+    });
+    const link = and(eq(agentProjectLinks.projectId, projectId), eq(agentProjectLinks.agentId, agentId));
+
+    try {
+      await db.update(agentProjectLinks).set({ deliveryPolicyOverride: { strategy: "pull_request" } }).where(link);
+      await expect(assertAcceptedTaskLaunchServerSource(db, accepted.intentId)).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: kind === "execution_plan" ? "plan_launch_source_changed" : "delegation_launch_source_changed" },
+      });
+    } finally {
+      await db.update(agentProjectLinks).set({ deliveryPolicyOverride: null }).where(link);
+    }
+  },
+);
+
 async function acceptedAgentExecutionChildFixture() {
   const { domainEvents } = await import("@/lib/db/schema");
   const { createStandaloneAgentTaskLaunchSource } =
     await import("@/lib/agents/flow-launch-authority");
-  const { acceptServerTaskLaunch } = await import("@/lib/tasks/launch-intent");
-  const { establishExecutionChildAdmission } =
-    await import("@/lib/tasks/qualification-admission");
-  const { addTaskRelation } = await import("@/lib/social/relations");
   const { parent, parentTaskId } = await runningExecutionParentFixture();
   const child = await request("none");
 
@@ -2753,8 +2869,6 @@ it.each([
 ] as const)(
   "holds a $phase agent child after $change without changing its frozen basis or dispatching the model",
   async ({ change, phase }) => {
-    const { establishExecutionChildAdmission } =
-      await import("@/lib/tasks/qualification-admission");
     const previousAgents = process.env.MAISTER_MAX_CONCURRENT_AGENTS;
     const previousFlows = process.env.MAISTER_MAX_CONCURRENT_RUNS;
     const previousFanout = process.env.MAISTER_MAX_ORCHESTRATOR_FANOUT;
@@ -2931,9 +3045,6 @@ it.each([
 it("prepares and reuses the actual writable shared child tree while retaining its original seed after both HEADs advance", async () => {
   const { launchAgentRun, startAgentSession } =
     await import("@/lib/agents/launch");
-  const { establishExecutionChildAdmission } =
-    await import("@/lib/tasks/qualification-admission");
-  const { addTaskRelation } = await import("@/lib/social/relations");
   const { findSharedTreeWorkspace } = await import("@/lib/runs/shared-tree");
   const { resolveBaseCommit } = await import("@/lib/worktree");
   const { commitWorktreeFile } = await import("@/test-support/git-remote-fixture");

@@ -24,7 +24,7 @@ import {
 
 import { tasks, runs, taskLaunchIntents } from "@/lib/db/schema";
 import { retryDigest } from "@/lib/agents/retry-digest";
-import { resolveAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
+import { matchesChildLaunchSource, resolveAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { taskExecutionChildAdmissionProof } from "@/lib/tasks/qualification-admission";
 import { createTaskLaunchServerSource } from "@/lib/tasks/launch-server-source";
@@ -306,7 +306,7 @@ export async function assertStoredDelegatedTaskLaunchSource(
     payload.data,
   );
 
-  if (retryDigest(source) !== retryDigest(expected))
+  if (!matchesChildLaunchSource(source, expected))
     throw launchRefusal("delegation_launch_source_changed", "PRECONDITION");
 }
 
@@ -356,6 +356,6 @@ export async function assertAcceptedDelegatedTaskLaunchSource(
     payload.data,
   );
 
-  if (retryDigest(source) !== retryDigest(expected))
+  if (!matchesChildLaunchSource(source, expected))
     throw launchRefusal("delegation_launch_source_changed", "PRECONDITION");
 }

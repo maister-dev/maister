@@ -221,18 +221,35 @@ export function taskLaunchPayloadDigest(
   });
 }
 
+type RequestKeyAuthority = Pick<LaunchAcceptanceAuthority, "principalKind" | "principalId" | "operation">;
+
+function taskLaunchLockIdentity(authority: RequestKeyAuthority, projectId: string, requestKey: string): string {
+  return `${authority.principalKind}:${authority.principalId}:${projectId}:${authority.operation}:${requestKey}`;
+}
+
 export async function acquireTaskLaunchKeyLock(
   tx: Db,
-  authority: Pick<
-    LaunchAcceptanceAuthority,
-    "principalKind" | "principalId" | "operation"
-  >,
+  authority: RequestKeyAuthority,
   projectId: string,
   requestKey: string,
 ): Promise<void> {
-  await tx.execute(
-    sql`SELECT pg_advisory_xact_lock(1818326382, hashtext(${`${authority.principalKind}:${authority.principalId}:${projectId}:${authority.operation}:${requestKey}`}))`,
+  const identity = taskLaunchLockIdentity(authority, projectId, requestKey);
+
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(1818326382, hashtext(${identity}))`);
+}
+
+export async function tryAcquireTaskLaunchKeyLock(
+  tx: Db,
+  authority: RequestKeyAuthority,
+  projectId: string,
+  requestKey: string,
+): Promise<boolean> {
+  const identity = taskLaunchLockIdentity(authority, projectId, requestKey);
+  const result = await tx.execute<{ locked: boolean }>(
+    sql`SELECT pg_try_advisory_xact_lock(1818326382, hashtext(${identity})) AS locked`,
   );
+
+  return result.rows[0]?.locked === true;
 }
 
 export async function replayTaskLaunch(
@@ -1626,7 +1643,9 @@ export async function applyPreparedTaskLaunch(
       serverSourceKind === null ||
       isPrimaryFlowServerSourceKind(serverSourceKind);
 
-    if (authority.reservationLane === "ordinary" && allowsPrimaryFlowStamp) {
+    // Manual concurrent Flows own their distinct allocated attempt too (ADR-119).
+    // The lane controls reservation exclusion, not execution identity.
+    if (allowsPrimaryFlowStamp) {
       return buildTaskLaunchExecutionWitness({
         role: "primary",
         task: launchTask,

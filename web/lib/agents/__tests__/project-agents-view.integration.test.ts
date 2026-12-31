@@ -311,7 +311,70 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
     });
   });
 
-  it("IT-DTA-02 evaluates shared attachment eligibility, enforces participation/revision guards, and protects detach impact", async () => {
+  const seedCustomAgent = async (
+    ctx: DelegationSeedCtx,
+    opts: {
+      stem: string;
+      frontmatter: string;
+      kind?: "code_delivery" | "operational";
+      mode?: "session" | "subagent";
+      workspace?: "none" | "repo_read" | "worktree";
+      riskTier?: "read_only" | "standard" | "destructive";
+      triggers?: string[];
+      flowRef?: string | null;
+      configSchema?: unknown;
+      linkConfig?: Record<string, unknown> | null;
+      enabled?: boolean;
+    },
+  ): Promise<{ agentId: string; linkId: string }> => {
+    const agentId = `test-pkg:${opts.stem}`;
+    const linkId = randomUUID();
+
+    await mkdir(path.join(ctx.agentsRoot, "maister-agents"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(ctx.agentsRoot, "maister-agents", `${opts.stem}.md`),
+      `---\n${opts.frontmatter.trim()}\n---\nPrompt body for ${opts.stem}.\n`,
+      "utf8",
+    );
+    await ctx.pool.query(
+      `INSERT INTO agents (
+        id, package_name, version_label, origin, name, description,
+        kind, completion_contract, mode, workspace, risk_tier, triggers, flow_ref, config_schema, source_path
+      ) VALUES ($1, 'test-pkg', 'v1', 'project_package', $2, 'd', $3, $4::jsonb, $5, $6, $7, $8::jsonb, $9, $10::jsonb, $11)`,
+      [
+        agentId,
+        opts.stem,
+        opts.kind ?? "code_delivery",
+        opts.kind === "operational"
+          ? JSON.stringify({ contract: "operational_v1" })
+          : null,
+        opts.mode ?? "session",
+        opts.workspace ?? "worktree",
+        opts.riskTier ?? "standard",
+        JSON.stringify(opts.triggers ?? ["manual"]),
+        opts.flowRef ?? null,
+        opts.configSchema ? JSON.stringify(opts.configSchema) : null,
+        path.join(ctx.agentsRoot, "maister-agents", `${opts.stem}.md`),
+      ],
+    );
+    await ctx.pool.query(
+      `INSERT INTO agent_project_links (id, project_id, agent_id, enabled, config)
+       VALUES ($1, $2, $3, $4, $5::jsonb)`,
+      [
+        linkId,
+        ctx.projectId,
+        agentId,
+        opts.enabled ?? true,
+        opts.linkConfig ? JSON.stringify(opts.linkConfig) : null,
+      ],
+    );
+
+    return { agentId, linkId };
+  };
+
+  async function assignmentProject() {
     const testDb = await startDelegationCase(template);
     const { projectId } = testDb;
     const db = drizzle(testDb.pool, { schema });
@@ -322,8 +385,36 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
           SET manifest = '{"spec":{"schema_version":1,"name":"test-pkg","compat":{"engine_min":"3.18.0"},"flows":[],"capabilities":[],"mcps":[]},"inventory":{"skills":[],"agents":[],"platformAgents":[]}}'::jsonb
         WHERE name = 'test-pkg'`,
     );
+    const dev = await seedCustomAgent(testDb, {
+      stem: "dev-eligible",
+      frontmatter: `
+name: Developer
+description: Direct task developer
+workspace: worktree
+mode: session
+triggers:
+  - manual
+risk_tier: standard
+config:
+  - key: style
+    type: enum
+    values: [strict, relaxed]
+    default: strict
+`,
+      configSchema: [
+        {
+          key: "style",
+          type: "enum",
+          values: ["strict", "relaxed"],
+          default: "strict",
+        },
+      ],
+    });
 
-    // 1. Shared target input parser rejects mixed aliases and Flow runner fields on agent targets.
+    return { testDb, projectId, db, dev };
+  }
+
+  it("rejects mixed target selectors and keeps legacy Flow aliases precise", () => {
     expect(() =>
       parseTaskExecutionTargetInput({
         executionTarget: { kind: "agent", attachmentId: "link-1" },
@@ -356,95 +447,10 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
       target: { kind: "unassigned" },
       viaLegacyFlowId: false,
     });
+  });
 
-    const seedCustomAgent = async (
-      ctx: DelegationSeedCtx,
-      opts: {
-        stem: string;
-        frontmatter: string;
-        kind?: "code_delivery" | "operational";
-        mode?: "session" | "subagent";
-        workspace?: "none" | "repo_read" | "worktree";
-        riskTier?: "read_only" | "standard" | "destructive";
-        triggers?: string[];
-        flowRef?: string | null;
-        configSchema?: unknown;
-        linkConfig?: Record<string, unknown> | null;
-        enabled?: boolean;
-      },
-    ): Promise<{ agentId: string; linkId: string }> => {
-      const agentId = `test-pkg:${opts.stem}`;
-      const linkId = randomUUID();
-
-      await mkdir(path.join(ctx.agentsRoot, "maister-agents"), {
-        recursive: true,
-      });
-      await writeFile(
-        path.join(ctx.agentsRoot, "maister-agents", `${opts.stem}.md`),
-        `---\n${opts.frontmatter.trim()}\n---\nPrompt body for ${opts.stem}.\n`,
-        "utf8",
-      );
-      await ctx.pool.query(
-        `INSERT INTO agents (
-          id, package_name, version_label, origin, name, description,
-          kind, completion_contract, mode, workspace, risk_tier, triggers, flow_ref, config_schema, source_path
-        ) VALUES ($1, 'test-pkg', 'v1', 'project_package', $2, 'd', $3, $4::jsonb, $5, $6, $7, $8::jsonb, $9, $10::jsonb, $11)`,
-        [
-          agentId,
-          opts.stem,
-          opts.kind ?? "code_delivery",
-          opts.kind === "operational"
-            ? JSON.stringify({ contract: "operational_v1" })
-            : null,
-          opts.mode ?? "session",
-          opts.workspace ?? "worktree",
-          opts.riskTier ?? "standard",
-          JSON.stringify(opts.triggers ?? ["manual"]),
-          opts.flowRef ?? null,
-          opts.configSchema ? JSON.stringify(opts.configSchema) : null,
-          path.join(ctx.agentsRoot, "maister-agents", `${opts.stem}.md`),
-        ],
-      );
-      await ctx.pool.query(
-        `INSERT INTO agent_project_links (id, project_id, agent_id, enabled, config)
-         VALUES ($1, $2, $3, $4, $5::jsonb)`,
-        [
-          linkId,
-          ctx.projectId,
-          agentId,
-          opts.enabled ?? true,
-          opts.linkConfig ? JSON.stringify(opts.linkConfig) : null,
-        ],
-      );
-
-      return { agentId, linkId };
-    };
-
-    const dev = await seedCustomAgent(testDb, {
-      stem: "dev-eligible",
-      frontmatter: `
-name: Developer
-description: Direct task developer
-workspace: worktree
-mode: session
-triggers:
-  - manual
-risk_tier: standard
-config:
-  - key: style
-    type: enum
-    values: [strict, relaxed]
-    default: strict
-`,
-      configSchema: [
-        {
-          key: "style",
-          type: "enum",
-          values: ["strict", "relaxed"],
-          default: "strict",
-        },
-      ],
-    });
+  it("IT-DTA-02 evaluates shared attachment eligibility and rejects ineligible opt-ins", async () => {
+    const { projectId, db, dev, testDb } = await assignmentProject();
     const op = await seedCustomAgent(testDb, {
       stem: "op-agent",
       kind: "operational",
@@ -539,6 +545,20 @@ triggers:
 risk_tier: read_only
 `,
     });
+    const eventReader = await seedCustomAgent(testDb, {
+      stem: "event-reader",
+      workspace: "repo_read",
+      triggers: ["manual", "domain_event"],
+      frontmatter: `
+name: Event reader
+description: Inspect the branch of the triggering Run
+workspace: repo_read
+workspace_ref: trigger
+mode: session
+triggers: [manual, domain_event]
+risk_tier: read_only
+`,
+    });
     const destructive = await seedCustomAgent(testDb, {
       stem: "destructive-agent",
       riskTier: "destructive",
@@ -592,7 +612,7 @@ config:
       linkConfig: { style: "removed_enum_value" },
     });
 
-    // 2. Evaluate shared eligibility before opt-in.
+    // Evaluate shared eligibility before opt-in.
     const initialEligibility = await evaluateProjectAttachmentsTaskEligibility(
       projectId,
       db,
@@ -635,6 +655,10 @@ config:
     expect(initialEligibility.get(repoRead.linkId)?.blockers).toEqual([
       "task_participation_off",
     ]);
+    expect(initialEligibility.get(eventReader.linkId)).toMatchObject({
+      canParticipate: false,
+      blockers: expect.arrayContaining(["workspace_ref_requires_event"]),
+    });
     expect(initialEligibility.get(destructive.linkId)?.blockers).toContain(
       "risk_tier_destructive",
     );
@@ -648,13 +672,14 @@ config:
     // Picker / catalog excludes all attachments before opt-in.
     expect(await listAssignableAgentSummaries(projectId, db)).toEqual([]);
 
-    // 3. Opt-in rejects ineligible links.
+    // Opt-in rejects ineligible links.
     for (const excluded of [
       op,
       qualifier,
       specialist,
       subagent,
       flowBound,
+      eventReader,
       destructive,
       cronOnly,
       badConfig,
@@ -679,7 +704,10 @@ config:
         details: { reason: "target_ineligible" },
       });
     }
+  });
 
+  it("requires current reviews for participation changes and respects package trust", async () => {
+    const { projectId, db, dev, testDb } = await assignmentProject();
     const devReview1 = (
       await readBindingImpact(db, { projectId, agentId: dev.agentId })
     ).guard;
@@ -757,7 +785,7 @@ config:
       },
     });
 
-    // 4. Missing trust blocks eligibility and hides attachment from catalog.
+    // Missing trust blocks eligibility and hides attachment from catalog.
     await testDb.pool.query(
       "UPDATE package_installs SET trust_status = 'untrusted'",
     );
@@ -774,9 +802,16 @@ config:
     await testDb.pool.query(
       "UPDATE package_installs SET trust_status = 'trusted'",
     );
+  });
 
-    // 5. Detach impact checks: refuse without clearAssignedTasks, refuse with active primary owner,
-    //    refuse stale review, and atomically clear inactive + Done tasks when explicitly reviewed.
+  it("protects active owners on detach and rechecks runner and isolation on reattachment", async () => {
+    const { projectId, db, dev, testDb } = await assignmentProject();
+    const { guard } = await readBindingImpact(db, { projectId, agentId: dev.agentId });
+
+    await updateAgentLink({
+      projectId, agentId: dev.agentId, review: guard, patch: { taskParticipation: "manual" },
+    }, db);
+    const devInitial = (await evaluateProjectAttachmentsTaskEligibility(projectId, db)).get(dev.linkId);
     const backlogTaskId = randomUUID();
     const doneTaskId = randomUUID();
 
@@ -1113,7 +1148,8 @@ config:
 
     expect(afterDetach.guard.linkId).toBeNull();
 
-    const runnerId = devInitial!.runnerId!;
+    const runnerId = devInitial?.runnerId;
+    if (!runnerId) throw new Error("Missing effective developer runner");
     const preview = () =>
       db.transaction((tx) =>
         inspectBinding(
@@ -1140,7 +1176,7 @@ config:
       .set({ enabled: true })
       .where(eq(schema.platformAcpRunners.id, runnerId));
 
-    // 6. Re-attaching with taskParticipation='manual' works with fresh review, and
+    // Re-attaching with taskParticipation='manual' works with fresh review, and
     //    enabling required unsupported isolation blocks eligibility immediately.
     const { attachAgent } = await import("@/lib/agents/project-links");
     const reattached = await attachAgent(

@@ -244,6 +244,28 @@ async function agentTaskSourceSnapshot(
   };
 }
 
+/**
+ * Earlier execution-plan and delegation receipts predate the nullable attachment
+ * override. Compare their original shape only while no override is configured.
+ * Keep the stored receipt and all other source fields immutable.
+ */
+export function matchesChildLaunchSource(
+  stored: TaskLaunchServerSourceSnapshot,
+  current: TaskLaunchServerSourceSnapshot,
+): boolean {
+  if (
+    stored.execution.flowId && stored.execution.agentId &&
+    !Object.hasOwn(stored.execution, "agentDeliveryPolicyOverride") &&
+    current.execution.agentDeliveryPolicyOverride === null
+  ) {
+    const { agentDeliveryPolicyOverride: _absent, ...execution } = current.execution;
+
+    return retryDigest(stored) === retryDigest({ ...current, execution });
+  }
+
+  return retryDigest(stored) === retryDigest(current);
+}
+
 /** Trigger provenance is source data; only the caller's opaque session principal can grant manual admission. */
 export async function createAgentFlowTaskLaunchSource(
   db: Db,

@@ -6118,7 +6118,7 @@ paths:
     post:
       tags: [projects]
       summary: (M34 — Implemented) Manually launch an agent run
-      description: "Project membership `member`+ (`launchRun`). Identifiers: `slug` and\n`agentId` are url-params; body `taskId` (optional task-bound context)\nis validated to belong to the project; body `runnerId` (optional\nlaunch override, tier 1 of the standalone chain) is validated against\nthe enabled runner catalog; body `workspace` (optional launch override)\nis the workspace used for runner compatibility, cwd selection, and\npersisted `runs.agent_workspace`. Every fresh session launch, including taskless\noperational agents, requires canonical same-origin authorization before parsing or allocation.\nRefusals: disabled/quarantined agent,\n`risk_tier=destructive` (ADR-041 gate), `manual` missing from the\nagent's `triggers`, or a dirty `repo_read` baseline → `409\nPRECONDITION`; runner resolution/incompatibility → `503\nEXECUTOR_UNAVAILABLE`. Operational and taskless agents retain their\ndirect launch receipt. Task-bound code-delivery agents use the same\none-shot manual task-launch contract as POST /api/task-launch-intents:\nfirst read /api/task-launch-intents/options with taskId and agentId,\nthen send expectedTaskRevision, expectedSettingsToken and a stable\nIdempotency-Key from an actual same-origin session action. A selected\nstandalone agent remains an agent target; a Flow-driving agent selects\nits real declared Flow and retains its driving-agent provenance. No\naccepted qualification is required for this manual decision. The 202\nTaskLaunchReceipt can wait for capacity and its Location is recoverable;\nselecting options alone does not execute or arm automation. A code-delivery\nrequest missing the optimistic fields is refused with\nlaunch_request_upgrade_required. Operational runs still queue as Pending\nwhen execution capacity is unavailable.\n\n\nA closed `CBProjectManualAssignmentEnvelope` instead submits durable\nspecialist work. Owner and attachment derive only from this authenticated\npath, the result contract derives from the pinned specialist/coordinator,\nand caller runner/workspace/authority overrides are refused. The\nuser/idempotency identity and content digest match the native manual\nassignment endpoint, so concurrent entry points adopt one assignment and\ndurable launch intent. A coordinator may remain queued without a Run until the existing worker binds its intent. New work returns 201, exact replay 200, both private/no-store. Current\nproject/source access is required on replay; completed history does not\nrequire current provider readiness or attachment enablement.\n"
+      description: "Project membership `member`+ (`launchRun`). Identifiers: `slug` and\n`agentId` are url-params; body `taskId` (optional task-bound context)\nis validated to belong to the project; body `runnerId` (optional\nlaunch override, tier 1 of the standalone chain) is validated against\nthe enabled runner catalog; body `workspace` (optional launch override)\nis the workspace used for runner compatibility, cwd selection, and\npersisted `runs.agent_workspace`. Every fresh session launch, including taskless\noperational agents, requires canonical same-origin authorization before parsing or allocation.\nRefusals: disabled/quarantined agent,\n`risk_tier=destructive` (ADR-041 gate), `manual` missing from the\nagent's `triggers`, or a dirty `repo_read` baseline → `409\nPRECONDITION`; runner resolution/incompatibility → `503\nEXECUTOR_UNAVAILABLE`. Operational and taskless agents retain their\ndirect launch receipt. Task-bound code-delivery agents use the same\none-shot manual task-launch contract as POST /api/task-launch-intents:\nfirst read /api/task-launch-intents/options with taskId, agentId and helper=1,\nthen send expectedTaskRevision, expectedSettingsToken and a stable\nIdempotency-Key from an actual same-origin session action. A selected\nstandalone agent remains an agent target; a Flow-driving agent selects\nits real declared Flow and retains its driving-agent provenance. No\naccepted qualification is required for this manual decision. The 202\nTaskLaunchReceipt can wait for capacity and its Location is recoverable;\nselecting options alone does not execute or arm automation. A code-delivery\nrequest missing the optimistic fields is refused with\nlaunch_request_upgrade_required. Operational runs still queue as Pending\nwhen execution capacity is unavailable.\n\n\nA closed `CBProjectManualAssignmentEnvelope` instead submits durable\nspecialist work. Owner and attachment derive only from this authenticated\npath, the result contract derives from the pinned specialist/coordinator,\nand caller runner/workspace/authority overrides are refused. The\nuser/idempotency identity and content digest match the native manual\nassignment endpoint, so concurrent entry points adopt one assignment and\ndurable launch intent. A coordinator may remain queued without a Run until the existing worker binds its intent. New work returns 201, exact replay 200, both private/no-store. Current\nproject/source access is required on replay; completed history does not\nrequire current provider readiness or attachment enablement.\n"
       operationId: postProjectAgentLaunch
       x-execution-isolation-v1:
         x-implementation-status: Designed
@@ -6186,7 +6186,7 @@ paths:
                   - $ref: "#/components/schemas/AgentLaunchResult"
                   - $ref: "#/components/schemas/TaskLaunchReceipt"
             application/vnd.maister.task-launch.v2+json:
-              schema: { $ref: "#/components/schemas/TaskLaunchLifecycleV1" }
+              schema: { $ref: "#/components/schemas/TaskLaunchReceiptV2" }
         "400":
           description: Malformed request body, missing required header, or invalid placement envelope.
           content:
@@ -12420,6 +12420,10 @@ paths:
                         contentSha256: { type: string }
                         excerpt: { type: string }
                         authorLabel: { type: string }
+                        authorKind:
+                          type: string
+                          enum: [former_user, agent, system]
+                          description: Localize this task comment author category when a display name is unavailable.
                   availableComments:
                     type: array
                     items: *returnFeedbackReference
@@ -16660,8 +16664,9 @@ paths:
         (`reattachSources`, `pr`, `rescueRefs`) still run. At most one network
         call is made: a best-effort `ls-remote` of the published branch
         (`publishedRemoteHead`; a failure sets `remoteReachable:false`).
-        `unpushedCommits` and `aheadBehind.published` are measured against the
-        local tracking ref `refs/remotes/<publishedRemote>/<publicBranch>`.
+        `aheadBehind.published` compares the local tracking ref for Sync.
+        Cleanup uses `unpushedCommits` against the observed remote head.
+        Treat the count as unverified when `remoteReachable` is false.
         `actions` is the workbench git policy's output for the requesting
         viewer (ADR-181 D1).
       operationId: getRunGitState
@@ -49451,7 +49456,7 @@ components:
                   type: boolean
                   description: The read-only agent's workspace reference determines the source branch.
                 deliveryObligation: { type: string, nullable: true, enum: [code_delivery, non_code_report, null] }
-                continuationSupport: { type: string, enum: [supported, resume_unsupported, unavailable_pre_p3] }
+                continuationSupport: { type: string, enum: [supported, resume_unsupported] }
         launchStatus:
           type: string
           nullable: true
@@ -51495,6 +51500,25 @@ components:
             - { $ref: "#/components/schemas/StructuredAskMedia" }
         closed: { type: boolean }
         pendingDelivery: { type: boolean }
+        declarationFingerprint: { type: string }
+        assignedDisposition:
+          type: object
+          additionalProperties: false
+          description: Continuation choices for the current unanswered assigned question.
+          required: [requestedDisposition, feasibleDispositions, blockerReason]
+          properties:
+            requestedDisposition:
+              type: string
+              enum: [resume, new_attempt, record_only, human_choice]
+            feasibleDispositions:
+              type: array
+              items:
+                type: string
+                enum: [resume, new_attempt, record_only]
+            blockerReason:
+              type: string
+              nullable: true
+              enum: [writable_adapter_resume_unsupported, null]
         packageAnswerDelivery:
           type: string
           enum: [pending, delivered, refused]
@@ -51903,8 +51927,10 @@ components:
           minimum: 0
           nullable: true
           description: |
-            Commits on `HEAD` not on the published tracking ref; null while
-            unpublished or when the worktree is absent.
+            Commits on `HEAD` absent from the observed published head. Null
+            when unpublished, the workspace is absent or the comparison
+            is unavailable. Offline legacy publications can return a local
+            tracking estimate with `remoteReachable` false.
         aheadBehind:
           type: object
           required: [base, target, published]

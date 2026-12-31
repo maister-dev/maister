@@ -1114,6 +1114,8 @@ export async function resolveTaskLaunchBase(
 
     return { baseCommit: null, currentBaseCommit: null };
   }
+  // A read-only report has a source commit, but never writes to a delivery branch.
+  const needsDeliveryTarget = settings.workspace === "worktree" && settings.targetBranch !== settings.baseBranch;
   const verifiedContinuation = branchContinuation
     ? assertValidBranchContinuationWitness(branchContinuation)
     : null;
@@ -1229,7 +1231,7 @@ export async function resolveTaskLaunchBase(
         throw new MaisterError("ACP_PROTOCOL", "The supervisor did not verify the requested base commit");
       return { baseCommit: base.pinnedCommit ?? base.commit, currentBaseCommit: base.commit };
     };
-    if (settings.targetBranch !== settings.baseBranch) {
+    if (needsDeliveryTarget) {
       await visible(settings.targetBranch);
       await observeSelectedWorkspaceRevision(project.id, settings.targetBranch, transport);
     }
@@ -1261,7 +1263,7 @@ export async function resolveTaskLaunchBase(
 
   if (
     !branches.has(settings.baseBranch) ||
-    !branches.has(settings.targetBranch)
+    (needsDeliveryTarget && !branches.has(settings.targetBranch))
   )
     throw launchRefusal("launch_target_unavailable", "PRECONDITION");
   const currentBaseCommit = await resolveVisibleProjectBase(

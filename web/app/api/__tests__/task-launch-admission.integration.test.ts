@@ -397,10 +397,14 @@ it("IT-EDGE-HPL-11 IT-ONB-11 preserves the concurrent placement and discovers th
     gitBlocked = false;
     await reconcilePendingTaskLaunchSources(db);
     const [stored] = (await database.pool.query(`
-      SELECT request.reservation_lane, intent.reservation_lane AS intent_lane
+      SELECT request.reservation_lane, intent.reservation_lane AS intent_lane,
+        request.execution_witness->>'role' AS request_role, intent.execution_witness->>'role' AS intent_role
       FROM task_launch_requests request JOIN task_launch_intents intent USING(id) WHERE request.id=$1
     `, [receipt.requestId])).rows;
-    expect(stored).toEqual({ reservation_lane: "concurrent", intent_lane: "concurrent" });
+    expect(stored).toEqual({
+      reservation_lane: "concurrent", intent_lane: "concurrent",
+      request_role: "primary", intent_role: "primary",
+    });
     expect(await claimTaskLaunchIntent(db, receipt.requestId)).toMatchObject({ identity: { executionHostId: fixtureHostId } });
     const forceBound = await (await reading(receipt.requestId, media)).json();
     const forceCancel = await CANCEL(write(`/${receipt.requestId}/cancel`, { expectedStateVersion: forceBound.stateVersion }, randomUUID()),

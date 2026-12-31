@@ -84,6 +84,7 @@ export const ATTACHMENT_ELIGIBILITY_BLOCKERS = [
   "kind_not_code_delivery",
   "flow_bound",
   "manual_trigger_required",
+  "workspace_ref_requires_event",
   "risk_tier_destructive",
   "qualifier_excluded",
   "specialist_excluded",

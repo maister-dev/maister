@@ -47,6 +47,9 @@ import {
   prepareTaskLaunchRequest,
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
+import { getLatestPrimaryRun, getLatestPrimaryRunsByTaskIds } from "@/lib/tasks/primary-execution";
+import { getTaskDetail } from "@/lib/queries/task-detail";
+import { completeTaskInTransaction } from "@/lib/services/task-completion";
 import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 import { assertFrozenTaskAgentCurrent } from "@/lib/tasks/launch-agent-execution";
 import {
@@ -1243,6 +1246,54 @@ it("LA06 explicit concurrent admission has a separate replay lane and never over
   await expect(
     acceptInteractiveTaskLaunch(database.db, principal, request, randomUUID()),
   ).rejects.toMatchObject({ details: { reason: "launch_already_reserved" } });
+
+  const first = await prepareTaskLaunchIntent(database.db, ordinary.intentId);
+  const next = await prepareTaskLaunchIntent(database.db, concurrent.intentId);
+
+  expect(first.state).toBe("run_bound");
+  expect(next.state).toBe("run_bound");
+  const [previous] = await database.db.select().from(runs).where(eq(runs.id, first.runId!));
+  const current = await getLatestPrimaryRun(row.id, database.db);
+  const byTask = await getLatestPrimaryRunsByTaskIds([row.id], database.db);
+
+  expect(previous).toMatchObject({ executionRole: "primary", status: "Pending" });
+  expect(current).toMatchObject({
+    id: next.runId,
+    executionRole: "primary",
+    primaryAttemptNumber: previous.primaryAttemptNumber! + 1,
+  });
+  expect(byTask.get(row.id)?.id).toBe(next.runId);
+  const detail = await getTaskDetail(fixture.projectId, row.number, fixture.userId);
+
+  expect(detail?.latestFlowRun?.id).toBe(next.runId);
+
+  // Replay both finish orders from the same pair of bound launches. Until
+  // both settle, neither stale evidence nor an ordinary reservation can win.
+  const db: Db = database.db;
+  for (const [early, late] of [[first.runId!, next.runId!], [next.runId!, first.runId!]]) {
+    const restore = new Error("restore the bound launches");
+
+    await expect(db.transaction(async (tx) => {
+      // Terminal launch settlement normally runs when the finish transaction commits.
+      await tx.execute(sql`SET CONSTRAINTS runs_settle_task_launch IMMEDIATE`);
+      const finish = async (runId: string): Promise<void> => {
+        await tx.update(workspaces).set({ promotionState: "done" }).where(eq(workspaces.runId, runId));
+        await tx.update(runs).set({ status: "Done" }).where(eq(runs.id, runId));
+      };
+      const complete = () => completeTaskInTransaction(row.id, fixture.projectId,
+        { actor: { type: "user", id: fixture.userId } }, tx);
+
+      await finish(early);
+      await expect(complete()).rejects.toMatchObject({
+        details: early === first.runId
+          ? { reason: "run_not_done", runId: next.runId }
+          : { reason: "competing_reservation" },
+      });
+      await finish(late);
+      await expect(complete()).resolves.toMatchObject({ status: "Done", runId: next.runId });
+      throw restore;
+    })).rejects.toBe(restore);
+  }
 });
 
 it("LA13 resolves a project Flow ref centrally while preserving the original request for replay", async () => {

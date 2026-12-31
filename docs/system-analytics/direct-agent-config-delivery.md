@@ -133,11 +133,15 @@ trigger and target from the same policy layers. An inherited `base_derived`
 target follows the effective base. An explicit target keeps its value even
 when it matches the original default. A Flow-backed helper applies the
 attachment override to the Flow preview, accepted policy and workspace.
+A reviewed manual trigger holds automatic delivery even when the project
+execution policy normally promotes on readiness. Flow carriers can select
+AI rebase and merge when their project allows it.
 
 The effective workspace decides which delivery controls apply. A helper
 can change its workspace when permitted. An assigned primary keeps its
 declared workspace. A fixed `repo_read` reference also fixes the source
-branch through preparation. For report-only agents (`none` or `repo_read`)
+branch through preparation. Read-only preparation verifies the source
+without requiring an unused integration destination to exist. For report-only agents (`none` or `repo_read`)
 the editor shows human acceptance and allows removal of a saved Git policy.
 Project auto-merge settings do not turn a report into a publication.
 

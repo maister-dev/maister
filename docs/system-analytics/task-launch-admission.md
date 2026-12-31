@@ -229,6 +229,9 @@ reservation lane. It requires the same active-session and project/policy grants,
 plus the existing explicit relaunch eligibility. An ordinary Launch, token flag,
 or repeated click cannot select that lane. It changes duplicate policy only;
 capacity, technical gates and immutable execution input remain mandatory.
+A concurrent primary Flow receives a new numbered attempt at binding.
+Both launch protocols include it in current-attempt selection. Earlier
+attempts can finish independently but cannot resolve the newer attempt.
 
 Intent reservation is not execution capacity. A held intent retains task reservation but consumes no slot. Automatic intents retain reserve/per-project/retry/qualification policy even when ordered in C1; ordering never changes authority. Counters include token-owned preparation reservations exactly once until run handoff. Existing root/child/pool limits remain enforced.
 

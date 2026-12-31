@@ -81,9 +81,9 @@ export async function getLatestPrimaryRun(
   taskId: string,
   db?: Db,
 ): Promise<PrimaryExecutionRun | null> {
-  const reader: Db = db ?? (getDb() as unknown as Db);
+  const reader: Db = db ?? getDb();
 
-  const [stamped] = (await reader
+  const [stamped] = await reader
     .select()
     .from(runs)
     .where(
@@ -94,13 +94,13 @@ export async function getLatestPrimaryRun(
       ),
     )
     .orderBy(sql`${runs.primaryAttemptNumber} DESC NULLS LAST`, desc(runs.id))
-    .limit(1)) as Run[];
+    .limit(1);
 
   let latestRun: Run | undefined = stamped;
   let source: "stamped" | "legacy_flow" = "stamped";
 
   if (!latestRun) {
-    const [legacyFlow] = (await reader
+    const [legacyFlow] = await reader
       .select()
       .from(runs)
       .where(
@@ -111,7 +111,7 @@ export async function getLatestPrimaryRun(
         ),
       )
       .orderBy(desc(runs.startedAt), desc(runs.id))
-      .limit(1)) as Run[];
+      .limit(1);
 
     latestRun = legacyFlow;
     source = "legacy_flow";
@@ -119,17 +119,14 @@ export async function getLatestPrimaryRun(
 
   if (!latestRun) return null;
 
-  const workspaceRows = (await reader
+  const workspaceRows = await reader
     .select({
       removedAt: workspaces.removedAt,
       promotionState: workspaces.promotionState,
     })
     .from(workspaces)
     .where(eq(workspaces.runId, latestRun.id))
-    .limit(1)) as Array<{
-    removedAt: Date | null;
-    promotionState: string | null;
-  }>;
+    .limit(1);
 
   log.debug(
     {
@@ -159,10 +156,10 @@ export async function getLatestPrimaryRunsByTaskIds(
   const result = new Map<string, PrimaryExecutionRun>();
 
   if (taskIds.length === 0) return result;
-  const reader: Db = db ?? (getDb() as unknown as Db);
+  const reader: Db = db ?? getDb();
   const uniqueIds = [...new Set(taskIds)];
 
-  const rows = (await reader
+  const rows = await reader
     .selectDistinctOn([runs.taskId])
     .from(runs)
     .where(
@@ -174,7 +171,7 @@ export async function getLatestPrimaryRunsByTaskIds(
     .orderBy(
       runs.taskId,
       ...primaryAttemptOrder,
-    )) as Run[];
+    );
 
   const chosen = new Map<string, Run>();
 
@@ -188,18 +185,14 @@ export async function getLatestPrimaryRunsByTaskIds(
 
   if (chosenRunIds.length === 0) return result;
 
-  const wsRows = (await reader
+  const wsRows = await reader
     .select({
       runId: workspaces.runId,
       removedAt: workspaces.removedAt,
       promotionState: workspaces.promotionState,
     })
     .from(workspaces)
-    .where(inArray(workspaces.runId, chosenRunIds))) as Array<{
-    runId: string;
-    removedAt: Date | null;
-    promotionState: string | null;
-  }>;
+    .where(inArray(workspaces.runId, chosenRunIds));
   const wsByRunId = new Map(wsRows.map((w) => [w.runId, w]));
 
   for (const [taskId, run] of chosen.entries()) {

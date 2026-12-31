@@ -104,6 +104,8 @@ export function classifyAgentDefinitionForTaskAssignment(
   if (parsed.flow !== null) blockers.push("flow_bound");
   if (!parsed.triggers.includes("manual"))
     blockers.push("manual_trigger_required");
+  // Assignment has neither a triggering Run nor a webhook payload to supply the ref.
+  if (parsed.workspaceRef === "trigger") blockers.push("workspace_ref_requires_event");
   if (parsed.riskTier === "destructive") blockers.push("risk_tier_destructive");
   if (parsed.taskQualification !== null) blockers.push("qualifier_excluded");
   if (parsed.specialist !== undefined) blockers.push("specialist_excluded");
