@@ -610,12 +610,12 @@ export function WorkbenchLifecycleActions({
         return;
       }
       await loadGuard();
-      // A streamed refresh may have read the workspace during our claim.
-      router.refresh();
     } catch {
       setErrorState(networkErrorState());
     } finally {
       setBusyAction(null);
+      // A streamed refresh may have read the workspace during our claim.
+      router.refresh();
     }
   }
 
@@ -654,10 +654,14 @@ export function WorkbenchLifecycleActions({
 
         setErrorState(failure);
         if (failure.reason === "review_source_changed") await loadGuard();
+        // A refused publication releases its claim too. Refresh the
+        // server action list as well as the candidate in this dialog.
+        router.refresh();
         return;
       }
     } catch {
       setErrorState(networkErrorState());
+      router.refresh();
 
       return;
     } finally {
