@@ -148,15 +148,37 @@ export function boardTaskPredicate(): SQL {
   return sql`(${tasks.flowId} IS NOT NULL OR ${tasks.assignedAgentLinkId} IS NOT NULL OR NOT ${incomingWorkPredicate()})`;
 }
 
-/** Cancellation before claim leaves attempt_number unchanged. Once preparation
- * allocates an attempt, cancellation retires the matching arm under the task lock. */
+/** A cancelled automatic primary spends the arm across issuers, even when a
+ * helper or a preparation has advanced the shared attempt counter. A later
+ * arm, qualification or target is independent of the old cancellation. */
+export function cancelledAutomaticArmPredicate(): SQL<boolean> {
+  return sql<boolean>`(EXISTS (
+    SELECT 1 FROM task_launch_requests req WHERE req.task_id = ${tasks.id}
+      AND req.state IN ('cancelled', 'replaced')
+      AND req.request_witness->>'qualificationId' = ${tasks.currentQualificationId}
+      AND req.execution_witness->>'role' = 'primary'
+      AND req.execution_witness->>'targetRevision' = ${tasks.targetRevision}::text
+      AND (${tasks.launchArmedAt} IS NULL OR req.requested_at >= ${tasks.launchArmedAt})
+  ) OR EXISTS (
+    SELECT 1 FROM task_launch_intents i WHERE i.task_id = ${tasks.id}
+      AND i.state = 'cancelled'
+      AND i.basis->>'kind' = 'automatic'
+      AND i.basis->>'qualificationId' = ${tasks.currentQualificationId}
+      AND i.execution_witness->>'role' = 'primary'
+      AND i.execution_witness->>'targetRevision' = ${tasks.targetRevision}::text
+      AND (i.principal_kind = 'project_token' OR (i.principal_kind = 'system' AND i.principal_id = 'scheduler'))
+      AND (${tasks.launchArmedAt} IS NULL OR i.accepted_at >= ${tasks.launchArmedAt})
+  ))`;
+}
+
+/** The scheduler's transport keys also cover older receipts without witnesses. */
 export function unusedAutomaticRequestPredicate(): SQL<boolean> {
   const keys = sql`(
     concat('qualification:', ${tasks.currentQualificationId}, ':target:', ${tasks.targetRevision}, ':attempt:', ${tasks.attemptNumber}),
     concat('qualification:', ${tasks.currentQualificationId}, ':attempt:', ${tasks.attemptNumber})
   )`;
 
-  return sql<boolean>`NOT EXISTS (
+  return sql<boolean>`NOT ${cancelledAutomaticArmPredicate()} AND NOT EXISTS (
     SELECT 1 FROM task_launch_requests req WHERE req.task_id = ${tasks.id}
       AND req.principal_kind = 'system' AND req.principal_id = 'scheduler'
       AND req.operation = 'launch' AND req.request_key IN ${keys}

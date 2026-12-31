@@ -47,6 +47,7 @@ import { MaisterError } from "@/lib/errors";
 import type { Db } from "@/lib/execution-host/db";
 import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
 import { createTask } from "@/lib/services/tasks";
+import { cancelTokenTaskLaunch } from "@/lib/tasks/launch-cancel";
 import {
   automaticQualificationRequestKey,
   enqueueQualifiedAutomaticTaskLaunch,
@@ -61,6 +62,7 @@ import { assertFrozenTaskAgentCurrent } from "@/lib/tasks/launch-agent-execution
 import {
   acceptVersionedSchedulerTaskLaunch,
   acceptVersionedTokenTaskLaunch,
+  cancelVersionedTokenTaskLaunch,
   taskLaunchV2Preview,
 } from "@/lib/tasks/launch-v2";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
@@ -1311,17 +1313,14 @@ describe("qualified automatic direct-agent admission across all roots", () => {
     });
 
     // Clean PAT automatic launch succeeds and binds strictly to stored attachment
-    const patReceipt = await acceptTokenTaskLaunch(
-      db as unknown as Db,
-      patPrincipal,
-      {
-        taskId: patTask.taskId,
-        expectedTaskRevision: patTaskRow.revision,
-        expectedTargetRevision: patTaskRow.targetRevision,
-        expectedSettingsToken: patToken,
-      },
-      randomUUID(),
-    );
+    const patRequest = {
+      taskId: patTask.taskId,
+      expectedTaskRevision: patTaskRow.revision,
+      expectedTargetRevision: patTaskRow.targetRevision,
+      expectedSettingsToken: patToken,
+    };
+    const patKey = randomUUID();
+    const patReceipt = await acceptTokenTaskLaunch(testDatabase.db, patPrincipal, patRequest, patKey);
     const [patIntent] = await db
       .select()
       .from(schema.taskLaunchIntents)
@@ -1357,6 +1356,15 @@ describe("qualified automatic direct-agent admission across all roots", () => {
         taskQueueSettings: { edgeDrain: true, allowAgentAutoLaunch: true },
       })
       .where(eq(schema.projects.id, local.pid));
+
+    // A new issuer or transport key cannot reactivate the cancelled arm.
+    await cancelTokenTaskLaunch(testDatabase.db, patPrincipal, patReceipt.intentId,
+      { expectedStateVersion: patReceipt.stateVersion }, randomUUID());
+    expect(await acceptTokenTaskLaunch(testDatabase.db, patPrincipal, patRequest, patKey))
+      .toMatchObject({ intentId: patReceipt.intentId, state: "cancelled" });
+    await expect(acceptTokenTaskLaunch(testDatabase.db, patPrincipal, patRequest, randomUUID()))
+      .rejects.toMatchObject({ details: { reason: "launch_automation_not_armed" } });
+    expect(await enqueueQualifiedAutomaticTaskLaunch(testDatabase.db, patTask.taskId)).toBeNull();
 
     // v2 PAT root on an un-armed task is refused synchronously before creating pending_source
     const v2Pat = await seedAutomaticAgentRootFixture({
@@ -1407,6 +1415,30 @@ describe("qualified automatic direct-agent admission across all roots", () => {
       code: "PRECONDITION",
       details: { reason: "qualification_required" },
     });
+
+    await qualifyAndArm({
+      projectId: v2Pat.pid, taskId: unarmedTask.taskId, userId: v2Pat.uid, linkId: v2Pat.linkId,
+    });
+    const preview = await taskLaunchV2Preview(testDatabase.db, unarmedTask.taskId, {});
+    const pending = await acceptVersionedTokenTaskLaunch(testDatabase.db, v2PatPrincipal, {
+      taskId: unarmedTask.taskId, expectedTaskRevision: preview.taskRevision,
+      expectedTargetRevision: preview.targetRevision, expectedSettingsToken: preview.settingsToken,
+    }, randomUUID(), async () => {});
+    expect(pending.kind).toBe("pendingSource");
+    await cancelVersionedTokenTaskLaunch(testDatabase.db, v2PatPrincipal, pending.requestId,
+      pending.stateVersion, randomUUID(), async () => {});
+    await runAutoLaunchTriagedJob({ db: testDatabase.db });
+    for (const taskId of [patTask.taskId, unarmedTask.taskId]) {
+      const requests = await testDatabase.db.select().from(schemaModule.taskLaunchRequests)
+        .where(eq(schemaModule.taskLaunchRequests.taskId, taskId));
+      expect(requests.map(({ principalKind }) => principalKind)).toEqual(["project_token"]);
+    }
+    expect(await enqueueQualifiedAutomaticTaskLaunch(testDatabase.db, unarmedTask.taskId)).toBeNull();
+    await qualifyAndArm({
+      projectId: local.pid, taskId: patTask.taskId, userId: local.uid, linkId: local.linkId,
+    });
+    expect(await enqueueQualifiedAutomaticTaskLaunch(testDatabase.db, patTask.taskId))
+      .toMatchObject({ basis: "automatic", state: "queued" });
 
     // 5. Advancing branch HEAD after qualification fails with qualification_evidence_stale
     //    and triggers requalification (inputRevision bumped).

@@ -70,6 +70,7 @@ import {
   resolveTaskLaunchAutomaticEvidenceCommit,
 } from "./launch-agent-resolution";
 import { taskExecutionChildAdmissionProof } from "./qualification-admission";
+import { cancelledAutomaticArmPredicate } from "./qualification-predicates";
 import { assertAddressedScratchBaseVisible } from "@/lib/scratch-runs/project-git-visibility";
 import { captureTaskLaunchFlowAssets } from "./launch-flow-assets";
 import { composeTaskLaunchSettingsToken } from "./launch-resolution";
@@ -1137,6 +1138,15 @@ export async function commitPreparedTaskLaunch(
   });
 }
 
+/** Called after replay and locking the task. Existing owners and explicit
+ * transfers revalidate their own authority without requesting a fresh arm. */
+export async function assertAutomaticArmNotCancelled(tx: Db, taskId: string): Promise<void> {
+  const [cancelled] = await tx.select({ id: tasks.id }).from(tasks)
+    .where(and(eq(tasks.id, taskId), cancelledAutomaticArmPredicate()));
+
+  if (cancelled) throw launchRefusal("launch_automation_not_armed", "PRECONDITION");
+}
+
 /** Caller owns scoped key and task reservation, then any predecessor run/assignment/intent rows. */
 export async function applyPreparedTaskLaunch(
   tx: Db,
@@ -1282,6 +1292,9 @@ export async function applyPreparedTaskLaunch(
     throw launchRefusal("qualification_stale", "PRECONDITION");
   if (locked.revision !== request.expectedTaskRevision)
     throw launchRefusal("launch_input_changed");
+  if (authority.basisKind === "automatic" && authority.operation === "launch" &&
+      !authority.serverSource && !prepared.verifiedSource)
+    await assertAutomaticArmNotCancelled(tx, locked.id);
   if (
     authority.basisKind !== "manual" &&
     ["Done", "Abandoned"].includes(locked.status)

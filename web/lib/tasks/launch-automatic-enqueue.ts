@@ -4,7 +4,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchReceipt } from "./launch-types";
 import type { TaskLaunchV2Receipt } from "./launch-v2-receipt";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, not } from "drizzle-orm";
 import pino from "pino";
 
 import { automaticQualificationRequestKey } from "./launch-automatic";
@@ -13,6 +13,7 @@ import { acceptVersionedSchedulerTaskLaunch } from "./launch-v2";
 import { taskLaunchSettingsToken } from "./launch-resolution";
 import { taskLaunchReceipt } from "./launch-receipt";
 import { requestTaskRequalificationIfCurrent } from "./qualification-requalification";
+import { cancelledAutomaticArmPredicate } from "./qualification-predicates";
 
 import { projects, tasks, taskLaunchIntents, taskQualifications } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -38,7 +39,8 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
   db: Db,
   taskId: string,
 ): Promise<AutomaticTaskLaunchEnqueueResult | null> {
-  const [task] = await db.select().from(tasks).where(eq(tasks.id, taskId));
+  const [task] = await db.select().from(tasks)
+    .where(and(eq(tasks.id, taskId), not(cancelledAutomaticArmPredicate())));
 
   if (
     !task ||

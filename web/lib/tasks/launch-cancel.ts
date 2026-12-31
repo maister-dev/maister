@@ -33,7 +33,7 @@ import { taskLaunchCancelBodySchema } from "./launch-schema";
 import { emitTaskLaunchChanged } from "./launch-events";
 import { taskLaunchForUser, taskLaunchForTokenWrite } from "./launch-access";
 
-import { runs, taskLaunchIntents, tasks } from "@/lib/db/schema";
+import { runs, taskLaunchIntents } from "@/lib/db/schema";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
@@ -96,23 +96,8 @@ export async function cancelLockedTaskLaunch(
     .returning();
 
   if (!cancelled) throw launchRefusal("launch_state_changed");
-  // Claiming allocates the next attempt before a Run exists. The old scheduler
-  // key cannot consume that attempt, so retire only its original automatic arm.
-  if (intent.principalKind === "system" && intent.principalId === "scheduler" &&
-      intent.operation === "launch" && intent.basis.kind === "automatic" &&
-      intent.preparationIdentity && intent.executionWitness?.role === "primary") {
-    await db.update(tasks).set({
-      launchMode: null, launchArmedAt: null, revision: sql`${tasks.revision}+1`, updatedAt: sql`clock_timestamp()`,
-    }).where(and(
-      eq(tasks.id, intent.taskId),
-      eq(tasks.launchMode, "auto"),
-      eq(tasks.currentQualificationId, intent.basis.qualificationId),
-      eq(tasks.targetRevision, intent.executionWitness.targetRevision),
-      eq(tasks.attemptNumber, intent.preparationIdentity.taskAttemptNumber),
-      sql`(${tasks.launchArmedAt} IS NULL OR ${tasks.launchArmedAt} <=
-        (SELECT accepted_at FROM task_launch_intents WHERE id = ${intent.id}))`,
-    ));
-  }
+  // The cancelled receipt retires the automatic arm. Editing the reviewed
+  // task here would invalidate a replacement in this same transaction.
   if (!intent.runId && (intent.preparationIdentity?.version === 3 || intent.preparationIdentity?.version === 4))
     await releaseUnboundTaskLaunchReservation(db, intent.id);
   await emitTaskLaunchChanged(db, cancelled, decision.actor);

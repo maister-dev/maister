@@ -34,8 +34,15 @@ import {
 } from "@/lib/services/triage";
 import { automaticQualificationRequestKey, enqueueQualifiedAutomaticTaskLaunch } from "@/lib/tasks/launch-automatic-enqueue";
 import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
-import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
-import { cancelVersionedInteractiveTaskLaunch, versionedLaunchPayloadDigest } from "@/lib/tasks/launch-v2";
+import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { claimTaskLaunchIntent, lockedTaskLaunchClaim } from "@/lib/tasks/launch-dispatch-claim";
+import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
+import { replaceInteractiveTaskLaunch } from "@/lib/tasks/launch-replace";
+import {
+  acceptVersionedInteractiveTaskLaunch,
+  cancelVersionedInteractiveTaskLaunch,
+  versionedLaunchPayloadDigest,
+} from "@/lib/tasks/launch-v2";
 import { taskAgentAttachmentDigest } from "@/lib/tasks/agent-attachment-digest";
 import { AGENT_TASK_CONTRACT_SHA256 } from "@/lib/run-results/agent-task-schema";
 import { pendingLaunchEnvelope } from "@/lib/tasks/launch-placement-policy";
@@ -43,6 +50,7 @@ import { buildTaskLaunchExecutionWitness } from "@/lib/tasks/launch-target-assig
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { armedAutomaticTaskLaunchBasis } from "@/lib/tasks/launch-automatic";
 import {
+  acceptInteractiveHelperAgentTaskLaunch,
   acceptInteractiveTaskLaunch,
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
@@ -1081,29 +1089,43 @@ describe("joint authorization gate for automatic direct-agent work", () => {
           .where(eq(fullSchema.projects.id, projectId));
         setDefaultTransportForTests({
           ...fake.transport,
-          resolveWorkspaceRevision: async (repositoryId, ref) => ({
+          capabilities: async (opts) => {
+            const current = await fake.transport.capabilities(opts);
+            if (!current) throw new Error("Missing fixture capabilities");
+            return { ...current, eventStream: true, asyncPrompt: true, runtimeObjects: true, workspaceProtocol: [1] };
+          },
+          resolveWorkspaceRevision: async (repositoryId, ref, pinnedCommit) => ({
             repositoryId, ref, commit: await git(fixture.repoPath, "rev-parse", "--verify", ref),
+            pinnedCommit: pinnedCommit && await git(fixture.repoPath, "rev-parse", "--verify", pinnedCommit),
           }),
         });
       }
-      const accepted = await enqueueQualifiedAutomaticTaskLaunch(client, preparing.taskId);
-      if (!accepted) throw new Error("Expected acceptance before preparation");
-      if (version === 2) await reconcilePendingTaskLaunchSources(client);
-      const claim = await claimTaskLaunchIntent(client, accepted.intentId);
-      if (!claim) throw new Error(`Expected an active V${version} preparation lease`);
-      const [intent] = await client.select().from(fullSchema.taskLaunchIntents)
-        .where(eq(fullSchema.taskLaunchIntents.id, claim.intentId));
-      expect(intent.state).toBe("preparing");
-      const principal = await interactiveTaskLaunchPrincipal();
-      if (version === 2) {
+      const prepare = async (taskId: string) => {
+        const accepted = await enqueueQualifiedAutomaticTaskLaunch(client, taskId);
+
+        if (!accepted) throw new Error("Expected acceptance before preparation");
+        if (version === 2) await reconcilePendingTaskLaunchSources(client);
+        const claim = await claimTaskLaunchIntent(client, accepted.intentId);
+
+        if (!claim) throw new Error(`Expected an active V${version} preparation lease`);
+        const [intent] = await client.select().from(fullSchema.taskLaunchIntents)
+          .where(eq(fullSchema.taskLaunchIntents.id, claim.intentId));
+
+        expect(intent.state).toBe("preparing");
+        if (version === 1) return { id: intent.id, expectedStateVersion: intent.stateVersion, claim };
         const [envelope] = await client.select().from(fullSchema.taskLaunchRequests)
           .where(eq(fullSchema.taskLaunchRequests.id, intent.id));
+
         expect(envelope).toMatchObject({ policyVersion: 2, state: "accepted" });
-        await cancelVersionedInteractiveTaskLaunch(client, principal, intent.id,
-          Number(envelope.stateVersion) + intent.stateVersion - 1, randomUUID());
+        return { id: intent.id, expectedStateVersion: Number(envelope.stateVersion) + intent.stateVersion - 1, claim };
+      };
+      const intent = await prepare(preparing.taskId);
+      const principal = await interactiveTaskLaunchPrincipal();
+      if (version === 2) {
+        await cancelVersionedInteractiveTaskLaunch(client, principal, intent.id, intent.expectedStateVersion, randomUUID());
       } else {
         await cancelInteractiveTaskLaunch(client, principal, intent.id,
-          { expectedStateVersion: intent.stateVersion }, randomUUID());
+          { expectedStateVersion: intent.expectedStateVersion }, randomUUID());
       }
       expect(await candidates()).toEqual([]);
       await runAutoLaunchTriagedJob({ db: client });
@@ -1111,7 +1133,76 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       expect(await client.select({ state: fullSchema.taskLaunchIntents.state }).from(fullSchema.taskLaunchIntents)
         .where(eq(fullSchema.taskLaunchIntents.taskId, preparing.taskId))).toEqual([{ state: "cancelled" }]);
       expect(await enqueueQualifiedAutomaticTaskLaunch(client, preparing.taskId)).toBeNull();
+
+      const { taskId, armed } = await arm(`Replace V${version} during preparation`);
+      const prior = await prepare(taskId);
+      const placement = { kind: "pinned" as const, executionHostId: supervisor.host.id };
+      const preview = () => taskLaunchOptionsSnapshot(client, projectId, { taskId },
+        version === 2 ? { placement, activeLaunch: null } : undefined, { actorId: userId });
+      const key = randomUUID();
+      const replace = async (options: Awaited<ReturnType<typeof preview>>) => {
+        const request = {
+          taskId, expectedTaskRevision: options.taskRevision,
+          expectedTargetRevision: armed.targetRevision, expectedSettingsToken: options.settingsToken,
+        };
+
+        if (version === 1) {
+          const receipt = await replaceInteractiveTaskLaunch(client, principal, prior.id, {
+            ...request, expectedStateVersion: prior.expectedStateVersion,
+          }, key);
+
+          return receipt.intentId;
+        }
+        const receipt = await acceptVersionedInteractiveTaskLaunch(client, principal,
+          { ...request, placement }, key, { requestId: prior.id, expectedStateVersion: prior.expectedStateVersion });
+
+        return receipt.requestId;
+      };
+      const stale = await preview();
+      await client.update(fullSchema.tasks).set({ priority: "high", revision: armed.revision + 1 })
+        .where(eq(fullSchema.tasks.id, taskId));
+      await expect(replace(stale)).rejects.toMatchObject({ details: { reason: "launch_input_changed" } });
+      const options = await preview();
+      const successor = await replace(options);
+
+      if (version === 2) await reconcilePendingTaskLaunchSources(client);
+      expect(await replace(options)).toBe(successor);
+      await expect(lockedTaskLaunchClaim(client, prior.claim))
+        .rejects.toMatchObject({ details: { reason: "launch_worker_fenced" } });
+      const owners = await client.select({
+        id: fullSchema.taskLaunchIntents.id, state: fullSchema.taskLaunchIntents.state,
+      }).from(fullSchema.taskLaunchIntents).where(eq(fullSchema.taskLaunchIntents.taskId, taskId));
+
+      expect(owners).toHaveLength(2);
+      expect(owners).toEqual(expect.arrayContaining([
+        { id: prior.id, state: "cancelled" }, { id: successor, state: "queued" },
+      ]));
+      const bound = await prepareTaskLaunchIntent(client, successor);
+      expect(bound, JSON.stringify(bound)).toMatchObject({ state: "run_bound", runId: expect.any(String) });
+      const taskRuns = await client.select({ id: fullSchema.runs.id }).from(fullSchema.runs)
+        .where(eq(fullSchema.runs.taskId, taskId));
+      expect(taskRuns).toEqual([{ id: bound.runId }]);
+      if (version === 1)
+        await cancelInteractiveTaskLaunch(client, principal, successor,
+          { expectedStateVersion: bound.stateVersion }, randomUUID());
+      expect(await candidates()).toEqual([]);
     }
+
+    // Allocating an auxiliary attempt must not create a new automatic arm.
+    const selection = { agentId, workspace: "worktree" as const };
+    const principal = await interactiveTaskLaunchPrincipal();
+    const helper = await acceptInteractiveHelperAgentTaskLaunch(client, principal, {
+      ...selection, taskId: next.taskId, expectedTaskRevision: next.armed.revision,
+      expectedSettingsToken: await taskLaunchSettingsToken(client, next.taskId, selection),
+    }, randomUUID());
+    const allocation = await claimTaskLaunchIntent(client, helper.intentId);
+    expect(allocation?.identity.taskAttemptNumber).toBe(next.armed.attemptNumber + 1);
+    const [current] = await client.select().from(fullSchema.taskLaunchIntents)
+      .where(eq(fullSchema.taskLaunchIntents.id, helper.intentId));
+    await cancelInteractiveTaskLaunch(client, principal, helper.intentId,
+      { expectedStateVersion: current.stateVersion }, randomUUID());
+    expect(await candidates()).toEqual([]);
+    expect(await enqueueQualifiedAutomaticTaskLaunch(client, next.taskId)).toBeNull();
 
     // A deferred source refusal must not invalidate another attempt that
     // still uses the same accepted qualification, input and target.
@@ -1124,8 +1215,6 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       attemptNumber: next.armed.attemptNumber,
     };
     const newAttempt = witness.attemptNumber + 1;
-    await client.update(fullSchema.tasks).set({ attemptNumber: newAttempt })
-      .where(eq(fullSchema.tasks.id, next.taskId));
     expect(await requestTaskRequalificationIfCurrent(client, witness)).toBe(false);
     expect(await requestTaskRequalificationIfCurrent(client, {
       ...witness, attemptNumber: newAttempt,
