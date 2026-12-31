@@ -954,7 +954,7 @@ async function acceptVersionedTaskLaunch(
         ...(serverSource ? { serverSource } : {}),
         ...(actor.kind === "project_token" ? { tokenOrigin: actor.principal.origin } : {}),
       },
-    });
+    }, automaticRoot && !previewServerSource ? task.launchArmedAt : null);
     const [created] = await tx.insert(taskLaunchRequests).values(envelope).returning();
     await recordActorAudit(tx);
     log.info(

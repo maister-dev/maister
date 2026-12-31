@@ -1766,6 +1766,9 @@ export async function applyPreparedTaskLaunch(
           }
         : {}),
       basis,
+      ...(basis.kind === "automatic" && locked.launchArmedAt
+        ? { acceptedAt: sql`greatest(clock_timestamp(), ${locked.launchArmedAt}::timestamptz)` }
+        : {}),
       dueAt: sql`clock_timestamp()`,
     })
     .returning();

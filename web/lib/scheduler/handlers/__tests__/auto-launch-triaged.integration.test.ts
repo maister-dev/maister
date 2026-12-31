@@ -1103,10 +1103,11 @@ describe("qualified automatic direct-agent admission across all roots", () => {
       qualificationId: localQual.qualificationId,
       targetRevision: armedLocalTask.targetRevision,
       attemptNumber: armedLocalTask.attemptNumber,
+      launchArmedAt: armedLocalTask.launchArmedAt,
     });
 
     expect(expectedKey).toBe(
-      `qualification:${localQual.qualificationId}:target:${armedLocalTask.targetRevision}:attempt:${armedLocalTask.attemptNumber}`,
+      `qualification:${localQual.qualificationId}:target:${armedLocalTask.targetRevision}:attempt:${armedLocalTask.attemptNumber}:arm:${armedLocalTask.launchArmedAt?.getTime()}`,
     );
 
     const summary = await runAutoLaunchTriagedJob({ db: db as unknown as Db });
@@ -1201,6 +1202,7 @@ describe("qualified automatic direct-agent admission across all roots", () => {
       qualificationId: v2Qual.qualificationId,
       targetRevision: v2TaskRow.targetRevision,
       attemptNumber: v2TaskRow.attemptNumber,
+      launchArmedAt: v2TaskRow.launchArmedAt,
     });
     // The unlocked scheduler read may have observed a different assessment.
     await expect(acceptVersionedSchedulerTaskLaunch(
@@ -1210,6 +1212,7 @@ describe("qualified automatic direct-agent admission across all roots", () => {
         qualificationId: randomUUID(),
         targetRevision: v2TaskRow.targetRevision,
         attemptNumber: v2TaskRow.attemptNumber,
+        launchArmedAt: v2TaskRow.launchArmedAt,
       }),
     )).rejects.toMatchObject({ details: { reason: "qualification_stale" } });
     const v2Receipt = await acceptVersionedSchedulerTaskLaunch(

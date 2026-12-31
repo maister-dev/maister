@@ -76,8 +76,10 @@ export async function pendingLaunchEnvelope(
   tx: Pick<Db, "execute">,
   policy: TaskLaunchPlacementPolicy,
   input: PendingLaunch,
+  armedAt?: Date | null,
 ): Promise<typeof taskLaunchRequests.$inferInsert> {
   const now = await databaseNow(tx);
+  const requestedAt = armedAt && armedAt > now ? armedAt : now;
 
   return {
     ...input,
@@ -86,7 +88,7 @@ export async function pendingLaunchEnvelope(
     policyVersion: 2,
     policyKind: policy.kind,
     policyHostId: policy.kind === "pinned" ? policy.executionHostId : null,
-    requestedAt: now,
-    sourceDeadline: new Date(now.getTime() + sourceWindowMs),
+    requestedAt,
+    sourceDeadline: new Date(requestedAt.getTime() + sourceWindowMs),
   };
 }

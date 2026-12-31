@@ -173,21 +173,26 @@ export function cancelledAutomaticArmPredicate(predecessorId?: string): SQL<bool
   ))`;
 }
 
-/** The scheduler's transport keys also cover older receipts without witnesses. */
+/** Match new identities exactly. Historical receipts have no arm suffix,
+ * so their timestamps scope them to the arm that admitted them. */
 export function unusedAutomaticRequestPredicate(): SQL<boolean> {
-  const keys = sql`(
-    concat('qualification:', ${tasks.currentQualificationId}, ':target:', ${tasks.targetRevision}, ':attempt:', ${tasks.attemptNumber}),
+  const base = sql`concat('qualification:', ${tasks.currentQualificationId}, ':target:', ${tasks.targetRevision}, ':attempt:', ${tasks.attemptNumber})`;
+  const current = sql`concat(${base}, ':arm:', floor(extract(epoch FROM ${tasks.launchArmedAt}) * 1000)::bigint)`;
+  const legacy = sql`(
+    ${base},
     concat('qualification:', ${tasks.currentQualificationId}, ':attempt:', ${tasks.attemptNumber})
   )`;
 
   return sql<boolean>`NOT ${cancelledAutomaticArmPredicate()} AND NOT EXISTS (
     SELECT 1 FROM task_launch_requests req WHERE req.task_id = ${tasks.id}
       AND req.principal_kind = 'system' AND req.principal_id = 'scheduler'
-      AND req.operation = 'launch' AND req.request_key IN ${keys}
+      AND req.operation = 'launch' AND (req.request_key = ${current}
+        OR (req.request_key IN ${legacy} AND (${tasks.launchArmedAt} IS NULL OR req.requested_at >= ${tasks.launchArmedAt})))
   ) AND NOT EXISTS (
     SELECT 1 FROM task_launch_intents i WHERE i.task_id = ${tasks.id}
       AND i.principal_kind = 'system' AND i.principal_id = 'scheduler'
-      AND i.operation = 'launch' AND i.request_key IN ${keys}
+      AND i.operation = 'launch' AND (i.request_key = ${current}
+        OR (i.request_key IN ${legacy} AND (${tasks.launchArmedAt} IS NULL OR i.accepted_at >= ${tasks.launchArmedAt})))
   )`;
 }
 

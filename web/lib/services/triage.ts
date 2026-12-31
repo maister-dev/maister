@@ -334,7 +334,11 @@ export async function applyTriageVerdict(
       // also stamps launch_armed_at so the tick's retry cap counts only failures
       // from THIS enqueue intent — a re-arm earns a fresh attempt budget.
       launchMode: sql`CASE WHEN ${armWhenAllowed} THEN 'auto' ELSE NULL END`,
-      launchArmedAt: sql`CASE WHEN ${armWhenAllowed} THEN ${now}::timestamptz ELSE NULL END`,
+      // The scheduler carries this generation through JS Date. Advance past
+      // both the previous arm and all receipts in the current millisecond.
+      launchArmedAt: sql`CASE WHEN ${armWhenAllowed} THEN
+        date_trunc('milliseconds', greatest(clock_timestamp(), ${tasks.launchArmedAt}))
+          + interval '1 millisecond' ELSE NULL END`,
       updatedAt: now,
     })
     .where(

@@ -35,29 +35,31 @@ const log = pino({
 });
 
 /**
- * ADR-255 (P5/DAR-07): target-revision-versioned idempotency key for automatic
- * qualification launch admission. Reassigning a task bumps `targetRevision`,
- * yielding a distinct key without colliding with prior attempts or breaking
- * replay of historical unversioned keys.
+ * A later Flow verdict can explicitly rearm an unchanged assessment before
+ * an attempt was allocated. Keep the scheduler identity stable within an arm.
  */
 export function automaticQualificationRequestKey(
   input: Readonly<{
     qualificationId: string;
     targetRevision: number;
     attemptNumber: number;
+    launchArmedAt: Date | null;
   }>,
 ): string {
-  return `qualification:${input.qualificationId}:target:${input.targetRevision}:attempt:${input.attemptNumber}`;
+  const key = `qualification:${input.qualificationId}:target:${input.targetRevision}:attempt:${input.attemptNumber}`;
+
+  return input.launchArmedAt ? `${key}:arm:${input.launchArmedAt.getTime()}` : key;
 }
 
 /** Recheck under the task lock, including when deferred source resolution completes. */
 export function assertAutomaticRequestKey(
-  task: Pick<typeof tasks.$inferSelect, "currentQualificationId" | "attemptNumber" | "targetRevision">,
+  task: Pick<typeof tasks.$inferSelect, "currentQualificationId" | "attemptNumber" | "targetRevision" | "launchArmedAt">,
   requestKey: string,
 ): void {
   const qualificationId = task.currentQualificationId;
   if (!qualificationId || (
     requestKey !== automaticQualificationRequestKey({ qualificationId, ...task }) &&
+    requestKey !== automaticQualificationRequestKey({ qualificationId, ...task, launchArmedAt: null }) &&
     requestKey !== `qualification:${qualificationId}:attempt:${task.attemptNumber}`
   )) throw launchRefusal("qualification_stale", "PRECONDITION");
 }

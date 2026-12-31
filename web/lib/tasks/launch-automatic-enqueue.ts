@@ -95,6 +95,7 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
       qualificationId: qualification.id,
       targetRevision: task.targetRevision,
       attemptNumber: task.attemptNumber,
+      launchArmedAt: task.launchArmedAt,
     });
     const [project] = await db
       .select()
