@@ -33,7 +33,7 @@ type Task = Readonly<{ taskId: string; number: number; title: string }>;
 let fixture: ManualTaskLaunchFixture;
 
 test.describe("Manual task admission through the real browser and controlled provider boundaries", () => {
-  test.describe.configure({ mode: "serial", timeout: 120_000 });
+  test.describe.configure({ mode: "default", timeout: 120_000 });
   test.beforeEach(async () => {
     fixture = await seedManualTaskLaunchFixture();
   });
@@ -638,10 +638,10 @@ test.describe("Manual task admission through the real browser and controlled pro
       /Runner \/ Model/,
       new RegExp(fixture.runnerId),
     );
-    await selectManualPrWithAutomaticPromotion(page, dialog);
+    await selectManualPrWithAutomaticPromotion(dialog);
     await expect(dialog.getByRole("button", { name: /^.*Push$/ })).toHaveCount(0);
     await expect(dialog).toContainText("Lifting the hold lets the execution policy automatically push the source branch");
-    await chooseLaunchOption(page, dialog, /Trigger/, /^Auto when ready$/);
+    await chooseSelectOption(dialog, /Trigger/, { value: "auto_on_ready" });
     await expect(dialog).toContainText(
       "Automatically pushes the source branch when ready, then opens or updates the pull request.",
     );
@@ -1011,7 +1011,7 @@ test.describe("Manual task admission through the real browser and controlled pro
 
         await expect(dialog).toContainText(copy);
         if (task === negative) {
-          await selectManualPrWithAutomaticPromotion(page, dialog);
+          await selectManualPrWithAutomaticPromotion(dialog);
           await expect(dialog).toContainText("После снятия паузы политика выполнения разрешает автоматически отправить исходную ветку");
         }
         await expect(page.getByTestId("task-qualification-dialog")).toHaveCount(
@@ -1420,7 +1420,7 @@ test.describe("Manual task admission through the real browser and controlled pro
       "Assigned · manual start",
     );
     await expect(dialog.getByRole("button", { name: "Schedule run" })).toHaveCount(0);
-    await selectManualPrWithAutomaticPromotion(page, dialog);
+    await selectManualPrWithAutomaticPromotion(dialog);
     await expect(dialog).toContainText("Creating or updating the pull request manually also pushes the source branch.");
     await page.keyboard.press("Escape");
 
@@ -1771,11 +1771,11 @@ async function openLaunch(page: Page, title: string): Promise<Locator> {
   return dialog;
 }
 
-async function selectManualPrWithAutomaticPromotion(page: Page, dialog: Locator): Promise<void> {
+async function selectManualPrWithAutomaticPromotion(dialog: Locator): Promise<void> {
   await dialog.getByTestId("launch-advanced-options").locator("> summary").click();
-  await chooseLaunchOption(page, dialog, /Strategy|Стратегия/u, /^Pull request$/);
+  await chooseSelectOption(dialog, /Strategy|Стратегия/u, { value: "pull_request" });
   await dialog.getByRole("button", { name: /^(Advanced|Подробнее) ▾$/u }).click();
-  await chooseLaunchOption(page, dialog, /Promotion|Промоушен/u, /^(Auto when ready|Авто при готовности)$/u);
+  await chooseSelectOption(dialog, /Promotion|Промоушен/u, { value: "auto_on_ready" });
 }
 
 async function chooseLaunchOption(
