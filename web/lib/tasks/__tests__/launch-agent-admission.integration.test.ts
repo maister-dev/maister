@@ -1381,7 +1381,11 @@ it("preserves the publication selected for a writable helper on a report attachm
   });
 });
 
-it("refuses a conflicting base before accepting a fixed repo_read source", async () => {
+async function fixedReportTask(): Promise<{
+  task: typeof tasks.$inferSelect;
+  agentId: string;
+  alternateBranch: string;
+}> {
   const { db } = database;
   const { taskId } = await request("none");
   const link = await attachReportAgent("repo_read");
@@ -1389,20 +1393,63 @@ it("refuses a conflicting base before accepting a fixed repo_read source", async
     assignedAgentLinkId: link.id, targetRevision: 1, targetSource: "explicit",
   }).where(eq(tasks.id, taskId)).returning();
   const alternate = await git(fixture.repo, "commit-tree", "main^{tree}", "-m", "alternate root");
-  await git(fixture.repo, "branch", "alternate-report-base", alternate);
+  const alternateBranch = `alternate-report-base-${task.number}`;
+  await git(fixture.repo, "branch", alternateBranch, alternate);
+  return { task, agentId: link.agentId, alternateBranch };
+}
+
+it("refuses a conflicting base before accepting a fixed repo_read source", async () => {
+  const { db } = database;
+  const { task, agentId, alternateBranch } = await fixedReportTask();
+  const taskId = task.id;
+  const { GET } = await import("@/app/api/runs/launch-options/route");
+  const response = await GET(new NextRequest(`http://localhost/api/runs/launch-options?taskId=${taskId}`));
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    defaultBaseBranch: "main", assignedAgent: { baseBranchFixed: true, workspace: "repo_read" },
+  });
   const preview = await taskLaunchOptionsSnapshot(db, fixture.projectId, { taskId });
   const principal = await interactiveTaskLaunchPrincipal();
   const submit = (baseBranch: string) => acceptInteractiveTaskLaunch(db, principal, {
-    taskId, agentId: link.agentId, workspace: "repo_read", baseBranch,
+    taskId, agentId, workspace: "repo_read", baseBranch,
     expectedTaskRevision: task.revision, expectedTargetRevision: task.targetRevision,
     expectedSettingsToken: preview.settingsToken,
   }, randomUUID());
-  await expect(submit("alternate-report-base")).rejects.toMatchObject({
+  await expect(submit(alternateBranch)).rejects.toMatchObject({
     code: "PRECONDITION", details: { reason: "launch_target_unavailable" },
   });
   const accepted = await submit("main");
   expect(accepted.snapshot.baseCommit).toBe(await git(fixture.repo, "rev-parse", "main"));
   expect(await prepareTaskLaunchIntent(db, accepted.intentId)).toMatchObject({ state: "run_bound" });
+});
+
+it("prepares the fixed repo_read source on the selected supervisor only after a matching request", async () => {
+  const { db } = database;
+  const { task, alternateBranch } = await fixedReportTask();
+  await using resources = new AsyncDisposableStack();
+  const pair = await enableOutboundPlacement(resources, []);
+  const placement = { kind: "pinned", executionHostId: pair.hostId } as const;
+  const preview = await taskLaunchV2Preview(db, task.id, { placement });
+  const principal = await interactiveTaskLaunchPrincipal();
+  const submit = (baseBranch: string) => acceptVersionedInteractiveTaskLaunch(db, principal, {
+    taskId: task.id, placement, baseBranch,
+    expectedTaskRevision: preview.taskRevision, expectedTargetRevision: preview.targetRevision,
+    expectedSettingsToken: preview.settingsToken,
+  }, randomUUID());
+  await expect(submit(alternateBranch)).rejects.toMatchObject({
+    code: "PRECONDITION", details: { reason: "launch_target_unavailable" },
+  });
+  const receipt = await submit("main");
+  expect(receipt.kind).toBe("pendingSource");
+  await reconcilePendingTaskLaunchSources(db);
+  const bound = await prepareTaskLaunchIntent(db, receipt.requestId);
+  if (!bound.runId) throw new Error(`Read-only agent did not bind: ${bound.reason}`);
+  await assertRemotePromptAcknowledged(bound.runId, pair);
+  const [intent] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, receipt.requestId));
+  expect(intent.settingsSnapshot).toMatchObject({
+    workspace: "repo_read", baseBranch: "main", baseCommit: await git(fixture.repo, "rev-parse", "main"),
+    agentSnapshot: { workspaceRef: "main" },
+  });
 });
 
 it("keeps assigned reports manual under an automatic project merge policy", async () => {
