@@ -72,7 +72,11 @@ run history and previously recorded HITL evidence remain readable.
     The Run parks in `NeedsInput` or, for `terminate_restorable`, `NeedsInputIdle`.
     For an owned agent prompt, `runs.budget_state.pauseCheckpoint` binds
     the issued checkpoint command to that prompt and saves the budget
-    decision and disposition. If snapshot capture fails, a later sweep
+    decision and disposition. Lease loss before delivery queues the same
+    command for retry. Uncertain delivery retains its command ID for
+    reconciliation. Web can replace an older terminal failure only when
+    the ledger proves `not_sent` and the locked Run still owns the same
+    prompt, session and assignment. If snapshot capture fails, a later sweep
     finishes that decision using the matching successful command and
     session incarnation, even if metering has changed. A permission that
     arrives during capture cannot take over the checkpoint. It stays off
@@ -851,6 +855,12 @@ open: activity pings would otherwise hold `keepalive_until` in the future
 forever, so a session the host already parked would never reach
 `NeedsInputIdle` and the 24 h `Abandoned` rule could never reach it either.
 
+Each worker scans up to 50 eligible Runs per tick, starting after the
+previous page’s last Run ID and wrapping at the end. A missing checkout
+retains its assignment and stays eligible on the next pass through the
+list. Restarting a worker resets its scan position. The Run and checkpoint
+records in PostgreSQL determine which obligations remain open.
+
 Five paths now write `NeedsInput → NeedsInputIdle` — the sweeper's keep-alive
 arm, its checkpointed arm, the flow driver's `markCheckpointedFromExit`, the
 scratch event consumer's `parkPendingPermission` (also through
@@ -1022,7 +1032,8 @@ boolean | enum | array`; unknown type refused with `CONFIG` at Flow
   `respondedAt IS NULL`; park claims write `response.stage="preserving"`
   because preservation is its first resumable phase. Same-payload retries
   re-drive the recorded stage. A definitive preparation failure, including
-  a stale placement preview, releases only the matching restart claim as
+  a stale placement preview or withdrawal of the selected host’s project
+  grant (`host_ineligible`), releases only the matching restart claim as
   `failed`. Recovery checks the durable command ID against the Run,
   assignment, epoch and session. For an older claim without this field,
   Web consults the command ledger. A proven unissued checkpoint can
