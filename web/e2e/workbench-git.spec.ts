@@ -168,6 +168,7 @@ test.describe("run git panel (ADR-181)", () => {
 
     if (!ownedPr)
       throw new Error("Workbench PR was not recorded by the provider");
+    expect(ownedPr.repository).toBe("workbench.invalid/maister-e2e/workbench-git");
 
     // (6) Finalize: outside Review the click is confirmed first (no readiness
     // is asserted), then the run is Done at the head the operator published.
@@ -205,6 +206,83 @@ test.describe("run git panel (ADR-181)", () => {
         .locator('[data-stage="delivery"]')
         .getByText("Fix the widget"),
     ).toBeVisible();
+  });
+
+  test("reviews a fresh correction snapshot and rechecks its head before archive", async ({ page }) => {
+    const fx = loadRunFixture("workbenchGit");
+    const taskId = await singleValue<string>(
+      `INSERT INTO tasks (id, project_id, number, title, prompt, status, stage,
+                         assigned_agent_link_id, target_revision, target_source)
+       SELECT gen_random_uuid(), project_id, 3, 'Archive the reviewed checkout', prompt,
+              'Backlog', 'Backlog', assigned_agent_link_id, 1, 'explicit'
+       FROM tasks WHERE id=$1 RETURNING id AS value`,
+      [fx.continuation.taskId],
+    );
+
+    if (!taskId) throw new Error("Missing task for workbench archive");
+    const first = await launchAssignedTask(page, taskId);
+    const base = await deliverReviewCommit(first, fx.continuation.mainBaseSha, "Checkout for archive");
+
+    await waitForReview(first);
+    await page.goto(`/projects/${fx.projectSlug}/tasks/3`);
+    const preview = responseTo(page, first, "return-preview");
+
+    await page.getByRole("main").getByTestId("task-return-action").click();
+    expect((await preview).status()).toBe(200);
+    const returned = responseTo(page, first, "return");
+
+    await page.getByTestId("task-return-confirm").click();
+    const receipt = await readReturnLaunchReceipt(page, await returned);
+    const runId = await waitForTaskLaunchRun(receipt);
+
+    await deliverReviewCommit(runId, base, "Resolve the review");
+    await waitForReview(runId);
+    const checkout = await singleValue<string>(
+      "SELECT worktree_path AS value FROM workspaces WHERE run_id=$1", [runId],
+    );
+
+    if (!checkout) throw new Error("Missing correction checkout");
+    writeFileSync(path.join(checkout, "checkout.txt"), "Additional edit", "utf8");
+    await page.goto(`/runs/${runId}?inspector=closed`);
+    const actions = page.getByTestId("run-shell-main").getByTestId("workbench-lifecycle-actions").filter({ visible: true });
+
+    await actions.getByRole("button", { name: "Archive", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Archive workbench" });
+    const publish = dialog.getByTestId("lifecycle-publish-then-remove");
+    const review = dialog.getByTestId("lifecycle-publication-review");
+    const snapshot = responseTo(page, runId, "snapshot-commit");
+
+    await expect(dialog.getByTestId("lifecycle-review-snapshot")).toBeVisible();
+    await expect(publish).toHaveCount(0);
+    await dialog.getByTestId("lifecycle-review-snapshot").click();
+    expect((await snapshot).status()).toBe(200);
+    const snapHead = git(["-C", checkout, "rev-parse", "HEAD"]);
+
+    await expect(review).toContainText(snapHead.slice(0, 12));
+    git(["-C", checkout, "commit", "--allow-empty", "-m", "Later private work"]);
+    const latest = git(["-C", checkout, "rev-parse", "HEAD"]);
+    const stale = responseTo(page, runId, "export-branch");
+
+    await publish.click();
+    const refused = await stale;
+
+    expect(refused.status()).toBe(409);
+    expect((await refused.json()).details.reason).toBe("review_source_changed");
+    await expect(review).toContainText(latest.slice(0, 12));
+    const destination = await review.locator("code").innerText();
+    const exported = responseTo(page, runId, "export-branch");
+    const archived = responseTo(page, runId, "archive");
+
+    await publish.click();
+    const response = await exported;
+
+    expect(response.status(), await response.text()).toBe(200);
+    const { branchName, publicationReview } = response.request().postDataJSON();
+
+    expect(destination).toBe(`origin/${branchName} @ ${latest.slice(0, 12)}`);
+    expect(publicationReview).toMatch(/^[a-f0-9]{64}$/);
+    expect((await archived).status()).toBe(200);
+    expect(git(["--git-dir", fx.remotePath, "rev-parse", `refs/heads/${branchName}`])).toBe(latest);
   });
 
   test("E2E-XRB-05 traverses return-for-corrections existing-branch continuation, blocks bypasses, detects drift, and updates the original PR without duplicating it", async ({

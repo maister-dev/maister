@@ -65,8 +65,7 @@ import { browserStatePath } from "./state";
 import { insertUser } from "./users";
 import { seedSpacesFixture } from "./spaces";
 import { DELEGATED_FLOW_RELEASE } from "./delegated-release";
-import { resetFakeGhState } from "./fake-gh";
-import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
+import { FAKE_GH_BIN_DIR, resetFakeGhState } from "./fake-gh";
 import {
   E2E_EXECUTION_HOST_SLUG,
   E2E_ORCHESTRATOR_SLUG,
@@ -1777,12 +1776,11 @@ async function seedWorkbenchGitFixture(
     "-b",
     "main",
   ]);
-  const originUrl = `file://localhost${remotePath}`;
-  const canonicalOriginIdentity = normalizePublicationOrigin(originUrl);
+  // Git and gh name the same repository. Only the fixture's transport
+  // resolves this reserved test host to the case-owned local bare directory.
+  const originUrl = "git@workbench.invalid:maister-e2e/workbench-git.git";
 
-  if (!canonicalOriginIdentity) {
-    throw new Error(`Failed to normalize workbench-git origin URL: ${originUrl}`);
-  }
+  await execFileAsync("git", ["-C", repoPath, "config", "--local", "maister.e2eWorkbenchRemote", remotePath]);
 
   await execFileAsync("git", [
     "-C",
@@ -1792,7 +1790,9 @@ async function seedWorkbenchGitFixture(
     "origin",
     originUrl,
   ]);
-  await execFileAsync("git", ["-C", repoPath, "push", "-q", "origin", "main"]);
+  await execFileAsync("git", ["-C", repoPath, "push", "-q", "origin", "main"], {
+    env: { ...process.env, GIT_SSH_COMMAND: "ssh", PATH: `${FAKE_GH_BIN_DIR}${path.delimiter}${process.env.PATH}` },
+  });
 
   const { stdout: baseSha } = await execFileAsync("git", [
     "-C",
@@ -1830,9 +1830,6 @@ async function seedWorkbenchGitFixture(
       "MAIster E2E Run Git Panel",
       repoPath,
       `${repoPath}/maister.yaml`,
-      // Exact file://localhost remote URL so both `git remote get-url --push`
-      // and `projects.repo_url` canonicalize identically under F04 while fake
-      // `gh` answers GitHub PR calls offline.
       originUrl,
     ],
   );

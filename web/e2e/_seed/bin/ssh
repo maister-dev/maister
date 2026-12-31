@@ -1,0 +1,12 @@
+#!/bin/sh
+# Serve the Workbench fixture's single provider repository from its own bare
+# directory. Never contact a host or evaluate an argument as a shell command.
+set -eu
+while [ "$#" -gt 2 ]; do shift; done
+[ "$#" -eq 2 ] && [ "$1" = "git@workbench.invalid" ] || exit 2
+remote=$(git config --local --get maister.e2eWorkbenchRemote)
+case "$2" in
+  "git-upload-pack 'maister-e2e/workbench-git.git'") exec git upload-pack "$remote" ;;
+  "git-receive-pack 'maister-e2e/workbench-git.git'") exec git receive-pack "$remote" ;;
+  *) exit 2 ;;
+esac
