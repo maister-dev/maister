@@ -23,7 +23,7 @@ import { registerPackageAgents } from "@/lib/agents/registry";
 import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
 import { issueLibrarianTurnToken } from "@/lib/librarian/authority";
 import { seedLibrarianTurn } from "@/test-support/librarian-seed";
-import { getTaskDTO } from "@/lib/services/tasks";
+import { abandonUnlaunchedTasks, getTaskDTO } from "@/lib/services/tasks";
 import { generateToken } from "@/lib/tokens/secret";
 import { ORCHESTRATOR_TOKEN_SCOPES } from "@/lib/agents/tokens";
 import { AGENT_TOKEN_SCOPES } from "@/types/token-scopes";
@@ -816,6 +816,18 @@ it("binds queue edits to a structured triage request key without requiring an HT
     expect(result.status).toBe(409);
     expect(await result.json()).toMatchObject({ details: { reason: "qualification_request_conflict" } });
   }
+  expect(await queueState()).toEqual(edited);
+
+  expect(await abandonUnlaunchedTasks(database.db, [fx.taskId], new Date())).toEqual([fx.taskId]);
+  const terminalReplay = await submit(request);
+  expect(terminalReplay.status).toBe(200);
+  expect(await terminalReplay.json()).toEqual(receipt);
+  const conflict = await submit({ ...request, priority: "low" });
+  expect(conflict.status).toBe(409);
+  expect(await conflict.json()).toMatchObject({ details: { reason: "qualification_request_conflict" } });
+  const newRequest = await submit({ ...request, requestKey: randomUUID() });
+  expect(newRequest.status).toBe(409);
+  expect(await newRequest.json()).toMatchObject({ details: { reason: "task_terminal" } });
   expect(await queueState()).toEqual(edited);
 });
 

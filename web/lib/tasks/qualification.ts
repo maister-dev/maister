@@ -679,10 +679,6 @@ export async function prepareTaskQualification(
 
       if (!task)
         throw new MaisterError("PRECONDITION", "Qualification task is missing");
-      if (task.status === "Done" || task.status === "Abandoned")
-        throw new MaisterError("PRECONDITION", "Terminal tasks cannot be qualified", {
-          details: { reason: "task_terminal" },
-        });
       if (
         author.kind === "agent_run" &&
         (!source ||
@@ -724,10 +720,15 @@ export async function prepareTaskQualification(
 
         log.debug(
           { taskId: task.id, qualificationId: replay.id, queueEdit: !!queueEdit },
-          "task-qualification-replayed",
+          "[FIX:Z19] task-qualification-replayed",
         );
         return taskQualificationReceipt(replay);
       }
+      // Terminal status prevents new writes, including those with a new request key.
+      if (task.status === "Done" || task.status === "Abandoned")
+        throw new MaisterError("PRECONDITION", "Terminal tasks cannot be qualified", {
+          details: { reason: "task_terminal" },
+        });
       await proof?.verify?.(tx);
       const current = await loadTaskQualificationInput(
         tx,
