@@ -2992,7 +2992,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       const execution = { client, admin: memoryAdminClient(fake) };
       const sessionId = randomUUID();
 
-      fake.pushEvent(sessionId, { type: "session.crashed", sessionId, monotonicId: 1 });
+      fake.pushEvent(sessionId, { type: "session.crashed", sessionId, monotonicId: 1, exitCode: 1, signal: null });
       await consumeAgentSession({ db, execution, runId, sessionId });
       const [run] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
       expect(run.status).toBe("Crashed");
