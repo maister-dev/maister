@@ -50,6 +50,9 @@ export function GitPublishSection({
   const [confirmedReview, setConfirmedReview] = useState<string | null>(null);
   const continuation = state.branchContinuation ?? null;
   const addressed = state.workspaceStatus !== undefined;
+  const reviewedTarget = continuation && state.targetHead
+    ? `${continuation.targetBranch} @ ${state.targetHead.slice(0, 12)}`
+    : continuation?.targetBranch ?? "";
   const retryUpdate =
     continuation?.receipt?.state === "indeterminate" &&
     !continuation.hasConflict &&
@@ -190,7 +193,7 @@ export function GitPublishSection({
           )
         </dd>
         <dt>{t("continuation.target")}</dt>
-        <dd className="m-0 truncate text-ink">{continuation.targetBranch}</dd>
+        <dd className="m-0 truncate text-ink">{reviewedTarget}</dd>
         {continuation.originalPr ? (
           <>
             <dt>{t("continuation.originalPr")}</dt>
@@ -212,7 +215,7 @@ export function GitPublishSection({
       state.workspaceStatus?.workingTree === "clean" &&
       !state.warnings.length &&
       continuation.receipt?.state !== "verified" ? (
-        <p className="m-0 text-[11px] text-amber" role="status">
+        <p className="m-0 text-[11px] text-attention" role="status">
           {t("warnings.addressed", {
             facts: continuation.reviewedSource
               ? t("warnings.fact.targetHead")
@@ -291,7 +294,7 @@ export function GitPublishSection({
               candidate: continuation.reviewedSource?.head.slice(0, 12) ?? "—",
               ref: `${continuation.remote}/${continuation.remoteBranch}`,
               head: continuation.expectedPriorHead.slice(0, 12),
-              target: continuation.targetBranch,
+              target: reviewedTarget,
             })
           }
           busy={busy !== null}
@@ -333,7 +336,7 @@ export function GitPublishSection({
     </div>
   ) : null;
 
-  if (addressed) {
+  if (addressed || continuation) {
     return (
       <Section id="publish" title={t("section.publish")}>
         {continuationPanel}
@@ -343,7 +346,6 @@ export function GitPublishSection({
 
   return (
     <Section id="publish" title={t("section.publish")}>
-      {continuationPanel}
       {state.remotes.length > 1 ? (
         <SelectField
           label={t("publish.remote")}

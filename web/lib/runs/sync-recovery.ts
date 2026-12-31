@@ -89,6 +89,7 @@ type RunContext = {
   // ADR-181 D7: where the branch is published (the lease and push target).
   publishedBranch: string | null;
   publishedRemote: string | null;
+  hasContinuation: boolean;
 };
 
 async function loadActiveAttempt(
@@ -148,6 +149,7 @@ async function loadRunContext(
       prUrl: workspaces.prUrl,
       publishedBranch: workspaces.publishedBranch,
       publishedRemote: workspaces.publishedRemote,
+      branchDelivery: workspaces.branchDelivery,
     })
     .from(runs)
     .innerJoin(workspaces, eq(workspaces.runId, runs.id))
@@ -170,6 +172,7 @@ async function loadRunContext(
     prUrl: (row.prUrl as string | null) ?? null,
     publishedBranch: (row.publishedBranch as string | null) ?? null,
     publishedRemote: (row.publishedRemote as string | null) ?? null,
+    hasContinuation: Boolean(row.branchDelivery?.continuationWitness),
   };
 }
 
@@ -490,7 +493,7 @@ export async function recoverSyncAttemptOnReconcile(args: {
   });
   let pushed = false;
 
-  if (published) {
+  if (published && !ctx.hasContinuation) {
     const push = await pushWithLease(
       ctx.worktree,
       ctx.branch,

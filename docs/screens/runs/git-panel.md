@@ -114,8 +114,10 @@ An unknown value opens the default section.
    have been interrupted, **Verify and retry update** checks the destination
    first. It can retry a guarded push only against the original remote head.
    A divergent head requires inspection.
-   On a supervisor-owned checkout, Publish shows only this continuation
-   block. Confirmation requires a clean checkout in `Review` and the
+   For a continuation, Publish shows only this block. Independent export,
+   handoff and sync push stay unavailable after verification. A linked PR
+   retains its original task-resolution decision. On a supervisor-owned
+   checkout, confirmation requires a clean checkout in `Review` and the
    supervisor's `reviewedSource` (HEAD and fingerprint). Both branch and
    PR updates require the reviewed target HEAD. Missing review
    evidence disables confirmation. The panel keeps local tree, export and

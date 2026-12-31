@@ -133,6 +133,7 @@ export function RunDetailWorkbench({
           taskResolutionEditable={
             detail.executionRole !== "auxiliary" &&
             detail.taskNumber !== null &&
+            reviewData.continuation?.expectedPrNumber == null &&
             detail.prNumber === null &&
             !detail.prUrl
           }

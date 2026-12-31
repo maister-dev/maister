@@ -52,7 +52,7 @@ export function GitUpdateSection({
   syncDefaults: WorkbenchGitSyncDefaults | null;
 }): ReactElement {
   const t = useTranslations("workbenchGit");
-  const addressed = state.workspaceStatus !== undefined;
+  const canPush = state.workspaceStatus === undefined && !state.branchContinuation;
   const [onto, setOnto] = useState<UpdateOnto>("target");
   const [strategy, setStrategy] = useState<"rebase" | "merge">(
     syncDefaults?.strategy ?? "rebase",
@@ -110,7 +110,7 @@ export function GitUpdateSection({
     send({
       onto,
       strategy,
-      push: !addressed && push,
+      push: canPush && push,
       // D9: the resolver's Review→Running CAS exists only in Review.
       agent: inReview && resolver,
       ...(inReview && resolver && runnerId ? { runnerId } : {}),
@@ -191,7 +191,7 @@ export function GitUpdateSection({
           <option value="merge">{t("update.merge")}</option>
         </select>
       </label>
-      {!addressed ? (
+      {canPush ? (
         <label className="flex items-center gap-2 font-mono text-[10px] text-ink-2">
           <input
             checked={push}

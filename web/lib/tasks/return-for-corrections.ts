@@ -309,6 +309,14 @@ export async function resolveReturnSeedCustody(args: {
       ? requireLocalProjectPath(project.repoPath, "tasks/return-for-corrections")
       : null);
 
+  return resolveLocalReturnSeed(run.id, workspace, repoPath);
+}
+
+async function resolveLocalReturnSeed(
+  runId: string,
+  workspace: typeof workspaces.$inferSelect | null,
+  repoPath: string | null,
+): ReturnType<typeof resolveReturnSeedCustody> {
   // Check owned preserved snapshot/archive ref first (works even after original worktree GC).
   if (
     workspace?.ownershipKind === "legacy_path" &&
@@ -414,7 +422,7 @@ export async function resolveReturnSeedCustody(args: {
       if (isMaisterError(error) && error.details?.reason === "unpreserved_workspace_changes")
         return { ...unavailable, hasDirtyWorktree: true };
       log.warn({
-        runId: run.id,
+        runId,
         workspaceId: workspace.id,
         reason: "seed_unpreserved",
         code: isMaisterError(error) ? error.code : "workspace_status_unavailable",
@@ -1304,14 +1312,14 @@ export async function submitAgentTaskReturn(
         // Re-verify no competing promotion claim landed between preview and lock.
         const [ws] = await tx
           .select({
-            promotionState: workspaces.promotionState,
+            workspace: workspaces,
             version: sql<string>`xmin::text`,
           })
           .from(workspaces)
           .where(eq(workspaces.runId, ctx.predecessor.id))
           .for("update");
 
-        if (ws?.promotionState === "claiming") {
+        if (ws?.workspace.promotionState === "claiming") {
           throw new MaisterError(
             "CONFLICT",
             "Cannot return while promotion is in progress",
@@ -1322,6 +1330,22 @@ export async function submitAgentTaskReturn(
           throw new MaisterError("CONFLICT", "Workspace changed during handoff. Review the seed again.", {
             details: { reason: "return_preview_changed" },
           });
+        }
+        // Git writers outside MAIster do not advance xmin. Recheck the retained
+        // ref and checkout under the handoff lock, without contacting a host.
+        if (ws?.workspace.ownershipKind === "legacy_path" && preview.preservedSnapshotRef) {
+          const current = await resolveLocalReturnSeed(
+            ctx.predecessor.id,
+            ws.workspace,
+            ws.workspace.parentRepoPath,
+          );
+
+          if (!current.seedReady || current.verifiedSeedSha !== preview.verifiedSeedSha ||
+            current.preservedSnapshotRef !== preview.preservedSnapshotRef) {
+            throw new MaisterError("CONFLICT", "Local correction seed changed during handoff. Review it again.", {
+              details: { reason: "return_preview_changed" },
+            });
+          }
         }
       },
     },

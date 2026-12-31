@@ -8,6 +8,7 @@ import { runs, workspaces } from "@/lib/db/schema";
 
 const deliveryColumns = {
   promotionState: workspaces.promotionState,
+  branchDelivery: workspaces.branchDelivery,
   prNumber: workspaces.prNumber,
   prUrl: workspaces.prUrl,
   lifecycleOperationName: workspaces.lifecycleOperationName,
@@ -19,6 +20,7 @@ type DeliveryState = Pick<typeof workspaces.$inferSelect, keyof typeof deliveryC
 export function isTaskResolutionFrozen(workspace: DeliveryState | null | undefined): boolean {
   return workspace?.promotionState === "claiming" ||
     workspace?.promotionState === "done" ||
+    workspace?.branchDelivery?.continuationWitness?.predecessor.pr != null ||
     workspace?.prNumber != null ||
     workspace?.prUrl != null ||
     (workspace?.lifecycleOperationName === "prOpen" &&

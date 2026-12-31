@@ -96,6 +96,16 @@ Local publication reads the live integration branch immediately before push.
 
 A private checkout or verified archive at a different commit blocks reuse
 of the old publication. The reviewer must preserve and reconcile the change.
+Local handoff rechecks the retained ref and checkout under the workspace
+lock at settlement. External Git writers must pause during transfer. A
+later local edit belongs to the predecessor and cannot change the pinned
+successor seed.
+
+An existing PR carries its original task-resolution decision into the
+successor. The update preserves the authored PR body and any generated
+issue-closing instruction. Confirmation authorizes one candidate. Ordinary
+export, handoff and sync pushes remain unavailable after verification.
+
 With continuation off, a correction uses a distinct public name and a
 create-only lease. Retry can verify the same recorded candidate, but a
 different existing head requires a new destination.

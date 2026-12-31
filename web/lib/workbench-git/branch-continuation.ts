@@ -150,6 +150,22 @@ export type WorkspaceBranchDeliveryRecord = {
   continuationReceipt?: BranchDeliveryContinuationReceiptV1 | null;
 };
 
+/** A verified update exhausts approval for that candidate. It never authorizes ordinary pushes. */
+export function assertIndependentPublicationAllowed(
+  delivery: WorkspaceBranchDeliveryRecord | undefined | null,
+): void {
+  const witness = delivery?.continuationWitness;
+
+  if (!witness) return;
+  const { remote, branch: remoteBranch, expectedPriorHead } = witness.published;
+
+  throw new MaisterError(
+    "PRECONDITION",
+    "An existing branch can only be updated through a confirmed continuation",
+    { details: { reason: "existing_branch_confirmation_required", remote, remoteBranch, expectedPriorHead } },
+  );
+}
+
 /** Bind a local approval to the exact reviewed commit and recovery state. */
 export function localContinuationReviewSource(
   head: string,

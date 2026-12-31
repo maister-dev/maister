@@ -1324,7 +1324,7 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
     AGENT_TASK_CONTRACT_SHA256,
     buildAgentTaskContract,
   } = await import("@/lib/run-results/agent-task-schema");
-  const { previewAgentTaskReturn } = await import(
+  const { previewAgentTaskReturn, submitAgentTaskReturn } = await import(
     "@/lib/tasks/return-for-corrections"
   );
   const {
@@ -1661,6 +1661,7 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
       push: "never",
       trigger: "manual",
       targetBranch: "main",
+      resolvesTask: false,
       deliveryObligation: "code_delivery",
     },
     contract: contract as unknown as Record<string, unknown>,
@@ -1820,8 +1821,34 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
     const published = await previewAgentTaskReturn(database.db, principal, continueReview);
 
     expect(published).toMatchObject({ seedReady: true, verifiedSeedSha: preservedSha });
-    await writeFile(path.join(reviewWt, "draft.txt"), "committed private work\n");
-    await gitIn(reviewWt, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-am", "Keep private change"]);
+    // Advance the private checkout after the last preview but before settlement.
+    const launch = await import("@/lib/tasks/launch-intent");
+    const prepare = launch.prepareInteractiveTaskLaunchHandoff;
+    const barrier = vi.spyOn(launch, "prepareInteractiveTaskLaunchHandoff").mockImplementationOnce(async (...args) => {
+      const prepared = await prepare(...args);
+
+      expect(prepared).toMatchObject({ resolved: { deliveryPolicy: { resolvesTask: false } } });
+
+      await writeFile(path.join(reviewWt, "draft.txt"), "committed private work\n");
+      await gitIn(reviewWt, ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-am", "Keep private change"]);
+
+      return prepared;
+    });
+
+    try {
+      await expect(submitAgentTaskReturn(database.db, principal, {
+        ...continueReview,
+        expectedPreviewDigest: published.previewDigest,
+        expectedTaskRevision: published.taskRevision,
+        expectedTargetRevision: published.targetRevision,
+      }, randomUUID())).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "return_preview_changed" },
+      });
+      expect(barrier).toHaveBeenCalledOnce();
+    } finally {
+      barrier.mockRestore();
+    }
     const changed = await previewAgentTaskReturn(database.db, principal, continueReview);
 
     expect(changed).toMatchObject({ seedReady: false, blockers: expect.arrayContaining(["seed_unpreserved"]) });

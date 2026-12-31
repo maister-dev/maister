@@ -323,6 +323,7 @@ describe("WorkbenchGitPanel", () => {
     expect(byTestId("git-panel-handoff-open")).toBeNull();
     expect(byTestId("git-panel-action-exportBranch")).toBeNull();
     await click(must("git-panel-continuation-confirm"));
+    expect(must("git-panel-continuation-dialog").textContent).toContain("main @ dddddddddddd");
     await click(must("git-panel-continuation-submit"));
     expect(posts()).toMatchObject([{
       url: `/api/runs/${RUN}/promote`,

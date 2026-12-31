@@ -1,5 +1,7 @@
 import "server-only";
 
+import { assertIndependentPublicationAllowed } from "@/lib/workbench-git/branch-continuation";
+
 import type { Db } from "@/lib/execution-host/db";
 import type { SyncRunInput, SyncRunOutcome, SyncStrategy } from "./sync-target";
 import type { SyncRef } from "./sync-ref";
@@ -170,6 +172,7 @@ export async function syncAddressedWorkspace(input: {
         strategy !== (operation.strategy ?? project.strategy ?? "rebase")) throw changedSource();
     if (human) await assertTaskLaunchUserAuthority(tx, run.projectId, human, ["promoteRun"]);
     const push = operation.push ?? (workspace.publishedBranch !== null || workspace.prUrl !== null);
+    if (push) assertIndependentPublicationAllowed(workspace.branchDelivery);
     if (push) await assertNativeProjectPublication(() => tx, { ...run, projectId: run.projectId });
     if (workspace.lifecycleOperationState === "claiming") {
       const [pending] =

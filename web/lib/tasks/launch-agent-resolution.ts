@@ -71,6 +71,7 @@ import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
 import { resolveCurrentAgentMcps } from "@/lib/agents/project-instance-profile";
 import {
   deliveryPolicyForLaunch,
+  snapshotResolvesTask,
   resolveLayeredDeliveryPolicy,
   legacyPromotionModeFromStrategy,
 } from "@/lib/runs/delivery-policy";
@@ -850,8 +851,9 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     : null;
   const [predecessor] = branchContinuation
     ? await db
-        .select({ ownership: workspaces.ownershipKind })
+        .select({ ownership: workspaces.ownershipKind, policy: runs.deliveryPolicySnapshot })
         .from(workspaces)
+        .innerJoin(runs, eq(runs.id, workspaces.runId))
         .where(
           and(
             eq(workspaces.id, branchContinuation.predecessor.workspaceId),
@@ -893,6 +895,10 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
         }),
         targetBranchOrigin: layeredDelivery.origins.targetBranch,
         deliveryObligation: "code_delivery" as const,
+        // The original PR body already commits to this resolution decision.
+        ...(branchContinuation?.predecessor.pr
+          ? { resolvesTask: snapshotResolvesTask(predecessor?.policy) }
+          : {}),
       };
   const targetBranch = deliveryPolicy.targetBranch;
   const executionPolicy =

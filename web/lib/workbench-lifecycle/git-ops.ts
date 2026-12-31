@@ -1,5 +1,7 @@
 import "server-only";
 
+import { assertIndependentPublicationAllowed } from "@/lib/workbench-git/branch-continuation";
+
 import type { ZodType } from "zod";
 import type {
   CreateWorkbenchHandoffBranchInput,
@@ -239,36 +241,7 @@ export async function createWorkbenchHandoffBranch(
 
   const workspace = requireWorkspace(ctx);
 
-  // S18 / ADR-257: block handoff branch bypass on unconfirmed existing-branch continuations.
-  if (
-    workspace.branchDelivery?.continuationWitness &&
-    !workspace.publishedBranch
-  ) {
-    const witness = workspace.branchDelivery.continuationWitness;
-
-    log.warn(
-      {
-        runId,
-        workspaceId: workspace.id,
-        remote: witness.published.remote,
-        remoteBranch: witness.published.branch,
-        reason: "existing_branch_confirmation_required",
-      },
-      "refusing handoff-branch bypass on existing-branch continuation",
-    );
-    throw new MaisterError(
-      "PRECONDITION",
-      `Confirm updating existing branch ${witness.published.remote}/${witness.published.branch} at ${witness.published.expectedPriorHead.slice(0, 12)} through the continuation confirmation flow`,
-      {
-        details: {
-          reason: "existing_branch_confirmation_required",
-          remote: witness.published.remote,
-          remoteBranch: witness.published.branch,
-          expectedPriorHead: witness.published.expectedPriorHead,
-        },
-      },
-    );
-  }
+  assertIndependentPublicationAllowed(workspace.branchDelivery);
 
   const remote = validateInput(remoteNameSchema, args.remote, "remote");
   const handoffBranch = validateInput(
@@ -505,38 +478,7 @@ export async function exportWorkbenchBranch(
 
   const workspace = requireWorkspace(ctx);
 
-  // ADR-257 (P9 / T47): block independent export-branch bypass for unconfirmed
-  // cross-run existing-branch continuations while preserving the force-only
-  // expectedHead contract for ordinary runs.
-  if (
-    workspace.branchDelivery?.continuationWitness &&
-    !workspace.publishedBranch
-  ) {
-    const witness = workspace.branchDelivery.continuationWitness;
-
-    log.warn(
-      {
-        runId,
-        workspaceId: workspace.id,
-        remote: witness.published.remote,
-        remoteBranch: witness.published.branch,
-        reason: "existing_branch_confirmation_required",
-      },
-      "refusing independent export-branch bypass on existing-branch continuation",
-    );
-    throw new MaisterError(
-      "PRECONDITION",
-      `Confirm updating existing branch ${witness.published.remote}/${witness.published.branch} at ${witness.published.expectedPriorHead.slice(0, 12)} through the continuation confirmation flow`,
-      {
-        details: {
-          reason: "existing_branch_confirmation_required",
-          remote: witness.published.remote,
-          remoteBranch: witness.published.branch,
-          expectedPriorHead: witness.published.expectedPriorHead,
-        },
-      },
-    );
-  }
+  assertIndependentPublicationAllowed(workspace.branchDelivery);
 
   const remote = validateInput(remoteNameSchema, args.remote, "remote");
   const remotes = await deps.listRemotes({
