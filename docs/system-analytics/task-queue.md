@@ -134,8 +134,25 @@ authorization, cap, retry and fencing assertions remain required.
   ordering, enforced by `admission-selector.ts` and the scheduler candidate sorter.
   Priority cannot override a blocker, pause, capacity limit or missing authority;
   confidence is read by the Observatory, not routing.
-- `edgeDrain=false` disables fresh C2 task-drain selection (both Flow and direct-agent pools in production `auto-launch-triaged` and `promoteNextPending`), while immediate qualification enqueue, already-accepted Pending work, and requested idle continuation (C3) retain their cap-safe paths. The scheduler,
-  `resumeRun` and agent idle-resume checks enforce the same pool cap.
+- Automatic drain intents rank as `C2` (below manual `C1` requests at equal
+  priority), and `edgeDrain=false` pauses both fresh C2 task-drain selection
+  (both Flow and direct-agent pools in production `auto-launch-triaged` and
+  `promoteNextPending`) and queued automatic drain intents (`acceptedInPool` and
+  `tryStartRun`), while manual `C1` work, already-bound non-auto Pending work,
+  and explicit idle continuation (`C3`) retain their cap-safe paths. The
+  scheduler, `resumeRun` and agent idle-resume checks enforce the same pool cap.
+  A new idle claim competes against eligible work by live priority, with
+  C3 before C1 before C2 at equal priority and FIFO within a class. A live
+  session continuing in its existing slot needs no new claim.
+- The project queue editor submits its original `expectedTaskQueueSettings`
+  alongside the replacement. A conflicting save returns 409
+  `task_queue_settings_changed` before any setting or armed task changes.
+  Reloading discards the draft. Turning off automatic agent launch disarms
+  waiting agent tasks. Turning it back on requires a fresh arm.
+- When automatic drain pauses, reconciliation releases an undispatched
+  retained host reservation once no attempted command or session owns it.
+  The same Pending Run, preparation and selected host remain pinned.
+  A retry needs fresh capacity on that host before it can continue.
 - Gating relation writes cannot create a new cycle, enforced by the relation
   service's transaction/advisory lock and cycle check. Existing mutually blocked
   work remains visible and requires explicit relation repair.

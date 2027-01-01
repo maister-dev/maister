@@ -6,11 +6,14 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { PATCH as patchAgent } from "@/app/api/projects/[slug]/agents/[agentId]/route";
+import { PATCH as patchSettings } from "@/app/api/projects/[slug]/settings/route";
+import { PATCH as patchTask } from "@/app/api/projects/[slug]/tasks/[number]/route";
 import { GET as launchOptions } from "@/app/api/runs/launch-options/route";
 import { GET as helperOptions } from "@/app/api/task-launch-intents/options/route";
 import { readBindingImpact } from "@/lib/agents/binding-review";
@@ -27,7 +30,9 @@ import { listProjectTaskTargets } from "@/lib/queries/project-catalog";
 import { getWorkTable } from "@/lib/queries/work-table";
 import { runAutoLaunchTriagedJob } from "@/lib/scheduler/handlers/auto-launch-triaged";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
-import { setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
+import { acceptedTaskAgentLaunchExecution } from "@/lib/tasks/launch-agent-execution";
+import { launchAcceptedTaskAgentRun } from "@/lib/agents/launch";
+import { defaultTransport, setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
 import { clearC2Claim, countLiveAutoFlowRuns, loadC2CandidateRows } from "@/lib/scheduler/c2-eligibility";
@@ -40,7 +45,14 @@ import {
 } from "@/lib/services/triage";
 import { automaticQualificationRequestKey, enqueueQualifiedAutomaticTaskLaunch } from "@/lib/tasks/launch-automatic-enqueue";
 import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
-import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
+import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
+import { readFullyReservedHosts } from "@/lib/execution-host/host-capacity";
+import { takeSchedulerLock } from "@/lib/scheduler/lock";
+import { checkReleasedAgentResumeGate } from "@/lib/scheduler/agent-resume-gate";
+import { tryStartRun } from "@/lib/scheduler/admission";
+import { promoteNextPending } from "@/lib/scheduler/promotion-dispatch";
+import { driveClaimedTaskLaunchIntent, prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { claimTaskLaunchIntent, lockedTaskLaunchClaim } from "@/lib/tasks/launch-dispatch-claim";
 import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 import { replaceInteractiveTaskLaunch, replaceTokenTaskLaunch } from "@/lib/tasks/launch-replace";
@@ -52,6 +64,7 @@ import {
   acceptVersionedTokenTaskLaunch,
   cancelVersionedInteractiveTaskLaunch,
   taskLaunchV2Preview,
+  versionedTaskLaunchForUser,
   versionedTaskLaunchForTokenWrite,
   versionedLaunchPayloadDigest,
 } from "@/lib/tasks/launch-v2";
@@ -98,10 +111,15 @@ vi.mock("@/lib/db/client", async (original) => ({
   getDb: () => testDatabase.db,
 }));
 
-vi.mock("@/lib/authz", async (original) => ({
-  ...(await original<typeof import("@/lib/authz")>()),
-  requireActiveSession: async () => ({ id: userId }),
-}));
+vi.mock("@/lib/authz", async (original) => {
+  const actual = await original<typeof import("@/lib/authz")>();
+  return {
+    ...actual,
+    requireActiveSession: async () => ({ id: userId }),
+    requireProjectAction: (projectId: string, action: import("@/lib/authz").ProjectAction) =>
+      actual.requireProjectActionForUser(userId, projectId, action),
+  };
+});
 
 let seq = 0;
 
@@ -434,22 +452,40 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
     cleanup.defer(async () => {
       vi.unstubAllEnvs();
+      fake.setDiagnostics(null);
       setDefaultTransportForTests(fake.transport);
       await client.update(fullSchema.executionHosts).set({ capabilities: host.capabilities })
         .where(eq(fullSchema.executionHosts.id, host.id));
       await client.update(fullSchema.projects).set({ executionHostAutoPlacement: false })
         .where(eq(fullSchema.projects.id, projectId));
     });
+    const directProjectRunners = {
+      checkedAt: new Date().toISOString(), revisions: { [runner.id]: projectRunnerRevision(runner) },
+    };
     await client.update(fullSchema.executionHosts).set({ capabilities: {
-      ...host.capabilities, workspaceProtocol: [1],
-      directProjectRunners: {
-        checkedAt: new Date().toISOString(), revisions: { [runner.id]: projectRunnerRevision(runner) },
-      },
+      ...host.capabilities, workspaceProtocol: [1], directProjectRunners,
     } }).where(eq(fullSchema.executionHosts.id, host.id));
     await client.update(fullSchema.projects).set({ executionHostAutoPlacement: true })
       .where(eq(fullSchema.projects.id, projectId));
-    setDefaultTransportForTests({
+    const checkedAt = directProjectRunners.checkedAt;
+    const smoke = { status: "ok" as const, reason: null, checkedAt, protocolVersion: 1 };
+    fake.setDiagnostics({
+      kind: "ready",
+      diagnostics: {
+        status: "ready", version: "test", checkedAt, envRefs: [],
+        adapters: [{
+          id: "claude", binary: "claude-agent-acp", source: "path", path: "/fixture/claude-agent-acp",
+          available: true, version: "1", error: null,
+          smoke: {
+            ...smoke, capabilityEnforcement: smoke,
+            readOnlySession: { ...smoke, probeVersion: 1, staleReason: null },
+          },
+        }],
+      },
+    });
+    const transport = {
       ...fake.transport,
+      observeWorkspaceRevision: async (_repositoryId: string, ref: string) => git(fixture.repoPath, "rev-parse", "--verify", ref),
       capabilities: async (opts) => {
         const current = await fake.transport.capabilities(opts);
         if (!current) throw new Error("Missing fixture capabilities");
@@ -459,7 +495,8 @@ describe("joint authorization gate for automatic direct-agent work", () => {
         repositoryId, ref, commit: await git(fixture.repoPath, "rev-parse", "--verify", ref),
         pinnedCommit: pinnedCommit && await git(fixture.repoPath, "rev-parse", "--verify", pinnedCommit),
       }),
-    });
+    } satisfies typeof fake.transport;
+    setDefaultTransportForTests(transport);
   }
 
   async function submitAgentQualification(args: {
@@ -1477,7 +1514,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     await cancel(manual);
   }, 60_000);
 
-  it("projects the reserved automatic launch until cancellation and still selects the next armed agent", async () => {
+  async function seedAutomaticQueue() {
     const client = testDatabase.db;
     const fixture = await seedAutomaticAgentFixture({ edgeDrain: true, allowAgentAutoLaunch: true });
     const { projectId, agentId, linkId } = fixture;
@@ -1506,6 +1543,266 @@ describe("joint authorization gate for automatic direct-agent work", () => {
         }),
       };
     };
+    return { ...fixture, arm };
+  }
+
+  function sessionPatch(path: string, body: object): NextRequest {
+    return new NextRequest(`http://localhost/api/projects/${path}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", origin: "http://localhost" },
+      body: JSON.stringify(body),
+    });
+  }
+
+  async function acceptAutomatic(taskId: string) {
+    const client = testDatabase.db;
+    const accepted = await enqueueQualifiedAutomaticTaskLaunch(client, taskId);
+    if (!accepted) throw new Error("Missing automatic acceptance");
+    await reconcilePendingTaskLaunchSources(client);
+    return accepted.intentId;
+  }
+
+  async function cancelV2(id: string): Promise<void> {
+    const client = testDatabase.db;
+    const receipt = await versionedTaskLaunchForUser(client, id, userId);
+    if (!receipt) throw new Error("Missing launch receipt");
+    await cancelVersionedInteractiveTaskLaunch(
+      client, await interactiveTaskLaunchPrincipal(), id, receipt.stateVersion, randomUUID(),
+    );
+  }
+
+  async function readIntent(id: string) {
+    const [row] = await testDatabase.db.select().from(fullSchema.taskLaunchIntents)
+      .where(eq(fullSchema.taskLaunchIntents.id, id));
+    if (!row) throw new Error("Missing intent");
+    return row;
+  }
+
+  async function acceptManualPeer(projectId: string, linkId: string): Promise<string> {
+    const client = testDatabase.db;
+    const { taskId } = await createTask({
+      title: "Manual peer", prompt: "Independent", executionTarget: { kind: "agent", attachmentId: linkId },
+    }, { projectId }, client);
+    const [task] = await client.select().from(fullSchema.tasks).where(eq(fullSchema.tasks.id, taskId));
+    const placement = { kind: "pinned" as const, executionHostId: supervisor.host.id };
+    const receipt = await acceptVersionedInteractiveTaskLaunch(client, await interactiveTaskLaunchPrincipal(), {
+      taskId, expectedTaskRevision: task.revision, expectedTargetRevision: task.targetRevision, placement,
+      expectedSettingsToken: (await taskLaunchV2Preview(client, taskId, { placement })).settingsToken,
+    }, randomUUID());
+    await reconcilePendingTaskLaunchSources(client);
+    return receipt.requestId;
+  }
+
+  it("counts urgent automatic work before and after acceptance, leaving an unrelated free attachment usable", async () => {
+    const client: Db = testDatabase.db;
+    const peer = await seedAutomaticAgentFixture({ edgeDrain: true });
+    const fixture = await seedAutomaticQueue();
+    const { taskId } = await fixture.arm("Urgent automatic contender");
+    await updateTask(taskId, fixture.projectId, { priority: "urgent" }, client);
+    await using cleanup = new AsyncDisposableStack();
+    await setUpV2(fixture, cleanup);
+    const [idle] = await client.insert(fullSchema.runs).values({
+      id: randomUUID(), projectId: peer.projectId, runKind: "agent", agentId: peer.agentId,
+      sourceAgentId: peer.agentId, agentLinkId: peer.linkId, agentKind: "code_delivery", agentWorkspace: "none",
+      status: "NeedsInputIdle", flowVersion: "agent", flowRevision: "manual",
+      launchedAt: new Date(), activitySortAt: new Date(), activityTimestampProvenance: "launch",
+    }).returning();
+    const gate = (slots: number) => client.transaction(async (tx) => {
+      vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", String(slots));
+      await takeSchedulerLock(tx);
+      const [locked] = await tx.select().from(fullSchema.runs).where(eq(fullSchema.runs.id, idle.id)).for("update");
+      return checkReleasedAgentResumeGate(tx, locked);
+    });
+    const deferred = { allowed: false, reason: "higher_priority_waiting" };
+    await expect(gate(1)).resolves.toEqual(deferred);
+    const accepted = await acceptAutomatic(taskId);
+    cleanup.defer(() => cancelV2(accepted));
+    await expect(gate(1)).resolves.toEqual(deferred);
+    await expect(gate(2)).resolves.toEqual({ allowed: true });
+  }, 60_000);
+
+  // The supervisor fixture supplies its terminal workspace receipts. Keep the
+  // scheduler, assignment transfer, slot table and first dispatch transactional.
+  async function settleFixtureCheckout(runId: string): Promise<void> {
+    const { workspaces, executionAssignments, executionCommands } = fullSchema;
+    await testDatabase.db.transaction(async (tx) => {
+      const handle = asExecutionWorkspaceId(`ws_${randomUUID().replaceAll("-", "")}`);
+      const [assignment] = await tx.update(executionAssignments).set({ executionWorkspaceId: handle })
+        .where(eq(executionAssignments.runId, runId)).returning();
+      const [workspace] = await tx.update(workspaces).set({ executionWorkspaceId: handle })
+        .where(eq(workspaces.runId, runId)).returning();
+      await tx.update(executionCommands).set({
+        state: "succeeded", attempts: 1, completedAt: new Date(), transportState: "acknowledged",
+        result: { handle, generation: 1 },
+      }).where(and(eq(executionCommands.runId, runId), eq(executionCommands.kind, "workspace.prepare")));
+      const manifestDigest = workspace.workspaceInputDigest;
+      await tx.insert(executionCommands).values({
+        id: randomUUID(), runId, executionAssignmentId: assignment.id, executionHostId: assignment.executionHostId,
+        assignmentEpoch: assignment.epoch, kind: "workspace.materialize", targetSessionId: handle,
+        state: "succeeded", attempts: 1, maxAttempts: 3, completedAt: new Date(), transportState: "acknowledged",
+        payload: { generation: 1, manifestDigest, objects: [] },
+        result: { generation: 1, inputGeneration: 1, manifestDigest },
+      });
+      await tx.update(workspaces).set({ workspaceMaterializationGeneration: 1 }).where(eq(workspaces.id, workspace.id));
+    });
+  }
+
+  it.each(["provisional", "transferred"] as const)(
+    "yields a paused %s debit to a manual peer and resumes the same V2 owner once", async (phase) => {
+      const client = testDatabase.db;
+      const fixture = await seedAutomaticQueue();
+      const { projectId, linkId, slug } = fixture;
+      const first = await fixture.arm("Automatic retry");
+      await using cleanup = new AsyncDisposableStack();
+      await setUpV2(fixture, cleanup);
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+      const setDrain = async (edgeDrain: boolean) => {
+        const response = await patchSettings(sessionPatch(`${slug}/settings`, {
+          taskQueueSettings: { edgeDrain, allowAgentAutoLaunch: true },
+        }), { params: Promise.resolve({ slug }) });
+        expect(response.status, await response.text()).toBe(200);
+      };
+      const id = await acceptAutomatic(first.taskId);
+      cleanup.defer(async () => {
+        const intent = await readIntent(id);
+        if (intent.runId) {
+          const runId = intent.runId;
+          await client.transaction((tx) => abandonRunInTransaction(tx, runId));
+        } else await cancelV2(id);
+      });
+      const hostId = supervisor.host.id;
+      const claim = await claimTaskLaunchIntent(client, id);
+      if (!claim) throw new Error("Missing claim");
+      expect(await readFullyReservedHosts(client)).toContain(hostId);
+      const runId = claim.identity.runId;
+
+      if (phase === "provisional") {
+        const transport = defaultTransport();
+        setDefaultTransportForTests({ ...transport, observeWorkspaceRevision: undefined });
+        try {
+          await driveClaimedTaskLaunchIntent(client, claim);
+          expect(await readIntent(id)).toMatchObject({ state: "queued", reason: "workspace_protocol_unsupported" });
+        } finally {
+          setDefaultTransportForTests(transport);
+        }
+        await setDrain(false);
+      } else {
+        await launchAcceptedTaskAgentRun(await acceptedTaskAgentLaunchExecution(client, claim), client);
+        expect(await readIntent(id)).toMatchObject({ state: "run_bound", runId });
+        await settleFixtureCheckout(runId);
+        await setDrain(false);
+        expect(await tryStartRun(runId, { db: client })).toMatchObject({ started: false });
+      }
+      expect(await readIntent(id)).toMatchObject({ state: "queued", dispatchCommittedAt: null });
+      await expect.poll(async () => Number((await readIntent(id)).dueAt) <= Date.now(), { timeout: 10_000 }).toBe(true);
+      await promoteNextPending({ db: client, pool: "agent" });
+      expect(await readFullyReservedHosts(client)).not.toContain(hostId);
+      expect(await claimTaskLaunchIntent(client, id)).toBeNull();
+
+      const peer = await acceptManualPeer(projectId, linkId);
+      expect(await claimTaskLaunchIntent(client, peer)).toBeTruthy();
+      expect(await readFullyReservedHosts(client)).toContain(hostId);
+      await setDrain(true);
+      expect(await claimTaskLaunchIntent(client, id)).toBeNull();
+      await cancelV2(peer);
+      await expect.poll(async () => Number((await readIntent(id)).dueAt) <= Date.now(), { timeout: 10_000 }).toBe(true);
+      await prepareTaskLaunchIntent(client, id);
+      expect(await readIntent(id)).toMatchObject({ state: "run_bound", runId, preparationIdentity: claim.identity });
+      expect(await claimTaskLaunchIntent(client, id)).toBeNull();
+      const debits = await client.execute(sql`SELECT r.id FROM runs r
+        JOIN execution_host_slot_reservations slot ON slot.assignment_id = r.execution_assignment_id
+        WHERE r.task_id = ${first.taskId}`);
+      expect(debits.rows).toEqual([{ id: runId }]);
+    }, 60_000,
+  );
+
+  async function raceProjectWriters(
+    projectId: string, taskId: string, start: readonly (() => Promise<string>)[],
+  ): Promise<string[]> {
+    const pending: Promise<string>[] = [];
+    try {
+      await testDatabase.db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT id FROM projects WHERE id=${projectId} FOR UPDATE`);
+        for (const writer of start) {
+          pending.push(writer());
+          await expect.poll(async () => {
+            const waiters = await tx.execute<{ n: number }>(sql`
+              WITH RECURSIVE blocked(pid) AS (
+                SELECT pg_backend_pid()
+                UNION
+                SELECT l.pid FROM pg_locks l JOIN blocked b ON b.pid = ANY(pg_blocking_pids(l.pid))
+                WHERE NOT l.granted
+              )
+              SELECT count(*)::int AS n FROM blocked WHERE pid <> pg_backend_pid()`);
+            return waiters.rows[0].n;
+          }, { timeout: 5_000 }).toBe(pending.length);
+        }
+        const task = await tx.execute(sql`SELECT id FROM tasks WHERE id=${taskId} AND launch_mode='auto'
+          FOR UPDATE SKIP LOCKED`);
+        expect(task.rows).toEqual([{ id: taskId }]);
+      });
+    } finally {
+      await Promise.allSettled(pending);
+    }
+    return Promise.all(pending);
+  }
+
+  it.each(["claim", "settings"] as const)("serializes a V2 claim with project opt-out, %s first", async (order) => {
+    const fixture = await seedAutomaticQueue();
+    const { projectId, slug } = fixture;
+    const { taskId } = await fixture.arm("Project opt-out");
+    await using cleanup = new AsyncDisposableStack();
+    await setUpV2(fixture, cleanup);
+    const id = await acceptAutomatic(taskId);
+    const claim = async () => {
+      try {
+        return await claimTaskLaunchIntent(testDatabase.db, id) ? "claimed" : "skipped";
+      } catch (error) {
+        if (isMaisterError(error) && error.details?.reason === "launch_automation_not_armed") return "revoked";
+        throw error;
+      }
+    };
+    const optOut = async () => {
+      const response = await patchSettings(sessionPatch(`${slug}/settings`, {
+        taskQueueSettings: { edgeDrain: true, allowAgentAutoLaunch: false },
+      }), { params: Promise.resolve({ slug }) });
+      expect(response.status, await response.text()).toBe(200);
+      return "disabled";
+    };
+    const result = await raceProjectWriters(projectId, taskId, order === "claim" ? [claim, optOut] : [optOut, claim]);
+    expect(result).toEqual(order === "claim" ? ["claimed", "disabled"] : ["disabled", "revoked"]);
+    await cancelV2(id);
+  }, 60_000);
+
+  it.each(["task", "link"] as const)("serializes same-target PATCH with an attachment downgrade, %s first", async (order) => {
+    const { projectId, slug, linkId, agentId, arm } = await seedAutomaticQueue();
+    const { taskId, armed } = await arm("Assignment edit");
+    const number = String(armed.number);
+    const review = (await readBindingImpact(testDatabase.db, { projectId, agentId })).guard;
+    const edit = async () => {
+      const response = await patchTask(sessionPatch(`${slug}/tasks/${number}`, {
+        executionTarget: { kind: "agent", attachmentId: linkId }, expectedTargetRevision: armed.targetRevision,
+      }), { params: Promise.resolve({ slug, number }) });
+      expect(response.status, await response.text()).toBe(200);
+      return "edited";
+    };
+    const downgrade = async () => {
+      const response = await patchAgent(sessionPatch(`${slug}/agents/${agentId}`, {
+        taskParticipation: "manual", review,
+      }), { params: Promise.resolve({ slug, agentId }) });
+      expect(response.status, await response.text()).toBe(200);
+      return "manual";
+    };
+    const result = await raceProjectWriters(projectId, taskId, order === "task" ? [edit, downgrade] : [downgrade, edit]);
+    expect(result).toContain("manual");
+    const [task] = await testDatabase.db.select().from(fullSchema.tasks).where(eq(fullSchema.tasks.id, taskId));
+    expect(task).toMatchObject({ assignedAgentLinkId: linkId, launchMode: null, launchArmedAt: null });
+  }, 60_000);
+
+  it("projects the reserved automatic launch until cancellation and still selects the next armed agent", async () => {
+    const client = testDatabase.db;
+    const fixture = await seedAutomaticQueue();
+    const { projectId, agentId, linkId, arm } = fixture;
     const first = await arm("Cancel before first claim");
     const next = await arm("Do not starve this agent");
     const candidates = async () => (await loadC2CandidateRows(client, "agent"))

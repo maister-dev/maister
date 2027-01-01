@@ -138,8 +138,12 @@ export async function resolveAssignedTaskLaunchSelection<
   }
 
   // Scheduled or other non-auxiliary server sources targeting a Flow cannot
-  // launch a task assigned to a project agent.
-  if (options.serverSource?.execution.flowId) {
+  // launch a task assigned to a project agent (DAR-09: one-time scheduled
+  // launches are Flow-only even when launchRequest omits flowId).
+  if (
+    options.serverSource?.execution.flowId ||
+    options.serverSource?.kind === "scheduled_task"
+  ) {
     throw launchRefusal("assignment_changed", "CONFLICT");
   }
 

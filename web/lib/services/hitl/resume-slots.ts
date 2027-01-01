@@ -83,6 +83,7 @@ export async function claimAgentIdleSlotInTx(
       sourceAgentId: runs.sourceAgentId,
       agentId: runs.agentId,
       taskLaunchIntentId: runs.taskLaunchIntentId,
+      resumeRequestedAt: runs.resumeRequestedAt,
     })
     .from(runs)
     .where(eq(runs.id, runId))

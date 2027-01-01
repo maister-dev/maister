@@ -4,14 +4,14 @@ import type { TaskQueueSettings } from "@/lib/tasks/queue-settings";
 import type { Key, ReactElement } from "react";
 
 import { CheckIcon } from "@heroicons/react/24/outline";
-import { useId, useState } from "react";
+import { useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 
 import { SelectField } from "@/components/ui/select-field";
 import { TextField } from "@/components/ui/text-field";
 import { Button } from "@/components/ui/button";
-import { FIELD_LABEL_CLASS } from "@/components/ui/primitives";
+import { readApiError } from "@/lib/api-error";
 
 type Props = {
   projectSlug: string;
@@ -49,6 +49,14 @@ function settingsKey(settings: TaskQueueSettings | null): string {
   return `e:${settings.edgeDrain ?? "-"}|m:${settings.maxInFlightAuto ?? "-"}|a:${settings.allowAgentAutoLaunch === true ? "true" : "false"}`;
 }
 
+// PostgreSQL JSONB disregards key order but distinguishes null, omitted keys
+// and explicit false. Preserve those distinctions when comparing saved props.
+function storedKey(settings: TaskQueueSettings | null): string {
+  return settings === null
+    ? "null"
+    : JSON.stringify([settings.edgeDrain, settings.maxInFlightAuto, settings.allowAgentAutoLaunch]);
+}
+
 // Build the override from ONLY explicitly-set inputs. An absent key inherits the
 // env default (resolveEdgeDrain: `override?.edgeDrain ?? env`), so "Inherit" omits
 // edgeDrain — never write `{edgeDrain:true}` on an env-off deployment (Codex-3).
@@ -66,9 +74,9 @@ function buildSettings(
   const trimmed = maxInFlightAuto.trim();
 
   if (trimmed !== "") {
-    const parsed = Number.parseInt(trimmed, 10);
+    const parsed = Number(trimmed);
 
-    if (!Number.isFinite(parsed) || parsed < 1) return "invalid";
+    if (!Number.isSafeInteger(parsed) || parsed < 1) return "invalid";
 
     settings.maxInFlightAuto = parsed;
   }
@@ -78,22 +86,6 @@ function buildSettings(
   }
 
   return Object.keys(settings).length === 0 ? null : settings;
-}
-
-async function patchJson(url: string, body: unknown): Promise<void> {
-  const response = await fetch(url, {
-    method: "PATCH",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
-  if (!response.ok) {
-    const payload = (await response.json().catch(() => null)) as {
-      message?: string;
-    } | null;
-
-    throw new Error(payload?.message ?? `request failed: ${response.status}`);
-  }
 }
 
 function selectedValue<T extends string>(key: Key | null, fallback: T): T {
@@ -108,8 +100,10 @@ export function QueueSettingsControl({
   envEdgeDrainDefault,
 }: Props): ReactElement {
   const t = useTranslations("settings");
+  const tApiErrors = useTranslations("apiErrors");
   const router = useRouter();
-  const labelId = useId();
+  const propsKey = storedKey(taskQueueSettings);
+  const [syncedPropsKey, setSyncedPropsKey] = useState(propsKey);
   const [edgeDrain, setEdgeDrain] = useState<EdgeDrainChoice>(
     initialEdgeDrainChoice(taskQueueSettings),
   );
@@ -122,10 +116,23 @@ export function QueueSettingsControl({
       ? String(taskQueueSettings.maxInFlightAuto)
       : "",
   );
-  const [savedKey, setSavedKey] = useState(settingsKey(taskQueueSettings));
+  const [saved, setSaved] = useState(taskQueueSettings);
+  const [refreshing, startRefresh] = useTransition();
+  const [conflict, setConflict] = useState(false);
+  const savedKey = settingsKey(saved);
   const [pending, setPending] = useState(false);
   const [showSaved, setShowSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  function loadCurrentSettings(): void {
+    setSaved(taskQueueSettings);
+    setEdgeDrain(initialEdgeDrainChoice(taskQueueSettings));
+    setAllowAgentAutoLaunch(initialAllowAgentAutoChoice(taskQueueSettings));
+    setMaxInFlightAuto(taskQueueSettings?.maxInFlightAuto?.toString() ?? "");
+    setError(null);
+    setConflict(false);
+    setShowSaved(false);
+  }
 
   const current = buildSettings(
     edgeDrain,
@@ -134,6 +141,13 @@ export function QueueSettingsControl({
   );
   const currentKey = current === "invalid" ? "invalid" : settingsKey(current);
   const changed = currentKey !== savedKey;
+
+  if (propsKey !== syncedPropsKey) {
+    setSyncedPropsKey(propsKey);
+    if (propsKey === storedKey(saved)) setConflict(false);
+    else if (changed) setConflict(true);
+    else loadCurrentSettings();
+  }
 
   const edgeDrainOptions: Array<{ id: EdgeDrainChoice; label: string }> = [
     {
@@ -162,6 +176,7 @@ export function QueueSettingsControl({
   }
 
   async function save(): Promise<void> {
+    if (conflict) return;
     if (current === "invalid") {
       setError(t("queueMaxInFlightInvalid"));
 
@@ -172,22 +187,40 @@ export function QueueSettingsControl({
     setError(null);
 
     try {
-      await patchJson(
+      const response = await fetch(
         `/api/projects/${encodeURIComponent(projectSlug)}/settings`,
-        { taskQueueSettings: current },
+        {
+          method: "PATCH",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ taskQueueSettings: current, expectedTaskQueueSettings: saved }),
+        },
       );
-      setSavedKey(settingsKey(current));
+
+      if (response.status === 409 &&
+          (await response.clone().json()).details?.reason === "task_queue_settings_changed") {
+        setConflict(true);
+        startRefresh(() => router.refresh());
+
+        return;
+      }
+      if (!response.ok) {
+        setError(await readApiError(response, tApiErrors));
+
+        return;
+      }
+      setConflict(false);
+      setSaved(current);
       setShowSaved(true);
       router.refresh();
     } catch {
-      setError(t("requestFailed"));
+      setError(tApiErrors("requestFailed"));
     } finally {
       setPending(false);
     }
   }
 
   return (
-    <div className="mb-4 rounded-[8px] border border-line bg-paper px-[18px] py-[15px]">
+    <section aria-label={t("queueSettingsTitle")} className="mb-4 rounded-[8px] border border-line bg-paper px-[18px] py-[15px]">
       <div className="mb-1 text-[13px] font-semibold tracking-[-0.005em] text-ink">
         {t("queueSettingsTitle")}
       </div>
@@ -195,13 +228,9 @@ export function QueueSettingsControl({
         {t("queueSettingsHint")}
       </p>
       <div className="flex flex-wrap items-end gap-3">
-        <div className="flex min-w-[200px] flex-col gap-1.5">
-          <span className={FIELD_LABEL_CLASS}>{t("queueEdgeDrain")}</span>
-          <span className="sr-only" id={labelId}>
-            {t("queueEdgeDrain")}
-          </span>
+        <div className="min-w-[200px]">
           <SelectField
-            aria-label={t("queueEdgeDrain")}
+            label={t("queueEdgeDrain")}
             options={edgeDrainOptions.map((option) => ({
               value: String(option.id),
               label: option.label,
@@ -215,12 +244,9 @@ export function QueueSettingsControl({
             }
           />
         </div>
-        <div className="flex min-w-[200px] flex-col gap-1.5">
-          <span className={FIELD_LABEL_CLASS}>
-            {t("queueAllowAgentAutoLaunch")}
-          </span>
+        <div className="min-w-[200px]">
           <SelectField
-            aria-label={t("queueAllowAgentAutoLaunch")}
+            label={t("queueAllowAgentAutoLaunch")}
             options={allowAgentAutoOptions.map((option) => ({
               value: String(option.id),
               label: option.label,
@@ -239,11 +265,10 @@ export function QueueSettingsControl({
             }
           />
         </div>
-        <div className="flex min-w-[200px] flex-col gap-1.5">
-          <span className={FIELD_LABEL_CLASS}>{t("queueMaxInFlightAuto")}</span>
+        <div className="min-w-[200px]">
           <TextField
-            aria-label={t("queueMaxInFlightAuto")}
             inputMode="numeric"
+            label={t("queueMaxInFlightAuto")}
             min={1}
             placeholder={t("queueMaxInFlightUnbounded")}
             size="sm"
@@ -256,7 +281,7 @@ export function QueueSettingsControl({
         </div>
         <Button
           className="border-line bg-ink text-[13px] font-semibold text-paper"
-          isDisabled={pending || !changed}
+          isDisabled={pending || !changed || conflict}
           size="sm"
           type="button"
           variant="secondary"
@@ -279,6 +304,14 @@ export function QueueSettingsControl({
         {t("queueEdgeDrainHelp")} · {t("queueAllowAgentAutoLaunchHelp")} ·{" "}
         {t("queueMaxInFlightAutoHelp")}
       </p>
+      {conflict ? (
+        <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-attention" role="alert">
+          {t("queueSettingsChanged")}
+          <Button isDisabled={refreshing || pending} size="sm" type="button" variant="secondary" onClick={loadCurrentSettings}>
+            {t("queueLoadLatest")}
+          </Button>
+        </div>
+      ) : null}
       {error ? (
         <p
           className="m-0 mt-2 text-[12px] leading-[1.45] text-danger"
@@ -287,6 +320,6 @@ export function QueueSettingsControl({
           {error}
         </p>
       ) : null}
-    </div>
+    </section>
   );
 }

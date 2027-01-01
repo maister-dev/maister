@@ -18,10 +18,12 @@ import {
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError, isMaisterError } from "@/lib/errors";
 import { launchRequiresRepositorySource, launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
+import { automaticTaskLaunchDrainSql } from "@/lib/tasks/launch-capacity";
+import { resolveEdgeDrain } from "@/lib/tasks/queue-settings";
 import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import { lockPlacementHost, readActiveDeliveryLease } from "./enrollment/session-lease";
 import { configuredExecutionEndpointForHost } from "./selected-endpoint";
-import { reservedHostOccupancy } from "./host-capacity-evidence";
+import { reservedHostOccupancy, retainedExecutionRisk } from "./host-capacity-evidence";
 import { directRunnersAreReady, readyDirectRunners } from "./direct-runner-readiness";
 import { z } from "zod";
 import { runnerTransportRefusal } from "./project-readiness-predicate";
@@ -714,6 +716,64 @@ export async function assertDirectHostScratchAdmission(
   }
 }
 
+/**
+ * A paused automatic retry may keep its concrete owner, never a dormant debit.
+ * The scheduler lock excludes a new claim or first delivery. Keep the slot
+ * until attempted commands and sessions have settled on that same assignment.
+ */
+export async function releasePausedLaunchSlots(tx: Db, pool: "agent" | "flow"): Promise<number> {
+  const paused = await tx.execute<{ intent_id: string; assignment_id: string | null }>(sql`
+    SELECT debit.intent_id, debit.assignment_id
+    FROM task_launch_host_reservations debit
+    JOIN ${taskLaunchIntents} ON ${taskLaunchIntents.id} = debit.intent_id
+    JOIN projects p ON p.id = ${taskLaunchIntents.projectId}
+    LEFT JOIN ${executionAssignments} ON ${executionAssignments.id} = debit.assignment_id
+    WHERE debit.pool = ${pool} AND debit.state IN ('provisional', 'transferred')
+      AND ${taskLaunchIntents.state} = 'queued' AND ${taskLaunchIntents.dispatchCommittedAt} IS NULL
+      AND ${automaticTaskLaunchDrainSql()}
+      AND NOT coalesce((p.task_queue_settings->>'edgeDrain')::boolean, ${resolveEdgeDrain({})})
+      AND (
+        (debit.state = 'provisional' AND ${taskLaunchIntents.runId} IS NULL
+          AND NOT EXISTS (SELECT 1 FROM runs WHERE id = debit.run_id))
+        OR (debit.state = 'transferred' AND ${executionAssignments.state} = 'active'
+          AND EXISTS (SELECT 1 FROM runs WHERE id = debit.run_id AND status = 'Pending'
+            AND execution_assignment_id = debit.assignment_id AND task_launch_intent_id = debit.intent_id)
+          AND NOT ${retainedExecutionRisk(executionAssignments.id)})
+      )
+    ORDER BY debit.reserved_at, debit.intent_id LIMIT 100
+    FOR UPDATE OF ${taskLaunchIntents} SKIP LOCKED
+  `);
+  if (!paused.rows.length) return 0;
+  await declareStageDPlacementWriter(tx);
+  const assignmentIds = paused.rows.flatMap((row) => row.assignment_id ? [row.assignment_id] : []);
+  if (assignmentIds.length) {
+    await tx.delete(executionHostSlotReservations)
+      .where(inArray(executionHostSlotReservations.assignmentId, assignmentIds));
+  }
+  await tx.update(taskLaunchHostReservations).set({ state: "released" })
+    .where(inArray(taskLaunchHostReservations.intentId, paused.rows.map((row) => row.intent_id)));
+  return paused.rows.length;
+}
+
+/** Re-enter the exact preparation as a fresh contender, behind all current owners. */
+async function reclaimPausedLaunchSlot(db: Db, intent: Intent, reservation: Reservation): Promise<Selection> {
+  const selection = await candidateFor(db, taskDemand(intent, reservationPolicy(reservation)), reservation.hostId);
+  if (!selection.candidate) return selection;
+  assertReservedDemand(reservation, selection.candidate);
+  await declareStageDPlacementWriter(db);
+  if (reservation.assignmentId) {
+    await db.insert(executionHostSlotReservations).values({
+      assignmentId: reservation.assignmentId,
+      reservedAt: sql`clock_timestamp()`,
+    });
+  }
+  await db.update(taskLaunchHostReservations).set({
+    state: reservation.assignmentId ? "transferred" : "provisional",
+    reservedAt: sql`clock_timestamp()`,
+  }).where(eq(taskLaunchHostReservations.intentId, intent.id));
+  return selection;
+}
+
 /** The scheduler lock serializes candidates with slot, grant, pressure and lease changes. */
 export async function selectTaskLaunchHost(db: Db, intent: Intent, request: Request): Promise<Selection> {
   const [project] = await db.select({ sourceRevision: projects.executionHostSourceRevision })
@@ -724,6 +784,25 @@ export async function selectTaskLaunchHost(db: Db, intent: Intent, request: Requ
     });
   if (request.policyKind === "pinned" && request.policyHostId)
     await assertEnrolledPlacementGrant(db, intent.projectId, request.policyHostId);
+  if (intent.preparationIdentity) {
+    const [released] = await db.select().from(taskLaunchHostReservations)
+      .where(and(eq(taskLaunchHostReservations.intentId, intent.id), eq(taskLaunchHostReservations.state, "released")));
+    if (released) {
+      const [owner] = intent.runId ? await db.select({ id: runs.id }).from(runs)
+        .innerJoin(executionAssignments, eq(executionAssignments.id, runs.executionAssignmentId))
+        .where(and(eq(runs.id, intent.runId), eq(executionAssignments.state, "active"),
+          eq(runs.taskLaunchIntentId, intent.id), eq(runs.status, "Pending"),
+          eq(executionAssignments.id, released.assignmentId ?? ""))) : [];
+      if (released.hostId !== effectiveTaskLaunchHostId(intent) ||
+          (request.policyKind === "pinned" && request.policyHostId !== released.hostId) ||
+          released.runId !== intent.preparationIdentity.runId ||
+          (intent.runId ? owner?.id !== released.runId : released.assignmentId !== null))
+        throw new MaisterError("CONFLICT", "The deferred launch no longer owns its original preparation", {
+          details: { reason: "workspace_preparation_changed", intentId: intent.id },
+        });
+      return reclaimPausedLaunchSlot(db, intent, released);
+    }
+  }
   if (intent.runId) {
     // A pool deferral releases preparation capacity, but the pending Run still
     // owns its host debit. Exclude only its current transferred assignment.

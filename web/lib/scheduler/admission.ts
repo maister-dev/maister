@@ -43,6 +43,7 @@ import {
 import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatch";
 import {
   resolveAutoReserve,
+  resolveEdgeDrain,
   resolveMaxInFlightAuto,
 } from "@/lib/tasks/queue-settings";
 import { admitConditionWaitResume } from "@/lib/waits/lifecycle";
@@ -87,7 +88,10 @@ export async function tryStartRun(
 
   return db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
+    await acceptedDispatch?.lockPrerequisites(tx);
 
+    // Lock `runs` BEFORE any `execution_hosts` lock (readHostCapacityWaitReason /
+    // reserveRunHostCapacity) to match `ingestPreparedBatch` and prevent 40P01 deadlocks.
     const targetRows = await tx
       .select({
         runKind: runs.runKind,
@@ -112,7 +116,8 @@ export async function tryStartRun(
         scratchPreCreateReady: scratchPreCreateReadySql(sql`runs.id`),
       })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(eq(runs.id, runId))
+      .for("update");
 
     if (targetRows[0]?.runKind === "scratch") {
       throw new MaisterError(
@@ -216,6 +221,7 @@ export async function tryStartRun(
       const ownReservation = acceptedDispatch.ownsCapacity ? 1 : 0;
 
       automaticAllowed =
+        resolveEdgeDrain(project ?? {}) &&
         (pool !== "flow" ||
           reserveAllowsC2(
             liveCount -

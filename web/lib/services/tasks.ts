@@ -257,17 +257,11 @@ async function writeTask(
     };
   }
 
-  if (assignedAgentLinkId !== null) {
-    await assertAttachmentEligibleForTaskAssignment(tx, {
-      projectId: ctx.projectId,
-      linkId: assignedAgentLinkId,
-      requireOptIn: true,
-    });
-  }
-
   // ADR-078 D1: number allocation and native effects share the caller's
   // transaction. NO KEY UPDATE serializes allocation without a lock upgrade
   // for concurrent writers holding a project FK reference.
+  // Lock `projects` BEFORE `agent_project_links` (canonical lock order) so
+  // concurrent `detachAgent`/`updateAgentLink` cannot deadlock.
   const locked = await tx
     .select({ nextTaskNumber: projects.nextTaskNumber })
     .from(projects)
@@ -279,6 +273,15 @@ async function writeTask(
       "PRECONDITION",
       `project ${ctx.projectId} not found`,
     );
+  }
+
+  if (assignedAgentLinkId !== null) {
+    await assertAttachmentEligibleForTaskAssignment(tx, {
+      projectId: ctx.projectId,
+      linkId: assignedAgentLinkId,
+      requireOptIn: true,
+      lockLinkShare: true,
+    });
   }
 
   // Read MAX after acquiring the lock, on a fresh READ COMMITTED snapshot.
@@ -956,6 +959,7 @@ export async function updateTask(
           projectId,
           linkId: parsedTarget.target.attachmentId,
           requireOptIn: true,
+          lockLinkShare: true,
         });
         nextFlowId = null;
         nextAssignedAgentLinkId = parsedTarget.target.attachmentId;

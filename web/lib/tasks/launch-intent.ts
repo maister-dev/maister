@@ -1261,54 +1261,61 @@ export async function applyPreparedTaskLaunch(
   if (authority.reservationLane === "ordinary") {
     await assertNoPendingSourceReservation(tx, locked.id, prepared.verifiedSource?.requestId);
     await assertNoReopenedPrimaryReviewRun(tx, locked.id, prepared.verifiedSource?.requestId);
+    const [reserved] = await tx
+      .select({
+        id: taskLaunchIntents.id,
+        runId: taskLaunchIntents.runId,
+        basis: taskLaunchIntents.basis,
+      })
+      .from(taskLaunchIntents)
+      .where(
+        and(
+          eq(taskLaunchIntents.taskId, locked.id),
+          eq(taskLaunchIntents.reservationLane, "ordinary"),
+          inArray(taskLaunchIntents.state, ACTIVE_INTENT_STATES),
+        ),
+      )
+      .limit(1);
+
+    if (reserved)
+      throw taskLaunchReservationConflict({
+        intentId: reserved.id,
+        runId: reserved.runId,
+        basis: reserved.basis.kind,
+      });
+    const [liveRun] = await tx
+      .select({
+        id: runs.id,
+        intentId: runs.taskLaunchIntentId,
+        admission: runs.taskAdmissionSnapshot,
+      })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.taskId, locked.id),
+          sql`${runs.agentKind} IS DISTINCT FROM 'operational'`,
+          sql`${runs.executionRole} IS DISTINCT FROM 'auxiliary'`,
+          sql`NOT EXISTS (
+            SELECT 1 FROM task_launch_intents owner
+            WHERE owner.id = ${runs.taskLaunchIntentId}
+              AND owner.reservation_lane <> 'ordinary'
+          )`,
+          sql`(${runs.taskAdmissionSnapshot}->>'version'='3' AND ${runs.taskAdmissionSnapshot}->>'mode'='execution_child' AND ${runs.taskAdmissionSnapshot}->>'scope'='consensus_draft') IS DISTINCT FROM TRUE`,
+          inArray(runs.status, ACTIVE_RUN_STATUSES),
+        ),
+      )
+      .limit(1);
+
+    if (liveRun)
+      throw taskLaunchReservationConflict({
+        intentId: liveRun.intentId,
+        runId: liveRun.id,
+        basis:
+          liveRun.admission?.version === 2
+            ? liveRun.admission.basis
+            : "historical",
+      });
   }
-  const [reserved] = await tx
-    .select({
-      id: taskLaunchIntents.id,
-      runId: taskLaunchIntents.runId,
-      basis: taskLaunchIntents.basis,
-    })
-    .from(taskLaunchIntents)
-    .where(
-      and(
-        eq(taskLaunchIntents.taskId, locked.id),
-        inArray(taskLaunchIntents.state, ACTIVE_INTENT_STATES),
-      ),
-    )
-    .limit(1);
-
-  if (reserved && authority.reservationLane === "ordinary")
-    throw taskLaunchReservationConflict({
-      intentId: reserved.id,
-      runId: reserved.runId,
-      basis: reserved.basis.kind,
-    });
-  const [liveRun] = await tx
-    .select({
-      id: runs.id,
-      intentId: runs.taskLaunchIntentId,
-      admission: runs.taskAdmissionSnapshot,
-    })
-    .from(runs)
-    .where(
-      and(
-        eq(runs.taskId, locked.id),
-        sql`${runs.agentKind} IS DISTINCT FROM 'operational'`,
-        sql`(${runs.taskAdmissionSnapshot}->>'version'='3' AND ${runs.taskAdmissionSnapshot}->>'mode'='execution_child' AND ${runs.taskAdmissionSnapshot}->>'scope'='consensus_draft') IS DISTINCT FROM TRUE`,
-        inArray(runs.status, ACTIVE_RUN_STATUSES),
-      ),
-    )
-    .limit(1);
-
-  if (liveRun && authority.reservationLane === "ordinary")
-    throw taskLaunchReservationConflict({
-      intentId: liveRun.intentId,
-      runId: liveRun.id,
-      basis:
-        liveRun.admission?.version === 2
-          ? liveRun.admission.basis
-          : "historical",
-    });
   if (authority.principalKind === "system" && authority.principalId === "scheduler" &&
       requestKey.startsWith("qualification:"))
     assertAutomaticRequestKey(locked, requestKey, authority.schedulerClaim);
@@ -1414,7 +1421,8 @@ export async function applyPreparedTaskLaunch(
     throw launchRefusal("launch_settings_changed");
   if (
     resolved.kind === "flow" &&
-    !authority.serverSource &&
+    (!authority.serverSource ||
+      authority.serverSource.snapshot.kind === "scheduled_task") &&
     locked.assignedAgentLinkId !== null
   ) {
     throw new MaisterError(

@@ -886,7 +886,21 @@ describe("A1 production tick admission backstop", () => {
           .update(schema.agentProjectLinks)
           .set({ maxConcurrentRuns: 1 })
           .where(eq(schema.agentProjectLinks.id, linkA));
-        await new Promise((resolve) => setTimeout(resolve, 150));
+        await expect
+          .poll(
+            async () => {
+              const [row] = await db
+                .select({
+                  expired: sql<boolean>`${schema.taskLaunchIntents.leaseExpiresAt} <= clock_timestamp()`,
+                })
+                .from(schema.taskLaunchIntents)
+                .where(eq(schema.taskLaunchIntents.id, expiredPrep.intentId));
+
+              return row?.expired === true;
+            },
+            { timeout: 5_000, interval: 25 },
+          )
+          .toBe(true);
 
         // 2. Seed 26 older queued agent intents on saturated linkA (fills the entire 25-row page!).
         const saturatedAIntents: Array<{ taskId: string; intentId: string }> = [];

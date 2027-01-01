@@ -33,6 +33,7 @@ export type AdmissionCandidate = {
   // `undefined` and the guard silently never fires.
   ref: {
     runId?: string;
+    attachmentId?: string | null;
     taskId?: string;
     parentRunId?: string | null;
     waitId?: string | null;

@@ -29,6 +29,7 @@ import {
   clearC2Claim,
   countLiveAutoFlowRuns,
   countOutstandingC2Claims,
+  loadC2CandidateRows,
 } from "@/lib/scheduler/c2-eligibility";
 import { runAutoLaunchTriagedJob } from "@/lib/scheduler/handlers/auto-launch-triaged";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
@@ -40,7 +41,12 @@ import {
   loadTaskQualificationInput,
   prepareTaskQualification,
 } from "@/lib/tasks/qualification";
-import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import * as authz from "@/lib/authz";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import {
+  testPlatformRunnerRow,
+  testRunnerSnapshot,
+} from "@/lib/__tests__/runner-fixtures";
 import { seedLocalHost } from "@/test-support/execution-host-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { git, initRepo } from "@/test-support/git-fixture";
@@ -124,8 +130,8 @@ async function seedPendingRun(
   return runId;
 }
 
-async function statusOf(runId: string): Promise<string> {
-  const rows = await db
+async function statusOf(runId: string, client: Db = db): Promise<string> {
+  const rows = await client
     .select({ status: runs.status })
     .from(runs)
     .where(eq(runs.id, runId));
@@ -269,81 +275,197 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
     }
   });
 
-  it("IT-DTA-12: filters saturated attachments before bounded limits, prioritizes C3 before C1, rolls back full-host savepoints cleanly, and gates released resumes without starving live turns", async () => {
-    const prevAgentCap = process.env.MAISTER_MAX_CONCURRENT_AGENTS;
-    const prevSelectedKey = process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
-    const prevSupUrl = process.env.MAISTER_SUPERVISOR_URL;
-    const prevSelectedCap =
-      process.env.MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS;
-    process.env.MAISTER_MAX_CONCURRENT_AGENTS = "6";
 
+  async function seedAgentPair(db: Db, projectId: string) {
+    const seededHost = await seedLocalHost(db);
+    const [localHost] = await db
+      .select()
+      .from(fullSchema.executionHosts)
+      .where(eq(fullSchema.executionHosts.id, seededHost.id));
+
+    expect(localHost).toBeTruthy();
+    const agentA = `dta12-pkg:agent-a-${projectId.slice(0, 6)}`;
+    const agentB = `dta12-pkg:agent-b-${projectId.slice(0, 6)}`;
+    const linkA = randomUUID();
+    const linkB = randomUUID();
+
+    await db.insert(fullSchema.agents).values([
+      {
+        id: agentA,
+        packageName: "dta12-pkg",
+        versionLabel: "v1",
+        origin: "authored",
+        name: "Agent A",
+        description: "Saturated attachment",
+        workspace: "none",
+        mode: "session",
+        triggers: ["manual"],
+        riskTier: "read_only",
+        sourcePath: "/tmp/dta12-a.md",
+        enabled: true,
+      },
+      {
+        id: agentB,
+        packageName: "dta12-pkg",
+        versionLabel: "v1",
+        origin: "authored",
+        name: "Agent B",
+        description: "Eligible peer attachment",
+        workspace: "none",
+        mode: "session",
+        triggers: ["manual"],
+        riskTier: "read_only",
+        sourcePath: "/tmp/dta12-b.md",
+        enabled: true,
+      },
+    ]);
+    await db.insert(fullSchema.agentProjectLinks).values([
+      {
+        id: linkA,
+        agentId: agentA,
+        projectId,
+        enabled: true,
+        taskParticipation: "manual",
+        maxConcurrentRuns: 1,
+      },
+      {
+        id: linkB,
+        agentId: agentB,
+        projectId,
+        enabled: true,
+        taskParticipation: "manual",
+        maxConcurrentRuns: 2,
+      },
+    ]);
+
+    return { localHost, projectId, agentA, agentB, linkA, linkB };
+  }
+
+  type AgentPair = Awaited<ReturnType<typeof seedAgentPair>>;
+
+  // Each scenario competes only with its own fixtures, even if an assertion fails.
+  async function withAgentQueue(check: (tx: Db, pair: AgentPair) => Promise<void>): Promise<void> {
+    const projectId = await seedProject();
+    const rollback = new Error("Discard agent queue fixtures");
+    vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "6");
     try {
-      const projectId = await seedProject();
-      const seededHost = await seedLocalHost(testDatabase.db);
-      const [localHost] = await db
-        .select()
-        .from(fullSchema.executionHosts)
-        .where(eq(fullSchema.executionHosts.id, seededHost.id));
+      await db.transaction(async (tx) => {
+        await check(tx, await seedAgentPair(tx, projectId));
+        throw rollback;
+      });
+    } catch (error) {
+      if (error !== rollback) throw error;
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  }
 
-      expect(localHost).toBeTruthy();
-      const agentA = `dta12-pkg:agent-a-${projectId.slice(0, 6)}`;
-      const agentB = `dta12-pkg:agent-b-${projectId.slice(0, 6)}`;
-      const linkA = randomUUID();
-      const linkB = randomUUID();
+  async function saturateAttachment(db: Db, { projectId, agentA, linkA }: AgentPair): Promise<void> {
+    const runningA = randomUUID();
+    await db.insert(fullSchema.runs).values({
+      id: runningA,
+      projectId,
+      runKind: "agent",
+      agentId: agentA,
+      sourceAgentId: agentA,
+      agentLinkId: linkA,
+      agentKind: "code_delivery",
+      agentWorkspace: "none",
+      status: "Running",
+      flowVersion: "agent",
+      flowRevision: "manual",
+      launchedAt: new Date(Date.now() - 120_000),
+      activitySortAt: new Date(Date.now() - 120_000),
+      activityTimestampProvenance: "launch",
+    });
 
-      await db.insert(fullSchema.agents).values([
-        {
-          id: agentA,
-          packageName: "dta12-pkg",
-          versionLabel: "v1",
-          origin: "authored",
-          name: "Agent A",
-          description: "Saturated attachment",
-          workspace: "none",
-          mode: "session",
-          triggers: ["manual"],
-          riskTier: "read_only",
-          sourcePath: "/tmp/dta12-a.md",
-          enabled: true,
-        },
-        {
-          id: agentB,
-          packageName: "dta12-pkg",
-          versionLabel: "v1",
-          origin: "authored",
-          name: "Agent B",
-          description: "Eligible peer attachment",
-          workspace: "none",
-          mode: "session",
-          triggers: ["manual"],
-          riskTier: "read_only",
-          sourcePath: "/tmp/dta12-b.md",
-          enabled: true,
-        },
-      ]);
-      await db.insert(fullSchema.agentProjectLinks).values([
-        {
-          id: linkA,
-          agentId: agentA,
-          projectId,
-          enabled: true,
-          taskParticipation: "manual",
-          maxConcurrentRuns: 1,
-        },
-        {
-          id: linkB,
-          agentId: agentB,
-          projectId,
-          enabled: true,
-          taskParticipation: "manual",
-          maxConcurrentRuns: 2,
-        },
-      ]);
+  }
 
-      // 1. Saturate agentA (1/1 Running) and stack 105 URGENT Pending runs ahead of 1 normal Pending run on agentB.
-      const runningA = randomUUID();
-      await db.insert(fullSchema.runs).values({
-        id: runningA,
+  async function seedPeerCandidates(db: Db, { projectId, agentB, linkB, localHost }: AgentPair) {
+    // Seed 1 normal Pending run (C1) AND 1 normal NeedsInputIdle run (C3) on agentB.
+    seq += 1;
+    const taskB1 = randomUUID();
+    const runBC1 = randomUUID();
+    seq += 1;
+    const taskB2 = randomUUID();
+    const runBC3 = randomUUID();
+    await db.insert(fullSchema.tasks).values([
+      {
+        id: taskB1,
+        projectId,
+        number: seq - 1,
+        title: "Peer B C1",
+        prompt: "pending peer B",
+        priority: "normal",
+        status: "InFlight",
+      },
+      {
+        id: taskB2,
+        projectId,
+        number: seq,
+        title: "Peer B C3",
+        prompt: "idle resume peer B",
+        priority: "normal",
+        status: "InFlight",
+      },
+    ]);
+    await db.insert(fullSchema.runs).values([
+      {
+        id: runBC1,
+        projectId,
+        taskId: taskB1,
+        runKind: "agent",
+        agentId: agentB,
+        sourceAgentId: agentB,
+        agentLinkId: linkB,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        status: "Pending",
+        flowVersion: "agent",
+        flowRevision: "manual",
+        startedAt: new Date(Date.now() - 60_000),
+        launchedAt: new Date(Date.now() - 60_000),
+        activitySortAt: new Date(Date.now() - 60_000),
+        activityTimestampProvenance: "launch",
+      },
+      {
+        id: runBC3,
+        projectId,
+        taskId: taskB2,
+        runKind: "agent",
+        agentId: agentB,
+        sourceAgentId: agentB,
+        agentLinkId: linkB,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        status: "NeedsInputIdle",
+        resumeRequestedAt: new Date(Date.now() - 10_000),
+        flowVersion: "agent",
+        flowRevision: "manual",
+        startedAt: new Date(Date.now() - 10_000),
+        launchedAt: new Date(Date.now() - 10_000),
+        activitySortAt: new Date(Date.now() - 10_000),
+        activityTimestampProvenance: "launch",
+      },
+    ]);
+    await db.transaction(async (tx) => {
+      await mintPlacement(tx, {
+        runId: runBC3,
+        reason: "launch",
+        host: localHost,
+      });
+      await releaseAssignmentForRun(tx, runBC3, "checkpointed");
+    });
+
+    return { runBC1, runBC3, taskB1, taskB2 };
+  }
+
+  async function seedPersistentTurns(db: Db, { projectId, agentA, linkA, localHost }: AgentPair) {
+    const livePersistentA = randomUUID();
+    const idlePersistentA = randomUUID();
+    await db.insert(fullSchema.runs).values([
+      {
+        id: livePersistentA,
         projectId,
         runKind: "agent",
         agentId: agentA,
@@ -351,14 +473,191 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
         agentLinkId: linkA,
         agentKind: "code_delivery",
         agentWorkspace: "none",
+        persistent: true,
+        addressableKey: `live-${livePersistentA.slice(0, 8)}`,
         status: "Running",
         flowVersion: "agent",
         flowRevision: "manual",
-        launchedAt: new Date(Date.now() - 120_000),
-        activitySortAt: new Date(Date.now() - 120_000),
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
         activityTimestampProvenance: "launch",
+      },
+      {
+        id: idlePersistentA,
+        projectId,
+        runKind: "agent",
+        agentId: agentA,
+        sourceAgentId: agentA,
+        agentLinkId: linkA,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        persistent: true,
+        addressableKey: `idle-${idlePersistentA.slice(0, 8)}`,
+        status: "NeedsInputIdle",
+        flowVersion: "agent",
+        flowRevision: "manual",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+      },
+    ]);
+    await db.transaction(async (tx) => {
+      const activeAssign = await mintPlacement(tx, {
+        runId: livePersistentA,
+        reason: "launch",
+        host: localHost,
       });
+      const sessionId = randomUUID();
+      await tx.insert(fullSchema.runSessions).values([
+        {
+          id: sessionId,
+          runId: livePersistentA,
+          sessionName: "default",
+          runnerId: null,
+          capabilityAgent: "claude",
+          executionAssignmentId: activeAssign.id,
+          hostSessionId: `hs-${livePersistentA.slice(0, 8)}`,
+        },
+        {
+          id: randomUUID(),
+          runId: idlePersistentA,
+          sessionName: "default",
+          runnerId: null,
+          capabilityAgent: "claude",
+        },
+      ]);
+      await tx.insert(fullSchema.runSessionIncarnations).values({
+        id: randomUUID(),
+        runSessionId: sessionId,
+        runId: livePersistentA,
+        executionAssignmentId: activeAssign.id,
+        assignmentEpoch: activeAssign.epoch,
+        executionHostId: localHost.id,
+        hostSessionId: `hs-${livePersistentA.slice(0, 8)}`,
+        origin: "native",
+        state: "active",
+      });
+      await mintPlacement(tx, {
+        runId: idlePersistentA,
+        reason: "launch",
+        host: localHost,
+      });
+      await releaseAssignmentForRun(tx, idlePersistentA, "checkpointed");
+    });
 
+    return { livePersistentA, idlePersistentA };
+  }
+
+  async function seedIdlePeers(db: Db, { projectId, agentB, linkB, localHost }: AgentPair) {
+    seq += 1;
+    const pausedTaskId = randomUUID();
+    const pausedIdleRun = randomUUID();
+    seq += 1;
+    const urgentWaitTaskId = randomUUID();
+    const urgentIdleRun = randomUUID();
+    seq += 1;
+    const normalIdleTaskId = randomUUID();
+    const normalIdleRun = randomUUID();
+    await db.insert(fullSchema.tasks).values([
+      {
+        id: pausedTaskId,
+        projectId,
+        number: seq - 2,
+        title: "Paused idle task",
+        prompt: "paused",
+        priority: "urgent",
+        queuePaused: true,
+        status: "InFlight",
+      },
+      {
+        id: urgentWaitTaskId,
+        projectId,
+        number: seq - 1,
+        title: "Urgent C3 waiter",
+        prompt: "urgent waiter",
+        priority: "urgent",
+        queuePaused: false,
+        status: "InFlight",
+      },
+      {
+        id: normalIdleTaskId,
+        projectId,
+        number: seq,
+        title: "Normal idle claimant",
+        prompt: "normal claimant",
+        priority: "normal",
+        queuePaused: false,
+        status: "InFlight",
+      },
+    ]);
+    await db.insert(fullSchema.runs).values([
+      {
+        id: pausedIdleRun,
+        projectId,
+        taskId: pausedTaskId,
+        runKind: "agent",
+        agentId: agentB,
+        sourceAgentId: agentB,
+        agentLinkId: linkB,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        status: "NeedsInputIdle",
+        flowVersion: "agent",
+        flowRevision: "manual",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+      },
+      {
+        id: urgentIdleRun,
+        projectId,
+        taskId: urgentWaitTaskId,
+        runKind: "agent",
+        agentId: agentB,
+        sourceAgentId: agentB,
+        agentLinkId: linkB,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        status: "NeedsInputIdle",
+        resumeRequestedAt: new Date(Date.now() - 5_000),
+        flowVersion: "agent",
+        flowRevision: "manual",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+      },
+      {
+        id: normalIdleRun,
+        projectId,
+        taskId: normalIdleTaskId,
+        runKind: "agent",
+        agentId: agentB,
+        sourceAgentId: agentB,
+        agentLinkId: linkB,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        status: "NeedsInputIdle",
+        flowVersion: "agent",
+        flowRevision: "manual",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+      },
+    ]);
+    await db.transaction(async (tx) => {
+      for (const rId of [pausedIdleRun, urgentIdleRun, normalIdleRun]) {
+        await mintPlacement(tx, { runId: rId, reason: "launch", host: localHost });
+        await releaseAssignmentForRun(tx, rId, "checkpointed");
+      }
+    });
+
+    return { pausedIdleRun, urgentIdleRun, normalIdleRun, urgentWaitTaskId };
+  }
+
+  it("IT-DTA-12: filters 105 saturated urgent Runs before LIMIT, then promotes equal-priority C3 before C1", async () => {
+    await withAgentQueue(async (db, pair) => {
+      const { projectId, agentA, linkA } = pair;
+      await saturateAttachment(db, pair);
       const saturatedTaskRows: Array<typeof fullSchema.tasks.$inferInsert> = [];
       const saturatedRunRows: Array<typeof fullSchema.runs.$inferInsert> = [];
       const baseTime = Date.now() - 110_000;
@@ -396,81 +695,7 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
       await db.insert(fullSchema.tasks).values(saturatedTaskRows);
       await db.insert(fullSchema.runs).values(saturatedRunRows);
 
-      // Seed 1 normal Pending run (C1) AND 1 normal NeedsInputIdle run (C3) on agentB.
-      seq += 1;
-      const taskB1 = randomUUID();
-      const runBC1 = randomUUID();
-      seq += 1;
-      const taskB2 = randomUUID();
-      const runBC3 = randomUUID();
-      await db.insert(fullSchema.tasks).values([
-        {
-          id: taskB1,
-          projectId,
-          number: seq - 1,
-          title: "Peer B C1",
-          prompt: "pending peer B",
-          priority: "normal",
-          status: "InFlight",
-        },
-        {
-          id: taskB2,
-          projectId,
-          number: seq,
-          title: "Peer B C3",
-          prompt: "idle resume peer B",
-          priority: "normal",
-          status: "InFlight",
-        },
-      ]);
-      await db.insert(fullSchema.runs).values([
-        {
-          id: runBC1,
-          projectId,
-          taskId: taskB1,
-          runKind: "agent",
-          agentId: agentB,
-          sourceAgentId: agentB,
-          agentLinkId: linkB,
-          agentKind: "code_delivery",
-          agentWorkspace: "none",
-          status: "Pending",
-          flowVersion: "agent",
-          flowRevision: "manual",
-          startedAt: new Date(Date.now() - 60_000),
-          launchedAt: new Date(Date.now() - 60_000),
-          activitySortAt: new Date(Date.now() - 60_000),
-          activityTimestampProvenance: "launch",
-        },
-        {
-          id: runBC3,
-          projectId,
-          taskId: taskB2,
-          runKind: "agent",
-          agentId: agentB,
-          sourceAgentId: agentB,
-          agentLinkId: linkB,
-          agentKind: "code_delivery",
-          agentWorkspace: "none",
-          status: "NeedsInputIdle",
-          resumeRequestedAt: new Date(Date.now() - 10_000),
-          flowVersion: "agent",
-          flowRevision: "manual",
-          startedAt: new Date(Date.now() - 10_000),
-          launchedAt: new Date(Date.now() - 10_000),
-          activitySortAt: new Date(Date.now() - 10_000),
-          activityTimestampProvenance: "launch",
-        },
-      ]);
-      await db.transaction(async (tx) => {
-        await mintPlacement(tx, {
-          runId: runBC3,
-          reason: "launch",
-          host: localHost,
-        });
-        await releaseAssignmentForRun(tx, runBC3, "checkpointed");
-      });
-
+      const { runBC1, runBC3 } = await seedPeerCandidates(db, pair);
       // Promotion #1 must skip all 105 urgent saturated agentA rows AND promote C3 (runBC3) before C1 (runBC1)!
       const started: string[] = [];
       const firstPromo = await promoteNextPending({
@@ -479,8 +704,8 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
         startAgentRun: (id) => void started.push(id),
       });
       expect(firstPromo.promotedRunId).toBe(runBC3);
-      expect(await statusOf(runBC3)).toBe("Running");
-      expect(await statusOf(runBC1)).toBe("Pending");
+      expect(await statusOf(runBC3, db)).toBe("Running");
+      expect(await statusOf(runBC1, db)).toBe("Pending");
 
       // Promotion #2 fills agentB's 2nd slot with runBC1 (C1), still skipping saturated agentA.
       const secondPromo = await promoteNextPending({
@@ -489,94 +714,16 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
         startAgentRun: (id) => void started.push(id),
       });
       expect(secondPromo.promotedRunId).toBe(runBC1);
-      expect(await statusOf(runBC1)).toBe("Running");
+      expect(await statusOf(runBC1, db)).toBe("Running");
 
-      // 2. Released claimants obey pause, attachment cap, and C3 priority while live Running turns keep their slot.
-      //    Create a live Running persistent run on agentA (so agentA is at 2/1 > limit 1) + a NeedsInputIdle persistent run on agentA.
-      const livePersistentA = randomUUID();
-      const idlePersistentA = randomUUID();
-      await db.insert(fullSchema.runs).values([
-        {
-          id: livePersistentA,
-          projectId,
-          runKind: "agent",
-          agentId: agentA,
-          sourceAgentId: agentA,
-          agentLinkId: linkA,
-          agentKind: "code_delivery",
-          agentWorkspace: "none",
-          persistent: true,
-          addressableKey: `live-${livePersistentA.slice(0, 8)}`,
-          status: "Running",
-          flowVersion: "agent",
-          flowRevision: "manual",
-          launchedAt: new Date(),
-          activitySortAt: new Date(),
-          activityTimestampProvenance: "launch",
-        },
-        {
-          id: idlePersistentA,
-          projectId,
-          runKind: "agent",
-          agentId: agentA,
-          sourceAgentId: agentA,
-          agentLinkId: linkA,
-          agentKind: "code_delivery",
-          agentWorkspace: "none",
-          persistent: true,
-          addressableKey: `idle-${idlePersistentA.slice(0, 8)}`,
-          status: "NeedsInputIdle",
-          flowVersion: "agent",
-          flowRevision: "manual",
-          launchedAt: new Date(),
-          activitySortAt: new Date(),
-          activityTimestampProvenance: "launch",
-        },
-      ]);
-      await db.transaction(async (tx) => {
-        const activeAssign = await mintPlacement(tx, {
-          runId: livePersistentA,
-          reason: "launch",
-          host: localHost,
-        });
-        const sessionId = randomUUID();
-        await tx.insert(fullSchema.runSessions).values([
-          {
-            id: sessionId,
-            runId: livePersistentA,
-            sessionName: "default",
-            runnerId: null,
-            capabilityAgent: "claude",
-            executionAssignmentId: activeAssign.id,
-            hostSessionId: `hs-${livePersistentA.slice(0, 8)}`,
-          },
-          {
-            id: randomUUID(),
-            runId: idlePersistentA,
-            sessionName: "default",
-            runnerId: null,
-            capabilityAgent: "claude",
-          },
-        ]);
-        await tx.insert(fullSchema.runSessionIncarnations).values({
-          id: randomUUID(),
-          runSessionId: sessionId,
-          runId: livePersistentA,
-          executionAssignmentId: activeAssign.id,
-          assignmentEpoch: activeAssign.epoch,
-          executionHostId: localHost.id,
-          hostSessionId: `hs-${livePersistentA.slice(0, 8)}`,
-          origin: "native",
-          state: "active",
-        });
-        await mintPlacement(tx, {
-          runId: idlePersistentA,
-          reason: "launch",
-          host: localHost,
-        });
-        await releaseAssignmentForRun(tx, idlePersistentA, "checkpointed");
-      });
+    });
+  });
 
+  it("keeps a live turn on its occupied slot while a released turn on the saturated link queues", async () => {
+    await withAgentQueue(async (db, pair) => {
+      const { localHost } = pair;
+      await saturateAttachment(db, pair);
+      const { livePersistentA, idlePersistentA } = await seedPersistentTurns(db, pair);
       const liveTurn = await acceptAgentMessage(
         db,
         livePersistentA,
@@ -592,138 +739,41 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
       );
       const idleClaim = await claimAgentMessage(db, idleTurn.id, localHost);
       expect(idleClaim.kind).toBe("queued");
-      expect(await statusOf(idlePersistentA)).toBe("NeedsInputIdle");
+      expect(await statusOf(idlePersistentA, db)).toBe("NeedsInputIdle");
 
-      // 3. Paused task & C3 priority gating on claimAgentIdleSlotInTx (free slot on agentB after finishing runBC1).
-      await db
-        .update(fullSchema.runs)
-        .set({ status: "Done", endedAt: new Date() })
-        .where(eq(fullSchema.runs.id, runBC1));
-      // agentB now has 1/2 slots used (runBC3 Running -> 1 free slot left on agentB!).
-      seq += 1;
-      const pausedTaskId = randomUUID();
-      const pausedIdleRun = randomUUID();
-      seq += 1;
-      const urgentWaitTaskId = randomUUID();
-      const urgentIdleRun = randomUUID();
-      seq += 1;
-      const normalIdleTaskId = randomUUID();
-      const normalIdleRun = randomUUID();
-      await db.insert(fullSchema.tasks).values([
-        {
-          id: pausedTaskId,
-          projectId,
-          number: seq - 2,
-          title: "Paused idle task",
-          prompt: "paused",
-          priority: "urgent",
-          queuePaused: true,
-          status: "InFlight",
-        },
-        {
-          id: urgentWaitTaskId,
-          projectId,
-          number: seq - 1,
-          title: "Urgent C3 waiter",
-          prompt: "urgent waiter",
-          priority: "urgent",
-          queuePaused: false,
-          status: "InFlight",
-        },
-        {
-          id: normalIdleTaskId,
-          projectId,
-          number: seq,
-          title: "Normal idle claimant",
-          prompt: "normal claimant",
-          priority: "normal",
-          queuePaused: false,
-          status: "InFlight",
-        },
-      ]);
-      await db.insert(fullSchema.runs).values([
-        {
-          id: pausedIdleRun,
-          projectId,
-          taskId: pausedTaskId,
-          runKind: "agent",
-          agentId: agentB,
-          sourceAgentId: agentB,
-          agentLinkId: linkB,
-          agentKind: "code_delivery",
-          agentWorkspace: "none",
-          status: "NeedsInputIdle",
-          flowVersion: "agent",
-          flowRevision: "manual",
-          launchedAt: new Date(),
-          activitySortAt: new Date(),
-          activityTimestampProvenance: "launch",
-        },
-        {
-          id: urgentIdleRun,
-          projectId,
-          taskId: urgentWaitTaskId,
-          runKind: "agent",
-          agentId: agentB,
-          sourceAgentId: agentB,
-          agentLinkId: linkB,
-          agentKind: "code_delivery",
-          agentWorkspace: "none",
-          status: "NeedsInputIdle",
-          resumeRequestedAt: new Date(Date.now() - 5_000),
-          flowVersion: "agent",
-          flowRevision: "manual",
-          launchedAt: new Date(),
-          activitySortAt: new Date(),
-          activityTimestampProvenance: "launch",
-        },
-        {
-          id: normalIdleRun,
-          projectId,
-          taskId: normalIdleTaskId,
-          runKind: "agent",
-          agentId: agentB,
-          sourceAgentId: agentB,
-          agentLinkId: linkB,
-          agentKind: "code_delivery",
-          agentWorkspace: "none",
-          status: "NeedsInputIdle",
-          flowVersion: "agent",
-          flowRevision: "manual",
-          launchedAt: new Date(),
-          activitySortAt: new Date(),
-          activityTimestampProvenance: "launch",
-        },
-      ]);
-      await db.transaction(async (tx) => {
-        for (const rId of [pausedIdleRun, urgentIdleRun, normalIdleRun]) {
-          await mintPlacement(tx, { runId: rId, reason: "launch", host: localHost });
-          await releaseAssignmentForRun(tx, rId, "checkpointed");
-        }
-      });
+    });
+  });
 
-      // Both permissions have a recorded answer, but neither has a resume key.
-      // The saturated permission must not fill the worker's one-row read.
-      const restoreIdle = new Error("Restore the parked idle fixtures");
-      await expect(db.transaction(async (tx) => {
-        const ids = [idlePersistentA, normalIdleRun];
-        await tx.update(fullSchema.runs).set({ resumeRequestedAt: null }).where(inArray(fullSchema.runs.id, ids));
-        await tx.insert(fullSchema.hitlRequests).values(ids.map((runId) => ({
-          id: randomUUID(), runId, stepId: "agent", kind: "permission" as const, prompt: "Allow the tool?",
-          schema: { agentPrompt: { commandId: randomUUID(), turnId: randomUUID() } },
-          respondedAt: new Date(), response: { optionId: "allow" },
-        })));
-        const permissionHead = () => tx.select({ id: fullSchema.runs.id }).from(fullSchema.runs)
-          .where(and(inArray(fullSchema.runs.id, ids), idleAgentContinuationReadySql(tx)))
-          .orderBy(sql`CASE WHEN ${fullSchema.runs.id} = ${idlePersistentA} THEN 0 ELSE 1 END`).limit(1);
-        expect(await permissionHead()).toEqual([{ id: normalIdleRun }]);
-        await tx.update(fullSchema.agentProjectLinks).set({ maxConcurrentRuns: null })
-          .where(eq(fullSchema.agentProjectLinks.id, linkA));
-        expect(await permissionHead()).toEqual([{ id: idlePersistentA }]);
-        throw restoreIdle;
-      })).rejects.toBe(restoreIdle);
+  it("filters answered permissions by attachment capacity before the one-row read", async () => {
+    await withAgentQueue(async (tx, pair) => {
+      const { linkA } = pair;
+      const { idlePersistentA } = await seedPersistentTurns(tx, pair);
+      const { normalIdleRun } = await seedIdlePeers(tx, pair);
+      const ids = [idlePersistentA, normalIdleRun];
+      await tx.update(fullSchema.runs).set({ resumeRequestedAt: null }).where(inArray(fullSchema.runs.id, ids));
+      await tx.insert(fullSchema.hitlRequests).values(ids.map((runId) => ({
+        id: randomUUID(), runId, stepId: "agent", kind: "permission" as const, prompt: "Allow the tool?",
+        schema: { agentPrompt: { commandId: randomUUID(), turnId: randomUUID() } },
+        respondedAt: new Date(), response: { optionId: "allow" },
+      })));
+      const permissionHead = () => tx.select({ id: fullSchema.runs.id }).from(fullSchema.runs)
+        .where(and(inArray(fullSchema.runs.id, ids), idleAgentContinuationReadySql(tx)))
+        .orderBy(sql`CASE WHEN ${fullSchema.runs.id} = ${idlePersistentA} THEN 0 ELSE 1 END`).limit(1);
+      expect(await permissionHead()).toEqual([{ id: normalIdleRun }]);
+      await tx.update(fullSchema.agentProjectLinks).set({ maxConcurrentRuns: null })
+        .where(eq(fullSchema.agentProjectLinks.id, linkA));
+      expect(await permissionHead()).toEqual([{ id: idlePersistentA }]);
 
-      // Paused task cannot jump C3 via claimAgentIdleSlotInTx!
+    });
+  });
+
+  it.each(["urgent", "normal"] as const)("queues a paused wake and yields the last attachment slot to an older %s C3", async (priority) => {
+    await withAgentQueue(async (db, pair) => {
+      const { localHost, linkB } = pair;
+      await db.update(fullSchema.agentProjectLinks).set({ maxConcurrentRuns: 1 })
+        .where(eq(fullSchema.agentProjectLinks.id, linkB));
+      const { pausedIdleRun, normalIdleRun, urgentWaitTaskId } = await seedIdlePeers(db, pair);
+      await db.update(fullSchema.tasks).set({ priority }).where(eq(fullSchema.tasks.id, urgentWaitTaskId));
       const pausedOutcome = await db.transaction(async (tx) => {
         await takeSchedulerLock(tx);
         return claimAgentIdleSlotInTx(tx, {
@@ -732,9 +782,7 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
         });
       });
       expect(pausedOutcome).toEqual({ outcome: "queued" });
-      expect(await statusOf(pausedIdleRun)).toBe("NeedsInputIdle");
-
-      // Normal idle claimant yields the last slot on agentB to the higher-priority urgent C3 waiter!
+      expect(await statusOf(pausedIdleRun, db)).toBe("NeedsInputIdle");
       const normalOutcome = await db.transaction(async (tx) => {
         await takeSchedulerLock(tx);
         return claimAgentIdleSlotInTx(tx, {
@@ -743,10 +791,36 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
         });
       });
       expect(normalOutcome).toEqual({ outcome: "queued" });
-      expect(await statusOf(normalIdleRun)).toBe("NeedsInputIdle");
+      expect(await statusOf(normalIdleRun, db)).toBe("NeedsInputIdle");
 
-      // 4. Full-host savepoint rollback leaves zero consumed epoch & allows an eligible peer to progress.
-      //    Configure localHost with maxConcurrentRuns=1 and occupy its 1 slot with runBC3.
+    });
+  });
+
+  it("yields a direct idle claim to an urgent Pending Run only while it needs the last slot", async () => {
+    await withAgentQueue(async (db, pair) => {
+      const { runBC1, runBC3, taskB1 } = await seedPeerCandidates(db, pair);
+      await db.update(fullSchema.tasks).set({ priority: "urgent" }).where(eq(fullSchema.tasks.id, taskB1));
+      const claim = () => claimAgentIdleSlotInTx(db, { runId: runBC3, placementHost: pair.localHost });
+      await takeSchedulerLock(db);
+      vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "1");
+      expect(await claim()).toEqual({ outcome: "queued" });
+      expect(await statusOf(runBC3, db)).toBe("NeedsInputIdle");
+      vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "2");
+      expect((await claim()).outcome).toBe("claimed");
+      expect(await statusOf(runBC1, db)).toBe("Pending");
+    });
+  });
+
+  it("leaves the full host epoch untouched and promotes a peer without host affinity", async () => {
+    await withAgentQueue(async (db, pair) => {
+      const { localHost, agentB, linkB, projectId } = pair;
+      const { runBC3, runBC1 } = await seedPeerCandidates(db, pair);
+      await db.update(fullSchema.runs).set({ status: "Done", endedAt: new Date() })
+        .where(eq(fullSchema.runs.id, runBC1));
+      await db.update(fullSchema.runs).set({ status: "Running", resumeRequestedAt: null })
+        .where(eq(fullSchema.runs.id, runBC3));
+      const { urgentIdleRun } = await seedIdlePeers(db, pair);
+      const started: string[] = [];
       const [localHostRow] = await db
         .select()
         .from(fullSchema.executionHosts)
@@ -762,9 +836,9 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
           readiness: "ready",
         })
         .where(eq(fullSchema.executionHosts.id, localHost.id));
-      process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY = localHost.hostKey;
-      process.env.MAISTER_SUPERVISOR_URL = "http://127.0.0.1:49998";
-      process.env.MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS = "1";
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", localHost.hostKey);
+      vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:49998");
+      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
 
       await db.transaction(async (tx) => {
         await mintPlacement(tx, {
@@ -820,8 +894,8 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
         startAgentRun: (id) => void started.push(id),
       });
       expect(promoWithFullHost.promotedRunId).toBe(freePeerRunId);
-      expect(await statusOf(freePeerRunId)).toBe("Running");
-      expect(await statusOf(urgentIdleRun)).toBe("NeedsInputIdle");
+      expect(await statusOf(freePeerRunId, db)).toBe("Running");
+      expect(await statusOf(urgentIdleRun, db)).toBe("NeedsInputIdle");
 
       const [urgentEpochAfter] = await db
         .select({ epoch: fullSchema.executionAssignments.epoch })
@@ -831,21 +905,8 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
         .limit(1);
       // Zero burned epoch on the full-host candidate!
       expect(urgentEpochAfter.epoch).toBe(urgentEpochBefore.epoch);
-    } finally {
-      if (prevAgentCap === undefined)
-        delete process.env.MAISTER_MAX_CONCURRENT_AGENTS;
-      else process.env.MAISTER_MAX_CONCURRENT_AGENTS = prevAgentCap;
-      if (prevSelectedKey === undefined)
-        delete process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY;
-      else process.env.MAISTER_SELECTED_EXECUTION_HOST_KEY = prevSelectedKey;
-      if (prevSupUrl === undefined) delete process.env.MAISTER_SUPERVISOR_URL;
-      else process.env.MAISTER_SUPERVISOR_URL = prevSupUrl;
-      if (prevSelectedCap === undefined)
-        delete process.env.MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS;
-      else
-        process.env.MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS =
-          prevSelectedCap;
-    }
+
+    });
   });
 });
 
@@ -1200,9 +1261,11 @@ describe("IT-DAR-08 & IT-EDGE-DAR-03: pool-scoped C2 accounting, shared maxInFli
         .where(eq(fullSchema.runs.id, reviewRunId));
       expect(await countLiveAutoFlowRuns(db, fxShare.projectId)).toBe(0);
 
-      // 3. Production edgeDrain off blocks fresh C2 scheduler selection while
-      //    allowing immediate qualification enqueue AND progression of accepted work,
-      //    stamping queue_admitted_at on the bound run WITHOUT setting runs.launch_mode='auto'.
+      // 3. Decision A4: edgeDrain=false pauses BOTH fresh C2 selection AND
+      //    already-queued automatic drain intents, while manual C1 intents beat
+      //    automatic C2 intents at equal priority; re-enabling edgeDrain allows
+      //    the queued automatic drain intent to bind with queue_admitted_at and
+      //    WITHOUT setting runs.launch_mode='auto'.
       const fxEdgeOff = await seedAutomaticAgentProject({
         edgeDrain: false,
         allowAgentAutoLaunch: true,
@@ -1235,23 +1298,110 @@ describe("IT-DAR-08 & IT-EDGE-DAR-03: pool-scoped C2 accounting, shared maxInFli
 
       expect(intentsBeforeImmediate).toHaveLength(0);
 
-      // Immediate qualification enqueue still accepts the intent independently of edgeDrain
+      // Immediate qualification enqueue still accepts the intent independently of edgeDrain,
+      // but edgeDrain=false pauses the queued automatic drain intent in acceptedInPool.
       const accepted = await enqueueQualifiedAutomaticTaskLaunch(
         db,
         edgeOffTaskId,
       );
 
       expect(accepted?.basis).toBe("automatic");
-      // And already-accepted work still progresses when scheduler promotes agent pool!
       const localHost =
         (await findActiveLocalHost(db)) ?? (await seedLocalHost(testDatabase.db));
+
+      expect(localHost.id).toBeTruthy();
+      const pausedWhileEdgeOff = await claimNextPromotionInTx(db, "agent");
+
+      expect(pausedWhileEdgeOff.decision).toBeNull();
+
+      // Re-enable edgeDrain=true: verify manual C1 beats automatic C2 at equal priority!
+      await db
+        .update(fullSchema.projects)
+        .set({
+          taskQueueSettings: {
+            edgeDrain: true,
+            allowAgentAutoLaunch: true,
+            maxInFlightAuto: 2,
+          },
+        })
+        .where(eq(fullSchema.projects.id, fxEdgeOff.projectId));
+
+      // Seed an equal-priority (normal) manual agent intent accepted AFTER the automatic intent.
+      const manualTask = await createTask(
+        {
+          title: "Manual C1 beats auto C2",
+          prompt: "Manual launch at equal priority",
+          executionTarget: { kind: "agent", attachmentId: fxEdgeOff.linkId },
+        },
+        { projectId: fxEdgeOff.projectId, actorUserId: fxEdgeOff.userId },
+        db,
+      );
+      const { acceptInteractiveTaskLaunch, taskLaunchSettingsToken } =
+        await import("@/lib/tasks/launch-intent");
+      const [manualTaskRow] = await db
+        .select()
+        .from(fullSchema.tasks)
+        .where(eq(fullSchema.tasks.id, manualTask.taskId));
+      const sessionSpy = vi
+        .spyOn(authz, "requireActiveSession")
+        .mockResolvedValueOnce({
+          id: fxEdgeOff.userId,
+          email: `${fxEdgeOff.userId}@test.local`,
+          name: "Edge Off Admin",
+          role: "admin",
+          mustChangePassword: false,
+          hasLocalPassword: false,
+          accountStatus: "active",
+        });
+      let manualReceipt: Awaited<ReturnType<typeof acceptInteractiveTaskLaunch>>;
+
+      try {
+        const manualPrincipal = await interactiveTaskLaunchPrincipal();
+
+        manualReceipt = await acceptInteractiveTaskLaunch(
+          db,
+          manualPrincipal,
+          {
+            taskId: manualTaskRow.id,
+            expectedTaskRevision: manualTaskRow.revision,
+            expectedTargetRevision: manualTaskRow.targetRevision,
+            expectedSettingsToken: await taskLaunchSettingsToken(
+              db,
+              manualTaskRow.id,
+            ),
+          },
+          `manual-c1-${randomUUID()}`,
+        );
+      } finally {
+        sessionSpy.mockRestore();
+      }
+
+      // Even though the automatic intent was accepted earlier, manual C1 MUST win at equal priority.
+      const manualFirst = await claimNextPromotionInTx(db, "agent");
+
+      expect(manualFirst.decision?.kind).toBe("task_intent");
+      if (manualFirst.decision?.kind !== "task_intent") {
+        throw new Error("Expected manual C1 task_intent claim first");
+      }
+      expect(manualFirst.decision.claim.intentId).toBe(manualReceipt.intentId);
+
+      // Cancel manual intent so the automatic C2 drain intent is now claimed next.
+      await db
+        .update(fullSchema.taskLaunchIntents)
+        .set({
+          state: "cancelled",
+          stateVersion: sql`${fullSchema.taskLaunchIntents.stateVersion} + 1`,
+          leaseToken: null,
+          leaseExpiresAt: null,
+        })
+        .where(eq(fullSchema.taskLaunchIntents.id, manualReceipt.intentId));
+
       const { decision: acceptedDecision } = await claimNextPromotionInTx(
         db,
         "agent",
       );
 
       expect(acceptedDecision?.kind).toBe("task_intent");
-      expect(localHost.id).toBeTruthy();
 
       // Verify binding via launchAcceptedTaskAgentRun stamps queue_admitted_at
       // and NEVER sets runs.launch_mode='auto'.
@@ -1491,4 +1641,475 @@ describe("IT-DAR-08 & IT-EDGE-DAR-03: pool-scoped C2 accounting, shared maxInFli
       else process.env.MAISTER_MAX_CONCURRENT_AGENTS = prevAgentCap;
     }
   }, 120_000);
+
+  it("prevents scheduler starvation past 100 blocked-host intents (queued/run_bound) and past 50 blocked/clarification/backoff C2 tasks while preserving >=3-failure give-up", async () => {
+    const rollback = new Error("starvation-test-rollback");
+
+    await expect(
+      db.transaction(async (tx) => {
+        await declareExecutionHostRegistryWriter(tx);
+        const projectId = randomUUID();
+        const userId = randomUUID();
+        const flowId = randomUUID();
+        const revisionId = randomUUID();
+        const runnerId = `starve-runner-${randomUUID().slice(0, 8)}`;
+
+        await tx.insert(fullSchema.users).values({
+          id: userId,
+          email: `${userId}@starvation.test`,
+          role: "admin",
+        });
+        await tx.insert(fullSchema.projects).values({
+          id: projectId,
+          slug: `starve-${projectId.slice(0, 8)}`,
+          name: "Starvation Test",
+          repoPath: `/tmp/starve-${projectId}`,
+          maisterYamlPath: `/tmp/starve-${projectId}/maister.yaml`,
+          taskKey: `ST${projectId.slice(0, 6)}`.toUpperCase(),
+          taskQueueSettings: { edgeDrain: true, maxInFlightAuto: 10 },
+        });
+        await tx.insert(fullSchema.platformAcpRunners).values(
+          testPlatformRunnerRow(runnerId),
+        );
+        await tx.insert(fullSchema.flowRevisions).values({
+          id: revisionId,
+          flowRefId: `flow-${flowId}`,
+          source: "local:/tmp/flow",
+          versionLabel: "1.0.0",
+          resolvedRevision: "a".repeat(40),
+          manifestDigest: "b".repeat(64),
+          manifest: { schemaVersion: 1, name: "Starve Flow", nodes: [] },
+          schemaVersion: 1,
+          installedPath: "/tmp/flow",
+          packageStatus: "Installed",
+        });
+        await tx.insert(fullSchema.flows).values({
+          id: flowId,
+          projectId,
+          flowRefId: `flow-${flowId}`,
+          source: "local:/tmp/flow",
+          version: "1.0.0",
+          installedPath: "/tmp/flow",
+          manifest: { schemaVersion: 1, name: "Starve Flow", nodes: [] },
+          schemaVersion: 1,
+          enabledRevisionId: revisionId,
+          enablementState: "Enabled",
+          trustStatus: "trusted",
+        });
+
+        // 1. Seed 105 older intents pinned to an unready local host (both queued and run_bound)
+        //    plus 1 newer eligible intent on a healthy ready host -> acceptedInPool MUST return the healthy intent!
+        await declareExecutionHostRegistryWriter(tx);
+        const healthyHost =
+          (await findActiveLocalHost(tx)) ?? (await seedLocalHost(tx));
+        const unhealthyHostId = randomUUID();
+        const [unhealthyHost] = await tx
+          .insert(fullSchema.executionHosts)
+          .values({
+            id: unhealthyHostId,
+            hostKey: `eh_${unhealthyHostId.replace(/-/g, "")}`,
+            kind: "local_direct",
+            displayName: "test unavailable host",
+            transport: { kind: "local_direct", role: "secondary" },
+            capabilities: {
+              protocolVersion: 1,
+              supervisorVersion: "test",
+              adapters: [],
+            },
+            readiness: "unavailable",
+            lastBootId: randomUUID(),
+            lastSeenAt: new Date(),
+          })
+          .returning({ id: fullSchema.executionHosts.id });
+
+        await tx
+          .update(fullSchema.executionHosts)
+          .set({ readiness: "ready", retiredAt: null })
+          .where(eq(fullSchema.executionHosts.id, healthyHost.id));
+
+        const sha = "a".repeat(64);
+        const { provider: _provider, ...runnerSnap } =
+          testRunnerSnapshot(runnerId);
+        const baseSettings = {
+          version: 2 as const,
+          kind: "flow" as const,
+          workspace: "worktree" as const,
+          agentId: null,
+          definitionSha256: null,
+          flowId,
+          flowRefId: `flow-${flowId}`,
+          flowRevisionId: revisionId,
+          packageInstallId: null,
+          sessions: [
+            {
+              sessionName: "default",
+              runnerId,
+              runnerSnapshot: runnerSnap,
+              runnerConfigDigest: sha,
+            },
+          ],
+          baseBranch: "main",
+          baseCommit: "b".repeat(40),
+          targetBranch: "main",
+          promotionMode: "pull_request" as const,
+          autoPromote: false,
+          deliveryPolicy: {
+            strategy: "pull_request" as const,
+            push: "never" as const,
+            trigger: "manual" as const,
+            targetBranch: "main",
+          },
+          executionPolicy: {
+            preset: "supervised" as const,
+            checks: "strict" as const,
+            humanGate: "stop" as const,
+            promotion: "manual" as const,
+          },
+          taskSettingsDigest: sha,
+          resolutionToken: sha,
+          capabilityResolutionDigest: sha,
+          resolvedCapabilitySet: {
+            flowRevisionId: revisionId,
+            flowOrigin: "git" as const,
+            capabilities: [],
+            mcps: [],
+          },
+        };
+
+        const blockedIntentIds: string[] = [];
+
+        for (let i = 0; i < 105; i += 1) {
+          const tId = randomUUID();
+          const iId = randomUUID();
+          const acceptedAt = new Date(Date.now() - (300_000 - i * 1_000));
+
+          blockedIntentIds.push(iId);
+
+          await tx.insert(fullSchema.tasks).values({
+            id: tId,
+            projectId,
+            number: i + 1,
+            title: `Blocked host intent ${i}`,
+            prompt: "Blocked host prompt",
+            flowId,
+            priority: "urgent",
+          });
+          await tx.insert(fullSchema.taskLaunchIntents).values({
+            id: iId,
+            schemaVersion: 1,
+            projectId,
+            taskId: tId,
+            principalKind: "session_user",
+            principalId: userId,
+            actorUserId: userId,
+            launchSource: "web",
+            operation: "launch",
+            requestKey: `blocked-host-${i}-${iId}`,
+            payloadDigest: sha,
+            taskRevision: 0,
+            inputRevision: 1,
+            inputDigest: sha,
+            inputSnapshot: {
+              version: 2,
+              projectId,
+              taskId: tId,
+              number: i + 1,
+              title: `Blocked host intent ${i}`,
+              prompt: "Blocked host prompt",
+              statementRevision: 1,
+              sourceVersion: null,
+              target: "main",
+              deliveryTarget: "main",
+              clarifications: [],
+            },
+            settingsDigest: sha,
+            settingsSnapshot: baseSettings,
+            basis: { kind: "manual", userId },
+            state: "queued",
+            stateVersion: 1,
+            reservationLane: "ordinary",
+            effectiveExecutionHostId: unhealthyHost.id,
+            executionHostProvenance: "projectDefault",
+            executionHostEligibilityRevision: sha,
+            dueAt: acceptedAt,
+            acceptedAt,
+          });
+        }
+
+        const healthyTaskId = randomUUID();
+        const healthyIntentId = randomUUID();
+        const now = new Date();
+
+        await tx.insert(fullSchema.tasks).values({
+          id: healthyTaskId,
+          projectId,
+          number: 200,
+          title: "Healthy host intent",
+          prompt: "Must not be starved by 105 offline-host intents",
+          flowId,
+          priority: "low",
+        });
+        await tx.insert(fullSchema.taskLaunchIntents).values({
+          id: healthyIntentId,
+          schemaVersion: 1,
+          projectId,
+          taskId: healthyTaskId,
+          principalKind: "session_user",
+          principalId: userId,
+          actorUserId: userId,
+          launchSource: "web",
+          operation: "launch",
+          requestKey: `healthy-host-${healthyIntentId}`,
+          payloadDigest: sha,
+          taskRevision: 0,
+          inputRevision: 1,
+          inputDigest: sha,
+          inputSnapshot: {
+            version: 2,
+            projectId,
+            taskId: healthyTaskId,
+            number: 200,
+            title: "Healthy host intent",
+            prompt: "Must not be starved by 105 offline-host intents",
+            statementRevision: 1,
+            sourceVersion: null,
+            target: "main",
+            deliveryTarget: "main",
+            clarifications: [],
+          },
+          settingsDigest: sha,
+          settingsSnapshot: baseSettings,
+          basis: { kind: "manual", userId },
+          state: "queued",
+          stateVersion: 1,
+          reservationLane: "ordinary",
+          effectiveExecutionHostId: healthyHost.id,
+          executionHostProvenance: "projectDefault",
+          executionHostEligibilityRevision: sha,
+          dueAt: new Date(now.getTime() - 1_000),
+          acceptedAt: now,
+        });
+
+        const readers = createPromotionCandidateReaders({
+          tx,
+          pool: "flow",
+          fullHosts: [],
+          reservedC2ByPool: { flow: 0, agent: 0 },
+        });
+        const visibleIntents = await readers.acceptedInPool({
+          pool: "flow",
+          live: 0,
+          cap: 6,
+        });
+
+        const visibleIds = new Set(visibleIntents.map((r) => r.id));
+
+        expect(visibleIds.has(healthyIntentId)).toBe(true);
+        for (const blockedId of blockedIntentIds) {
+          expect(visibleIds.has(blockedId)).toBe(false);
+        }
+
+        // 2. Seed 54 higher-priority C2 tasks blocked by open relations (18),
+        //    open blocking clarifications (18), and 1-failure backoff (18), plus:
+        //    - 1 lower-priority eligible C2 task (must NOT be starved past LIMIT 50!)
+        //    - 1 task with 3 failures (must remain reachable for give-up!)
+        const blockerTaskId = randomUUID();
+
+        await tx.insert(fullSchema.tasks).values({
+          id: blockerTaskId,
+          projectId,
+          number: 300,
+          title: "Open blocker",
+          prompt: "Blocks dependent tasks",
+          status: "Backlog",
+        });
+
+        const armedAt = new Date(now.getTime() - 300_000);
+        const qualValue = qualificationFixture();
+        const seedQualifiedC2FlowTask = async (opts: {
+          number: number;
+          title: string;
+          prompt: string;
+          priority: "urgent" | "low";
+          createdAt: Date;
+          withBlockingClarification?: boolean;
+        }) => {
+          const taskId = randomUUID();
+          const qualId = randomUUID();
+
+          await tx.insert(fullSchema.tasks).values({
+            id: taskId,
+            projectId,
+            number: opts.number,
+            title: opts.title,
+            prompt: opts.prompt,
+            flowId,
+            status: "Backlog",
+            qualificationMode: "required",
+            qualificationRevisionCounter: 1,
+            priority: opts.priority,
+            createdAt: opts.createdAt,
+          });
+          if (opts.withBlockingClarification) {
+            await tx.insert(fullSchema.taskClarifications).values({
+              id: randomUUID(),
+              taskId,
+              seq: 1,
+              question: "Need clarification before launch",
+              originKind: "user",
+              requesterUserId: userId,
+              recipientUserId: userId,
+              reason: "Clarification needed",
+              answerFormat: "text",
+              reTriggerMode: "none",
+              status: "open",
+              blocking: true,
+            });
+          }
+          const [currentTask] = await tx
+            .select({ inputRevision: fullSchema.tasks.qualificationInputRevision })
+            .from(fullSchema.tasks)
+            .where(eq(fullSchema.tasks.id, taskId));
+          const inputRevision = currentTask.inputRevision;
+
+          await tx.insert(fullSchema.taskQualifications).values({
+            id: qualId,
+            projectId,
+            taskId,
+            revision: 1,
+            policyVersion: 1,
+            inputRevision,
+            inputDigest: sha,
+            requestKey: `starve-qual-${qualId}`,
+            payloadDigest: sha,
+            authorKind: "user",
+            authorIdentity: `user:${userId}`,
+            authorUserId: userId,
+            evidenceTarget: "main",
+            evidenceSha: "b".repeat(40),
+            value: qualValue,
+            routing: {
+              schemaVersion: 2,
+              targetKind: "flow",
+              flowId,
+              runnerId: null,
+              baseBranch: null,
+              enqueue: true,
+              routeDigest: sha,
+            },
+            publicationState: "accepted",
+            publishedAt: armedAt,
+          });
+          await tx
+            .update(fullSchema.tasks)
+            .set({
+              currentQualificationId: qualId,
+              currentQualificationRevision: 1,
+              triageStatus: "triaged",
+              launchMode: "auto",
+              launchArmedAt: armedAt,
+            })
+            .where(eq(fullSchema.tasks.id, taskId));
+
+          return {
+            taskId,
+            admissionSnapshot: {
+              version: 1 as const,
+              policyVersion: 1 as const,
+              mode: "required" as const,
+              inputRevision,
+              qualificationId: qualId,
+              qualificationRevision: 1,
+              evidenceTarget: "main",
+              evidenceSha: "b".repeat(40),
+              parent: null,
+            },
+          };
+        };
+
+        for (let i = 0; i < 54; i += 1) {
+          const seeded = await seedQualifiedC2FlowTask({
+            number: 400 + i,
+            title: `Blocked C2 #${i}`,
+            prompt: "Blocked C2 candidate",
+            priority: "urgent",
+            createdAt: new Date(now.getTime() - (200_000 - i * 1_000)),
+            withBlockingClarification: i >= 18 && i < 36,
+          });
+
+          if (i < 18) {
+            await tx.insert(fullSchema.taskRelations).values({
+              id: randomUUID(),
+              projectId,
+              fromTaskId: blockerTaskId,
+              toTaskId: seeded.taskId,
+              kind: "blocks",
+              actorType: "system",
+              actorId: null,
+            });
+          } else if (i >= 36) {
+            await tx.insert(fullSchema.runs).values({
+              id: randomUUID(),
+              projectId,
+              taskId: seeded.taskId,
+              flowId,
+              flowVersion: "1.0.0",
+              runKind: "flow",
+              status: "Failed",
+              taskAdmissionSnapshot: seeded.admissionSnapshot,
+              startedAt: new Date(now.getTime() - 20_000),
+              endedAt: new Date(now.getTime() - 5_000),
+            });
+          }
+        }
+
+        const eligibleC2 = await seedQualifiedC2FlowTask({
+          number: 500,
+          title: "Eligible C2 behind 54 blocked tasks",
+          prompt: "Must surface inside LIMIT 50",
+          priority: "low",
+          createdAt: now,
+        });
+        const eligibleC2Id = eligibleC2.taskId;
+
+        const giveUpC2 = await seedQualifiedC2FlowTask({
+          number: 501,
+          title: "Exhausted 3-failure C2 task",
+          prompt: "Must remain visible for give-up",
+          priority: "low",
+          createdAt: now,
+        });
+        const giveUpC2Id = giveUpC2.taskId;
+
+        for (let attempt = 1; attempt <= 3; attempt += 1) {
+          await tx.insert(fullSchema.runs).values({
+            id: randomUUID(),
+            projectId,
+            taskId: giveUpC2Id,
+            flowId,
+            flowVersion: "1.0.0",
+            runKind: "flow",
+            status: "Failed",
+            taskAdmissionSnapshot: giveUpC2.admissionSnapshot,
+            startedAt: new Date(now.getTime() - (30_000 - attempt * 5_000)),
+            endedAt: new Date(now.getTime() - (25_000 - attempt * 5_000)),
+          });
+        }
+
+        const c2Rows = await loadC2CandidateRows(tx, "flow", {
+          filterSchedulableCapacity: true,
+          limit: 50,
+        });
+        const c2Ids = c2Rows
+          .filter((r) => r.projectId === projectId)
+          .map((r) => r.taskId);
+
+        expect(c2Ids).toContain(eligibleC2Id);
+        expect(c2Ids).toContain(giveUpC2Id);
+        expect(c2Ids).toHaveLength(2);
+
+        throw rollback;
+      }),
+    ).rejects.toBe(rollback);
+  }, 60_000);
 });

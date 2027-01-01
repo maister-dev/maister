@@ -6,7 +6,6 @@ import type {
   C2CandidateRow,
   C2ClaimGuard,
 } from "@/lib/scheduler/c2-eligibility";
-import type { TaskPriority } from "@/lib/tasks/criticality";
 import type { TaskQueueSettings } from "@/lib/tasks/queue-settings";
 
 import { randomUUID } from "node:crypto";
@@ -31,6 +30,7 @@ import {
   probeHostCapacityWaitReason,
   readFullyReservedHosts,
 } from "@/lib/execution-host/host-capacity";
+import { releasePausedLaunchSlots } from "@/lib/execution-host/project-placement";
 import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
 import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import { CRASH_RECOVER_BUDGET_RESET } from "@/lib/runs/crash-recover";
@@ -43,7 +43,6 @@ import {
   countOutstandingC2Claims,
   evaluateC2Candidate,
   giveUpC2TaskInTransaction,
-  loadC2CandidateRows,
   unseenOrLiveFlowRunExists,
 } from "@/lib/scheduler/c2-eligibility";
 import {
@@ -74,6 +73,7 @@ import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import {
   assertPromotedHostCapacity,
   createPromotionCandidateReaders,
+  freshTaskCandidates,
   orchestratorActiveChildrenAtCap,
   resumeHandleForQueuedRun,
   sharedWriterSiblingActive,
@@ -84,8 +84,6 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-// ADR-121 (T13): cap per-candidate C2 eligibility work done under the lock.
-const GATE_C2_SCAN_LIMIT = 50;
 
 export type ClaimedTaskLaunchIntent = NonNullable<
   Awaited<ReturnType<typeof claimTaskLaunchIntent>>
@@ -127,10 +125,8 @@ export async function claimNextPromotionInTx(
 }> {
   const revokedAgentResumes: RevokedAgentResume[] = [];
 
-  const decision = await db.transaction(
-    async (tx): Promise<PromotionDecision | null> => {
-      await takeSchedulerLock(tx);
-
+  const choose =
+    async (tx: HostDb): Promise<PromotionDecision | null> => {
       const { cap, fence } = await effectivePoolCap(tx, pool);
 
       if (pool === "agent") {
@@ -180,10 +176,7 @@ export async function claimNextPromotionInTx(
         live: liveCount,
         cap,
       });
-      const c2rows: C2CandidateRow[] = await loadC2CandidateRows(tx, pool, {
-        filterSchedulableCapacity: true,
-        limit: GATE_C2_SCAN_LIMIT,
-      });
+      const c2rows = await freshTaskCandidates(tx, pool);
 
       if (
         continuations.length === 0 &&
@@ -196,12 +189,7 @@ export async function claimNextPromotionInTx(
       const candidates: AdmissionCandidate[] = [
         ...acceptedCandidates(acceptedRows),
         ...continuations,
-        ...c2rows.map((r) => ({
-          cls: "C2" as const,
-          priority: r.priority as TaskPriority | null,
-          fifoMs: r.createdAt?.getTime() ?? 0,
-          ref: { taskId: r.taskId, candidate: r },
-        })),
+        ...c2rows,
       ];
 
       const ordered = orderAdmissions(candidates);
@@ -683,9 +671,25 @@ export async function claimNextPromotionInTx(
       }
 
       return null;
-    },
-  );
+    };
 
+  // A paused debit belongs to another request. Commit its reconciliation
+  // before taking the winning task's advisory lock to avoid a lock inversion.
+  const first = await db.transaction(async (tx) => {
+    await takeSchedulerLock(tx);
+    const released = await releasePausedLaunchSlots(tx, pool);
+    if (released > 0) {
+      log.info({ pool, released }, "[FIX:AB07] released inactive automatic launch reservations");
+      return "released";
+    }
+    return choose(tx);
+  });
+  const decision = first === "released"
+    ? await db.transaction(async (tx) => {
+        await takeSchedulerLock(tx);
+        return choose(tx);
+      })
+    : first;
   return { decision, revokedAgentResumes };
 }
 

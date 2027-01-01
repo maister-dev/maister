@@ -21,6 +21,7 @@ import pino from "pino";
 import { assertTaskAgentSharedRootCurrent } from "./launch-agent-resolution";
 import { lockTaskLaunchExecutionParent } from "./launch-parent-admission";
 import { isAutomaticTaskLaunchDrain } from "./launch-capacity";
+import { automaticAgentTargetEligibilityPredicate } from "./qualification-predicates";
 import { assertTaskLaunchDispatchAuthority } from "./launch-dispatch-authority";
 import {
   lockTaskLaunchReservation,
@@ -63,6 +64,7 @@ import {
 } from "@/lib/scheduler/c2-eligibility";
 import {
   resolveAutoReserve,
+  resolveEdgeDrain,
   resolveMaxInFlightAuto,
 } from "@/lib/tasks/queue-settings";
 import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
@@ -172,21 +174,24 @@ export async function claimTaskLaunchIntent(
 
   if (!initial || !["queued", "preparing"].includes(initial.state)) return null;
   await assertTaskLaunchDispatchAuthority(db, initial);
-  const [project] = await db
-    .select()
-    .from(projects)
-    .where(eq(projects.id, initial.projectId));
-
-  if (!project) throw launchRefusal("launch_task_missing", "PRECONDITION");
-  const localParent = () =>
-    path.resolve(
-      requireLocalProjectPath(project.repoPath, "tasks/launch-dispatch-claim"),
-    );
-
   return db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
     await lockTaskLaunchExecutionParent(tx, initial);
     await lockTaskLaunchReservation(tx, initial.taskId);
+    // Project and link opt-outs disarm tasks under a project write lock.
+    // Take the matching share before any Run, request or task row.
+    const [project] = await tx
+      .select()
+      .from(projects)
+      .where(eq(projects.id, initial.projectId))
+      .for("share");
+
+    if (!project) throw launchRefusal("launch_task_missing", "PRECONDITION");
+    const localParent = () =>
+      path.resolve(
+        requireLocalProjectPath(project.repoPath, "tasks/launch-dispatch-claim"),
+      );
+
     await lockTaskLaunchBoundRun(tx, initial.id);
     const [intent] = await tx
       .select()
@@ -243,6 +248,11 @@ export async function claimTaskLaunchIntent(
         task.targetRevision !== intent.executionWitness.targetRevision
       ) {
         throw launchRefusal("assignment_changed", "CONFLICT");
+      }
+      if (isAutomaticTaskLaunchDrain(intent)) {
+        const [armed] = await tx.select({ id: tasks.id }).from(tasks)
+          .where(and(eq(tasks.id, task.id), automaticAgentTargetEligibilityPredicate()));
+        if (!armed) throw launchRefusal("launch_automation_not_armed", "PRECONDITION");
       }
     }
     const settings = intent.settingsSnapshot;
@@ -312,8 +322,9 @@ export async function claimTaskLaunchIntent(
     const poolAvailable =
       live - existingReservation < cap &&
       (!automatic ||
-        ((pool !== "flow" ||
-          live - existingReservation < cap - resolveAutoReserve()) &&
+        (resolveEdgeDrain(project) &&
+          (pool !== "flow" ||
+            live - existingReservation < cap - resolveAutoReserve()) &&
           (await countLiveAutoFlowRuns(tx, intent.projectId)) -
             existingReservation <
             resolveMaxInFlightAuto(project)));

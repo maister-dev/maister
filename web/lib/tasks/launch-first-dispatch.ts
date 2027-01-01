@@ -53,30 +53,54 @@ export type PreparedTaskLaunchDispatch = Readonly<{
   basis: "manual" | "automatic" | "execution_child";
   ownsCapacity: boolean;
   automaticDrain: boolean;
+  lockPrerequisites: (tx: Db) => Promise<void>;
   apply: (tx: Db) => Promise<void>;
   releaseCapacity: (tx: Db, reason?: string) => Promise<void>;
 }>;
 
-/** Keep project and link opt-outs serialized with the final task check and receipt. */
-async function lockDispatchTask(
+/** Lock project before runs in canonical order (projects -> runs -> tasks -> agent_project_links). */
+async function lockDispatchProject(
   tx: Db,
   intent: typeof taskLaunchIntents.$inferSelect,
 ): Promise<void> {
   const { executionWitness: witness } = intent;
 
   if (witness?.targetKind === "agent" && witness.attachmentId) {
-    await tx.select({ id: projects.id }).from(projects)
-      .where(eq(projects.id, intent.projectId)).for("share");
-    await tx.select({ id: agentProjectLinks.id }).from(agentProjectLinks)
-      .where(and(
-        eq(agentProjectLinks.projectId, intent.projectId),
-        eq(agentProjectLinks.id, witness.attachmentId),
-      )).for("share");
+    await tx
+      .select({ id: projects.id })
+      .from(projects)
+      .where(eq(projects.id, intent.projectId))
+      .for("share");
   }
+}
 
-  await tx.select({ id: tasks.id }).from(tasks)
-    .where(and(eq(tasks.id, intent.taskId), eq(tasks.projectId, intent.projectId)))
+/** Keep link opt-outs serialized with the final task check and receipt in canonical lock order (tasks -> agent_project_links). */
+async function lockDispatchTask(
+  tx: Db,
+  intent: typeof taskLaunchIntents.$inferSelect,
+): Promise<void> {
+  await tx
+    .select({ id: tasks.id })
+    .from(tasks)
+    .where(
+      and(eq(tasks.id, intent.taskId), eq(tasks.projectId, intent.projectId)),
+    )
     .for("update");
+
+  const { executionWitness: witness } = intent;
+
+  if (witness?.targetKind === "agent" && witness.attachmentId) {
+    await tx
+      .select({ id: agentProjectLinks.id })
+      .from(agentProjectLinks)
+      .where(
+        and(
+          eq(agentProjectLinks.projectId, intent.projectId),
+          eq(agentProjectLinks.id, witness.attachmentId),
+        ),
+      )
+      .for("share");
+  }
 }
 
 /** Repository probing precedes the short atomic dispatch transaction. */
@@ -151,6 +175,12 @@ export async function prepareTaskLaunchFirstDispatch(
 
   if (!assignment)
     throw launchRefusal("launch_assignment_unavailable", "PRECONDITION");
+  const lockPrerequisites = async (tx: Db): Promise<void> => {
+    await lockTaskLaunchExecutionParent(tx, intent);
+    await lockTaskLaunchReservation(tx, intent.taskId);
+    await lockDispatchProject(tx, intent);
+  };
+
   const lockCurrent = async (
     tx: Db,
   ): Promise<{
@@ -158,8 +188,7 @@ export async function prepareTaskLaunchFirstDispatch(
     assignment: typeof executionAssignments.$inferSelect;
     intent: typeof taskLaunchIntents.$inferSelect;
   }> => {
-    await lockTaskLaunchExecutionParent(tx, intent);
-    await lockTaskLaunchReservation(tx, intent.taskId);
+    await lockPrerequisites(tx);
     const [currentRun] = await tx
       .select()
       .from(runs)
@@ -200,6 +229,7 @@ export async function prepareTaskLaunchFirstDispatch(
     basis: intent.basis.kind,
     ownsCapacity: intent.preparationIdentity !== null,
     automaticDrain: isAutomaticTaskLaunchDrain(intent),
+    lockPrerequisites,
     releaseCapacity: async (tx, reason = "launch_capacity_wait") => {
       const current = await lockCurrent(tx);
 
@@ -269,6 +299,8 @@ export async function commitAddressedTaskAgentLaunchFirstDispatch(
     if (!accepted.dispatchCommittedAt)
       await lockTaskLaunchExecutionParent(tx, accepted);
     await lockTaskLaunchReservation(tx, accepted.taskId);
+    if (!accepted.dispatchCommittedAt)
+      await lockDispatchProject(tx, accepted);
     // Promotion hold locks this workspace first. Keep its generation stable
     // until the bound workspace and assignment are checked together below.
     await tx.select({ id: workspaces.id }).from(workspaces)
@@ -364,6 +396,8 @@ export async function commitTaskAgentLaunchFirstDispatch(
     if (!accepted.dispatchCommittedAt)
       await lockTaskLaunchExecutionParent(tx, accepted);
     await lockTaskLaunchReservation(tx, accepted.taskId);
+    if (!accepted.dispatchCommittedAt)
+      await lockDispatchProject(tx, accepted);
     const [run] = await tx
       .select()
       .from(runs)

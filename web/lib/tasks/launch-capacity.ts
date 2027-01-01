@@ -59,3 +59,13 @@ export function isAutomaticTaskLaunchDrain(
     intent.executionWitness?.role === "primary"
   );
 }
+
+/** SQL equivalent for ranking and reclaiming a paused queue. */
+export function automaticTaskLaunchDrainSql(): SQL<boolean> {
+  return sql<boolean>`(
+    ${taskLaunchIntents.basis}->>'kind' = 'automatic'
+    AND NOT ${taskLaunchIntents.settingsSnapshot} ? 'serverExecution'
+    AND (${taskLaunchIntents.settingsSnapshot}->>'kind' = 'flow'
+      OR coalesce(${taskLaunchIntents.executionWitness}->>'role' = 'primary', false))
+  )`;
+}

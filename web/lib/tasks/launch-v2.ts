@@ -813,8 +813,12 @@ async function acceptVersionedTaskLaunch(
       await assertNoPendingSourceReservation(tx, request.taskId, replacement?.requestId);
       await assertNoReopenedPrimaryReviewRun(tx, request.taskId, replacement?.requestId);
       const [legacy] = await tx.select({ id: taskLaunchIntents.id }).from(taskLaunchIntents)
-        .where(and(eq(taskLaunchIntents.taskId, request.taskId), inArray(taskLaunchIntents.state, ["queued", "preparing", "run_bound", "held"]),
-          replacement ? sql`${taskLaunchIntents.id} <> ${replacement.requestId}` : undefined)).limit(1);
+        .where(and(
+          eq(taskLaunchIntents.taskId, request.taskId),
+          eq(taskLaunchIntents.reservationLane, "ordinary"),
+          inArray(taskLaunchIntents.state, ["queued", "preparing", "run_bound", "held"]),
+          replacement ? sql`${taskLaunchIntents.id} <> ${replacement.requestId}` : undefined,
+        )).limit(1);
       if (legacy) throw launchRefusal("launch_already_reserved");
     }
     if (replacement) {

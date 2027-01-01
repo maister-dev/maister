@@ -83,7 +83,7 @@ const CAPACITY_WAIT_REASONS = new Set([
   "launch_execution_host_capacity",
   "launch_execution_host_draining",
 ]);
-const MAX_BUSY_PREPARATION_ATTEMPTS = 5;
+const MAX_BUSY_PREPARATION_ATTEMPTS = 3;
 
 /** Fences a failed current owner; a stale callback never mutates its successor. */
 async function settlePreparationFailure(
@@ -130,10 +130,13 @@ async function settlePreparationFailure(
       ["network", "timeout", "http", "host_missing", "host_not_ready"].includes(causeReason)
       ? "launch_execution_host_unavailable"
       : causeReason;
-    const attempts =
-      current.attempts + (isNonConsumingWait || !transient ? 0 : 1);
     const maxAttempts = busy ? MAX_BUSY_PREPARATION_ATTEMPTS : 3;
+    const attempts = Math.min(
+      maxAttempts,
+      current.attempts + (isNonConsumingWait || !transient ? 0 : 1),
+    );
     const retry = isNonConsumingWait || (transient && attempts < maxAttempts);
+    const retriesExhausted = !retry && transient && attempts >= maxAttempts;
     const backoffSeconds = isNonConsumingWait
       ? 1
       : Math.min(60, 2 ** Math.max(0, attempts - 1));
@@ -172,6 +175,8 @@ async function settlePreparationFailure(
         preparationPhase: current.preparationPhase,
         state: next.state,
         attempts,
+        maxAttempts,
+        retriesExhausted,
         backoffSeconds: retry ? backoffSeconds : null,
         reason,
         causeReason,
@@ -179,7 +184,9 @@ async function settlePreparationFailure(
         causeChain: operationalCauseChain(error),
         ...queryErrorDiagnostics(error),
       },
-      "[FIX:launch-dispatch] current preparation stopped",
+      retriesExhausted
+        ? "[FIX:launch-dispatch] preparation retries exhausted; moving intent to held"
+        : "[FIX:launch-dispatch] current preparation stopped",
     );
 
     return true;

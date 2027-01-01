@@ -70,6 +70,7 @@ const patchBodySchema = z
     // ADR-121 §4.3: per-project queue settings. `null` clears the override (env
     // defaults apply). `.strict()` + `maxInFlightAuto.min(1)` reject bad input → 422.
     taskQueueSettings: taskQueueSettingsSchema.nullable().optional(),
+    expectedTaskQueueSettings: taskQueueSettingsSchema.nullable().optional(),
     // ADR-122: toggle the Project Brain for this repo.
     brainEnabled: z.boolean().optional(),
     knowledgeLanguage: z.enum(["en", "ru"]).nullable().optional(),
@@ -267,6 +268,9 @@ export async function PATCH(
         projectRestrictions: nextDeliveryPolicyRestrictions,
       });
     }
+    if (body.expectedTaskQueueSettings !== undefined && body.taskQueueSettings === undefined) {
+      throw new MaisterError("CONFIG", "Expected queue settings require a queue update");
+    }
     if (body.taskQueueSettings !== undefined) {
       update.taskQueueSettings = body.taskQueueSettings;
     }
@@ -311,6 +315,26 @@ export async function PATCH(
 
     const { completionSettings, isolation } = await db.transaction(
       async (tx: any) => {
+        // The queue editor replaces all overrides. Compare the original JSONB
+        // under the project lock before any section writes or task disarming.
+        if (body.expectedTaskQueueSettings !== undefined) {
+          const expected = body.expectedTaskQueueSettings === null
+            ? null
+            : JSON.stringify(body.expectedTaskQueueSettings);
+          const [current] = await tx.select({ id: projects.id }).from(projects)
+            .where(and(
+              eq(projects.id, project.id),
+              sql`${projects.taskQueueSettings} IS NOT DISTINCT FROM ${expected}::jsonb`,
+            ))
+            .for("update");
+
+          if (!current) {
+            log.debug({ projectId: project.id }, "[FIX:AB11] queue settings changed before save");
+            throw new MaisterError("CONFLICT", "Reload the changed task queue settings before saving", {
+              details: { reason: "task_queue_settings_changed" },
+            });
+          }
+        }
         const isolation =
           isolationPatch === undefined
             ? undefined

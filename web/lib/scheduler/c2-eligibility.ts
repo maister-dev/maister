@@ -35,6 +35,7 @@ import { taskAttachmentCapacityAvailableSql } from "@/lib/scheduler/attachment-c
 import { priorityWeightSql } from "@/lib/tasks/admission-selector";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
 import { type TaskPriority } from "@/lib/tasks/criticality";
+import { primaryExecutionRunSql } from "@/lib/tasks/primary-execution";
 import { resolveEdgeDrain } from "@/lib/tasks/queue-settings";
 import {
   automaticAgentTargetEligibilityPredicate,
@@ -132,8 +133,63 @@ export async function loadC2CandidateRows(
       sql`NOT EXISTS (
         SELECT 1 FROM runs live_primary
         WHERE live_primary.task_id = ${tasks.id}
-          AND (live_primary.execution_role = 'primary' OR (live_primary.execution_role IS NULL AND live_primary.run_kind = 'flow'))
+          AND ${primaryExecutionRunSql("live_primary")}
           AND live_primary.status NOT IN (${terminalStatuses})
+      )`,
+      // Push relation blockers, open blocking clarifications, and transient
+      // failure backoff (1..2 failures; preserving >= 3 for give-up) before LIMIT 50.
+      sql`NOT EXISTS (
+        SELECT 1 FROM task_relations tr_block
+        JOIN tasks blocker ON blocker.id = tr_block.from_task_id
+        WHERE tr_block.to_task_id = ${tasks.id}
+          AND tr_block.kind = 'blocks'
+          AND blocker.status IN ('Backlog', 'InFlight')
+      )`,
+      sql`NOT EXISTS (
+        SELECT 1 FROM task_relations tr_dep
+        JOIN tasks blocker ON blocker.id = tr_dep.to_task_id
+        WHERE tr_dep.from_task_id = ${tasks.id}
+          AND (
+            (tr_dep.kind = 'depends_on' AND blocker.status IN ('Backlog', 'InFlight'))
+            OR (tr_dep.kind = 'requires' AND blocker.status <> 'Done')
+          )
+      )`,
+      sql`NOT EXISTS (
+        SELECT 1 FROM task_clarifications tc
+        WHERE tc.task_id = ${tasks.id}
+          AND tc.origin_kind = 'user'
+          AND tc.status = 'open'
+          AND tc.blocking = true
+      )`,
+      sql`NOT EXISTS (
+        SELECT 1
+        FROM (
+          SELECT
+            (
+              SELECT count(*)::int
+              FROM runs failed_run
+              WHERE failed_run.task_id = ${tasks.id}
+                AND ${primaryExecutionRunSql("failed_run")}
+                AND failed_run.status IN ('Failed', 'Abandoned')
+                AND (${tasks.launchArmedAt} IS NULL OR failed_run.started_at >= ${tasks.launchArmedAt})
+            ) AS failures,
+            (
+              SELECT latest_primary.ended_at
+              FROM runs latest_primary
+              WHERE latest_primary.task_id = ${tasks.id}
+                AND ((latest_primary.execution_role = 'primary' AND latest_primary.primary_attempt_number IS NOT NULL)
+                  OR (latest_primary.execution_role IS NULL AND latest_primary.run_kind = 'flow'))
+              ORDER BY
+                CASE WHEN latest_primary.execution_role = 'primary' AND latest_primary.primary_attempt_number IS NOT NULL THEN 0 ELSE 1 END,
+                latest_primary.primary_attempt_number DESC NULLS LAST,
+                latest_primary.started_at DESC,
+                latest_primary.id DESC
+              LIMIT 1
+            ) AS latest_ended_at
+        ) backoff
+        WHERE backoff.failures BETWEEN 1 AND ${MAX_AUTO_LAUNCH_ATTEMPTS - 1}
+          AND backoff.latest_ended_at IS NOT NULL
+          AND clock_timestamp() < backoff.latest_ended_at + make_interval(secs => ${AUTO_LAUNCH_BACKOFF_BASE_SECONDS} * power(2, backoff.failures - 1))
       )`,
     );
   }
@@ -159,10 +215,10 @@ export async function loadC2CandidateRows(
       and(
         inArray(tasks.status, ["Backlog", "InFlight"]),
         automaticTaskQualificationAdmittedPredicate(),
-        sql`NOT EXISTS(SELECT 1 FROM task_launch_intents intent WHERE intent.task_id=${tasks.id} AND intent.state IN ('queued','preparing','run_bound','held'))`,
+        sql`NOT EXISTS(SELECT 1 FROM task_launch_intents intent WHERE intent.task_id=${tasks.id} AND intent.reservation_lane='ordinary' AND intent.state IN ('queued','preparing','run_bound','held'))`,
         unusedAutomaticRequestPredicate(),
         sql`NOT EXISTS(SELECT 1 FROM task_launch_requests request WHERE request.task_id=${tasks.id}
-          AND request.policy_version=2 AND request.state IN ('pending_source','held'))`,
+          AND request.policy_version=2 AND request.reservation_lane='ordinary' AND request.state IN ('pending_source','held'))`,
         eq(tasks.triageStatus, "triaged"),
         eq(tasks.launchMode, "auto"),
         // The persisted intent is authoritative even if an old or racing

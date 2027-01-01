@@ -27,6 +27,8 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import { readFullyReservedHosts } from "@/lib/execution-host/host-capacity";
+import { retainedOwnerCanRunSql } from "@/lib/scheduler/promotion-candidates";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";
 import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspace-dispatch";
@@ -66,7 +68,7 @@ type PoolWork = Readonly<{ due: boolean; waitMs: number }>;
  * (attempts = 0) or workspaces ready for initial input-capture publication so
  * in-flight supervisor work never hot-loops the worker.
  */
-function pendingAddressedWorkspaceActionableSql(pool: LaunchPool) {
+function pendingAddressedWorkspaceActionableSql(pool: LaunchPool, db: Db, fullHosts: string[]) {
   const poolScope =
     pool === "agent"
       ? sql`${runs.runKind} = 'agent'`
@@ -97,6 +99,10 @@ function pendingAddressedWorkspaceActionableSql(pool: LaunchPool) {
               )
               AND cmd.state = 'queued'
               AND cmd.attempts = 0
+              AND (cmd.kind <> 'workspace.prepare' OR (
+                ${runAttachmentCapacityAvailableSql()}
+                AND ${retainedOwnerCanRunSql(db, fullHosts)}
+              ))
               AND (cmd.next_attempt_at IS NULL OR cmd.next_attempt_at <= clock_timestamp())
           )
           OR (
@@ -144,6 +150,7 @@ export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> 
     pool === "agent" ? intentAttachmentCapacityAvailableSql() : sql`true`;
   const runCapacityGuard =
     pool === "agent" ? runAttachmentCapacityAvailableSql() : sql`true`;
+  const fullHosts = await readFullyReservedHosts(db);
   const result = await projectionTransaction(db, (tx) =>
     tx.execute<{ due: boolean; waitMs: number; pendingProjectAgent: boolean }>(sql`
       WITH due AS (
@@ -172,7 +179,7 @@ export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> 
         LIMIT 1
       ), addressed_workspace_prep AS (
         SELECT 1 FROM ${runs}
-        WHERE ${pendingAddressedWorkspaceActionableSql(pool)}
+        WHERE ${pendingAddressedWorkspaceActionableSql(pool, tx, fullHosts)}
         LIMIT 1
       ), scratch_expiry AS (
         SELECT greatest(${scratchTurnInputCaptures.deadlineAt}, ${scratchTurnInputCaptures.leaseExpiresAt}) AS deadline
@@ -326,6 +333,7 @@ async function advancePendingAddressedWorkspaces(
   workerId: string,
   signal: AbortSignal,
 ): Promise<boolean> {
+  const fullHosts = await readFullyReservedHosts(db);
   const candidates = await db
     .select({ id: runs.id })
     .from(runs)
@@ -333,7 +341,7 @@ async function advancePendingAddressedWorkspaces(
       and(
         eq(runs.status, "Pending"),
         isNull(runs.taskLaunchIntentId),
-        pendingAddressedWorkspaceActionableSql(pool),
+        pendingAddressedWorkspaceActionableSql(pool, db, fullHosts),
       ),
     )
     .orderBy(asc(runs.launchedAt), asc(runs.id))

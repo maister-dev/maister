@@ -45,6 +45,7 @@ import {
   serverTaskLaunchRequest,
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
+import { startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
 import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { previewBudgetRestart } from "@/lib/tasks/launch-budget-restart";
 import { respondToHitl } from "@/lib/services/hitl";
@@ -428,7 +429,7 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
     if ("runId" in result) expect((await getRun(result.runId)).flow_id).toBe(member.id);
   });
 
-  it("IT-EDGE-HPL-10 places taskless Agent and Flow carrier launches through the project route", async () => {
+  async function standaloneProjectRoute() {
     await pool.query("UPDATE projects SET repo_url=$2, execution_host_auto_placement=true WHERE id=$1",
       [projectId, "https://git.example.test/taskless.git"]);
     const standalonePath = path.join(agentsRoot, "maister-agents", "standalone.md");
@@ -444,11 +445,10 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
       `http://localhost/api/projects/${slug}/agents/${encodeURIComponent(agentId)}/launch`,
       { method: "POST", headers: { origin: "http://localhost" } },
     ), { params: Promise.resolve({ slug, agentId: encodeURIComponent(agentId) }) });
-    for (const id of ["pkg:driver", "pkg:standalone"])
-      expect((await launch(id)).status).toBe(503);
-    expect((await pool.query("SELECT id FROM tasks WHERE project_id=$1", [projectId])).rows).toEqual([]);
-    expect((await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId])).rows).toEqual([]);
+    return launch;
+  }
 
+  async function connectProjectSupervisor() {
     const { hostId } = await seedReadyProjectSupervisor(testDatabase.db, {
       projectId, adminId: actorUserId, runnerId: "afl-runner", slots: 3,
     });
@@ -466,6 +466,60 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
         };
       },
     });
+    return { fake, hostId, sendWorkspacePreparation };
+  }
+
+  it("advances the seventeenth workspace through the launch worker when sixteen older prepares are attachment-blocked", async () => {
+    const launch = await standaloneProjectRoute();
+    const { fake, sendWorkspacePreparation } = await connectProjectSupervisor();
+    const peerPath = path.join(agentsRoot, "maister-agents", "peer.md");
+    await writeFile(peerPath, await readFile(path.join(agentsRoot, "maister-agents", "standalone.md"), "utf8"));
+    await pool.query(`INSERT INTO agents
+      (id, package_name, version_label, origin, name, description, workspace, mode, triggers, risk_tier, source_path)
+      VALUES ('pkg:peer','pkg','v1.0.0','git','Peer','fixture','worktree','session','["manual"]','read_only',$1)`, [peerPath]);
+    await pool.query("INSERT INTO agent_project_links (id,agent_id,project_id) VALUES ($1,'pkg:peer',$2)", [randomUUID(), projectId]);
+    await pool.query("UPDATE agent_project_links SET max_concurrent_runs=1 WHERE project_id=$1", [projectId]);
+
+    const start = async (agentId: string): Promise<string> => {
+      const response = await launch(agentId);
+      const raw = await response.text();
+      expect(response.status, raw).toBe(202);
+      return JSON.parse(raw).runId;
+    };
+    const holder = await start("pkg:standalone");
+    const client = testDatabase.db;
+    const [command] = await client.select().from(executionCommands).where(and(
+      eq(executionCommands.runId, holder), eq(executionCommands.kind, "workspace.prepare"),
+    ));
+    expect(await recoverWorkspacePreparation(client, command, fake.transport, new Date())).toBe(true);
+    const blocked: string[] = [];
+    for (let i = 0; i < 16; i += 1) blocked.push(await start("pkg:standalone"));
+    const peer = await start("pkg:peer");
+    const pending = async () => client.select({ runId: executionCommands.runId }).from(executionCommands)
+      .where(and(inArray(executionCommands.runId, [...blocked, peer]), eq(executionCommands.kind, "workspace.prepare"),
+        eq(executionCommands.state, "queued"), eq(executionCommands.attempts, 0)));
+    expect(await pending()).toHaveLength(17);
+    const worker = startTaskLaunchWorker({ db: client });
+    try {
+      await expect.poll(() => client.select({ state: executionCommands.state, attempts: executionCommands.attempts })
+        .from(executionCommands).where(and(
+          eq(executionCommands.runId, peer), eq(executionCommands.kind, "workspace.prepare"),
+        )), { timeout: 10_000 }).toEqual([{ state: "accepted", attempts: 1 }]);
+      expect((await pending()).map((row) => row.runId).sort()).toEqual([...blocked].sort());
+      expect(sendWorkspacePreparation).toHaveBeenCalledTimes(2);
+    } finally {
+      await worker.stop();
+    }
+  }, 60_000);
+
+  it("IT-EDGE-HPL-10 places taskless Agent and Flow carrier launches through the project route", async () => {
+    const launch = await standaloneProjectRoute();
+    for (const id of ["pkg:driver", "pkg:standalone"])
+      expect((await launch(id)).status).toBe(503);
+    expect((await pool.query("SELECT id FROM tasks WHERE project_id=$1", [projectId])).rows).toEqual([]);
+    expect((await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId])).rows).toEqual([]);
+
+    const { fake, hostId, sendWorkspacePreparation } = await connectProjectSupervisor();
     // This host can run ordinary worktrees but lacks protected workspace inputs.
     const mounted = await seedProjectRow(testDatabase.db);
     const { rows: [revision] } = await pool.query<{ id: string; manifest: object }>(

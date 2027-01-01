@@ -44,7 +44,7 @@ import {
   intentAttachmentCapacityAvailableSql,
   runAttachmentCapacityAvailableSql,
 } from "@/lib/scheduler/attachment-capacity";
-import { automaticProjectFootprintSql } from "@/lib/scheduler/c2-eligibility";
+import { automaticProjectFootprintSql, loadC2CandidateRows } from "@/lib/scheduler/c2-eligibility";
 import {
   countLiveRuns,
   effectivePoolCap,
@@ -59,8 +59,11 @@ import {
   type AdmissionCandidate,
 } from "@/lib/tasks/admission-selector";
 import { weightOf, type TaskPriority } from "@/lib/tasks/criticality";
-import { boundAgentDispatchEligibleSql } from "@/lib/tasks/launch-capacity";
-import { resolveAutoReserve } from "@/lib/tasks/queue-settings";
+import { automaticTaskLaunchDrainSql, boundAgentDispatchEligibleSql } from "@/lib/tasks/launch-capacity";
+import {
+  resolveAutoReserve,
+  resolveEdgeDrain,
+} from "@/lib/tasks/queue-settings";
 
 export const pendingWaitColumn = (column: "id" | "queued_at") =>
   sql`(SELECT w.${sql.identifier(column)} FROM run_waits w WHERE w.run_id=runs.id AND w.resume_state='queued' ORDER BY w.queued_at DESC LIMIT 1)`;
@@ -285,7 +288,73 @@ export type AcceptedPoolRow = {
   id: string;
   priority: TaskPriority | null;
   acceptedAt: Date;
+  automaticDrain: boolean;
+  attachmentId: string | null;
+  ownsPreparation: boolean;
 };
+
+/**
+ * Filter out queued and run_bound intents pinned to offline, retired, unready,
+ * draining, pressured, or full hosts before LIMIT 100 so blocked hosts cannot
+ * starve eligible peers (retaining intents/runs that already own a host slot).
+ */
+export function intentTargetHostCanRunSql(
+  tx: HostDb,
+  fullHosts: string[],
+): SQL<boolean> {
+  const targetHostId = sql`coalesce(
+    CASE WHEN ${taskLaunchIntents.runId} IS NOT NULL THEN (
+      SELECT latest.execution_host_id FROM execution_assignments latest
+      WHERE latest.run_id = ${taskLaunchIntents.runId}
+      ORDER BY latest.epoch DESC LIMIT 1
+    ) END,
+    ${taskLaunchIntents.preparationIdentity}->>'executionHostId',
+    ${taskLaunchIntents.effectiveExecutionHostId},
+    (SELECT request.policy_host_id FROM task_launch_requests request WHERE request.id = ${taskLaunchIntents.id})
+  )`;
+
+  return sql<boolean>`(
+    ${taskLaunchIntents.state} NOT IN ('queued', 'run_bound')
+    OR NOT EXISTS (
+      SELECT 1 FROM execution_hosts owner
+      WHERE owner.id = ${targetHostId}
+        AND (
+          owner.retired_at IS NOT NULL
+          OR (owner.kind <> 'outbound' AND owner.readiness IS DISTINCT FROM 'ready')
+          OR (owner.kind = 'outbound' AND NOT ${hasActiveDeliveryLease(tx, sql`owner.id`)})
+          OR (
+            (
+              owner.id = ANY(${sql.param(fullHosts)}::text[])
+              OR EXISTS (
+                SELECT 1 FROM execution_host_enrollments enrollment
+                WHERE enrollment.host_id = owner.id
+                  AND enrollment.drain_requested_at IS NOT NULL
+              )
+              OR EXISTS (
+                SELECT 1 FROM execution_host_pressure pressure
+                WHERE pressure.execution_host_id = owner.id
+              )
+            )
+            AND NOT (
+              (${taskLaunchIntents.runId} IS NOT NULL AND EXISTS (
+                SELECT 1 FROM execution_assignments active_owner
+                JOIN execution_host_slot_reservations slot
+                  ON slot.assignment_id = active_owner.id
+                WHERE active_owner.run_id = ${taskLaunchIntents.runId}
+                  AND active_owner.state = 'active'
+                  AND active_owner.execution_host_id = owner.id
+              ))
+              OR EXISTS (
+                SELECT 1 FROM task_launch_host_reservations debit
+                WHERE debit.intent_id = ${taskLaunchIntents.id}
+                  AND debit.host_id = owner.id AND debit.state = 'provisional'
+              )
+            )
+          )
+        )
+    )
+  )`;
+}
 
 export function retainedOwnerCanRunSql(
   tx: HostDb,
@@ -332,6 +401,17 @@ export function resumeOwnerEnabledSql(): SQL<boolean> {
   )`;
 }
 
+/** Apply the same bounded, pre-filtered fresh-task window at both admission gates. */
+export async function freshTaskCandidates(tx: HostDb, pool: "flow" | "agent"): Promise<AdmissionCandidate[]> {
+  const rows = await loadC2CandidateRows(tx, pool, { filterSchedulableCapacity: true, limit: 50 });
+  return rows.map((candidate) => ({
+    cls: "C2",
+    priority: candidate.priority,
+    fifoMs: candidate.createdAt.getTime(),
+    ref: { taskId: candidate.taskId, attachmentId: candidate.assignedAgentLinkId, candidate },
+  }));
+}
+
 export function createPromotionCandidateReaders(args: {
   tx: HostDb;
   pool: "flow" | "agent";
@@ -341,6 +421,10 @@ export function createPromotionCandidateReaders(args: {
   const { tx, pool, fullHosts, reservedC2ByPool } = args;
 
   const retainedOwnerCanRun = retainedOwnerCanRunSql(tx, fullHosts);
+  const runLinkId = sql<string | null>`CASE WHEN ${runs.runKind} = 'agent' AND ${runs.companyId} IS NULL
+    THEN coalesce(${runs.agentLinkId}, (SELECT l.id FROM agent_project_links l
+      WHERE l.project_id = ${runs.projectId} AND l.agent_id = coalesce(${runs.sourceAgentId}, ${runs.agentId}))) END`;
+
 
   async function readContinuations(
     targetPool: SchedulerPool,
@@ -349,6 +433,7 @@ export function createPromotionCandidateReaders(args: {
     const c1rows = await tx
       .select({
         id: runs.id,
+        attachmentId: runLinkId,
         runKind: runs.runKind,
         companyId: runs.companyId,
         workspaceMode: runs.workspaceMode,
@@ -374,6 +459,7 @@ export function createPromotionCandidateReaders(args: {
     const c3rows = await tx
       .select({
         id: runs.id,
+        attachmentId: runLinkId,
         runKind: runs.runKind,
         companyId: runs.companyId,
         workspaceMode: runs.workspaceMode,
@@ -412,6 +498,7 @@ export function createPromotionCandidateReaders(args: {
         fifoMs: r.waitQueuedAt?.getTime() ?? r.startedAt?.getTime() ?? 0,
         ref: {
           runId: r.id,
+          attachmentId: r.attachmentId,
           runKind: r.runKind,
           companyId: r.companyId,
           workspaceMode: r.workspaceMode,
@@ -428,6 +515,7 @@ export function createPromotionCandidateReaders(args: {
         fifoMs: r.resumeRequestedAt?.getTime() ?? 0,
         ref: {
           runId: r.id,
+          attachmentId: r.attachmentId,
           runKind: r.runKind,
           companyId: r.companyId,
           workspaceMode: r.workspaceMode,
@@ -453,19 +541,24 @@ export function createPromotionCandidateReaders(args: {
     budget: Readonly<{ pool: "flow" | "agent"; live: number; cap: number }>,
   ): Promise<AcceptedPoolRow[]> {
     const poolReservedC2 = reservedC2ByPool[budget.pool];
+    const defaultEdgeDrain = resolveEdgeDrain({});
     const autoReserveClause =
       budget.pool === "flow"
         ? sql`${budget.live + poolReservedC2}-${selfPreparation}<${budget.cap - resolveAutoReserve()}`
         : sql`TRUE`;
-    const isAutoDrainIntent =
-      budget.pool === "flow"
-        ? sql`(${taskLaunchIntents.basis}->>'kind'='automatic' AND NOT ${taskLaunchIntents.settingsSnapshot} ? 'serverExecution')`
-        : sql`(${taskLaunchIntents.basis}->>'kind'='automatic' AND NOT ${taskLaunchIntents.settingsSnapshot} ? 'serverExecution' AND ${taskLaunchIntents.executionWitness}->>'role'='primary')`;
+    const isAutoDrainIntent = automaticTaskLaunchDrainSql();
     const rows = await tx
       .select({
         id: taskLaunchIntents.id,
         priority: tasks.priority,
         acceptedAt: taskLaunchIntents.acceptedAt,
+        automaticDrain: sql<boolean>`${isAutoDrainIntent}`,
+        ownsPreparation: sql<boolean>`${selfPreparation}>0`,
+        attachmentId: sql<string | null>`coalesce(
+          ${taskLaunchIntents.agentLinkId}, ${taskLaunchIntents.executionWitness}->>'attachmentId',
+          ${taskLaunchIntents.settingsSnapshot}->'agentSnapshot'->>'linkId',
+          (SELECT l.id FROM agent_project_links l WHERE l.project_id = ${taskLaunchIntents.projectId}
+            AND l.agent_id = ${taskLaunchIntents.settingsSnapshot}->>'agentId'))`,
       })
       .from(taskLaunchIntents)
       .innerJoin(tasks, eq(tasks.id, taskLaunchIntents.taskId))
@@ -480,9 +573,11 @@ export function createPromotionCandidateReaders(args: {
         SELECT 1 FROM runs settled WHERE settled.id=${taskLaunchIntents.runId} AND settled.status IN (${settledStatuses})))
       AND ${boundAgentDispatchEligibleSql()}
       AND ${intentAttachmentCapacityAvailableSql()}
+      AND ${intentTargetHostCanRunSql(tx, fullHosts)}
       AND (${selfPreparation}>0 OR (${budget.live + poolReservedC2}-${selfPreparation}<${budget.cap}
       AND (NOT ${isAutoDrainIntent} OR (
-        ${autoReserveClause}
+        coalesce((${projects.taskQueueSettings}->>'edgeDrain')::boolean, ${defaultEdgeDrain}) IS TRUE
+        AND ${autoReserveClause}
         AND (${projects.taskQueueSettings}->>'maxInFlightAuto' IS NULL OR
           ${automaticProjectFootprintSql(sql`${taskLaunchIntents.projectId}`)}-${selfPreparation}<(${projects.taskQueueSettings}->>'maxInFlightAuto')::bigint)
       ))))`,
@@ -490,6 +585,7 @@ export function createPromotionCandidateReaders(args: {
       .orderBy(
         ...(fullHosts.length ? [fullPinOrder] : []),
         sql`${priorityWeightSql(tasks.priority)} desc`,
+        sql`CASE WHEN ${isAutoDrainIntent} THEN 1 ELSE 0 END asc`,
         asc(taskLaunchIntents.acceptedAt),
         asc(taskLaunchIntents.id),
       )
@@ -499,15 +595,18 @@ export function createPromotionCandidateReaders(args: {
       id: row.id,
       priority: row.priority as TaskPriority | null,
       acceptedAt: row.acceptedAt,
+      automaticDrain: Boolean(row.automaticDrain),
+      ownsPreparation: row.ownsPreparation,
+      attachmentId: row.attachmentId,
     }));
   }
 
   const acceptedCandidates = (rows: AcceptedPoolRow[]): AdmissionCandidate[] =>
     rows.map((row) => ({
-      cls: "C1",
+      cls: row.automaticDrain ? "C2" : "C1",
       priority: row.priority,
       fifoMs: row.acceptedAt.getTime(),
-      ref: { intentId: row.id },
+      ref: { intentId: row.id, attachmentId: row.attachmentId },
     }));
 
   async function previewIntent(

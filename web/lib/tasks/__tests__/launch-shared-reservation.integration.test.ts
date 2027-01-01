@@ -13,12 +13,15 @@ import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import {
   agentProjectLinks,
+  agents,
   executionAssignments,
   executionCommands,
   executionHostSlotReservations,
   executionHosts,
   hitlRequests,
+  packageInstalls,
   platformAcpRunners,
+  projectPackageAttachments,
   projects,
   runs,
   tasks,
@@ -41,11 +44,18 @@ import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 import {
   acceptAutomaticTaskLaunch,
+  acceptConcurrentInteractiveTaskLaunch,
   acceptInteractiveTaskLaunch,
   prepareInteractiveTaskLaunchHandoff,
   taskLaunchSettingsToken,
   taskLaunchHandoffSettingsToken,
 } from "@/lib/tasks/launch-intent";
+import { enqueueQualifiedAutomaticTaskLaunch } from "@/lib/tasks/launch-automatic-enqueue";
+import { loadC2CandidateRows } from "@/lib/scheduler/c2-eligibility";
+import { detachAgent, updateAgentLink } from "@/lib/agents/project-links";
+import { readBindingImpact } from "@/lib/agents/binding-review";
+import { lockDependencyProject } from "@/lib/project-dependencies/package-writes";
+import { updateTask } from "@/lib/services/tasks";
 import { transferPredecessorTaskLaunchReservation } from "@/lib/tasks/launch-handoff";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
 import { resolveTaskLaunchBase } from "@/lib/tasks/launch-agent-resolution";
@@ -538,7 +548,7 @@ it("IT-DTA-11: debits each attachment owner once across preparing, bound Pending
 
   try {
     const db: Db = database.db;
-    await fakeExecutionHosts(db);
+    const { host: hostRow } = await fakeExecutionHosts(db);
     await db
       .update(platformAcpRunners)
       .set({
@@ -671,7 +681,21 @@ it("IT-DTA-11: debits each attachment owner once across preparing, bound Pending
         .set({ leaseExpiresAt: sql`clock_timestamp() + interval '100 milliseconds'` })
         .where(eq(taskLaunchIntents.id, receipt1.intentId));
     });
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await expect
+      .poll(
+        async () => {
+          const [row] = await db
+            .select({
+              expired: sql<boolean>`${taskLaunchIntents.leaseExpiresAt} <= clock_timestamp()`,
+            })
+            .from(taskLaunchIntents)
+            .where(eq(taskLaunchIntents.id, receipt1.intentId));
+
+          return row?.expired === true;
+        },
+        { timeout: 5_000, interval: 25 },
+      )
+      .toBe(true);
     const prepared1 = await prepareTaskLaunchIntent(db, receipt1.intentId);
     expect(prepared1.state).toBe("run_bound");
     expect(prepared1.runId).toBeTruthy();
@@ -704,13 +728,6 @@ it("IT-DTA-11: debits each attachment owner once across preparing, bound Pending
     const prevSupUrl = process.env.MAISTER_SUPERVISOR_URL;
     const prevSelectedCap =
       process.env.MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS;
-    const [hostRow] = await db
-      .select()
-      .from(executionHosts)
-      .where(eq(executionHosts.kind, "local_direct"))
-      .limit(1);
-    expect(hostRow).toBeTruthy();
-
     await db
       .update(executionHosts)
       .set({
@@ -1893,3 +1910,437 @@ it("rejects stale placement, then transfers a parked attempt and returns a publi
     }).where(eq(projects.id, projectId));
   }
 }, 60_000);
+
+it("concurrent/helper launch started FIRST never blocks an ordinary primary launch, automatic enqueue, or C2 visibility (0569 reservation_lane='ordinary')", async () => {
+  const db = database.db;
+  const principal = await interactiveTaskLaunchPrincipal();
+  const taskId = randomUUID();
+
+  await db.insert(tasks).values({
+    id: taskId,
+    projectId: fixture.projectId,
+    number: ++sequence,
+    title: "Concurrent helper before primary",
+    prompt: "Ordinary primary launch must not be blocked by concurrent lane",
+    flowId: fixture.flowId,
+    runnerId: fixture.runnerId,
+    launchIntent: "triage_then_launch",
+  });
+
+  // Qualify and arm the task so C2 and automatic enqueue also apply.
+  const qualification = await prepareTaskQualification(db, {
+    projectId: fixture.projectId,
+    taskId,
+    author: { kind: "user", identity: fixture.userId, userId: fixture.userId },
+    request: {
+      requestKey: randomUUID(),
+      expectedInputRevision: 1,
+      expectedQualificationRevision: null,
+      qualification: qualificationFixture(),
+      enqueue: true,
+    },
+  });
+
+  await db.transaction(qualification.apply);
+
+  const [armedTask] = await db
+    .select()
+    .from(tasks)
+    .where(eq(tasks.id, taskId));
+
+  // 1. Start a concurrent-lane launch FIRST on the task.
+  const concurrentSelection = {
+    taskId,
+    flowId: fixture.flowId,
+    expectedTaskRevision: armedTask.revision,
+    expectedSettingsToken: await taskLaunchSettingsToken(db, taskId, {
+      flowId: fixture.flowId,
+    }),
+  };
+  const concurrentReceipt = await acceptConcurrentInteractiveTaskLaunch(
+    db,
+    principal,
+    concurrentSelection,
+    `concurrent-first-${randomUUID()}`,
+  );
+
+  expect(concurrentReceipt.state).toBe("queued");
+  const [concurrentRow] = await db
+    .select({ reservationLane: taskLaunchIntents.reservationLane })
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, concurrentReceipt.intentId));
+
+  expect(concurrentRow.reservationLane).toBe("concurrent");
+
+  // 2. C2 visibility still sees the armed task despite the active concurrent intent.
+  const c2Rows = await loadC2CandidateRows(db, "flow");
+
+  expect(c2Rows.some((row) => row.taskId === taskId)).toBe(true);
+
+  // 3. Automatic enqueue creates a distinct ordinary intent rather than returning the concurrent intent.
+  const autoReceipt = await enqueueQualifiedAutomaticTaskLaunch(db, taskId);
+
+  expect(autoReceipt).not.toBeNull();
+  expect(autoReceipt?.intentId).not.toBe(concurrentReceipt.intentId);
+  const [ordinaryRow] = await db
+    .select({ reservationLane: taskLaunchIntents.reservationLane })
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, autoReceipt!.intentId));
+
+  expect(ordinaryRow.reservationLane).toBe("ordinary");
+
+  // 4. Interactive ordinary launch also succeeds when a concurrent intent exists on another task.
+  const taskId2 = randomUUID();
+
+  await db.insert(tasks).values({
+    id: taskId2,
+    projectId: fixture.projectId,
+    number: ++sequence,
+    title: "Interactive ordinary after concurrent",
+    prompt: "Ordinary interactive launch after concurrent launch",
+    flowId: fixture.flowId,
+    runnerId: fixture.runnerId,
+  });
+  const [t2] = await db.select().from(tasks).where(eq(tasks.id, taskId2));
+  const token2 = await taskLaunchSettingsToken(db, taskId2, {
+    flowId: fixture.flowId,
+  });
+  const concurrent2 = await acceptConcurrentInteractiveTaskLaunch(
+    db,
+    principal,
+    {
+      taskId: taskId2,
+      flowId: fixture.flowId,
+      expectedTaskRevision: t2.revision,
+      expectedSettingsToken: token2,
+    },
+    `concurrent-second-${randomUUID()}`,
+  );
+  const ordinary2 = await acceptInteractiveTaskLaunch(
+    db,
+    principal,
+    {
+      taskId: taskId2,
+      flowId: fixture.flowId,
+      expectedTaskRevision: t2.revision,
+      expectedSettingsToken: token2,
+    },
+    `ordinary-second-${randomUUID()}`,
+  );
+
+  expect(ordinary2.intentId).not.toBe(concurrent2.intentId);
+
+  // Clean up queued intents so they do not affect other tests.
+  await db
+    .update(taskLaunchIntents)
+    .set({ state: "cancelled", stateVersion: sql`${taskLaunchIntents.stateVersion} + 1` })
+    .where(
+      inArray(taskLaunchIntents.id, [
+        concurrentReceipt.intentId,
+        autoReceipt!.intentId,
+        concurrent2.intentId,
+        ordinary2.intentId,
+      ]),
+    );
+});
+
+/** Hold the first transaction until PostgreSQL confirms that the other writer
+ * is blocked by it. Probe the remaining locks while both transactions are live. */
+async function contendWithWriter<T>(
+  acquire: (tx: Db) => Promise<void>,
+  write: () => Promise<T>,
+  probe: (tx: Db) => Promise<void>,
+): Promise<T> {
+  const db: Db = database.db;
+  let pending: Promise<T> | undefined;
+
+  try {
+    await db.transaction(async (tx) => {
+      await acquire(tx);
+      const backend = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      let finished = false;
+      const markFinished = (): void => { finished = true; };
+
+      pending = write();
+      void pending.then(markFinished, markFinished);
+      await expect.poll(async () => {
+        if (finished) return "writer settled before contention";
+        const waiters = await database.pool.query(
+          "SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))",
+          [backend.rows[0].pid],
+        );
+
+        return waiters.rowCount;
+      }, { timeout: 5_000 }).toBe(1);
+      await probe(tx);
+    });
+  } catch (error) {
+    const [result] = await Promise.allSettled([pending]);
+
+    if (result.status === "rejected")
+      throw new AggregateError([error, result.reason], "Reservation lock probe and writer failed");
+    throw error;
+  }
+  if (!pending) throw new Error("Reservation lock probe did not start its writer");
+
+  return pending;
+}
+
+it("enforces canonical lock order for tryStartRun against event ingestion and for agent edits against task assignment and package removal", async () => {
+  const db: Db = database.db;
+  const { host } = await fakeExecutionHosts(db);
+
+  // The ingestion lock on the Run must stop admission before it locks the host.
+  const runId = randomUUID();
+
+  await db.insert(runs).values({
+    id: runId,
+    projectId: fixture.projectId,
+    flowId: fixture.flowId,
+    flowVersion: "v1",
+    runKind: "flow",
+    status: "Pending",
+  });
+  await db.transaction((tx) =>
+    mintPlacement(tx, { runId, host, reason: "launch" }),
+  );
+
+  const startResult = await contendWithWriter(
+    async (tx) => {
+      await tx.execute(sql`SELECT id FROM runs WHERE id = ${runId} FOR NO KEY UPDATE`);
+    },
+    () => tryStartRun(runId, { db }),
+    async (tx) => {
+      const next = await tx.execute(sql`SELECT id FROM execution_hosts WHERE id = ${host.id} FOR NO KEY UPDATE NOWAIT`);
+      expect(next.rowCount).toBe(1);
+    },
+  );
+
+  expect(startResult.started).toBe(true);
+  await db.update(runs).set({ status: "Done" }).where(eq(runs.id, runId));
+
+  // When host capacity blocks admission, the Run must already be locked.
+  const runId2 = randomUUID();
+
+  await db.insert(runs).values({
+    id: runId2,
+    projectId: fixture.projectId,
+    flowId: fixture.flowId,
+    flowVersion: "v1",
+    runKind: "flow",
+    status: "Pending",
+  });
+  await db.transaction((tx) =>
+    mintPlacement(tx, { runId: runId2, host, reason: "launch" }),
+  );
+  const startResult2 = await contendWithWriter(
+    async (tx) => {
+      await tx.execute(sql`SELECT id FROM execution_hosts WHERE id = ${host.id} FOR NO KEY UPDATE`);
+    },
+    () => tryStartRun(runId2, { db }),
+    async (tx) => {
+      const run = await tx.execute(sql`SELECT id FROM runs WHERE id = ${runId2} FOR UPDATE SKIP LOCKED`);
+      expect(run.rowCount).toBe(0);
+    },
+  );
+  expect(startResult2.started).toBe(true);
+  await db.update(runs).set({ status: "Done" }).where(eq(runs.id, runId2));
+
+  // Seed the rows shared by package removal, link edits, and task assignment.
+  const pkgId = randomUUID();
+  const packageName = `lock-order-pkg-${pkgId.slice(0, 8)}`;
+  const agentId = `${packageName}:dev`;
+  const linkId = randomUUID();
+  const pkgDir = path.join(root, packageName);
+  const agentPath = path.join(pkgDir, "maister-agents", "dev.md");
+
+  await mkdir(path.dirname(agentPath), { recursive: true });
+  await writeFile(
+    agentPath,
+    [
+      "---",
+      "name: Lock Dev",
+      "description: Lock order verification agent",
+      "kind: code_delivery",
+      "workspace: worktree",
+      "mode: session",
+      "platform_mcp: false",
+      "triggers:",
+      "  - manual",
+      "risk_tier: standard",
+      "---",
+      "Verify lock ordering.",
+      "",
+    ].join("\n"),
+  );
+  await db.insert(packageInstalls).values({
+    id: pkgId,
+    sourceUrl: `local:${pkgDir}`,
+    name: packageName,
+    versionLabel: "1.0.0",
+    resolvedRevision: "rev-1",
+    manifest: { schema_version: 1, name: packageName, version: "1.0.0" },
+    manifestDigest: "c".repeat(64),
+    installedPath: pkgDir,
+    packageStatus: "Installed",
+    trustStatus: "trusted",
+  });
+  await db.insert(projectPackageAttachments).values({
+    id: randomUUID(),
+    projectId: fixture.projectId,
+    packageName,
+    packageInstallId: pkgId,
+  });
+  await db.insert(agents).values({
+    id: agentId,
+    packageName,
+    versionLabel: "1.0.0",
+    origin: "git",
+    name: "Lock Dev",
+    description: "Lock order verification agent",
+    kind: "code_delivery",
+    workspace: "worktree",
+    mode: "session",
+    riskTier: "standard",
+    triggers: ["manual"],
+    sourcePath: agentPath,
+    enabled: true,
+  });
+  await db.insert(agentProjectLinks).values({
+    id: linkId,
+    projectId: fixture.projectId,
+    agentId,
+    enabled: true,
+    taskParticipation: "manual",
+  });
+
+  const assignedTaskId = randomUUID();
+
+  await db.insert(tasks).values({
+    id: assignedTaskId,
+    projectId: fixture.projectId,
+    number: ++sequence,
+    title: "Lock order assigned task",
+    prompt: "Check detachAgent vs detachPackage lock order",
+    assignedAgentLinkId: linkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+  });
+  const lockQual = await prepareTaskQualification(db, {
+    projectId: fixture.projectId,
+    taskId: assignedTaskId,
+    author: {
+      kind: "user",
+      identity: fixture.userId,
+      userId: fixture.userId,
+    },
+    request: {
+      requestKey: randomUUID(),
+      expectedInputRevision: 1,
+      expectedQualificationRevision: null,
+      qualification: qualificationFixture(),
+      enqueue: false,
+    },
+  });
+
+  await db.transaction(lockQual.apply);
+  const [qualAssigned] = await db
+    .select({
+      inputRevision: tasks.qualificationInputRevision,
+      qualificationId: tasks.currentQualificationId,
+      qualificationRevision: tasks.currentQualificationRevision,
+    })
+    .from(tasks)
+    .where(eq(tasks.id, assignedTaskId));
+  const doneRunId = randomUUID();
+
+  await db.insert(runs).values({
+    id: doneRunId,
+    projectId: fixture.projectId,
+    taskId: assignedTaskId,
+    agentId,
+    agentLinkId: linkId,
+    runKind: "agent",
+    agentKind: "code_delivery",
+    agentWorkspace: "worktree",
+    flowVersion: "agent",
+    status: "Done",
+    taskAdmissionSnapshot: {
+      version: 1,
+      policyVersion: 1,
+      mode: "required",
+      inputRevision: qualAssigned.inputRevision,
+      qualificationId: qualAssigned.qualificationId,
+      qualificationRevision: qualAssigned.qualificationRevision,
+      evidenceTarget: "main",
+      evidenceSha: "a".repeat(40),
+      parent: null,
+    },
+  });
+
+  // A participation downgrade holds the project lock. The competing edit
+  // must wait before locking its task and reject the newly ineligible link.
+  const unassignedTaskId = randomUUID();
+
+  await db.insert(tasks).values({
+    id: unassignedTaskId,
+    projectId: fixture.projectId,
+    number: ++sequence,
+    title: "Link FOR SHARE serialization",
+    prompt: "Must serialize with updateAgentLink",
+  });
+  const updateImpact = await readBindingImpact(db, {
+    projectId: fixture.projectId,
+    agentId,
+  });
+  await expect(contendWithWriter(
+    (tx) => updateAgentLink(
+      {
+        projectId: fixture.projectId,
+        agentId,
+        patch: { taskParticipation: "off" },
+        review: updateImpact.guard,
+      },
+      tx,
+    ),
+    () => updateTask(
+      unassignedTaskId,
+      fixture.projectId,
+      { executionTarget: { kind: "agent", attachmentId: linkId } },
+      db,
+    ),
+    async (tx) => {
+      const task = await tx.execute(sql`SELECT id FROM tasks WHERE id = ${unassignedTaskId} FOR UPDATE NOWAIT`);
+      expect(task.rowCount).toBe(1);
+    },
+  )).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "target_ineligible" },
+  });
+
+  const detachImpact = await readBindingImpact(db, {
+    projectId: fixture.projectId,
+    agentId,
+  });
+  // detachPackage takes the dependency project first. A competing detach
+  // may own the task reservation but must leave all downstream rows free.
+  const detached = await contendWithWriter(
+    async (tx) => { await lockDependencyProject(tx, fixture.projectId); },
+    () => detachAgent({
+      projectId: fixture.projectId,
+      agentId,
+      review: detachImpact.guard,
+      clearAssignedTasks: true,
+      actorUserId: fixture.userId,
+    }, db),
+    async (tx) => {
+      const run = await tx.execute(sql`SELECT id FROM runs WHERE id = ${doneRunId} FOR UPDATE NOWAIT`);
+      const task = await tx.execute(sql`SELECT id FROM tasks WHERE id = ${assignedTaskId} FOR UPDATE NOWAIT`);
+      const link = await tx.execute(sql`SELECT id FROM agent_project_links WHERE id = ${linkId} FOR UPDATE NOWAIT`);
+
+      expect([run.rowCount, task.rowCount, link.rowCount]).toEqual([1, 1, 1]);
+    },
+  );
+
+  expect(detached).toEqual({ clearedTaskCount: 1 });
+});

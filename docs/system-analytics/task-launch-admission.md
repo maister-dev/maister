@@ -233,9 +233,15 @@ A concurrent primary Flow receives a new numbered attempt at binding.
 Both launch protocols include it in current-attempt selection. Earlier
 attempts can finish independently but cannot resolve the newer attempt.
 
-Intent reservation is not execution capacity. A held intent retains task reservation but consumes no slot. Automatic intents retain reserve/per-project/retry/qualification policy even when ordered in C1; ordering never changes authority. Counters include token-owned preparation reservations exactly once until run handoff. Existing root/child/pool limits remain enforced.
+A held intent reserves the task without consuming an execution slot. Counters
+include token-owned preparation reservations exactly once until Run handoff.
+Existing root, child and pool limits remain enforced.
 
-Accepted requests join C1 using live task priority and immutable acceptance time.
+Accepted requests use live task priority and immutable acceptance time.
+Manual and source-owned requests join C1. Automatic task drain in both pools
+joins C2 and keeps its reserve, project share, retry and qualification checks.
+An explicit `serverExecution` source retains its own policy. The
+[task queue](task-queue.md) owns pause, priority and idle continuation rules.
 Capacity and origin quota eligibility are applied before the bounded candidate
 page; an ineligible automatic prefix cannot hide manual headroom. An expired
 preparation reservation remains eligible for reconciliation even when the pool

@@ -3,26 +3,20 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { TaskPriority } from "@/lib/tasks/criticality";
 
-import { and, eq, isNotNull, ne, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { agentProjectLinks, runs, tasks } from "@/lib/db/schema";
+import { agentProjectLinks, tasks } from "@/lib/db/schema";
 import { readFullyReservedHosts } from "@/lib/execution-host/host-capacity";
 import {
   ATTACHMENT_CAPACITY_WAIT_REASON,
   checkAttachmentCapacityForRun,
   correlatedAttachmentUsageSql,
-  runAttachmentCapacityAvailableSql,
 } from "@/lib/scheduler/attachment-capacity";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
-import {
-  queuedRunHasAvailableSlots,
-  retainedOwnerCanRunSql,
-  resumeOwnerEnabledSql,
-} from "@/lib/scheduler/promotion-candidates";
-import { assignedQuestionResumeAllowedSql } from "@/lib/services/hitl/assigned-question-state";
-import { priorityWeightSql } from "@/lib/tasks/admission-selector";
-import { weightOf } from "@/lib/tasks/criticality";
+import { countOutstandingC2Claims, evaluateC2Candidate, type C2CandidateRow } from "@/lib/scheduler/c2-eligibility";
+import { createPromotionCandidateReaders, freshTaskCandidates } from "@/lib/scheduler/promotion-candidates";
+import { orderAdmissions, type AdmissionCandidate } from "@/lib/tasks/admission-selector";
 
 const log = pino({
   name: "agent-resume-gate",
@@ -113,6 +107,7 @@ export async function checkReleasedAgentResumeGate(
   tx: Db,
   run: Readonly<{
     id: string;
+    resumeRequestedAt: Date | null;
     runKind: string;
     companyId: string | null;
     projectId: string | null;
@@ -187,89 +182,53 @@ export async function checkReleasedAgentResumeGate(
     attachmentCap && attachmentCap.limit !== null
       ? Math.max(0, attachmentCap.limit - attachmentCap.effectiveUsed)
       : Number.POSITIVE_INFINITY;
-  const myWeight = weightOf(taskPriority);
-  const fullHosts = await readFullyReservedHosts(tx);
-  const retainedCanRun = retainedOwnerCanRunSql(tx, fullHosts);
+  // A new wake joins the back of the current C3 FIFO. Retries keep their
+  // original position. Preparing and bound owners are already in liveAgentRuns.
+  const mine: AdmissionCandidate = {
+    cls: "C3",
+    priority: taskPriority,
+    fifoMs: run.resumeRequestedAt?.getTime() ?? Number.POSITIVE_INFINITY,
+    ref: { runId: run.id },
+  };
+  const outstanding = await countOutstandingC2Claims(tx, "agent");
+  const readers = createPromotionCandidateReaders({
+    tx,
+    pool: "agent",
+    fullHosts: await readFullyReservedHosts(tx),
+    reservedC2ByPool: { agent: outstanding, flow: 0 },
+  });
+  const queued = await readers.readContinuations("agent", effective.cap);
+  const accepted = await readers.acceptedInPool({ pool: "agent", live: liveAgentRuns, cap: effective.cap });
+  const contenders = orderAdmissions([
+    mine,
+    ...queued.filter((candidate) => candidate.ref.runId !== run.id),
+    ...readers.acceptedCandidates(accepted.filter((row) => !row.ownsPreparation)),
+    ...(outstanding < poolFree ? await freshTaskCandidates(tx, "agent") : []),
+  ]);
 
-  const higherWaiterRows = await tx
-    .select({
-      resolvedLinkId: sql<string | null>`${agentProjectLinks.id}`,
-      maxConcurrentRuns: agentProjectLinks.maxConcurrentRuns,
-      attachmentUsed: sql<number | null>`CASE
-        WHEN ${agentProjectLinks.id} IS NOT NULL AND ${agentProjectLinks.maxConcurrentRuns} IS NOT NULL
-        THEN (${correlatedAttachmentUsageSql('"agent_project_links"')})::int
-        ELSE NULL
-      END`,
-    })
-    .from(runs)
-    .leftJoin(tasks, eq(runs.taskId, tasks.id))
-    .leftJoin(
-      agentProjectLinks,
-      sql`${runs.companyId} IS NULL
-        AND ${runs.projectId} IS NOT NULL
-        AND ${agentProjectLinks.projectId} = ${runs.projectId}
-        AND (
-          (${runs.agentLinkId} IS NOT NULL AND ${agentProjectLinks.id} = ${runs.agentLinkId})
-          OR (${runs.agentLinkId} IS NULL AND ${agentProjectLinks.agentId} = coalesce(${runs.sourceAgentId}, ${runs.agentId}))
-        )`,
-    )
-    .where(
-      and(
-        eq(runs.runKind, "agent"),
-        eq(runs.status, "NeedsInputIdle"),
-        isNotNull(runs.resumeRequestedAt),
-        ne(runs.id, run.id),
-        sql`(${tasks.id} IS NULL OR ${tasks.queuePaused} = false)`,
-        resumeOwnerEnabledSql(),
-        sql`${priorityWeightSql(tasks.priority)} > ${myWeight}`,
-        queuedRunHasAvailableSlots(),
-        runAttachmentCapacityAvailableSql(),
-        assignedQuestionResumeAllowedSql(runs.id),
-        retainedCanRun,
-      ),
-    );
-
-  const grouped = new Map<
-    string,
-    { linkId: string | null; waiterCount: number; attachmentFreeSlots: number | null }
-  >();
-  let unlinkedCount = 0;
-
-  for (const row of higherWaiterRows) {
-    if (!row.resolvedLinkId) {
-      unlinkedCount += 1;
-      continue;
-    }
-    const existing = grouped.get(row.resolvedLinkId);
-
-    if (existing) {
-      existing.waiterCount += 1;
-    } else {
-      const freeSlots =
-        row.maxConcurrentRuns !== null && row.attachmentUsed !== null
-          ? Math.max(0, row.maxConcurrentRuns - Number(row.attachmentUsed))
-          : null;
-
-      grouped.set(row.resolvedLinkId, {
-        linkId: row.resolvedLinkId,
-        waiterCount: 1,
-        attachmentFreeSlots: freeSlots,
-      });
-    }
+  const demand = new Map<string | null, number>();
+  for (const contender of contenders) {
+    if (contender === mine) break;
+    if (contender.ref.taskId && (await evaluateC2Candidate(
+      tx, contender.ref.candidate as C2CandidateRow, Date.now(),
+    )).kind !== "eligible") continue;
+    const linkId = contender.ref.attachmentId ?? null;
+    demand.set(linkId, (demand.get(linkId) ?? 0) + 1);
   }
+  if (demand.size === 0) return { allowed: true };
 
-  const higherWaiterGroups: HigherPriorityWaiterGroup[] = [
-    ...grouped.values(),
-    ...(unlinkedCount > 0
-      ? [
-          {
-            linkId: null,
-            waiterCount: unlinkedCount,
-            attachmentFreeSlots: null,
-          },
-        ]
-      : []),
-  ];
+  const linkIds = [...demand.keys()].filter((id) => id !== null);
+  const limits = linkIds.length ? await tx.select({
+    id: agentProjectLinks.id,
+    free: sql<number | null>`CASE WHEN ${agentProjectLinks.maxConcurrentRuns} IS NOT NULL
+      THEN ${agentProjectLinks.maxConcurrentRuns} - (${correlatedAttachmentUsageSql('"agent_project_links"')})::int END`,
+  }).from(agentProjectLinks).where(inArray(agentProjectLinks.id, linkIds)) : [];
+  const freeByLink = new Map(limits.map(({ id, free }) => [id, free]));
+  const higherWaiterGroups = [...demand].map(([linkId, waiterCount]) => ({
+    linkId,
+    waiterCount,
+    attachmentFreeSlots: linkId ? freeByLink.get(linkId) ?? null : null,
+  }));
 
   const contention = evaluateHigherPriorityResumeContention({
     poolFree,
@@ -290,7 +249,7 @@ export async function checkReleasedAgentResumeGate(
         sameAttachmentWaiting: contention.sameAttachmentWaiting,
         effectiveGlobalWaiting: contention.effectiveGlobalWaiting,
       },
-      "released agent resume deferred to higher-priority C3 waiter",
+      "[FIX:AB18] released agent resume deferred by admission order",
     );
 
     return { allowed: false, reason: "higher_priority_waiting" };

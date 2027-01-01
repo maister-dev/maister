@@ -83,6 +83,7 @@ export async function enqueueQualifiedAutomaticTaskLaunch(
     .where(
       and(
         eq(taskLaunchIntents.taskId, task.id),
+        eq(taskLaunchIntents.reservationLane, "ordinary"),
         inArray(taskLaunchIntents.state, [
           "queued",
           "preparing",

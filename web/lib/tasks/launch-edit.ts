@@ -58,76 +58,12 @@ export function isDispatchedPrimaryIntent(
     : intent.runId !== null && primaryRunIds.includes(intent.runId));
 }
 
-/** Acquire before the task row. Same-task acceptance and dispatch take the same reservation lock. */
-export async function lockTaskLaunchesForEdit(
-  db: Db,
-  projectId: string,
-  taskId: string,
-): Promise<LockedTaskLaunches> {
-  await lockTaskLaunchReservation(db, taskId);
-  const scope = and(
-    eq(taskLaunchIntents.projectId, projectId),
-    eq(taskLaunchIntents.taskId, taskId),
-    inArray(taskLaunchIntents.state, [
-      "queued",
-      "preparing",
-      "run_bound",
-      "held",
-    ]),
-  );
-  const candidates = await db
-    .select({ runId: taskLaunchIntents.runId })
-    .from(taskLaunchIntents)
-    .where(scope);
-  const primaryRuns = await db
-    .select({
-      id: runs.id,
-      status: runs.status,
-      primaryAttemptNumber: runs.primaryAttemptNumber,
-      startedAt: runs.startedAt,
-    })
-    .from(runs)
-    .where(
-      and(
-        eq(runs.projectId, projectId),
-        eq(runs.taskId, taskId),
-        sql`(${runs.executionRole} = 'primary' OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
-      ),
-    );
-  const runIds = [
-    ...new Set([
-      ...candidates.flatMap((row) => (row.runId ? [row.runId] : [])),
-      ...primaryRuns.map((row) => row.id),
-    ]),
-  ];
-  const boundRuns = runIds.length
-    ? await db
-        .select()
-        .from(runs)
-        .where(inArray(runs.id, runIds))
-        .orderBy(asc(runs.id))
-        .for("update")
-    : [];
-  const intents = await db
-    .select()
-    .from(taskLaunchIntents)
-    .where(scope)
-    .orderBy(asc(taskLaunchIntents.id))
-    .for("update");
-  const pendingRequests = await db
-    .select()
-    .from(taskLaunchRequests)
-    .where(
-      and(
-        eq(taskLaunchRequests.projectId, projectId),
-        eq(taskLaunchRequests.taskId, taskId),
-        eq(taskLaunchRequests.policyVersion, 2),
-        inArray(taskLaunchRequests.state, ["pending_source", "held"]),
-      ),
-    )
-    .orderBy(asc(taskLaunchRequests.id))
-    .for("update");
-
+function summarizeLockedTaskLaunches(
+  boundRuns: ReadonlyArray<typeof runs.$inferSelect>,
+  intents: ReadonlyArray<typeof taskLaunchIntents.$inferSelect>,
+  pendingRequests: ReadonlyArray<typeof taskLaunchRequests.$inferSelect>,
+  promotingRunIds: ReadonlySet<string>,
+): LockedTaskLaunches {
   const uncommittedIntentRunIds = new Set(
     intents
       .filter((intent) => intent.dispatchCommittedAt === null && intent.runId)
@@ -135,22 +71,10 @@ export async function lockTaskLaunchesForEdit(
   );
   const lockedPrimaryRuns = boundRuns.filter(isPrimaryExecutionRun);
   const primaryRunIds = lockedPrimaryRuns.map((run) => run.id);
-  const promotingWorkspaces = primaryRunIds.length
-    ? await db
-        .select({ runId: workspaces.runId })
-        .from(workspaces)
-        .where(
-          and(
-            inArray(workspaces.runId, primaryRunIds),
-            eq(workspaces.promotionState, "claiming"),
-          ),
-        )
-        .limit(1)
-    : [];
 
   const hasActivePrimaryOwner =
     intents.some((intent) => isDispatchedPrimaryIntent(intent, primaryRunIds)) ||
-    promotingWorkspaces.length > 0 ||
+    primaryRunIds.some((runId) => promotingRunIds.has(runId)) ||
     lockedPrimaryRuns.some(
       (run) =>
         ACTIVE_PRIMARY_RUN_STATUSES.has(run.status) ||
@@ -165,7 +89,9 @@ export async function lockTaskLaunchesForEdit(
 
     if (aStamped !== bStamped) return aStamped ? -1 : 1;
     if (aStamped && bStamped) {
-      return (b.primaryAttemptNumber as number) - (a.primaryAttemptNumber as number);
+      return (
+        (b.primaryAttemptNumber as number) - (a.primaryAttemptNumber as number)
+      );
     }
     const timeDiff = b.startedAt.getTime() - a.startedAt.getTime();
 
@@ -187,6 +113,183 @@ export async function lockTaskLaunchesForEdit(
             )),
       ) || pendingRequests.some((req) => req.state === "pending_source"),
   };
+}
+
+/**
+ * Lock row-level launch tables (`runs -> task_launch_intents -> task_launch_requests`)
+ * across one or more tasks in deterministic ascending ID order.
+ *
+ * Callers that also lock `projects` MUST acquire advisory locks first, then
+ * `projects`, then call this helper before locking `tasks` so canonical lock
+ * order (`advisory -> projects -> runs -> intents/requests -> tasks`) is preserved.
+ */
+export async function lockTaskLaunchRowsByTaskIdsForEdit(
+  db: Db,
+  targets: ReadonlyArray<Readonly<{ id: string; projectId: string }>>,
+): Promise<Map<string, LockedTaskLaunches>> {
+  const result = new Map<string, LockedTaskLaunches>();
+
+  if (targets.length === 0) return result;
+  const uniqueTaskIds = [...new Set(targets.map((t) => t.id))].sort();
+  const projectByTask = new Map(targets.map((t) => [t.id, t.projectId]));
+  const projectIds = [...new Set(targets.map((t) => t.projectId))];
+  const intentScope = and(
+    inArray(taskLaunchIntents.projectId, projectIds),
+    inArray(taskLaunchIntents.taskId, uniqueTaskIds),
+    inArray(taskLaunchIntents.state, [
+      "queued",
+      "preparing",
+      "run_bound",
+      "held",
+    ]),
+  );
+  const candidates = await db
+    .select({
+      taskId: taskLaunchIntents.taskId,
+      projectId: taskLaunchIntents.projectId,
+      runId: taskLaunchIntents.runId,
+    })
+    .from(taskLaunchIntents)
+    .where(intentScope);
+  const primaryRuns = await db
+    .select({
+      id: runs.id,
+      taskId: runs.taskId,
+      projectId: runs.projectId,
+    })
+    .from(runs)
+    .where(
+      and(
+        inArray(runs.projectId, projectIds),
+        inArray(runs.taskId, uniqueTaskIds),
+        sql`(${runs.executionRole} = 'primary' OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
+      ),
+    );
+  const runIds = [
+    ...new Set([
+      ...candidates.flatMap((row) =>
+        row.runId && projectByTask.get(row.taskId) === row.projectId
+          ? [row.runId]
+          : [],
+      ),
+      ...primaryRuns.flatMap((row) =>
+        row.taskId && projectByTask.get(row.taskId) === row.projectId
+          ? [row.id]
+          : [],
+      ),
+    ]),
+  ];
+  const boundRuns = runIds.length
+    ? await db
+        .select()
+        .from(runs)
+        .where(inArray(runs.id, runIds))
+        .orderBy(asc(runs.id))
+        .for("update")
+    : [];
+  const allIntents = await db
+    .select()
+    .from(taskLaunchIntents)
+    .where(intentScope)
+    .orderBy(asc(taskLaunchIntents.id))
+    .for("update");
+  const allPendingRequests = await db
+    .select()
+    .from(taskLaunchRequests)
+    .where(
+      and(
+        inArray(taskLaunchRequests.projectId, projectIds),
+        inArray(taskLaunchRequests.taskId, uniqueTaskIds),
+        eq(taskLaunchRequests.policyVersion, 2),
+        inArray(taskLaunchRequests.state, ["pending_source", "held"]),
+      ),
+    )
+    .orderBy(asc(taskLaunchRequests.id))
+    .for("update");
+
+  const primaryRunIds = boundRuns
+    .filter(isPrimaryExecutionRun)
+    .map((run) => run.id);
+  const promotingWorkspaces = primaryRunIds.length
+    ? await db
+        .select({ runId: workspaces.runId })
+        .from(workspaces)
+        .where(
+          and(
+            inArray(workspaces.runId, primaryRunIds),
+            eq(workspaces.promotionState, "claiming"),
+          ),
+        )
+    : [];
+  const promotingRunIds = new Set(
+    promotingWorkspaces.map((row) => row.runId),
+  );
+
+  for (const taskId of uniqueTaskIds) {
+    const projectId = projectByTask.get(taskId)!;
+    const taskIntents = allIntents.filter(
+      (intent) => intent.taskId === taskId && intent.projectId === projectId,
+    );
+    const intentRunIds = new Set(
+      taskIntents.flatMap((intent) => (intent.runId ? [intent.runId] : [])),
+    );
+    const taskBoundRuns = boundRuns.filter(
+      (run) =>
+        (run.taskId === taskId && run.projectId === projectId) ||
+        intentRunIds.has(run.id),
+    );
+    const taskRequests = allPendingRequests.filter(
+      (req) => req.taskId === taskId && req.projectId === projectId,
+    );
+
+    result.set(
+      taskId,
+      summarizeLockedTaskLaunches(
+        taskBoundRuns,
+        taskIntents,
+        taskRequests,
+        promotingRunIds,
+      ),
+    );
+  }
+
+  return result;
+}
+
+/** Row-level launch locks (`runs -> intents -> requests`) without acquiring the advisory reservation lock. */
+export async function lockTaskLaunchRowsForEdit(
+  db: Db,
+  projectId: string,
+  taskId: string,
+): Promise<LockedTaskLaunches> {
+  const locked = await lockTaskLaunchRowsByTaskIdsForEdit(db, [
+    { id: taskId, projectId },
+  ]);
+
+  return (
+    locked.get(taskId) ?? {
+      intents: [],
+      pendingRequests: [],
+      hasActivePrimaryOwner: false,
+      latestPrimaryStatus: null,
+      queuedEditable: false,
+    }
+  );
+}
+
+/** Acquire before the task row. Same-task acceptance and dispatch take the same reservation lock. */
+export async function lockTaskLaunchesForEdit(
+  db: Db,
+  projectId: string,
+  taskId: string,
+): Promise<LockedTaskLaunches> {
+  await lockTaskLaunchReservation(db, taskId);
+  // A participation downgrade owns the project while disarming assigned
+  // tasks. Serialize before locking any task that can revalidate the link.
+  await db.select({ id: projects.id }).from(projects)
+    .where(eq(projects.id, projectId)).for("share");
+
+  return lockTaskLaunchRowsForEdit(db, projectId, taskId);
 }
 
 export type TaskEditChangeHints = Readonly<{
