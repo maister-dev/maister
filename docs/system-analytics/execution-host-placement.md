@@ -31,6 +31,11 @@ For enrolled hosts, require both `checkProjectRunner` and `project.runner.smoke-
 
 A pending source observation can change without mutating the launch request. The receipt stream emits the new safe `readinessDetail` at the same `stateVersion`. The original idempotency reply and cancel or replace precondition remain stable.
 
+Two visible tabs tracking the same launch must be able to read the current
+lifecycle and replace a stale decision while both receipt streams are open.
+The closed Librarian panel yields its background connection during primary
+or helper tracking ([ADR-191](../decisions/adr-191.md)).
+
 A source-pending request reserves the ordinary task, with no host or pool debit. Once source and current authority are verified, acceptance records the immutable intent. A feasible scheduler claim attaches the host and reserved Run ID, then the Run transaction transfers its provisional debit. Positive quiescence releases the debit. Ambiguous delivery retains it.
 
 A trusted direct host needs a configured finite slot limit to receive work

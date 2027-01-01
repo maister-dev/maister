@@ -13,6 +13,7 @@ import { useEffect, useState } from "react";
 import { taskLaunchReasonKey } from "./task-launch-intent-status";
 
 import { RunStreamLiveness } from "@/components/feedback/run-stream-liveness";
+import { useLibrarian } from "@/components/librarian/librarian-provider";
 import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
 import { TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
@@ -41,6 +42,7 @@ export function VersionedTaskLaunchStatus({
   const [liveness, setLiveness] =
     useState<RunStreamLifecycleKind>("connecting");
   const { refresh } = intent;
+  const registerLaunchStream = useLibrarian()?.registerLaunchStream;
   const complete =
     Boolean(intent.versionedLifecycle?.settlement) ||
     ["cancelled", "expired", "failed", "replaced"].includes(receipt.kind);
@@ -48,6 +50,10 @@ export function VersionedTaskLaunchStatus({
     !intent.attempt &&
     !complete &&
     !(receipt.kind === "bound" && receipt.runId);
+
+  useEffect(() => {
+    if (open && !complete) return registerLaunchStream?.();
+  }, [open, complete, registerLaunchStream]);
 
   useEffect(() => {
     if (!open || busy || complete) return;

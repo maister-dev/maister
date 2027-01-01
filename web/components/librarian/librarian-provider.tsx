@@ -61,6 +61,7 @@ type LibrarianContextValue = {
   hostComposerVisible: boolean;
   suspended: boolean;
   suspendForPeek: (onSwitch: () => void) => () => void;
+  registerLaunchStream: () => () => void;
   openPanel: (opener: HTMLElement | null) => void;
   closePanel: () => void;
   takeOpener: () => HTMLElement | null;
@@ -129,6 +130,15 @@ export function LibrarianProvider({
   const [accessTick, setAccessTick] = useState(0);
   const [hostComposers, setHostComposers] = useState(0);
   const [peekSuspensions, setPeekSuspensions] = useState(0);
+  const [launchStreams, setLaunchStreams] = useState(0);
+  // Two visible tabs with attention, launch and Librarian streams exhaust
+  // Chromium's HTTP/1.1 pool. Yield the background connection, never the panel.
+  const pauseStream = peekSuspensions > 0 || (launchStreams > 0 && !open);
+  const registerLaunchStream = useCallback(() => {
+    setLaunchStreams((count) => count + 1);
+
+    return () => setLaunchStreams((count) => count - 1);
+  }, []);
   const peekSwitchRef = useRef<(() => void) | null>(null);
   const switchingRef = useRef(false);
   const composersRef = useRef(hostComposers);
@@ -164,7 +174,7 @@ export function LibrarianProvider({
       lastEventIdRef.current = null;
     }
     if (
-      peekSuspensions > 0 ||
+      pauseStream ||
       typeof window === "undefined" ||
       typeof EventSource === "undefined"
     )
@@ -268,7 +278,7 @@ export function LibrarianProvider({
       unsubscribeVisibility();
       disconnect();
     };
-  }, [ownerId, peekSuspensions]);
+  }, [ownerId, pauseStream]);
 
   const openPanel = useCallback((opener: HTMLElement | null) => {
     if (peekSwitchRef.current) {
@@ -303,6 +313,7 @@ export function LibrarianProvider({
       hostComposerVisible: hostComposers > 0,
       suspended: peekSuspensions > 0,
       suspendForPeek,
+      registerLaunchStream,
       openPanel,
       closePanel,
       takeOpener,
@@ -319,6 +330,7 @@ export function LibrarianProvider({
       hostComposers,
       peekSuspensions,
       suspendForPeek,
+      registerLaunchStream,
       openPanel,
       closePanel,
       takeOpener,

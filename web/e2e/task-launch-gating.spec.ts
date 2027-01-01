@@ -1647,7 +1647,29 @@ test.describe("Manual task admission through the real browser and controlled pro
     const replace = dialog.getByRole("button", { name: "Replace launch", exact: true });
     const launch = dialog.getByRole("button", { name: "Launch", exact: true });
 
+    // Use the browser's own HTTP/1.1 pool. Playwright's API client would
+    // bypass the connection limit shared by the two visible launch dialogs.
+    const tabs = [page, tab];
+    for (const current of tabs)
+      await expect(current.getByTestId("task-launch-dialog").getByText("Live", { exact: true })).toBeVisible();
+    const versions = await Promise.all(tabs.map((current) =>
+      current.evaluate(async ({ requestId, mediaType }) => {
+        const response = await fetch(`/api/task-launch-intents/${requestId}`, {
+          headers: { Accept: mediaType }, cache: "no-store", signal: AbortSignal.timeout(5_000),
+        });
+        if (!response.ok) throw new Error(`Launch lifecycle read failed (${response.status})`);
+        const status: { receipt: { stateVersion: number } } = await response.json();
+
+        return status.receipt.stateVersion;
+      }, { requestId: receipt.requestId, mediaType: TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE }),
+    ));
+    expect(versions).toEqual([1, 1]);
+    const resumed = tab.waitForRequest(
+      (request) => new URL(request.url()).pathname === "/api/librarian/stream",
+      { timeout: 5_000 },
+    );
     await replace.click();
+    await resumed;
     await expect(launch).toBeEnabled();
     await holdLaunch(page, { origin, path: `/projects/${fixture.slug}/tasks/${created.number}`, requestId: receipt.requestId });
     for (const version of [1, 2]) {
