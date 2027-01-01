@@ -118,6 +118,7 @@ import {
 } from "@/test-support/pg-container";
 import { fakeExecutionHosts, scriptAgentTurn } from "@/test-support/fake-execution-host";
 import { git } from "@/test-support/git-fixture";
+import { sourceLocatorDigest } from "@/lib/project-source";
 import { acceptServerTaskLaunch, serverTaskLaunchRequest } from "@/lib/tasks/launch-intent";
 import { agentWorkdirPath } from "@/lib/agents/workspace-paths";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
@@ -981,6 +982,105 @@ it.each(["manual", "auto_on_ready"] as const)("records a task-bound Flow-driving
     }
     throw restore;
   })).rejects.toBe(restore);
+});
+
+it.each(["manual", "auto_on_ready"] as const)("freezes the selected %s PR trigger and dispatches only approved assigned agent delivery", async (trigger) => {
+  const { GET } = await import("@/app/api/runs/launch-options/route");
+  const { db } = database;
+  const { taskId } = await request("worktree");
+  const link = await assignToDelivery(taskId);
+  const automatic = trigger === "auto_on_ready";
+  const inherited = automatic ? "manual" : "auto_on_ready";
+  const policy = { strategy: "pull_request", push: "never", targetBranch: null } as const;
+  await db.update(agentProjectLinks).set({
+    taskParticipation: "manual", deliveryPolicyOverride: { ...policy, trigger: inherited },
+  }).where(eq(agentProjectLinks.id, link.id));
+  onTestFinished(async () => {
+    await db.update(agentProjectLinks).set({
+      taskParticipation: link.taskParticipation, deliveryPolicyOverride: link.deliveryPolicyOverride,
+    }).where(eq(agentProjectLinks.id, link.id));
+  });
+  const options = await GET(new NextRequest(`http://localhost/api/runs/launch-options?taskId=${taskId}`));
+  const preview = await options.json();
+  expect(preview).toMatchObject({
+    assignedAgent: { automaticDeliverySupported: true },
+    deliveryPolicyDefault: { strategy: "pull_request", trigger: inherited },
+  });
+  const receipt = await acceptInteractiveTaskLaunch(db, await interactiveTaskLaunchPrincipal(), {
+    taskId, expectedTaskRevision: preview.task.revision, expectedTargetRevision: preview.task.targetRevision,
+    expectedSettingsToken: preview.settingsToken, deliveryPolicy: { ...policy, trigger }, autoPromote: automatic,
+  }, randomUUID());
+  const [intent] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, receipt.intentId));
+  expect(intent.settingsSnapshot).toMatchObject({
+    autoPromote: automatic, deliveryPolicy: { strategy: "pull_request", trigger },
+  });
+  const { runId } = await prepareTaskLaunchIntent(db, receipt.intentId);
+  if (!runId) throw new Error("Expected a bound assigned-agent Run");
+  const restore = new Error("Restore pending agent for teardown");
+  await expect(db.transaction(async (tx) => {
+    const [review] = await tx.update(runs).set({ status: "Review" }).where(eq(runs.id, runId)).returning();
+    const promote = vi.fn();
+    await deliverRunIfAutoReady(runId, tx, promote);
+    expect(review.deliveryPolicySnapshot).toMatchObject({ strategy: "pull_request", trigger });
+    expect(review.promotionHold).toEqual(automatic ? null : expect.objectContaining({ source: "launch" }));
+    expect(promote).toHaveBeenCalledTimes(automatic ? 1 : 0);
+    throw restore;
+  })).rejects.toBe(restore);
+});
+
+it("round-trips inherited remote assigned agent policies as manual and refuses explicit automation before reservation", async () => {
+  const { GET } = await import("@/app/api/runs/launch-options/route");
+  const { db } = database;
+  const projectId = randomUUID();
+  const repoUrl = "https://git.example.test/team/remote.git";
+  await db.insert(projects).values({
+    id: projectId, slug: projectId, name: "Remote agent delivery", taskKey: "RMD",
+    sourceKind: "remote", repoUrl, repoPath: null, maisterYamlPath: null,
+    sourceLocatorDigest: sourceLocatorDigest(repoUrl), executionHostAutoPlacement: true,
+  });
+  await database.pool.query(
+    `INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name)
+     SELECT $1,$2,package_install_id,package_name FROM project_package_attachments
+     WHERE project_id=$3 AND package_name='launch-agents'`, [randomUUID(), projectId, fixture.projectId],
+  );
+  const linkId = randomUUID();
+  await db.insert(agentProjectLinks).values({
+    id: linkId, projectId, agentId: "launch-agents:delivery", taskParticipation: "manual",
+  });
+  await using resources = new AsyncDisposableStack();
+  const pair = await enableOutboundPlacement(resources, []);
+  await seedProjectRunnerReadiness(db, {
+    projectId, hostId: pair.hostId, adminId: fixture.userId, runnerId: fixture.runnerId,
+  });
+  const principal = await interactiveTaskLaunchPrincipal();
+  for (const strategy of ["pull_request", "publish_branch"] as const) {
+    const taskId = randomUUID();
+    const automatic = { strategy, push: "on_success", trigger: "auto_on_ready", targetBranch: null } as const;
+    await db.update(agentProjectLinks).set({ deliveryPolicyOverride: automatic }).where(eq(agentProjectLinks.id, linkId));
+    await db.insert(tasks).values({
+      id: taskId, projectId, number: strategy === "pull_request" ? 1 : 2, title: strategy, prompt: strategy,
+      assignedAgentLinkId: linkId, targetRevision: 1, targetSource: "explicit",
+    });
+    const options = await GET(new NextRequest(`https://maister.test/api/runs/launch-options?taskId=${taskId}&executionHostId=${pair.hostId}`));
+    const preview = await options.json();
+    expect(preview).toMatchObject({
+      assignedAgent: { automaticDeliverySupported: false, eligible: true },
+      deliveryPolicyDefault: { strategy, push: "on_success", trigger: "manual" },
+      settingsToken: expect.any(String),
+    });
+    const body = {
+      taskId, expectedTaskRevision: preview.task.revision, expectedTargetRevision: preview.task.targetRevision,
+      expectedSettingsToken: preview.settingsToken, placement: preview.placementV2,
+    };
+    await expect(acceptVersionedInteractiveTaskLaunch(db, principal, {
+      ...body, deliveryPolicy: automatic, autoPromote: true,
+    }, randomUUID())).rejects.toMatchObject({ details: { reason: "delivery_policy_inconsistent" } });
+    const receipt = await acceptVersionedInteractiveTaskLaunch(db, principal, {
+      ...body, deliveryPolicy: preview.deliveryPolicyDefault, autoPromote: false,
+    }, randomUUID());
+    expect(receipt.kind).toBe("pendingSource");
+    await cancelVersionedInteractiveTaskLaunch(db, principal, receipt.requestId, receipt.stateVersion, randomUUID());
+  }
 });
 
 async function assignToDelivery(taskId: string): Promise<typeof agentProjectLinks.$inferSelect> {
