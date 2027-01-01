@@ -314,51 +314,67 @@ async function fetchCheckpointedCandidates(db: Db): Promise<string[]> {
   return rows.map((row: { id: string }) => row.id);
 }
 
-type Pass2Candidate = { id: string; runKind: string };
+type Pass2Candidate = {
+  id: string;
+  runKind: string;
+  assignmentId: string | null;
+  checkpoint: string;
+};
 
-async function fetchPass2Candidates(
-  db: Db,
-  ttlHours: number,
-): Promise<Pass2Candidate[]> {
-  const cutoff = new Date(Date.now() - ttlHours * 3600_000);
-  const rows = await db
-    .select({ id: runs.id, runKind: runs.runKind })
+function idleExpiryPredicate(db: Db, cutoff: Date) {
+  return and(
+    eq(runs.status, "NeedsInputIdle"),
+    isNotNull(runs.checkpointAt),
+    lt(runs.checkpointAt, cutoff),
+    // M37 Phase 8 (ADR-099): a persistent swarm member parks INDEFINITELY
+    // until re-messaged or its tree terminates — never TTL-abandoned here.
+    eq(runs.persistent, false),
+    // Defense in depth: Pass1 can no longer idle a mid-sync run into this
+    // status, but never abandon one that somehow reached it.
+    excludeActiveSyncAttempt(db),
+    // ADR-183 amendment 2026-09-28: the TTL measures operator silence. A
+    // run the manager still owes a resume (an agent host park, an answer
+    // deferred for a slot), and a flow node the execution host paused,
+    // wait on the manager — never abandoned here.
+    isNull(runs.resumeRequestedAt),
+    sql`NOT EXISTS (
+      SELECT 1 FROM ${hitlRequests} h
+       WHERE h.id = (
+         SELECT latest.id FROM ${hitlRequests} latest
+          WHERE latest.run_id = ${runs.id}
+          ORDER BY latest.created_at DESC
+          LIMIT 1
+       )
+         AND h.kind = 'node_interrupt'
+         AND h.step_id = ${runs.currentStepId}
+         AND h.schema->>'cause' = 'host_pressure'
+         AND (h.responded_at IS NULL OR h.response->>'optionId' = 'resume')
+    )`,
+  );
+}
+
+function sameExpiredCheckpoint(db: Db, row: Pass2Candidate, cutoff: Date) {
+  return and(
+    eq(runs.id, row.id),
+    sql`${runs.executionAssignmentId} IS NOT DISTINCT FROM ${row.assignmentId}`,
+    sql`${runs.checkpointAt} = ${row.checkpoint}::timestamptz`,
+    idleExpiryPredicate(db, cutoff),
+  );
+}
+
+async function fetchPass2Candidates(db: Db, cutoff: Date): Promise<Pass2Candidate[]> {
+  return db
+    .select({
+      id: runs.id,
+      runKind: runs.runKind,
+      assignmentId: runs.executionAssignmentId,
+      // Keep the full PostgreSQL precision for the locked comparison.
+      checkpoint: sql<string>`${runs.checkpointAt}::text`,
+    })
     .from(runs)
-    .where(
-      and(
-        eq(runs.status, "NeedsInputIdle"),
-        isNotNull(runs.checkpointAt),
-        lt(runs.checkpointAt, cutoff),
-        // M37 Phase 8 (ADR-099): a persistent swarm member parks INDEFINITELY
-        // until re-messaged or its tree terminates — never TTL-abandoned here.
-        eq(runs.persistent, false),
-        // Defense in depth: Pass1 can no longer idle a mid-sync run into this
-        // status, but never abandon one that somehow reached it.
-        excludeActiveSyncAttempt(db),
-        // ADR-183 amendment 2026-09-28: the TTL measures operator silence. A
-        // run the manager still owes a resume (an agent host park, an answer
-        // deferred for a slot), and a flow node the execution host paused,
-        // wait on the manager — never abandoned here.
-        isNull(runs.resumeRequestedAt),
-        sql`NOT EXISTS (
-          SELECT 1 FROM ${hitlRequests} h
-           WHERE h.id = (
-             SELECT latest.id FROM ${hitlRequests} latest
-              WHERE latest.run_id = ${runs.id}
-              ORDER BY latest.created_at DESC
-              LIMIT 1
-           )
-             AND h.kind = 'node_interrupt'
-             AND h.step_id = ${runs.currentStepId}
-             AND h.schema->>'cause' = 'host_pressure'
-             AND (h.responded_at IS NULL OR h.response->>'optionId' = 'resume')
-        )`,
-      ),
-    )
+    .where(idleExpiryPredicate(db, cutoff))
     .orderBy(asc(runs.checkpointAt))
     .limit(PER_TICK_LIMIT);
-
-  return rows;
 }
 
 async function runWithConcurrency<T>(
@@ -559,7 +575,8 @@ async function runPass1Checkpointed(db: Db): Promise<number> {
 // entry stays runSweepTick.
 export async function runPass2(db: Db): Promise<number> {
   const ttlHours = needsInputIdleTtlHours();
-  const candidates = await fetchPass2Candidates(db, ttlHours);
+  const cutoff = new Date(Date.now() - ttlHours * 3600_000);
+  const candidates = await fetchPass2Candidates(db, cutoff);
 
   if (candidates.length === 0) return 0;
 
@@ -567,17 +584,29 @@ export async function runPass2(db: Db): Promise<number> {
 
   await runWithConcurrency(candidates, PER_PASS_CONCURRENCY, async (row) => {
     if (row.runKind === "agent") {
-      const { finalizeAgentRun } = await import("@/lib/agents/finalization");
-      const result = await finalizeAgentRun(row.id, "Abandoned", {
+      // A parked agent has already released its session. Never send a stop
+      // to a replacement assignment while preparing the expiry transaction.
+      const { prepareAgentFinalization } = await import("@/lib/agents/finalization/prepare");
+      const prepared = await prepareAgentFinalization(row.id, "Abandoned", {
         db,
         reason: "ttl",
         closeOpenHitl: true,
+      }, ["NeedsInputIdle"]);
+      const result = await db.transaction(async (tx: HostDb) => {
+        const [owner] = await tx
+          .select({ id: runs.id })
+          .from(runs)
+          .where(sameExpiredCheckpoint(tx, row, cutoff))
+          .for("update");
+
+        return owner ? prepared.apply(tx) : { finalized: false as const };
       });
 
+      await prepared.afterCommit(result);
       if (!result.finalized) {
         log.debug(
           { runId: row.id },
-          "sweeper pass2 agent finalize mismatch — concurrent transition won",
+          "[FIX:AC01] idle expiry skipped after concurrent transition",
         );
 
         return;
@@ -600,13 +629,7 @@ export async function runPass2(db: Db): Promise<number> {
       const updated = await tx
         .update(runs)
         .set({ status: "Abandoned", endedAt: new Date() })
-        .where(
-          and(
-            eq(runs.id, row.id),
-            eq(runs.status, "NeedsInputIdle"),
-            isNull(runs.resumeRequestedAt),
-          ),
-        )
+        .where(sameExpiredCheckpoint(tx, row, cutoff))
         .returning({
           id: runs.id,
           projectId: runs.projectId,

@@ -20,7 +20,7 @@ import { consumeAgentSession } from "@/lib/agents/session-consumer";
 import { recordOwnedAgentPermission } from "@/lib/agents/permission";
 import { crashRunningRun, markCheckpointed } from "@/lib/runs/state-transitions";
 import { tryStartRun } from "@/lib/scheduler";
-import { runSweepTick } from "@/lib/runs/keepalive-sweeper";
+import { runPass2, runSweepTick } from "@/lib/runs/keepalive-sweeper";
 import { escalateHookTrip } from "@/lib/runs/hook-trip";
 import { getHitlInbox, getHitlRequestsForRun, projectQuestionForm } from "@/lib/queries/hitl";
 import { getCrossProjectHitlInbox, getPortfolio } from "@/lib/queries/portfolio";
@@ -2723,6 +2723,71 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       await ctx.cleanup();
     }
   });
+
+  it.each(["queued", "promoted", "reparked", "expired"] as const)(
+    "serializes idle expiry with an assigned Resume (%s)", async (winner) => {
+      const ctx = await seedParkedAssignedPrimaryQuestion({ requestedDisposition: "resume" });
+      const { runId, projectId } = ctx.seeded;
+      const { hitlRequestId } = ctx.question;
+      const answer = (connection: typeof db) => respondToHitl({
+        runId, hitlRequestId, body: { response: { target: "production" }, chosenDisposition: "resume" },
+      }, { kind: "user", userId: ctx.launchFix.userId, label: "Admin", preauthorizedProjectId: projectId },
+      { db: connection, executionHosts: ctx.hosts });
+      let sweep: Promise<number> | undefined;
+      let refused: Promise<void> | undefined;
+
+      try {
+        await db.update(schema.runs).set({ checkpointAt: new Date(1) }).where(eq(schema.runs.id, runId));
+        await db.transaction(async (tx) => {
+          const lock = await tx.execute(sql`SELECT pg_backend_pid() AS pid FROM runs WHERE id=${runId} FOR UPDATE`);
+          const waitForContenders = (count: number) => expect.poll(async () => {
+            const rows = await testDatabase.pool.query(
+              `WITH waiting AS (SELECT pid FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))
+               SELECT pid FROM waiting UNION SELECT a.pid FROM pg_stat_activity a
+               JOIN waiting w ON w.pid = ANY(pg_blocking_pids(a.pid))`,
+              [lock.rows[0].pid],
+            );
+
+            return rows.rows.length;
+          }, { timeout: 8_000 }).toBeGreaterThanOrEqual(count);
+
+          sweep = runPass2(db);
+          await waitForContenders(1);
+          if (winner === "expired") {
+            refused = expect(answer(db)).rejects.toMatchObject({ code: "PRECONDITION" });
+            await waitForContenders(2);
+          } else if (winner === "reparked") {
+            // Even another expired checkpoint needs a fresh scan.
+            await tx.update(schema.runs).set({ checkpointAt: new Date(2) }).where(eq(schema.runs.id, runId));
+          } else {
+            expect((await answer(tx)).status).toBe(202);
+            if (winner === "promoted")
+              expect(await claimAgentResumeSlot(tx, runId, ctx.hosts)).toMatchObject({ outcome: "claimed" });
+          }
+        });
+        expect(await sweep).toBe(winner === "expired" ? 1 : 0);
+        await refused;
+        const [run] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
+        const [question] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, hitlRequestId));
+
+        if (winner === "expired") {
+          expect(run).toMatchObject({ status: "Abandoned", resumeRequestedAt: null });
+          expect(question).toMatchObject({ acceptedId: null, supersededAt: expect.any(Date) });
+        } else if (winner === "reparked") {
+          expect(run).toMatchObject({ status: "NeedsInputIdle", checkpointAt: new Date(2) });
+          expect(question).toMatchObject({ acceptedId: null, supersededAt: null });
+        } else {
+          expect(run).toMatchObject(winner === "queued"
+            ? { status: "NeedsInputIdle", resumeRequestedAt: expect.any(Date) }
+            : { status: "Running", resumeRequestedAt: null });
+          expect(question).toMatchObject({ acceptedId: expect.any(String), continuationOutcome: "queued" });
+        }
+      } finally {
+        await Promise.allSettled([sweep, refused]);
+        await ctx.cleanup();
+      }
+    },
+  );
 
   it("retires a crashed agent credential independently of the replacement attempt", async () => {
     const ctx = await seedLiveAssignedSession({ workspace: "none" });

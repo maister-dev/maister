@@ -22,6 +22,12 @@ retry with the same per-turn key and payload continues activation. A changed
 payload conflicts. Activation revokes the agent token, so it cannot read or
 replay the receipt afterwards.
 
+Idle expiry and Resume serialize on the Run row. Before abandonment the
+sweeper rechecks the selected assignment, exact checkpoint time, elapsed
+deadline and absence of a pending wake. A queued or promoted Resume and a
+newer checkpoint invalidate that sweep. If expiry commits first, a late
+answer cannot open a continuation.
+
 If capture remains unavailable, abandonment can retire the pending intent
 only after the original assignment has released the exact checkpointed
 session. Abandonment supersedes unanswered questions and closes their open
