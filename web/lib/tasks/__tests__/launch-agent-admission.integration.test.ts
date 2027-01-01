@@ -3163,6 +3163,10 @@ async function runningExecutionParentFixture() {
   expect((await tryStartRun(parent.runId!, { db: database.db })).started).toBe(
     true,
   );
+  const db: Db = database.db;
+  onTestFinished(async () => {
+    await db.transaction((tx) => abandonRunInTransaction(tx, parent.runId!));
+  });
 
   return { parent, parentTaskId: parentRequest.taskId };
 }
@@ -3175,9 +3179,6 @@ it.each(["execution_plan", "delegated_child"] as const)(
     const db: Db = database.db;
     const { projectId } = fixture;
     const parentRunId = parent.runId!;
-    onTestFinished(async () => {
-      await db.transaction((tx) => abandonRunInTransaction(tx, parentRunId));
-    });
     const agentId = "launch-agents:facade";
     const token = await issueOrchestratorRunToken({ projectId, runId: parentRunId, db });
     const operationKey = randomUUID();
