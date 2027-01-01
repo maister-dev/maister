@@ -95,6 +95,7 @@ import { lockTaskLaunchIsolationSettings, previewTaskIsolation } from "./launch-
 import { lockedTaskIsolationWitness, taskIsolationWitness, type TaskIsolationWitness } from "./launch-isolation-capture";
 import { taskIsolationCapture } from "@/lib/execution-host/operation-demand";
 import { taskLaunchReceipt, taskLaunchSettingsDigest } from "./launch-receipt";
+import { launchRequestRole } from "./launch-role";
 import { taskLaunchReservationConflict } from "./launch-conflict";
 
 import { recordTaskAgentTriggerIntentAccepted } from "@/lib/agents/task-trigger-reservation";
@@ -315,6 +316,7 @@ export type PreparedTaskLaunch = Readonly<{
   verifiedSource?: VerifiedTaskLaunchSource;
 }>;
 export type VerifiedTaskLaunchSource = Readonly<{
+  reservationFormat?: "legacy" | "current";
   requestId: string;
   stateVersion: bigint;
   payloadDigest: string;
@@ -452,6 +454,7 @@ async function resolveSettingsForAuthority(
   flowAssets?: TaskLaunchFlowAssetsSnapshot,
   options?: Readonly<{
     assignedPrimary?: boolean;
+    attachmentFormat?: "legacy" | "current";
     agentFiles?: TaskAgentFiles;
     branchContinuation?: BranchContinuationWitnessV1 | null;
   }>,
@@ -504,6 +507,7 @@ async function resolveSourceTaskLaunchSettings(
   captureDelivery?: PackageDeliveryCapture,
   options?: {
     assignedPrimary?: boolean;
+    attachmentFormat?: "legacy" | "current";
     agentFiles?: TaskAgentFiles;
     helperAuxiliary?: boolean;
     branchContinuation?: BranchContinuationWitnessV1 | null;
@@ -558,6 +562,7 @@ async function resolvePreparedSettingsForAuthority(
         selectionWithVerifiedPlacement(request, prepared.verifiedSource),
         prepared.resolved,
         prepared.recheckAgentFiles,
+        prepared.verifiedSource?.reservationFormat,
       )
     : resolveSettingsForAuthority(
         db,
@@ -1024,6 +1029,7 @@ export async function prepareTaskLaunchRequest(
     verifiedSource?.flowAssets,
     {
       assignedPrimary: targetResolution.isAssignedPrimaryAgent,
+      attachmentFormat: verifiedSource?.reservationFormat,
       agentFiles: agentFiles.prepare,
       branchContinuation: acceptanceAuthority.returnContext?.branchContinuation ?? null,
     },
@@ -1064,6 +1070,7 @@ export async function prepareTaskLaunchRequest(
               ? { ...request, placement: verifiedSource.requestPlacement }
               : request,
             authority.serverSource.snapshot,
+            { attachmentFormat: verifiedSource.reservationFormat },
           )
         ).metadataToken
       : resolved.resolutionToken;
@@ -1611,6 +1618,14 @@ export async function applyPreparedTaskLaunch(
     prepared.recheckAgentFiles,
   );
   const executionWitness: TaskLaunchExecutionWitness | null = (() => {
+    // The 0552 reservation and all its descendants retain one immutable
+    // null witness. It can never authorize a newly assigned primary agent.
+    if (prepared.verifiedSource?.reservationFormat === "legacy") {
+      if (lockedTarget.isAssignedPrimaryAgent || request.expectedTargetRevision !== undefined)
+        throw launchRefusal("assignment_changed");
+
+      return null;
+    }
     if (settings.kind === "agent") {
       const attachmentId =
         lockedTarget.assignedLink?.id ?? settings.agentSnapshot?.linkId ?? null;
@@ -1721,8 +1736,10 @@ export async function applyPreparedTaskLaunch(
         : sql`${taskLaunchRequests.isolationCaptureVersion} IS NULL AND ${taskLaunchRequests.requestWitness}->'isolation' IS NULL`,
       sql`(${taskLaunchRequests.policyKind} = 'anyEligible' OR ${taskLaunchRequests.policyHostId} = ${witness.sourceHost.hostId})`,
       sql`${taskLaunchRequests.sourceDeadline} > statement_timestamp()`,
-    )).returning({ id: taskLaunchRequests.id });
+    )).returning({ executionWitness: taskLaunchRequests.executionWitness });
     if (!envelope) throw launchRefusal("launch_request_state_changed");
+    if (retryDigest(envelope.executionWitness) !== retryDigest(executionWitness))
+      throw launchRefusal("launch_settings_changed");
   } else if (optionalMirrorWitness) {
     await tx.insert(taskLaunchRequests).values({
       id: intentId,
@@ -2190,7 +2207,7 @@ export async function promoteStoredTaskLaunch(
         ? { ...sessionTaskLaunchAuthority(row.principalId), serverSource }
         : sessionTaskLaunchAuthority(row.principalId);
     decision =
-      row.executionWitness?.role === "auxiliary"
+      launchRequestRole(row) === "auxiliary"
         ? { ...baseDecision, helperAuxiliary: true }
         : baseDecision;
   } else if (row.principalKind === "system" && row.principalId === "scheduler") {
@@ -2205,15 +2222,13 @@ export async function promoteStoredTaskLaunch(
     decision = tokenTaskLaunchAuthority(await storedTaskLaunchTokenPrincipal(db, row.id));
   }
   const authority = { ...decision, operation: row.operation, reservationLane: row.reservationLane };
-  const verifiedWitness: VerifiedTaskLaunchSource = witness.placement
-    ? witness
-    : {
-        ...witness,
-        placement:
-          row.policyKind === "pinned" && row.policyHostId
-            ? { kind: "pinned", executionHostId: row.policyHostId }
-            : { kind: "anyEligible" },
-      };
+  const verifiedWitness: VerifiedTaskLaunchSource = {
+    ...witness,
+    reservationFormat: row.executionWitness === null ? "legacy" : "current",
+    placement: witness.placement ?? (row.policyKind === "pinned" && row.policyHostId
+      ? { kind: "pinned", executionHostId: row.policyHostId }
+      : { kind: "anyEligible" }),
+  };
   const prepared = await prepareTaskLaunchRequest(db, authority, request, row.requestKey, verifiedWitness);
   return prepared.kind === "prepared" ? commitPreparedTaskLaunch(db, prepared) : prepared.receipt;
 }

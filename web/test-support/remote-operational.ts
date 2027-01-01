@@ -987,6 +987,12 @@ export async function startRemoteOperationalHostPair(
         bodyStr = JSON.stringify(envelope);
         break;
       }
+      case "getWorkspaceStatus": {
+        const [handle, generation] = args;
+        method = "GET";
+        path = `/v1/workspaces/${encodeURIComponent(String(handle))}/status?generation=${Number(generation)}`;
+        break;
+      }
       case "resolveWorkspaceRevision": {
         const [repositoryId, ref, pinnedCommit] = args;
         method = "POST";

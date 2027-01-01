@@ -44,6 +44,7 @@ import {
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { isPrimaryFlowServerSourceKind } from "@/lib/tasks/launch-server-source";
+import { launchIntentRole } from "@/lib/tasks/launch-role";
 import { nativeKnowledgeCaptureAtLaunch } from "@/lib/brain/knowledge-launch-capture";
 import { admitDelegatedChild } from "@/lib/orchestrator/admission";
 import { flowLaunchAutoPromote } from "@/lib/runs/delivery-trigger";
@@ -340,7 +341,7 @@ export async function persistFlowLaunchInTx(args: {
     const runExecutionBinding = runExecutionBindingFromIntent(
       accepted?.intent ?? null,
       accepted?.claim.identity ?? null,
-      false,
+      accepted != null && launchIntentRole(accepted.intent) === "auxiliary",
     );
     const insertedRun = await tx
       .insert(runs)

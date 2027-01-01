@@ -37,7 +37,7 @@ import {
   hitlRequests,
   workspaces,
 } from "@/lib/db/schema";
-import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
+import { declareStageDHostRegistryWriter, declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { readLocalOperationalBaselineCwd } from "@/lib/agents/operational-baseline";
 import { readBindingImpact } from "@/lib/agents/binding-review";
 import { updateAgentLink } from "@/lib/agents/project-links";
@@ -94,7 +94,11 @@ import {
   acceptVersionedTokenTaskLaunch,
   taskLaunchV2Preview,
   cancelVersionedInteractiveTaskLaunch,
+  versionedLaunchPayloadDigest,
 } from "@/lib/tasks/launch-v2";
+import { pendingLaunchEnvelope, placementToken } from "@/lib/tasks/launch-placement-policy";
+import { taskLaunchPolicyNeutralPreview } from "@/lib/tasks/launch-resolution";
+import { buildTaskLaunchExecutionWitness } from "@/lib/tasks/launch-target-assignment";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import {
   createOrActivateAgentQuestion,
@@ -1121,6 +1125,21 @@ async function with0552AttachmentWriter<T>(write: () => Promise<T>): Promise<T> 
   }
 }
 
+async function facadeSource0552(taskId: string, project: typeof projects.$inferSelect) {
+  const db: Db = database.db;
+  const facade = { taskId, projectId: project.id, agentId: "launch-agents:facade" };
+  const { snapshot } = await createAgentFlowTaskLaunchSource(db, { ...facade, trigger: { source: "manual" } });
+  const { agentDeliveryPolicyOverride: _absent, ...execution } = snapshot.execution;
+  const metadataDigest = await with0552AttachmentWriter(() =>
+    agentTargetMetadataToken(db, project, { agentId: facade.agentId }));
+  const revisionDigest = retryDigest({
+    identity: { ...facade, source: "manual", eventId: null, attemptId: null },
+    execution, metadataDigest, branchBase: snapshot.branchBase ?? null,
+  });
+
+  return { ...snapshot, execution, revisionDigest };
+}
+
 it("accepts the 0552 helper digest only while every unrecorded setting remains inherited", async () => {
   const db: Db = database.db;
   const body = await request("worktree");
@@ -1135,16 +1154,10 @@ it("accepts the 0552 helper digest only while every unrecorded setting remains i
   const [link] = await db.select().from(agentProjectLinks).where(and(
     eq(agentProjectLinks.agentId, body.agentId), eq(agentProjectLinks.projectId, fixture.projectId),
   ));
-  const facade = { agentId: "launch-agents:facade", projectId: fixture.projectId, taskId: body.taskId };
-  const { snapshot } = await createAgentFlowTaskLaunchSource(db, { ...facade, trigger: { source: "manual" } });
-  const { agentDeliveryPolicyOverride: _absent, ...execution } = snapshot.execution;
-  const [metadataDigest, attachmentDigest, revisionDigest] = await with0552AttachmentWriter(() => Promise.all([
+  const historical = await facadeSource0552(body.taskId, project);
+  const [metadataDigest, attachmentDigest] = await with0552AttachmentWriter(() => Promise.all([
     agentTaskLaunchMetadataToken(db, task, project, body),
     attachment.taskAgentAttachmentDigest(link),
-    agentTargetMetadataToken(db, project, { agentId: facade.agentId }).then((metadataDigest) => retryDigest({
-      identity: { ...facade, source: "manual", eventId: null, attemptId: null },
-      execution, metadataDigest, branchBase: snapshot.branchBase ?? null,
-    })),
   ]));
   const standalone = {
     ...intent, executionWitness: null, agentLinkId: null,
@@ -1153,7 +1166,6 @@ it("accepts the 0552 helper digest only while every unrecorded setting remains i
       agentSnapshot: { ...settings.agentSnapshot, metadataDigest, attachmentDigest },
     },
   };
-  const historical = { ...snapshot, execution, revisionDigest };
 
   expect(metadataDigest).not.toBe(settings.agentSnapshot.metadataDigest);
   await assertStoredAgentTriggerLaunchSource(db, historical);
@@ -1173,7 +1185,7 @@ it("accepts the 0552 helper digest only while every unrecorded setting remains i
   })).rejects.toBe(rollback);
 });
 
-async function request(workspace: "none" | "repo_read" | "worktree") {
+async function seedLaunchTask(): Promise<string> {
   const taskId = randomUUID();
   const [allocation] = await database.db
     .select({
@@ -1193,6 +1205,12 @@ async function request(workspace: "none" | "repo_read" | "worktree") {
     qualificationMode: "required",
     flowId: null,
   });
+
+  return taskId;
+}
+
+async function request(workspace: "none" | "repo_read" | "worktree") {
+  const taskId = await seedLaunchTask();
   const selection = {
     taskId,
     agentId: "launch-agents:delivery",
@@ -5031,5 +5049,135 @@ it.each(["agent", "flow"] as const)("preserves %s helper purpose through pending
     await cancelVersionedInteractiveTaskLaunch(db, principal, row.id, Number(promoted.stateVersion), randomUUID());
   } finally {
     await restoreRunner();
+  }
+});
+
+async function pending0552Launch(kind: "standalone" | "facade" | "flow") {
+  const db: Db = database.db;
+  const taskId = await seedLaunchTask();
+  const placement = { kind: "anyEligible" } as const;
+  const selection = kind === "standalone"
+    ? { taskId, agentId: "launch-agents:delivery", runnerId: fixture.runnerId, workspace: "worktree" as const, placement }
+    : { taskId, flowId: fixture.flowId, placement };
+  const [project] = await db.select().from(projects).where(eq(projects.id, fixture.projectId));
+  const source = kind === "facade" ? await facadeSource0552(taskId, project) : undefined;
+  const preview = await with0552AttachmentWriter(() =>
+    taskLaunchPolicyNeutralPreview(db, taskId, selection, source));
+  const body = {
+    ...selection,
+    expectedTaskRevision: preview.task.revision,
+    expectedSettingsToken: placementToken(preview.metadataToken, project, placement),
+  };
+  const original = source ? { request: body, serverSource: source } : body;
+  const envelope = await pendingLaunchEnvelope(db, placement, {
+    id: randomUUID(), projectId: fixture.projectId, taskId, principalKind: "session_user",
+    principalId: fixture.userId, operation: "launch", requestKey: randomUUID(),
+    payloadDigest: versionedLaunchPayloadDigest(original, "ordinary"), reservationLane: "ordinary",
+    executionWitness: null, requestWitness: {
+      request: body, requestedRef: project.mainBranch,
+      sourceRevision: project.executionHostSourceRevision.toString(),
+      preferenceRevision: project.executionHostPreferenceRevision,
+      metadataToken: preview.metadataToken, ...(source ? { serverSource: source } : {}),
+    },
+  });
+
+  return { body, envelope, task: preview.task };
+}
+
+it("dispatches each 0552 pending source exactly once and keeps the original Flow replay identity", async () => {
+  const db: Db = database.db;
+  const principal = await interactiveTaskLaunchPrincipal();
+  await using resources = new AsyncDisposableStack();
+  const pair = await enableOutboundPlacement(resources, []);
+
+  for (const kind of ["flow", "standalone", "facade"] as const) {
+    const { body, envelope } = await pending0552Launch(kind);
+    const id = envelope.id;
+
+    await db.transaction(async (tx) => {
+      await declareStageDPlacementWriter(tx);
+      await tx.insert(taskLaunchRequests).values(envelope);
+    });
+    await reconcilePendingTaskLaunchSources(db);
+    const [promoted] = await db.select().from(taskLaunchRequests).where(eq(taskLaunchRequests.id, id));
+
+    expect(promoted).toMatchObject({
+      state: "accepted", executionWitness: null, requestWitness: envelope.requestWitness,
+    });
+    const bound = await prepareTaskLaunchIntent(db, id);
+
+    if (!bound.runId) throw new Error(`Historical ${kind} did not bind: ${bound.reason}`);
+    const runId = bound.runId;
+
+    if (kind === "standalone") {
+      await assertRemotePromptAcknowledged(runId, pair);
+    } else {
+      await driveRemotePreparation(db, pair, runId, 15_000);
+      expect((await tryStartRun(runId, { db })).started).toBe(true);
+    }
+    const [intent] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, id));
+
+    expect(intent).toMatchObject({
+      executionWitness: null, payloadDigest: envelope.payloadDigest, dispatchReceipt: { runId },
+    });
+    if (kind === "flow") {
+      await expect(acceptVersionedInteractiveTaskLaunch(db, principal, body, envelope.requestKey))
+        .resolves.toMatchObject({ requestId: id, stateVersion: 1, kind: "pendingSource" });
+    }
+    await reconcilePendingTaskLaunchSources(db);
+    expect(await db.select().from(runs).where(eq(runs.taskLaunchIntentId, id)))
+      .toMatchObject([{ id: runId, executionWitness: null, executionRole: kind === "flow" ? null : "auxiliary" }]);
+    const [replayed] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, id));
+
+    expect(replayed.dispatchReceipt).toEqual(intent.dispatchReceipt);
+    if (kind !== "standalone") await db.transaction((tx) => abandonRunInTransaction(tx, runId));
+  }
+}, 120_000);
+
+it("holds a 0552 helper after grant changes, changed Flow inputs and mismatched current envelopes", async () => {
+  const db: Db = database.db;
+  const standalone = await pending0552Launch("standalone");
+  const facade = await pending0552Launch("facade");
+  const changed = await pending0552Launch("flow");
+  const mismatch = await pending0552Launch("flow");
+  const mismatched = {
+    ...mismatch.envelope,
+    executionWitness: buildTaskLaunchExecutionWitness({
+      role: "primary", task: { ...mismatch.task, targetRevision: mismatch.task.targetRevision + 1 },
+      targetKind: "flow", flowId: fixture.flowId, attachmentId: null, attachmentDigest: null,
+      predecessorRunId: randomUUID(),
+    }),
+  };
+  const rows = [standalone.envelope, facade.envelope, changed.envelope, mismatched];
+  const links = and(eq(agentProjectLinks.projectId, fixture.projectId),
+    inArray(agentProjectLinks.agentId, ["launch-agents:delivery", "launch-agents:facade"]));
+
+  await db.transaction(async (tx) => {
+    await declareStageDPlacementWriter(tx);
+    await tx.insert(taskLaunchRequests).values(rows);
+    await tx.update(tasks).set({ revision: changed.task.revision + 1 }).where(eq(tasks.id, changed.task.id));
+    await tx.update(agentProjectLinks).set({ memoryWritePolicy: "review" }).where(links);
+  });
+  const restore = await enableDirectRunner();
+
+  try {
+    setDefaultTransportForTests({
+      ...fake.transport,
+      resolveWorkspaceRevision: async (repositoryId, ref) => ({
+        repositoryId, ref, commit: await git(fixture.repo, "rev-parse", "--verify", ref),
+      }),
+    });
+    await reconcilePendingTaskLaunchSources(db);
+    const reasons = ["launch_settings_changed", "launch_source_changed", "launch_input_changed", "launch_settings_changed"];
+
+    for (const [index, row] of rows.entries()) {
+      const [held] = await db.select().from(taskLaunchRequests).where(eq(taskLaunchRequests.id, row.id));
+
+      expect(held).toMatchObject({ state: "held", terminalWitness: { reason: reasons[index] } });
+      expect(await db.$count(taskLaunchIntents, eq(taskLaunchIntents.id, row.id))).toBe(0);
+    }
+  } finally {
+    await restore();
+    await db.update(agentProjectLinks).set({ memoryWritePolicy: "auto" }).where(links);
   }
 });

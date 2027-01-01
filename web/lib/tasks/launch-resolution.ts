@@ -401,6 +401,7 @@ export function composeTaskLaunchSettingsToken(
 
 type TaskLaunchPreviewAuthority = Readonly<{
   helperAuxiliary?: boolean;
+  attachmentFormat?: "legacy" | "current";
   agentFiles?: TaskAgentFiles;
   branchContinuation?: BranchContinuationWitnessV1 | null;
 }>;
@@ -552,6 +553,7 @@ export async function taskLaunchPolicyNeutralPreview(
           serverSource,
           {
             assignedPrimary: targetResolution.isAssignedPrimaryAgent,
+            attachmentFormat: options?.attachmentFormat,
             agentFiles: options?.agentFiles,
             branchContinuation: options?.branchContinuation,
           },
@@ -563,6 +565,7 @@ export async function taskLaunchPolicyNeutralPreview(
           effectiveSelection,
           {
             assignedPrimary: targetResolution.isAssignedPrimaryAgent,
+            attachmentFormat: options?.attachmentFormat,
             agentFiles: options?.agentFiles,
             branchContinuation: options?.branchContinuation,
           },
@@ -1021,6 +1024,7 @@ export async function resolveTaskLaunchSettings(
   options?: Readonly<{
     assignedPrimary?: boolean;
     helperAuxiliary?: boolean;
+    attachmentFormat?: "legacy" | "current";
     agentFiles?: TaskAgentFiles;
     branchContinuation?: BranchContinuationWitnessV1 | null;
   }>,

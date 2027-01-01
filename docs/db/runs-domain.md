@@ -1235,6 +1235,13 @@ Recovery can then resume the same pinned Run after workbench reattachment.
 New primary Flows must bind the matching launch intent and live Flow, and an
 active Run cannot lose its Flow reference.
 
+Version 2 `pending_source` reservations written before `0553` retain a null
+`execution_witness` across the request, intent and Run. The original explicit
+agent selection or agent trigger identifies an auxiliary helper. Its attachment
+digest is valid only while all previously unrecorded grants and policies keep
+their inherited defaults. The resolver checks this at preview, promotion and
+dispatch. Current witnessed reservations must match the recomputed witness.
+
 Migration `0555` stores `agent_link_id` on Runs and launch intents. Migration
 `0566` requires new witnessed assignments to match their project attachment.
 Historical null links use the [legacy capacity indexes](../database-schema.md).

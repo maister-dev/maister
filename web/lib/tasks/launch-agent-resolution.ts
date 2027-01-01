@@ -213,6 +213,12 @@ function selectedAgentHost(selection: Partial<TaskLaunchV2Request>): string | un
 
 type AgentMetadataTokens = Readonly<{ current: string; legacy: string | null }>;
 
+function checkedHelperDigest(value: string | null): string {
+  if (value === null) throw launchRefusal("launch_settings_changed");
+
+  return value;
+}
+
 /** Only current tokens are issued. Replay checks derive both formats from one locked read. */
 export async function agentTargetMetadataToken(
   ...args: Parameters<typeof agentTargetMetadataTokens>
@@ -467,14 +473,16 @@ export async function resolvePreparedAgentTaskLaunchSettings(
   selection: Partial<TaskLaunchRequest>,
   prepared: ResolvedAgentLaunchSettings,
   agentFiles: TaskAgentFiles = taskAgentFiles,
+  attachmentFormat: keyof AgentMetadataTokens = "current",
 ): Promise<ResolvedAgentLaunchSettings> {
-  const metadataDigest = await agentTaskLaunchMetadataToken(
+  const tokens = await agentTaskLaunchMetadataTokens(
     db,
     task,
     project,
     selection,
     agentFiles,
   );
+  const metadataDigest = checkedHelperDigest(tokens[attachmentFormat]);
 
   if (metadataDigest !== prepared.agentSnapshot.metadataDigest)
     throw launchRefusal("launch_settings_changed");
@@ -513,6 +521,7 @@ export function storedTaskAgentLaunchTrigger(
 
 type TaskAgentResolutionOptions = Readonly<{
   assignedPrimary?: boolean;
+  attachmentFormat?: keyof AgentMetadataTokens;
   agentFiles?: TaskAgentFiles;
   branchContinuation?: BranchContinuationWitnessV1 | null;
 }>;
@@ -776,13 +785,15 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     throw launchRefusal("launch_request_setup_required", "PRECONDITION");
   if (!selection.agentId || selection.flowId)
     throw launchRefusal("launch_agent_target_invalid", "CONFIG");
-  const metadataDigest = await agentTaskLaunchMetadataToken(
+  const attachmentFormat = options?.attachmentFormat ?? "current";
+  const tokens = await agentTaskLaunchMetadataTokens(
     db,
     task,
     project,
     selection,
     options?.agentFiles,
   );
+  const metadataDigest = checkedHelperDigest(tokens[attachmentFormat]);
   const runtime = await resolveAgentLaunchRuntime({
     agentId: selection.agentId,
     projectId: project.id,
@@ -975,10 +986,9 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
       runtime.effective,
     ).definitionSha256,
     configurationDigest: retryDigest(configuration),
-    attachmentDigest: taskAgentAttachmentDigest(
-      runtime.link as typeof agentProjectLinks.$inferSelect,
-      { additionalMcpRefs },
-    ),
+    attachmentDigest: attachmentFormat === "legacy"
+      ? checkedHelperDigest(inheritedHelperAttachmentDigest(runtime.link, additionalMcpRefs))
+      : taskAgentAttachmentDigest(runtime.link, { additionalMcpRefs }),
     metadataDigest,
     selection: {
       ...(executionHostId ? { executionHostId } : {}),
@@ -1091,7 +1101,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   };
 
   if (
-    (await agentTaskLaunchMetadataToken(db, task, project, selection, options?.agentFiles)) !==
+    (await agentTaskLaunchMetadataTokens(db, task, project, selection, options?.agentFiles))[attachmentFormat] !==
     metadataDigest
   )
     throw launchRefusal("launch_settings_changed");

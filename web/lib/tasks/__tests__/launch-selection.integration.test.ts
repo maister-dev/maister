@@ -2269,7 +2269,7 @@ it.each([
 ] as const)(
   "package %s protects a live primary launch and preserves its %s Flow witness and manifest",
   async (operation, status) => {
-    const db = database.db;
+    const db: Db = database.db;
     const name = `history-${operation}-${status.toLowerCase()}`;
     const home = vi.spyOn(os, "homedir").mockReturnValue(root);
 

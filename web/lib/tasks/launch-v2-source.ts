@@ -21,6 +21,7 @@ import { qualifiesTaskLaunchIsolationHost } from "./launch-isolation";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { lockTaskLaunchReservation } from "./launch-locks";
 import { taskLaunchPolicyNeutralPreview } from "./launch-resolution";
+import { launchRequestRole } from "./launch-role";
 import { projectFlowLaunchTarget } from "./launch-target-assignment";
 import { interactiveTaskLaunchV2BodySchema, storedTaskLaunchTokenOriginSchema, taskLaunchPlacementSchema } from "./launch-schema";
 import {
@@ -138,15 +139,12 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       : input.replacement
         ? { request: input.request, replacement: input.replacement }
         : input.request;
-  // Pre-discriminator envelopes already carry the immutable execution role.
-  // Keep their original digest while revalidating the same helper operation.
+  // Before 0553 the original selection or agent trigger is the role evidence.
   const helperAuxiliary =
     row.principalKind === "session_user" &&
-    row.executionWitness?.role === "auxiliary" &&
-    (row.executionWitness.targetKind === "agent" ||
-      row.executionWitness.targetKind === "flow") &&
+    launchRequestRole(row) === "auxiliary" &&
     (!input.serverSource || input.serverSource.kind === "agent_trigger");
-  if (input.request.taskId !== row.taskId || (input.helperAuxiliary && !helperAuxiliary) ||
+  if (input.request.taskId !== row.taskId || (input.helperAuxiliary && (!helperAuxiliary || !row.executionWitness)) ||
       versionedLaunchPayloadDigest(original, row.reservationLane, input) !== row.payloadDigest)
     throw new Error(`Stored Stage D launch request ${row.id} has invalid input evidence`);
   const interactiveAgentTriggerSource =
@@ -232,7 +230,7 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       row.taskId,
       input.request,
       restoredSource?.snapshot,
-      { helperAuxiliary },
+      { helperAuxiliary, attachmentFormat: row.executionWitness === null ? "legacy" : "current" },
     );
     if (
       (input.qualificationId && input.qualificationId !== preview.task.currentQualificationId) ||
