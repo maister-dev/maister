@@ -105,8 +105,8 @@ the candidate, review digest, destination lease, linked PR and the separate
 An older command without the base pair may reconcile an observed push only.
 Local publication reads the live integration branch immediately before push.
 Every branch push excludes tags and recursive submodule pushes. Local
-handoff and publication check nested checkouts even when repository display
-settings hide their changes.
+handoff and publication follow Git links in the index, including embedded
+repositories without `.gitmodules`, even when display settings hide edits.
 
 A private checkout or verified archive at a different commit blocks reuse
 of the old publication. The reviewer must preserve and reconcile the change.

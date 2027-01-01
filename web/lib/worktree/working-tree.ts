@@ -48,7 +48,12 @@ async function strictStatus(wt: string): Promise<string> {
     "--untracked-files=all", "--ignore-submodules=none", "--end-of-options",
   ]);
 
-  if (stdout || !(await hasGitEntry(join(wt, ".gitmodules")))) return stdout;
+  if (stdout) return stdout;
+  // Embedded repositories can have an index entry without .gitmodules.
+  // Check modes first so ordinary clean trees need no listing of every path.
+  const modes = await runGit(wt, ["ls-files", "--format=%(objectmode)"]);
+
+  if (!modes.stdout.includes("160000")) return "";
   const index = await runGit(wt, ["ls-files", "-z", "--format=%(objectmode) %(path)"]);
 
   for (const record of index.stdout.split("\0")) {

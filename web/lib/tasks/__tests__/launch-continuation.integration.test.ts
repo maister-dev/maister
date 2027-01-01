@@ -2766,14 +2766,20 @@ async function prepareReviewReturn(prepareCheckout?: (worktree: string) => Promi
   return { statuses, reviewRunId, reviewWt, submit };
 }
 
-it("keeps Return custody until ignored nested edits are preserved", async () => {
+it.each(["registered", "index-only"])("keeps Return custody until ignored nested edits are preserved (%s)", async (kind) => {
   const { statuses, reviewRunId, reviewWt, submit } = await prepareReviewReturn(async (checkout) => {
     await addIgnoredNestedCheckout(root, checkout);
+    if (kind === "index-only") {
+      // Adding an embedded repository directly leaves a gitlink without a manifest.
+      await gitIn(checkout, ["rm", ".gitmodules"]);
+      await gitIn(checkout, ["commit", "-qm", "retain only the gitlink"]);
+    }
   });
   const leaf = path.join(reviewWt, "child", "leaf");
 
   await writeFile(path.join(leaf, "tracked.txt"), "unpreserved");
   expect(await gitIn(reviewWt, ["status", "--porcelain"])).toBe("");
+  expect(await gitIn(reviewWt, ["status", "--porcelain", "--ignore-submodules=none"])).toBe("");
   expect(await submit()).toMatchObject({ details: { reason: "return_preview_changed" } });
   expect(await database.db.select({ status: runs.status }).from(runs)
     .where(eq(runs.id, reviewRunId))).toEqual([{ status: "Review" }]);
