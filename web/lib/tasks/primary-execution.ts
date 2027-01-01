@@ -57,6 +57,64 @@ export function primaryExecutionRunSql(tableAlias = "delivery_run"): SQL {
   return sql`(${ref}.execution_role = 'primary' OR (${ref}.execution_role IS NULL AND ${ref}.run_kind = 'flow'))`;
 }
 
+/**
+ * SQL predicate matching stamped primary attempts (`execution_role = 'primary'
+ * AND primary_attempt_number IS NOT NULL`) or legacy unstamped Flow runs
+ * (`execution_role IS NULL AND run_kind = 'flow'`).
+ * Pass a raw SQL table alias (e.g. `"r"`, `"newer"`) for raw queries, or omit
+ * to reference the Drizzle `runs` table columns.
+ */
+export function primaryExecutionFilterSql(tableAlias?: string): SQL {
+  if (tableAlias !== undefined) {
+    const ref = sql.raw(tableAlias);
+
+    return sql`((${ref}.execution_role = 'primary' AND ${ref}.primary_attempt_number IS NOT NULL) OR (${ref}.execution_role IS NULL AND ${ref}.run_kind = 'flow'))`;
+  }
+
+  return sql`((${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL) OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`;
+}
+
+/**
+ * Raw-SQL ORDER BY expression matching `primaryAttemptOrder` for raw/lateral
+ * queries over an aliased `runs` table.
+ */
+export function primaryAttemptOrderSql(tableAlias: string): SQL {
+  const ref = sql.raw(tableAlias);
+
+  return sql`CASE WHEN ${ref}.execution_role = 'primary' AND ${ref}.primary_attempt_number IS NOT NULL THEN 0 ELSE 1 END, ${ref}.primary_attempt_number DESC NULLS LAST, ${ref}.started_at DESC, ${ref}.id DESC`;
+}
+
+/**
+ * Correlated `EXISTS (...)` predicate that is true when `runs` has a newer
+ * primary attempt on the same task (stamped primary attempts always outrank
+ * legacy unstamped Flow runs).
+ */
+export function hasNewerPrimaryRunSql(
+  options?: Readonly<{
+    alias?: string;
+    sameProject?: boolean;
+    extraWhere?: SQL;
+  }>,
+): SQL<boolean> {
+  const alias = options?.alias ?? "newer";
+  const ref = sql.raw(alias);
+
+  return sql<boolean>`EXISTS (
+    SELECT 1 FROM runs AS ${ref}
+    WHERE ${ref}.task_id = ${runs.taskId}
+      ${options?.sameProject ? sql`AND ${ref}.project_id = ${runs.projectId}` : sql.empty()}
+      ${options?.extraWhere ? sql`AND ${options.extraWhere}` : sql.empty()}
+      AND ${primaryExecutionFilterSql(alias)}
+      AND (
+        (${runs.executionRole} = 'primary' AND ${ref}.execution_role = 'primary'
+          AND (${ref}.primary_attempt_number, ${ref}.id) > (${runs.primaryAttemptNumber}, ${runs.id}))
+        OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND ${ref}.execution_role = 'primary')
+        OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND ${ref}.execution_role IS NULL
+          AND (${ref}.started_at, ${ref}.id) > (${runs.startedAt}, ${runs.id}))
+      )
+  )`;
+}
+
 /** An accepted correction supersedes its predecessor even if it is cancelled
  * before binding. Keep the Run and its delivery evidence intact for history. */
 export function acceptedCorrectionSql(): SQL<boolean> {
@@ -93,7 +151,10 @@ export async function getLatestPrimaryRun(
         sql`${runs.primaryAttemptNumber} IS NOT NULL`,
       ),
     )
-    .orderBy(sql`${runs.primaryAttemptNumber} DESC NULLS LAST`, desc(runs.id))
+    .orderBy(
+      sql`${runs.primaryAttemptNumber} DESC NULLS LAST`,
+      sql`${runs.id} DESC NULLS LAST`,
+    )
     .limit(1);
 
   let latestRun: Run | undefined = stamped;
@@ -165,7 +226,7 @@ export async function getLatestPrimaryRunsByTaskIds(
     .where(
       and(
         inArray(runs.taskId, uniqueIds),
-        sql`((${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL) OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
+        primaryExecutionFilterSql(),
       ),
     )
     .orderBy(

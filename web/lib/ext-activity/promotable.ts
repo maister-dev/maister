@@ -10,12 +10,10 @@ import {
   eq,
   inArray,
   isNull,
-  notExists,
   notInArray,
   or,
   sql,
 } from "drizzle-orm";
-import { alias } from "drizzle-orm/pg-core";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
@@ -27,7 +25,10 @@ import {
   evaluateAgentTaskResultEvidence,
   ownsTaskTargetRevision,
 } from "@/lib/tasks/completion-evidence";
-import { acceptedCorrectionSql } from "@/lib/tasks/primary-execution";
+import {
+  acceptedCorrectionSql,
+  hasNewerPrimaryRunSql,
+} from "@/lib/tasks/primary-execution";
 
 const {
   projects,
@@ -130,8 +131,6 @@ async function loadPromotableCandidates(
 ): Promise<CandidateRow[]> {
   if (projectIds.length === 0) return [];
 
-  const newerFlowRun = alias(runs, "newer_promotable_flow_run");
-
   const joined: CandidateRow[] = await client
     .select({
       runId: runs.id,
@@ -188,28 +187,7 @@ async function loadPromotableCandidates(
                 AND competing_request.state IN ('pending_source', 'held')
                 AND (${runs.taskLaunchIntentId} IS NULL OR competing_request.id <> ${runs.taskLaunchIntentId})
             )`,
-            notExists(
-              client
-                .select({ id: newerFlowRun.id })
-                .from(newerFlowRun)
-                .where(
-                  and(
-                    eq(newerFlowRun.projectId, runs.projectId),
-                    eq(newerFlowRun.taskId, runs.taskId),
-                    sql`(
-                      (${newerFlowRun.executionRole} = 'primary' AND ${newerFlowRun.primaryAttemptNumber} IS NOT NULL)
-                      OR (${newerFlowRun.executionRole} IS NULL AND ${newerFlowRun.runKind} = 'flow')
-                    )`,
-                    sql`(
-                      (${runs.executionRole} = 'primary' AND ${newerFlowRun.executionRole} = 'primary'
-                        AND (${newerFlowRun.primaryAttemptNumber}, ${newerFlowRun.id}) > (${runs.primaryAttemptNumber}, ${runs.id}))
-                      OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND ${newerFlowRun.executionRole} = 'primary')
-                      OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND ${newerFlowRun.executionRole} IS NULL
-                        AND (${newerFlowRun.startedAt}, ${newerFlowRun.id}) > (${runs.startedAt}, ${runs.id}))
-                    )`,
-                  ),
-                ),
-            ),
+            sql`NOT ${hasNewerPrimaryRunSql({ alias: "newer_promotable_flow_run", sameProject: true })}`,
           ),
         ),
       ),

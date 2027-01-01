@@ -715,7 +715,7 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
   // regains its card while a correction is unbound or cancelled.
   const runRows = latestRows.filter((row) => !row.supersededByCorrection);
   if (latestRows.length > runRows.length) {
-    boardReadLog.debug({ projectId, retired: latestRows.length - runRows.length }, "[FIX:V27] retired corrected deliveries");
+    boardReadLog.debug({ projectId, retired: latestRows.length - runRows.length }, "retired corrected deliveries");
   }
   const latestRunByTask = new Map(runRows.map((row) => [row.taskId, row]));
   const latestRunIds = runRows.map((r) => r.runId);

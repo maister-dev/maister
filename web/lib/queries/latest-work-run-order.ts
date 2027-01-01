@@ -4,7 +4,11 @@ import { desc, isNull, sql, type SQL } from "drizzle-orm";
 
 import { runs, workspaces } from "@/lib/db/schema";
 import { isNonCodeReportRunEvidence } from "@/lib/tasks/completion-evidence";
-import { acceptedCorrectionSql, primaryAttemptOrder } from "@/lib/tasks/primary-execution";
+import {
+  acceptedCorrectionSql,
+  primaryAttemptOrder,
+  primaryExecutionFilterSql,
+} from "@/lib/tasks/primary-execution";
 
 export const workRunEvidenceColumns = {
   agentWorkspace: runs.agentWorkspace,
@@ -46,10 +50,7 @@ export function primaryWorkRunFilter(): SQL {
  * for run counts and lightweight child status projections).
  */
 export function primaryRunCountFilter(): SQL {
-  return sql`(
-    (${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL)
-    OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow')
-  )`;
+  return primaryExecutionFilterSql();
 }
 
 // Stamped primary attempts always rank ahead of legacy unstamped Flow runs.

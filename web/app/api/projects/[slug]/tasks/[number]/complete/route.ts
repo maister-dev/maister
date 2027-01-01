@@ -8,7 +8,9 @@ import { z } from "zod";
 
 import { taskMutationStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError } from "@/lib/errors";
+import { getProjectBySlug } from "@/lib/queries/project";
 import { nonCodeResultAcceptanceSchema } from "@/lib/run-results/retained-result-digest";
 import { completeTask } from "@/lib/services/task-completion";
 import { resolveProjectTaskByNumber } from "@/lib/social/task-lookup";
@@ -51,13 +53,19 @@ export async function POST(
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
 
-    const resolved = await resolveProjectTaskByNumber(slug, taskNumber);
+    const project = await getProjectBySlug(slug);
 
-    if (!resolved) {
+    if (!project) {
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
 
-    await requireProjectAction(resolved.project.id, "editTask");
+    await requireProjectAction(project.id, "editTask");
+
+    const resolved = await resolveProjectTaskByNumber(slug, taskNumber);
+
+    if (resolved?.project.id !== project.id) {
+      return NextResponse.json({ message: "not found" }, { status: 404 });
+    }
 
     let body: z.infer<typeof bodySchema>;
 
@@ -66,7 +74,7 @@ export async function POST(
     } catch (err) {
       if (isMaisterError(err)) throw err;
       return NextResponse.json(
-        { code: "CONFIG", message: `invalid body: ${(err as Error).message}` },
+        { code: "CONFIG", message: "Invalid task completion request" },
         { status: 422 },
       );
     }
@@ -88,7 +96,7 @@ export async function POST(
     }
 
     log.error(
-      { slug, number, error: err instanceof Error ? err.message : String(err) },
+      { slug, number, ...queryErrorDiagnostics(err) },
       "task completion failed",
     );
 

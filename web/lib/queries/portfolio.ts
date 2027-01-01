@@ -35,6 +35,7 @@ import {
 import { ACTIVE_AGENT_RUN_STATUSES } from "@/lib/agents/activity-status";
 import { hasReadyPlatformRunner } from "@/lib/acp-runners/ready-runner";
 import { acceptedBacklogPredicate } from "@/lib/tasks/qualification-predicates";
+import { primaryExecutionFilterSql } from "@/lib/tasks/primary-execution";
 import { getDb } from "@/lib/db/client";
 import { getOpenWaitLabels, type OpenWaitLabel } from "@/lib/waits/attention";
 import { companyRunOwnershipReadPolicy } from "@/lib/agents/company-run-read-access";
@@ -455,7 +456,7 @@ export async function getPortfolio(
       .where(
         and(
           inArray(runs.projectId, projectIds),
-          sql`((${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL) OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
+          primaryExecutionFilterSql(),
           isNotNull(runs.taskId),
         ),
       ),

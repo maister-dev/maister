@@ -5,7 +5,7 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { issueAgentRunToken } from "@/lib/agents/tokens";
-import * as schemaModule from "@/lib/db/schema";
+import * as schema from "@/lib/db/schema";
 import { issueLibrarianTurnToken } from "@/lib/librarian/authority";
 import {
   AGENT_TASK_CONTRACT_SHA256,
@@ -18,8 +18,6 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { insertDirectPrimaryAgentRun } from "@/test-support/primary-task-launch";
-
-const schema = schemaModule as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
 let db: StartedPostgresTestDb["db"];

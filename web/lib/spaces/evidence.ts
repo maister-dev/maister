@@ -47,6 +47,7 @@ import {
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { hasNewerPrimaryRunSql } from "@/lib/tasks/primary-execution";
 
 type Viewer = Pick<SessionUser, "id" | "role"> & { knowledgeTokenId?: string };
 type Basis = typeof spaceReviewBases.$inferSelect;
@@ -186,21 +187,9 @@ export async function readArtifactEvidence(
       taskId: runs.taskId,
       capturedAt: productArtifactRevisions.createdAt,
       title: productArtifactRevisions.title,
-      current: sql<boolean>`${artifactInstances.validity} = 'current' AND NOT EXISTS (
-        SELECT 1 FROM runs AS newer
-        WHERE newer.task_id = ${runs.taskId} AND newer.parent_run_id IS NULL
-          AND (
-            (newer.execution_role = 'primary' AND newer.primary_attempt_number IS NOT NULL)
-            OR (newer.execution_role IS NULL AND newer.run_kind = 'flow')
-          )
-          AND (
-            (${runs.executionRole} = 'primary' AND newer.execution_role = 'primary'
-              AND (newer.primary_attempt_number, newer.id) > (${runs.primaryAttemptNumber}, ${runs.id}))
-            OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND newer.execution_role = 'primary')
-            OR (${runs.executionRole} IS DISTINCT FROM 'primary' AND newer.execution_role IS NULL
-              AND (newer.started_at, newer.id) > (${runs.startedAt}, ${runs.id}))
-          )
-      ) AND NOT EXISTS (
+      current: sql<boolean>`${artifactInstances.validity} = 'current' AND NOT ${hasNewerPrimaryRunSql({
+        extraWhere: sql`newer.parent_run_id IS NULL`,
+      })} AND NOT EXISTS (
         SELECT 1 FROM product_artifact_revisions AS later
          WHERE later.run_id = ${productArtifactRevisions.runId}
            AND later.result_id = ${productArtifactRevisions.resultId}

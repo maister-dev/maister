@@ -1,11 +1,14 @@
 import "server-only";
 
-import { acceptedCorrectionSql, primaryAttemptOrder } from "@/lib/tasks/primary-execution";
+import {
+  acceptedCorrectionSql,
+  primaryAttemptOrder,
+  primaryExecutionFilterSql,
+} from "@/lib/tasks/primary-execution";
 import { reportDeliveryStateSql, type ReportDeliveryState } from "./report-delivery";
 
 import { automaticArmStateSql } from "@/lib/tasks/qualification-predicates";
 
-import type { Db } from "@/lib/execution-host/db";
 import type { TriageFlagOrigin } from "@/lib/tasks/manual-launch-hold";
 import type { ActorDTO } from "@/lib/social/actors";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
@@ -244,23 +247,45 @@ export type TaskRelationCandidate = {
   status: string;
 };
 
-export type TaskLatestAgentReport = {
-  runId: string;
-  obligation: DeliveryObligation;
-  outcome: "complete" | "partial" | "blocked" | null;
-  summary: string;
-  workSummary: string | null;
-  limitations: string[];
-  boundArtifactIds?: string[];
-  verificationChecks?: Array<{ name: string; status: string; source: "reported" | "observed" }>;
-  revision: number;
-  validity: string;
-  resultSha256: string;
-  targetRevision: number;
-  artifactVersion: string | null;
-  canAcceptNonCode: boolean;
-  evidenceAuthorized: boolean;
-};
+export type TaskLatestAgentReport =
+  | {
+      runId: string;
+      obligation: DeliveryObligation;
+      outcome: "complete" | "partial" | "blocked" | null;
+      summary: string;
+      workSummary: string | null;
+      limitations: string[];
+      boundArtifactIds?: string[];
+      verificationChecks?: Array<{
+        name: string;
+        status: string;
+        source: "reported" | "observed";
+      }>;
+      revision: number;
+      validity: string;
+      resultSha256: string;
+      targetRevision: number;
+      artifactVersion: string | null;
+      canAcceptNonCode: boolean;
+      evidenceAuthorized: true;
+    }
+  | {
+      runId: string;
+      obligation: DeliveryObligation;
+      outcome: null;
+      summary: "";
+      workSummary: null;
+      limitations: [];
+      boundArtifactIds?: undefined;
+      verificationChecks?: undefined;
+      revision: null;
+      validity: null;
+      resultSha256: "";
+      targetRevision: number;
+      artifactVersion: null;
+      canAcceptNonCode: false;
+      evidenceAuthorized: false;
+    };
 
 export type TaskDetailData = {
   project: {
@@ -597,7 +622,7 @@ export async function getTaskDetail(
     .where(
       and(
         eq(runs.taskId, taskId),
-        sql`((${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL) OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
+        primaryExecutionFilterSql(),
       ),
     )
     .orderBy(
@@ -665,8 +690,10 @@ export async function getTaskDetail(
   const ownsTarget = latest != null && ownsTaskTargetRevision(latest, taskExtras.targetRevision);
   let latestNewestResult: TaskCompletionNewestResult | null = null;
   let latestAgentReport: TaskLatestAgentReport | null = null;
+  let latestAgentEvidenceAuthorized = true;
 
   if (latest?.resultContract?.kind === "agent_task") {
+    latestAgentEvidenceAuthorized = false;
     const [resultRow] = (await db
       .select({
         revision: runResults.revision,
@@ -694,10 +721,10 @@ export async function getTaskDetail(
             userId,
             resolved.project.id,
             "readRepoFiles",
-            db as unknown as Parameters<typeof requireProjectActionForUser>[3],
+            db,
           );
           await assertRunKnowledgeDisclosure(
-            db as unknown as Db,
+            db,
             { kind: "user", userId },
             latest.id,
           );
@@ -706,6 +733,8 @@ export async function getTaskDetail(
           evidenceAuthorized = false;
         }
       }
+
+      latestAgentEvidenceAuthorized = evidenceAuthorized;
 
       const rawValue =
         latestNewestResult.value &&
@@ -816,36 +845,46 @@ export async function getTaskDetail(
         resultValidComplete &&
         boundArtifactsValid;
 
-      latestAgentReport = {
-        runId: latest.id,
-        obligation,
-        outcome,
-        summary:
-          evidenceAuthorized && typeof rawValue?.summary === "string"
-            ? rawValue.summary
-            : "",
-        workSummary:
-          evidenceAuthorized && typeof workObj?.summary === "string"
-            ? workObj.summary
-            : null,
-        limitations: evidenceAuthorized ? limitations : [],
-        ...(boundArtifactIds.length > 0 ? { boundArtifactIds } : {}),
-        ...(verificationChecks.length > 0 ? { verificationChecks } : {}),
-        revision: latestNewestResult.revision,
-        validity: latestNewestResult.validity,
-        resultSha256: evidenceAuthorized
-          ? computeRetainedResultDigest({
+      latestAgentReport = evidenceAuthorized
+        ? {
+            runId: latest.id,
+            obligation,
+            outcome,
+            summary:
+              typeof rawValue?.summary === "string" ? rawValue.summary : "",
+            workSummary:
+              typeof workObj?.summary === "string" ? workObj.summary : null,
+            limitations,
+            ...(boundArtifactIds.length > 0 ? { boundArtifactIds } : {}),
+            ...(verificationChecks.length > 0 ? { verificationChecks } : {}),
+            revision: latestNewestResult.revision,
+            validity: latestNewestResult.validity,
+            resultSha256: computeRetainedResultDigest({
               runId: latest.id,
               revision: latestNewestResult.revision,
               schemaSha256: latestNewestResult.schemaSha256,
               value: latestNewestResult.value,
-            })
-          : "",
-        targetRevision: taskExtras.targetRevision,
-        artifactVersion,
-        canAcceptNonCode,
-        evidenceAuthorized,
-      };
+            }),
+            targetRevision: taskExtras.targetRevision,
+            artifactVersion,
+            canAcceptNonCode,
+            evidenceAuthorized: true,
+          }
+        : {
+            runId: latest.id,
+            obligation,
+            outcome: null,
+            summary: "",
+            workSummary: null,
+            limitations: [],
+            revision: null,
+            validity: null,
+            resultSha256: "",
+            targetRevision: taskExtras.targetRevision,
+            artifactVersion: null,
+            canAcceptNonCode: false,
+            evidenceAuthorized: false,
+          };
 
       log.debug(
         {
@@ -854,7 +893,7 @@ export async function getTaskDetail(
           obligation,
           evidenceAuthorized,
           canAcceptNonCode,
-          revision: latestNewestResult.revision,
+          revision: evidenceAuthorized ? latestNewestResult.revision : null,
         },
         "task detail evidence projection",
       );
@@ -946,11 +985,16 @@ export async function getTaskDetail(
           hasDiff: latest.hasDiff && (latest.runKind === "flow" || latest.agentWorkspace === "worktree"),
           status: latest.status,
           currentStepId: latest.currentStepId,
-          completionReady: ownsTarget &&
+          completionReady:
+            ownsTarget &&
+            latestAgentEvidenceAuthorized &&
             (taskCompletionEvidence({
               ...latest,
-              newestResult: latestNewestResult,
-            }).ok || Boolean(latestAgentReport?.canAcceptNonCode)),
+              newestResult: latestAgentEvidenceAuthorized
+                ? latestNewestResult
+                : null,
+            }).ok ||
+              Boolean(latestAgentReport?.canAcceptNonCode)),
         }
       : null,
     latestAgentReport,

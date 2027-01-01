@@ -103,7 +103,7 @@ export function workCurrentClosureSql(): SQL {
         AND ${primaryExecutionRunSql("other_primary")}
       WHERE other.project_id = t.project_id AND other.task_id = t.id
         AND other.event_kind = 'task_completed' AND other.id <> a.id
-        AND other.created_at >= a.created_at)
+        AND (other.created_at, other.id) > (a.created_at, a.id))
     AND NOT EXISTS (SELECT 1 FROM runs newer
       WHERE newer.project_id = r.project_id AND newer.task_id = r.task_id
         AND ${primaryExecutionRunSql("newer")}

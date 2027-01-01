@@ -36,7 +36,10 @@ const actor = sql`json_build_object('type', a.actor_type, 'id', a.actor_id) AS a
 const acceptance = nonCodeResultAcceptanceSchema.omit({ runId: true }).extend({
   actorUserId: z.string().min(1).max(256),
   acceptedAt: z.iso.datetime({ offset: true }),
-  artifactVersion: z.string().min(1).max(256).nullable(),
+  artifactVersion:
+    nonCodeResultAcceptanceSchema.shape.artifactVersion.transform(
+      (value) => value ?? null,
+    ),
 });
 
 type ClosureRow = WorkEvent &

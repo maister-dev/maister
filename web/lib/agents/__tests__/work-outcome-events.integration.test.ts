@@ -3,6 +3,7 @@ import { expect, it } from "vitest";
 import { getProjectAgentWork } from "@/lib/agents/work-outcomes";
 import { AGENT_TASK_CONTRACT_SHA256 } from "@/lib/run-results/agent-task-schema";
 import { agentCompletionFixture } from "@/test-support/agent-completion";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import {
   declareCurrentTestDatabaseWriter,
@@ -153,4 +154,103 @@ it("IT-AWH-01 proves each pre-witness assignment from any readable attempt witho
     },
     (options) => startMainPostgresTestDbUpTo(options, cutoff),
   );
+}, 120_000);
+
+it("retains 300-character non-code artifactVersion and breaks equal-timestamp closure ties deterministically by id", async () => {
+  await withSelectedHostCase("closure_bounds_and_ties", async ({ database }) => {
+    const { db, pool } = database;
+
+    await declareCurrentTestDatabaseWriter(database);
+    const fixture = agentCompletionFixture(database);
+    const project = await fixture.seedAgentCompletionProject();
+    const { projectId, reportAgentId, reportLinkId, memberId } = project;
+    const taskId = "closure-task";
+    const longVersion = `set:${"a".repeat(296)}`;
+    const acceptedAt = "2027-01-01T12:00:00.000Z";
+    const resultSha256 = "f".repeat(64);
+
+    await insertAssignedTask(db, {
+      id: taskId,
+      projectId,
+      number: 1,
+      status: "Done",
+      title: "Report",
+      prompt: "Deliver report",
+      assignedAgentLinkId: reportLinkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+    });
+    const runId = await fixture.insertDirectPrimaryAgentRun({
+      projectId,
+      slug: project.slug,
+      taskId,
+      taskNumber: 1,
+      targetRevision: 1,
+      linkId: reportLinkId,
+      agentId: reportAgentId,
+      runnerId: project.runnerId,
+      userId: memberId,
+      workspace: "repo_read",
+      deliveryPolicySnapshot: {
+        strategy: "merge",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+        deliveryObligation: "non_code_report",
+      },
+      contract: project.contract,
+      contractSha256: AGENT_TASK_CONTRACT_SHA256,
+    });
+
+    const payload = {
+      runId,
+      cause: "non_code_acceptance",
+      decision: "accepted",
+      actorUserId: memberId,
+      acceptedAt,
+      targetRevision: 1,
+      resultRevision: 1,
+      resultSha256,
+      artifactVersion: longVersion,
+    };
+
+    await pool.query(
+      `INSERT INTO task_activity (id, task_id, project_id, actor_type, actor_id, event_kind, created_at, payload)
+       VALUES
+         ('closure-a', $1, $2, 'user', $3, 'task_completed', $4::timestamptz, $5::jsonb),
+         ('closure-b', $1, $2, 'user', $3, 'task_completed', $4::timestamptz, $5::jsonb)`,
+      [taskId, projectId, memberId, acceptedAt, JSON.stringify(payload)],
+    );
+
+    const detail = await getProjectAgentWork(db, {
+      projectId,
+      agentId: reportAgentId,
+      userId: memberId,
+      taskId,
+    });
+
+    expect(detail.closures.items).toHaveLength(2);
+    const byId = new Map(
+      detail.closures.items.map((item) => [item.activityId, item]),
+    );
+
+    expect(byId.get("closure-b")).toMatchObject({
+      activityId: "closure-b",
+      cause: "non_code_acceptance",
+      current: true,
+      acceptance: {
+        artifactVersion: longVersion,
+        resultSha256,
+        targetRevision: 1,
+      },
+    });
+    expect(byId.get("closure-a")).toMatchObject({
+      activityId: "closure-a",
+      cause: "non_code_acceptance",
+      current: false,
+      acceptance: {
+        artifactVersion: longVersion,
+      },
+    });
+  });
 }, 120_000);

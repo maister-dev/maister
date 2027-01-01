@@ -4,7 +4,7 @@ import type { DomainEventConsumer } from "@/lib/domain-events/consumers";
 import type { DomainEventRow } from "@/lib/db/schema";
 import type { LaunchRunContext, LaunchRunInput } from "@/lib/services/runs";
 
-import { and, desc, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import pino from "pino";
 
 import { isProjectDomainEvent } from "@/lib/domain-events/scope";
@@ -18,6 +18,7 @@ import { ralphMaxAttempts } from "@/lib/instance-config";
 import { logExecPolicyAction } from "@/lib/runs/exec-policy-audit";
 import { crashRetryFromSnapshot } from "@/lib/runs/execution-policy";
 import { acceptRalphRetryTaskLaunch } from "@/lib/runs/ralph-task-launch";
+import { getLatestPrimaryRun } from "@/lib/tasks/primary-execution";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -155,14 +156,9 @@ export function buildRalphLoopConsumer(
           // board.ts's rule). A relaunch inserts a newer Pending run, so an
           // at-least-once redelivery — or any newer in-flight attempt — sees a
           // different latest run and is a no-op here.
-          const latestRows = await _db
-            .select({ id: runs.id })
-            .from(runs)
-            .where(and(eq(runs.taskId, run.taskId), eq(runs.runKind, "flow")))
-            .orderBy(desc(runs.startedAt))
-            .limit(1);
+          const latestPrimary = await getLatestPrimaryRun(run.taskId, _db);
 
-          if (latestRows[0]?.id !== run.id) continue;
+          if (latestPrimary?.id !== run.id) continue;
 
           // tasks.attempt_number is the high-water mark = this (latest) attempt.
           if (task.attemptNumber >= max) {
