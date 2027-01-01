@@ -16,11 +16,16 @@
 //
 // Precedence (Q3, per field): instance override → agent recommended → base.
 
-import type { NativeSubagentPolicy } from "@/lib/agents/capability-controls-schema";
+import type {
+  AgentToolAuthorityOverride,
+  NativeSubagentPolicy,
+} from "@/lib/agents/capability-controls-schema";
 import type { AgentExecutionPolicyRecommendation } from "@/lib/db/schema";
 import type { SupervisorDiagnosticsStatus } from "@/lib/execution-host";
 
 import pino from "pino";
+
+import { retryDigest } from "./retry-digest";
 
 import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
 import { MaisterError } from "@/lib/errors";
@@ -39,6 +44,13 @@ const log = pino({
 
 const NATIVE_SUBAGENT_PROHIBITION_PROBE_VERSION = 1;
 const NATIVE_SUBAGENT_PROHIBITION_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
+
+export function nativeSubagentPolicyDigest(
+  toolAuthorityOverride: AgentToolAuthorityOverride | null,
+  nativeSubagentPolicy: NativeSubagentPolicy,
+): string {
+  return retryDigest({ toolAuthorityOverride, nativeSubagentPolicy });
+}
 
 export type NativeSubagentPolicyAvailability = Readonly<{
   available: boolean;

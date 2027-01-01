@@ -101,6 +101,9 @@ const PROTOTYPE_DIGEST_PATH = path.resolve(
 const TEAM_HERMETIC_FIXTURE = path.resolve(
   "test-support/fixtures/project-team",
 );
+const TEAM_DIGEST_PATH = path.resolve(
+  "test-support/fixtures/project-team.digest.json",
+);
 
 async function computePackageTreeDigest(rootDir: string): Promise<{
   files: Array<{ path: string; sha256: string; bytes: number }>;
@@ -281,6 +284,19 @@ describe("project-team reference package through real install, trust, upgrade, a
       "maister-agents/github-feedback.md",
       "maister-package.yaml",
     ]);
+
+    const recordedTeamDigest = JSON.parse(
+      await readFile(TEAM_DIGEST_PATH, "utf8"),
+    ) as {
+      files: Array<{ path: string; sha256: string; bytes: number }>;
+      treeSha256: string;
+    };
+    const actualTeamDigest = await computePackageTreeDigest(
+      TEAM_HERMETIC_FIXTURE,
+    );
+
+    expect(actualTeamDigest.treeSha256).toBe(recordedTeamDigest.treeSha256);
+    expect(actualTeamDigest.files).toEqual(recordedTeamDigest.files);
 
     const candidate = await resolveProjectTeamCandidateInput();
     const expectedCandidateTree = await computePackageTreeDigest(
@@ -563,6 +579,19 @@ describe("project-team reference package through real install, trust, upgrade, a
   });
 
   it("IT-DAD-11 enforces installation-neutral bounded team roles (developer, developer-complex, designer, ops, github-feedback) with zero site leakage and bounded read-only ops settlement", async () => {
+    const recordedTeamDigest = JSON.parse(
+      await readFile(TEAM_DIGEST_PATH, "utf8"),
+    ) as {
+      files: Array<{ path: string; sha256: string; bytes: number }>;
+      treeSha256: string;
+    };
+    const actualTeamDigest = await computePackageTreeDigest(
+      TEAM_HERMETIC_FIXTURE,
+    );
+
+    expect(actualTeamDigest.treeSha256).toBe(recordedTeamDigest.treeSha256);
+    expect(actualTeamDigest.files).toEqual(recordedTeamDigest.files);
+
     const candidate = await resolveProjectTeamCandidateInput();
     const projectId = randomUUID();
     const projectSlug = `team-roles-${projectId.slice(0, 8)}`;

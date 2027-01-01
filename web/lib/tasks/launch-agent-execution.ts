@@ -33,7 +33,7 @@ import {
   storedTaskAgentLaunchTrigger,
   assertTaskAgentSharedRootCurrent,
   assertTaskAgentParentCheckout,
-  agentTaskLaunchMetadataToken,
+  agentTaskLaunchMetadataTokens,
   resolveTaskLaunchAutomaticEvidenceCommit,
   resolveTaskLaunchBase,
 } from "./launch-agent-resolution";
@@ -293,7 +293,7 @@ export async function assertFrozenTaskAgentCurrent(
 
   if (!project || settings.sessions.length !== 1)
     throw launchRefusal("launch_agent_snapshot_incomplete", "PRECONDITION");
-  const metadataDigest = await agentTaskLaunchMetadataToken(db, task, project, {
+  const metadata = await agentTaskLaunchMetadataTokens(db, task, project, {
     agentId: settings.agentId,
     placement,
     ...(acceptedSelection.runnerId
@@ -307,7 +307,10 @@ export async function assertFrozenTaskAgentCurrent(
       : {}),
   }, agentFiles);
 
-  if (metadataDigest !== settings.agentSnapshot.metadataDigest)
+  const legacyMatch = intent.executionWitness === null &&
+    metadata.legacy !== null && metadata.legacy === settings.agentSnapshot.metadataDigest;
+
+  if (metadata.current !== settings.agentSnapshot.metadataDigest && !legacyMatch)
     throw launchRefusal("launch_settings_changed");
   if (intent.basis.kind === "automatic") {
     const readBasis = settings.serverExecution

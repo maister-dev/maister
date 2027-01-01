@@ -60,7 +60,10 @@ import {
   materializeCapabilityProfile,
   prepareAddressedCapabilityProfile,
 } from "@/lib/capabilities/materialize";
-import { resolvePackageSession } from "@/lib/capabilities/package-delivery";
+import {
+  resolvePackageSession,
+  sessionNameForPackageNode,
+} from "@/lib/capabilities/package-delivery";
 import { retainedNodeSkillIds } from "@/lib/capabilities/package-skill-tokens";
 import {
   materializePackageSessionSkills,
@@ -425,6 +428,21 @@ export async function materializeNodeCapabilities(
     agent,
     mcpServerNames,
   });
+  const flowSessionSlotName = sessionNameForPackageNode(
+    delivery,
+    node.id,
+    node.session ?? "default",
+  );
+  const requiredIsolationSlot =
+    loaded.run.isolationCaptureVersion === 1
+      ? (loaded.run.isolationDecisions?.slots.find(
+          (slot) =>
+            slot.required &&
+            (slot.slot === flowSessionSlotName ||
+              slot.slot === (node.session ?? "default")),
+        ) ??
+        loaded.run.isolationDecisions?.slots.find((slot) => slot.required))
+      : undefined;
   const personaGuard = bound && authority &&
     (authority.toolAuthorityOverride || authority.nativeSubagentPolicy === "forbidden")
     ? await resolveAgentSessionGuard({
@@ -433,9 +451,13 @@ export async function materializeNodeCapabilities(
         hostId: (await session.ensureExecution()).client.host.id,
         runner: session.runner,
         isResume: session.isResume,
-        mode: loaded.run.isolationCaptureVersion === 1 &&
-          loaded.run.isolationDecisions?.slots.some((slot) => slot.required)
-          ? "isolated" : "native",
+        mode: requiredIsolationSlot ? "isolated" : "native",
+        isolationPolicyCeiling: requiredIsolationSlot
+          ? {
+              toolIds: requiredIsolationSlot.policy.toolIds,
+              mcpIds: requiredIsolationSlot.policy.mcpIds,
+            }
+          : null,
         nativeSubagentPolicy: authority.nativeSubagentPolicy,
         toolAuthorityOverride: authority.toolAuthorityOverride,
         effectiveExternalMcps: bound.mcpRefs,

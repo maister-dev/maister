@@ -75,6 +75,7 @@ export function agentsErrorResponse(err: unknown): NextResponse {
           rawReason === "tool_authority_exceeds_ceiling" ||
           rawReason === "empty_tools_allowlist" ||
           rawReason === "missing_authority_allowlist" ||
+          rawReason === "strict_enforcement_conflict" ||
           rawReason === "native_subagent_prohibition_unsupported" ||
           rawReason === "native_subagent_prohibition_unproven" ||
           rawReason === "delivery_policy_inconsistent" ||

@@ -71,6 +71,10 @@ import { registerPackageAgents, resyncAgents } from "@/lib/agents/registry";
 import { registerPackageMethods } from "@/lib/evaluations/methods-registry";
 import { lockPackageRunBlockers } from "@/lib/packages/run-pins";
 import {
+  holdChangedTaskLaunches,
+  lockTaskLaunchRowsByTaskIdsForEdit,
+} from "@/lib/tasks/launch-edit";
+import {
   assertPackageMemberOwnership,
   qualifyLegacyPackageFlows,
   lockDependencyProject,
@@ -1709,6 +1713,15 @@ async function deleteMemberEnablements(
     .update(runs)
     .set({ flowId: null })
     .where(inArray(runs.flowId, flowIds));
+  const candidateTasks: Array<{ id: string; projectId: string }> = await tx
+    .select({ id: tasks.id, projectId: tasks.projectId })
+    .from(tasks)
+    .where(inArray(tasks.flowId, flowIds))
+    .orderBy(tasks.id);
+  const lockedLaunchesByTask =
+    candidateTasks.length > 0
+      ? await lockTaskLaunchRowsByTaskIdsForEdit(tx, candidateTasks)
+      : new Map();
   const affectedTasks: Array<{
     id: string;
     projectId: string;
@@ -1732,6 +1745,10 @@ async function deleteMemberEnablements(
         flowId: null,
         targetRevision: sql`${tasks.targetRevision} + 1`,
         targetSource: "explicit",
+        launchMode: null,
+        launchArmedAt: null,
+        queueClaimedAt: null,
+        triageStatus: sql`CASE WHEN ${tasks.triageStatus} = 'triaged' THEN NULL ELSE ${tasks.triageStatus} END`,
         revision: sql`${tasks.revision} + 1`,
         updatedAt: new Date(),
       })
@@ -1742,6 +1759,9 @@ async function deleteMemberEnablements(
         ),
       );
     for (const affected of affectedTasks) {
+      const previousTargetRevision = Number(affected.targetRevision ?? 0);
+      const nextTargetRevision = previousTargetRevision + 1;
+
       await recordTaskActivity(tx, {
         taskId: affected.id,
         projectId: affected.projectId,
@@ -1750,15 +1770,58 @@ async function deleteMemberEnablements(
         payload: {
           previousTarget: affected.flowId
             ? { kind: "flow", flowId: affected.flowId }
-            : null,
-          nextTarget: null,
-          targetRevision: affected.targetRevision + 1,
+            : { kind: "unassigned" },
+          nextTarget: { kind: "unassigned" },
+          previousTargetRevision,
+          nextTargetRevision,
           reason: "package_detached",
         },
       });
+      const lockedLaunches = lockedLaunchesByTask.get(affected.id);
+
+      if (lockedLaunches) {
+        await holdChangedTaskLaunches(
+          tx,
+          affected.projectId,
+          affected.id,
+          lockedLaunches,
+          { targetChanged: true },
+        );
+      }
     }
   }
   await tx.delete(flows).where(inArray(flows.id, flowIds));
+}
+
+async function assertPackageMembersRemovable(
+  tx: Tx,
+  projectId: string,
+  attachmentId: string,
+  packageName: string,
+  memberFlows: readonly { id: string; enabledRevisionId: string | null }[],
+): Promise<void> {
+  const flowIds = memberFlows.map(({ id }) => id);
+  const revisionIds: string[] = memberFlows
+    .map((flow) => flow.enabledRevisionId)
+    .filter((id: string | null): id is string => id !== null);
+  const blockers = await lockPackageRunBlockers(
+    tx,
+    projectId,
+    flowIds,
+    revisionIds,
+  );
+
+  if (blockers.length > 0) {
+    log.warn(
+      { projectId, attachmentId, blockers },
+      "[FIX:package-run-pins] member removal blocked",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      `package "${packageName}" is pinned by ${blockers.map((blocker) => `${blocker.runId} (${blocker.status}: ${blocker.reasons.join(", ")})`).join("; ")}; stop live execution, finish archival or resolve recovery before removing this package member`,
+      { details: { reason: "package_run_pinned", blockers } },
+    );
+  }
 }
 
 // Detach: refused while a member still needs its attachment; one
@@ -1809,29 +1872,7 @@ export async function detachPackage(opts: {
     const flowIds: string[] = memberFlows.map(
       (flow: { id: string }) => flow.id,
     );
-    const revisionIds: string[] = memberFlows
-      .map(
-        (flow: { enabledRevisionId: string | null }) => flow.enabledRevisionId,
-      )
-      .filter((id: string | null): id is string => id !== null);
-    const blockers = await lockPackageRunBlockers(
-      tx,
-      opts.projectId,
-      flowIds,
-      revisionIds,
-    );
-
-    if (blockers.length > 0) {
-      log.warn(
-        { projectId: opts.projectId, attachmentId: att.id, blockers },
-        "[FIX:package-run-pins] package detach blocked",
-      );
-      throw new MaisterError(
-        "PRECONDITION",
-        `package "${att.packageName}" is pinned by ${blockers.map((blocker) => `${blocker.runId} (${blocker.status}: ${blocker.reasons.join(", ")})`).join("; ")}; stop live execution, finish archival or resolve recovery before detaching`,
-        { details: { reason: "package_run_pinned", blockers } },
-      );
-    }
+    await assertPackageMembersRemovable(tx, opts.projectId, att.id, att.packageName, memberFlows);
     await removePackageDeclaration(tx, att.id);
     if (install) await deleteIngestionRecords(tx, opts.projectId, install);
     await tx
@@ -2076,7 +2117,7 @@ export async function workerUpgradeAttachment(
 
     // Removed members lose enablement, never their pinned run history.
     const removedFlows = await tx
-      .select({ id: flows.id, flowRefId: flows.flowRefId })
+      .select({ id: flows.id, flowRefId: flows.flowRefId, enabledRevisionId: flows.enabledRevisionId })
       .from(flows)
       .where(
         and(
@@ -2090,6 +2131,7 @@ export async function workerUpgradeAttachment(
       (flow: { id: string }) => flow.id,
     );
 
+    await assertPackageMembersRemovable(tx, opts.projectId, att.id, att.packageName, removedFlows);
     await deleteMemberEnablements(tx, removedFlowIds);
     await queueProjectFlowLinks(
       tx,

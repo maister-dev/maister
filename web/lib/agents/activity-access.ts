@@ -38,9 +38,11 @@ import {
   readProjectAgentProfile,
   resolveEffectiveProjectAgentProfile,
 } from "@/lib/agents/project-instance-profile";
-import { evaluateNativeSubagentPolicyAvailability } from "@/lib/agents/execution-policy";
+import {
+  evaluateNativeSubagentPolicyAvailability,
+  nativeSubagentPolicyDigest,
+} from "@/lib/agents/execution-policy";
 import { resolveAgentMcpAuthorityView } from "@/lib/agents/tool-authority";
-import { retryDigest } from "@/lib/agents/retry-digest";
 import { resolveAgentConfig } from "@/lib/agents/config";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
@@ -102,10 +104,10 @@ export async function inspectNativeProhibition(
       permissionPolicy: runner.permissionPolicy ?? "default",
       mode: isolation.platform.policy?.required || isolation.project?.policy?.required ||
         isolation.runners.get(runner.id)?.policy?.required ? "isolated" : "native",
-      policyDigest: retryDigest({
-        toolAuthorityOverride: candidate.toolAuthorityOverride,
-        nativeSubagentPolicy: "forbidden",
-      }),
+      policyDigest: nativeSubagentPolicyDigest(
+        candidate.toolAuthorityOverride,
+        "forbidden",
+      ),
       isResume: false,
       checkDiagnostics,
     });

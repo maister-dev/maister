@@ -81,17 +81,23 @@ allowlist against required servers, shared grants and connected instance
 additions. A disconnected addition alone cannot authorize a server. For an
 opted-in link, an edit evaluates isolation with the proposed runner, policy,
 selected skills and effective MCP grants together. Removing the last
-incompatible grant can restore eligibility in that same edit. The attachment
-editor shows native-subagent prohibition availability for the proposed
-runner, including the inherited choice, against the saved tool policy.
+incompatible grant can restore eligibility in that same edit. The attachment editor shows native-subagent prohibition availability for the
+proposed runner, including the inherited choice, against the saved tool policy.
+The fail-closed runtime/UI refusal gate and `guardrail-hooks` enforcement seam
+are **Implemented**, while the live `adapter-smoke` evidence producer for
+`nativeSubagentProhibition` is **Designed**, so strict prohibition currently
+discloses as unavailable and refuses launch/resume until verified smoke evidence
+is produced.
 
 Required servers can be connected after configuration. Launch and session
 preparation refuse a missing required binding (`required_mcp_binding_missing`)
 even with inherited permissions. An omitted MCP allowlist inherits the
 effective grants. An empty list denies all external servers and is invalid
 if any are required. The platform facade keeps its own authorization.
-Strict enforcement requires an explicit tool or MCP allowlist. An empty tool
-allowlist is invalid.
+Strict enforcement requires an explicit tool or MCP allowlist, and explicitly
+setting `strictEnforcement: false` alongside `allowedTools` or
+`allowedMcpServers` is refused as a contradictory `CONFIG` override rather than
+silently downgrading an allowlist. An empty tool allowlist is invalid.
 
 Alongside the attachment digest, [task launch](../../web/lib/tasks/launch-agent-resolution.ts)
 checks `agentTaskLaunchCapabilityDigest` at preview, acceptance and first
@@ -211,7 +217,7 @@ If automated publication fails, the service changes only the trigger to manual.
 
 ## Edge cases
 
-- **EDGE-DAD-01:** Setting native-subagent policy to `forbidden` requires verified runtime enforcement and fresh host/adapter/mode/policy-digest evidence from `adapter-smoke` / `guardrail-hooks`; any unproven or stale tuple (including `pending_smoke` adapters or `dangerously_skip_permissions` bypasses) is refused before launch/resume and visibly disclosed as unavailable without relaxing offline Codex isolation. (`PRECONDITION`, `EXECUTOR_UNAVAILABLE`)
+- **EDGE-DAD-01:** Setting native-subagent policy to `forbidden` requires verified runtime enforcement and fresh host/adapter/mode/policy-digest evidence from `adapter-smoke` / `guardrail-hooks`. The fail-closed refusal gate, diagnostics/cache reader, UI disclosure, and `guardrail-hooks` seam are **Implemented**, while the live `adapter-smoke` prohibition probe/producer is **Designed**; any unproven or stale tuple (including every adapter until the live smoke producer is implemented, `pending_smoke` adapters, or `dangerously_skip_permissions` bypasses) is refused before launch/resume and visibly disclosed as unavailable without relaxing offline Codex isolation. (`PRECONDITION`, `EXECUTOR_UNAVAILABLE`)
 - **EDGE-DAD-02:** Revoked publication authority, missing durable actor, unsupported addressed automation, or a concurrent `switch_to_manual` hold racing effect-time automated publication halts publication cleanly and leaves an actionable manual delivery control with zero unauthorized push. (`UNAUTHORIZED`, `CONFLICT`)
 - **EDGE-DAD-03:** Attempting human acceptance against a changed, invalid, partial, blocked, withdrawn, redacted, or viewer-inaccessible non-code result or artifact fails with `CONFLICT` (`evidence_changed`) or `UNAUTHORIZED` and never closes the task. (`CONFLICT`, `UNAUTHORIZED`, `PRECONDITION`)
 

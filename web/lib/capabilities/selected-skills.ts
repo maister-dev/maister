@@ -464,12 +464,47 @@ export async function resolveAgentSelectedSkills(
     const resolvedBySlug = new Map<string, ResolvedSelectedSkill>();
     const drift: SelectedSkillDriftEntry[] = [];
 
-    if (
-      providerAttachment &&
-      providerAttachment.packageStatus === "Installed" &&
-      (providerAttachment.trustStatus === "trusted" ||
-        providerAttachment.trustStatus === "trusted_by_policy")
+    if (!providerAttachment) {
+      log.warn(
+        {
+          projectId,
+          agentId,
+          packageName: providerPackageName,
+          pinnedInstallId: providerPackageInstallId,
+        },
+        "selected-skill-provider-package-detached",
+      );
+      if (mode === "enforce") {
+        throw new MaisterError(
+          "PRECONDITION",
+          `Provider package "${providerPackageName}" is not attached to this project at its pinned revision`,
+          { details: { reason: "selected_skill_pin_drift" } },
+        );
+      }
+    } else if (
+      providerAttachment.packageStatus !== "Installed" ||
+      (providerAttachment.trustStatus !== "trusted" &&
+        providerAttachment.trustStatus !== "trusted_by_policy")
     ) {
+      log.warn(
+        {
+          projectId,
+          agentId,
+          packageName: providerPackageName,
+          pinnedInstallId: providerPackageInstallId,
+          packageStatus: providerAttachment.packageStatus,
+          trustStatus: providerAttachment.trustStatus,
+        },
+        "selected-skill-provider-package-untrusted",
+      );
+      if (mode === "enforce") {
+        throw new MaisterError(
+          "PRECONDITION",
+          `Provider package "${providerPackageName}" is untrusted or not installed`,
+          { details: { reason: "selected_skill_untrusted" } },
+        );
+      }
+    } else {
       for (const imp of providerImports) {
         const skillsRoot = path.join(
           /* turbopackIgnore: true */ imp.installedPath,

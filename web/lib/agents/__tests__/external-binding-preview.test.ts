@@ -77,7 +77,7 @@ describe("external-binding inspectBinding preview validation (R17)", () => {
     resolveAgentSelectedSkillsMock.mockResolvedValue({ drift: [] });
   });
 
-  it("reports taskParticipation=automatic eligibility blockers on update", async () => {
+  it("passes proposed update settings to eligibility evaluation and returns exact blockers", async () => {
     lockBindingImpactMock.mockResolvedValue({
       guard: {
         installRevision: "inst-1",
@@ -113,8 +113,9 @@ describe("external-binding inspectBinding preview validation (R17)", () => {
       blockers: ["runner_unavailable"],
     });
 
+    const tx = fakeTx({ link: [{ enabled: true, taskParticipation: "off" }] });
     const result = await inspectBinding(
-      fakeTx({ link: [{ enabled: true, taskParticipation: "off" }] }),
+      tx,
       { projectId: "proj-1", agentId: "team:dev" },
       "tok-1",
       {
@@ -127,11 +128,70 @@ describe("external-binding inspectBinding preview validation (R17)", () => {
       },
     );
 
-    expect(evaluateAttachmentTaskEligibilityMock).toHaveBeenCalledOnce();
-    expect(result.blockers).toContain("runner_unavailable");
+    expect(evaluateAttachmentTaskEligibilityMock).toHaveBeenCalledWith(
+      tx,
+      expect.objectContaining({
+        projectId: "proj-1",
+        linkId: "link-1",
+        requireOptIn: false,
+        candidate: {
+          taskParticipation: "automatic",
+        },
+      }),
+    );
+    expect(result.blockers).toEqual(["runner_unavailable"]);
   });
 
-  it("reports P6/P7 blockers during attach preview (flow-backed refusal, skill pin error, MCP override error, delivery restriction)", async () => {
+  it("skips task eligibility evaluation on update when attachment is disabled and returns empty blockers", async () => {
+    lockBindingImpactMock.mockResolvedValue({
+      guard: {
+        installRevision: "inst-1",
+        linkId: "link-1",
+        expectedRevision: 2,
+        schedulesRevision: 1,
+      },
+      impacts: [],
+      assignedTaskIds: [],
+      activeAssignedTaskIds: [],
+    });
+    resolveEffectiveAgentDefinitionMock.mockResolvedValue({
+      packageName: "team",
+      packageInstallId: "inst-1",
+      parsed: {
+        id: "team:dev",
+        name: "Developer",
+        mode: "session",
+        kind: "code_delivery",
+        workspace: "worktree",
+        triggers: ["manual"],
+        riskTier: "write",
+        flow: null,
+        role: null,
+        config: null,
+        capabilityProfile: { skills: [], mcps: [] },
+        platformMcp: false,
+      },
+    });
+
+    const result = await inspectBinding(
+      fakeTx({ link: [{ enabled: true, taskParticipation: "manual" }] }),
+      { projectId: "proj-1", agentId: "team:dev" },
+      "tok-1",
+      {
+        action: "update",
+        installRevision: "inst-1",
+        linkId: "link-1",
+        expectedRevision: 2,
+        schedulesRevision: 1,
+        enabled: false,
+      },
+    );
+
+    expect(evaluateAttachmentTaskEligibilityMock).not.toHaveBeenCalled();
+    expect(result.blockers).toEqual([]);
+  });
+
+  it("reports P6/P7 blockers with exact enforcement arguments during attach preview", async () => {
     lockBindingImpactMock.mockResolvedValue({
       guard: {
         installRevision: "inst-1",
@@ -156,6 +216,7 @@ describe("external-binding inspectBinding preview validation (R17)", () => {
         riskTier: "write",
         flow: "team:build",
         role: null,
+        taskQualification: null,
         config: null,
         capabilityProfile: { skills: [], mcps: ["github"] },
         platformMcp: false,
@@ -185,6 +246,15 @@ describe("external-binding inspectBinding preview validation (R17)", () => {
         },
       ],
     });
+    const pin = {
+      packageName: "team",
+      attachmentId: "att-1",
+      packageInstallId: "inst-1",
+      resolvedRevision: "rev-1",
+      bundleId: "team-skills",
+      slug: "review",
+      treeDigest: "a".repeat(64),
+    };
 
     const result = await inspectBinding(
       tx,
@@ -195,17 +265,7 @@ describe("external-binding inspectBinding preview validation (R17)", () => {
         installRevision: "inst-1",
         enabled: true,
         taskParticipation: "automatic",
-        selectedSkillPins: [
-          {
-            packageName: "team",
-            attachmentId: "att-1",
-            packageInstallId: "inst-1",
-            resolvedRevision: "rev-1",
-            bundleId: "team-skills",
-            slug: "review",
-            treeDigest: "a".repeat(64),
-          },
-        ],
+        selectedSkillPins: [pin],
         toolAuthorityOverride: {
           allowedMcpServers: ["github", "unknown-mcp"],
         },
@@ -216,17 +276,127 @@ describe("external-binding inspectBinding preview validation (R17)", () => {
       },
     );
 
+    expect(resolveAgentSelectedSkillsMock).toHaveBeenCalledWith(tx, {
+      projectId: "proj-1",
+      agentId: "team:flow-agent",
+      providerPackageName: "team",
+      providerPackageInstallId: "inst-1",
+      declaredSkills: [],
+      selectedSkillPins: [pin],
+      mode: "enforce",
+    });
     expect(readPackageMcpScopesMock).toHaveBeenCalledWith(
       tx,
       "proj-1",
       "inst-1",
     );
-    expect(result.blockers).toContain(
+    expect(result.blockers).toEqual([
       "flow_agent_capability_override_unsupported",
+      "selected_skill_drifted",
+      "tool_authority_exceeds_ceiling",
+      "delivery_policy_restricted",
+      "flow_bound",
+    ]);
+  });
+
+  it("reports detach blockers for active and assigned tasks and clears non-active blocker when clearAssignedTasks=true", async () => {
+    resolveEffectiveAgentDefinitionMock.mockResolvedValue({
+      packageName: "team",
+      packageInstallId: "inst-1",
+      parsed: {
+        id: "team:dev",
+        name: "Developer",
+        mode: "session",
+        kind: "code_delivery",
+        workspace: "worktree",
+        triggers: ["manual"],
+        riskTier: "write",
+        flow: null,
+        role: null,
+        config: null,
+        capabilityProfile: { skills: [], mcps: [] },
+        platformMcp: false,
+      },
+    });
+
+    lockBindingImpactMock.mockResolvedValueOnce({
+      guard: {
+        installRevision: "inst-1",
+        linkId: "link-1",
+        expectedRevision: 3,
+        schedulesRevision: 1,
+      },
+      impacts: [],
+      assignedTaskIds: ["task-1"],
+      activeAssignedTaskIds: ["task-1"],
+    });
+    const activeBlocked = await inspectBinding(
+      fakeTx({}),
+      { projectId: "proj-1", agentId: "team:dev" },
+      "tok-1",
+      {
+        action: "detach",
+        installRevision: "inst-1",
+        linkId: "link-1",
+        expectedRevision: 3,
+        schedulesRevision: 1,
+        clearAssignedTasks: true,
+      },
     );
-    expect(result.blockers).toContain("selected_skill_drifted");
-    expect(result.blockers).toContain("tool_authority_exceeds_ceiling");
-    expect(result.blockers).toContain("delivery_policy_restricted");
-    expect(result.blockers).toContain("flow_bound");
+
+    expect(activeBlocked.blockers).toEqual(["agent_detach_active_owner"]);
+
+    lockBindingImpactMock.mockResolvedValueOnce({
+      guard: {
+        installRevision: "inst-1",
+        linkId: "link-1",
+        expectedRevision: 3,
+        schedulesRevision: 1,
+      },
+      impacts: [],
+      assignedTaskIds: ["task-1"],
+      activeAssignedTaskIds: [],
+    });
+    const needsClear = await inspectBinding(
+      fakeTx({}),
+      { projectId: "proj-1", agentId: "team:dev" },
+      "tok-1",
+      {
+        action: "detach",
+        installRevision: "inst-1",
+        linkId: "link-1",
+        expectedRevision: 3,
+        schedulesRevision: 1,
+      },
+    );
+
+    expect(needsClear.blockers).toEqual(["agent_detach_assigned_tasks_exist"]);
+
+    lockBindingImpactMock.mockResolvedValueOnce({
+      guard: {
+        installRevision: "inst-1",
+        linkId: "link-1",
+        expectedRevision: 3,
+        schedulesRevision: 1,
+      },
+      impacts: [],
+      assignedTaskIds: ["task-1"],
+      activeAssignedTaskIds: [],
+    });
+    const cleared = await inspectBinding(
+      fakeTx({}),
+      { projectId: "proj-1", agentId: "team:dev" },
+      "tok-1",
+      {
+        action: "detach",
+        installRevision: "inst-1",
+        linkId: "link-1",
+        expectedRevision: 3,
+        schedulesRevision: 1,
+        clearAssignedTasks: true,
+      },
+    );
+
+    expect(cleared.blockers).toEqual([]);
   });
 });

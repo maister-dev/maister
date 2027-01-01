@@ -42,13 +42,23 @@ import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
   acceptInteractiveTaskLaunch,
   acceptConcurrentInteractiveTaskLaunch,
+  acceptServerTaskLaunch,
   commitPreparedTaskLaunch,
   interactiveTaskLaunchAuthority,
   prepareTaskLaunchRequest,
+  serverTaskLaunchRequest,
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
+import {
+  claimScheduledLaunch,
+  createScheduledLaunch,
+} from "@/lib/scheduled-launches/service";
+import { scheduledTaskLaunchSource } from "@/lib/scheduled-launches/launch-authority";
+import { MaisterError } from "@/lib/errors";
 import { getLatestPrimaryRun, getLatestPrimaryRunsByTaskIds } from "@/lib/tasks/primary-execution";
 import { getTaskDetail } from "@/lib/queries/task-detail";
+import { loadRunManifest } from "@/lib/queries/run-manifest";
+import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { completeTaskInTransaction } from "@/lib/services/task-completion";
 import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
 import { assertFrozenTaskAgentCurrent } from "@/lib/tasks/launch-agent-execution";
@@ -91,6 +101,7 @@ import {
   assertFrozenTaskLaunchCurrent,
 } from "@/lib/tasks/launch-execution";
 import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-package-delivery";
+import * as runsService from "@/lib/services/runs";
 import {
   launchRun,
   launchRunStaged,
@@ -98,6 +109,7 @@ import {
 } from "@/lib/services/runs";
 import {
   attachPackage,
+  detachPackage,
   installPackageRevision,
   upgradeAttachment,
 } from "@/lib/packages/attach";
@@ -175,7 +187,7 @@ afterEach(async () => {
   }
 });
 
-async function task(): Promise<typeof tasks.$inferSelect> {
+async function task(flowId = fixture.flowId): Promise<typeof tasks.$inferSelect> {
   const [row] = await database.db
     .insert(tasks)
     .values({
@@ -184,7 +196,7 @@ async function task(): Promise<typeof tasks.$inferSelect> {
       number: ++sequence,
       title: "Displayed launch",
       prompt: "Execute the displayed request",
-      flowId: fixture.flowId,
+      flowId,
       runnerId: fixture.runnerId,
     })
     .returning();
@@ -2238,6 +2250,77 @@ it("LA04 freezes the actual revision manifest between preview, acceptance and ru
   ).toBe("queued");
 });
 
+it.each(["detach", "upgrade"] as const)(
+  "package %s protects a live primary launch and preserves its settled Flow witness and manifest",
+  async (operation) => {
+    const db = database.db;
+    const name = `history-${operation}`;
+    const home = vi.spyOn(os, "homedir").mockReturnValue(root);
+
+    onTestFinished(() => { home.mockRestore(); });
+    const install = async (version: string, member: string) => {
+      const source = path.join(root, name, version);
+
+      await mkdir(path.join(source, member), { recursive: true });
+      await writeFile(path.join(source, member, "flow.yaml"),
+        `schemaVersion: 1\nname: ${member}\ncompat: {engine_min: 3.0.0}\nnodes:\n  - id: check\n    type: cli\n    action: {command: echo ok}\n    transitions: {success: done}\n`);
+      await writeFile(path.join(source, "maister-package.yaml"),
+        `schemaVersion: 1\nname: ${name}\nflows: [{id: ${member}, path: ${member}}]\n`);
+
+      return installPackageRevision({ source, version, trustStatus: "trusted", db });
+    };
+    const project = { db, projectId: fixture.projectId, projectSlug: fixture.projectId, workspaceRoot: fixture.repo };
+    const original = await install("v1", "original");
+    const attachment = await attachPackage({ ...project, packageInstallId: original.id });
+
+    if (!attachment) throw new Error("Missing package attachment");
+    const { attachmentId, memberFlows: [{ flowRowId }] } = attachment;
+    const replacement = operation === "upgrade" ? await install("v2", "replacement") : null;
+    const removeMember = () => replacement
+      ? upgradeAttachment({ ...project, attachmentId, packageInstallId: replacement.id })
+      : detachPackage({ ...project, attachmentId });
+    const row = await task(flowRowId);
+    const accepted = await acceptInteractiveTaskLaunch(db, await interactiveTaskLaunchPrincipal(), {
+      taskId: row.id,
+      expectedTaskRevision: row.revision,
+      expectedSettingsToken: await taskLaunchSettingsToken(db, row.id),
+    }, randomUUID());
+    const bound = await prepareTaskLaunchIntent(db, accepted.intentId);
+
+    expect(bound.state).toBe("run_bound");
+    const runId = bound.runId!;
+    const before = await getLatestPrimaryRun(row.id, db);
+    const manifest = await loadRunManifest(runId, db);
+
+    expect(before).toMatchObject({
+      id: runId, status: "Pending", flowId: flowRowId, flowRevisionId: expect.any(String),
+      executionRole: "primary", executionWitness: { targetKind: "flow", flowId: flowRowId },
+    });
+    expect(manifest).toMatchObject({ compatible: true, flowId: flowRowId });
+    await expect(db.update(runs).set({ flowId: null }).where(eq(runs.id, runId)))
+      .rejects.toMatchObject({ cause: { code: "23514", constraint: "runs_primary_execution_immutable" } });
+    await expect(removeMember()).rejects.toMatchObject({
+      code: "PRECONDITION", details: { reason: "package_run_pinned" },
+    });
+    await db.transaction(async (tx) => {
+      await tx.update(runs).set({ status: "Done", endedAt: new Date() }).where(eq(runs.id, runId));
+      await releaseAssignmentForRun(tx, runId, "done");
+    });
+    await expect(removeMember()).resolves.toEqual(replacement ? { upgraded: true } : { detached: true });
+    expect(await db.select().from(flows).where(eq(flows.id, flowRowId))).toEqual([]);
+    const [unassigned] = await db.select().from(tasks).where(eq(tasks.id, row.id));
+
+    expect(unassigned).toMatchObject({ flowId: null, targetRevision: row.targetRevision + 1 });
+    await expect(db.update(runs).set({ flowRevisionId: null }).where(eq(runs.id, runId)))
+      .rejects.toMatchObject({ cause: { code: "23514", constraint: "runs_primary_execution_immutable" } });
+    expect(await getLatestPrimaryRun(row.id, db)).toMatchObject({
+      id: runId, status: "Done", flowId: null, flowRevisionId: before!.flowRevisionId,
+      primaryAttemptNumber: before!.primaryAttemptNumber, executionWitness: before!.executionWitness,
+    });
+    expect(await loadRunManifest(runId, db)).toEqual(manifest);
+  },
+);
+
 it("CAP-03 dispatches the same materialized Run after an attachment and an adoption while preserving independent authority", async () => {
   vi.stubEnv("MAISTER_WORKTREES_ROOT", `${root}/worktrees`);
   vi.stubEnv("MAISTER_RUNTIME_ROOT", `${root}/runtime`);
@@ -2835,4 +2918,213 @@ it("IT-DTA-05 freezes assigned primary agent launches, versions attachment diges
     }
   }
   await expect(assertFrozenTaskAgentCurrent(db, storedIntent)).resolves.toBeUndefined();
+});
+
+it("caps transient EXECUTOR_UNAVAILABLE preparation retries at 3 and moves cleanly to held without hitting task_launch_intents_shape_check (23514)", async () => {
+  const db = database.db;
+  const principal = await interactiveTaskLaunchPrincipal();
+  const targetTask = await task();
+  const accepted = await acceptInteractiveTaskLaunch(
+    db,
+    principal,
+    {
+      taskId: targetTask.id,
+      expectedTaskRevision: targetTask.revision,
+      expectedSettingsToken: await taskLaunchSettingsToken(db, targetTask.id),
+    },
+    randomUUID(),
+  );
+
+  const spy = vi
+    .spyOn(runsService, "launchAcceptedTaskRun")
+    .mockRejectedValue(
+      new MaisterError("EXECUTOR_UNAVAILABLE", "transient supervisor timeout", {
+        details: { reason: "timeout" },
+      }),
+    );
+
+  try {
+    // Attempt 1 -> queued, attempts = 1
+    const r1 = await prepareTaskLaunchIntent(db, accepted.intentId);
+
+    expect(r1.state).toBe("queued");
+    const [row1] = await db
+      .select({
+        state: taskLaunchIntents.state,
+        attempts: taskLaunchIntents.attempts,
+        reason: taskLaunchIntents.reason,
+        stateVersion: taskLaunchIntents.stateVersion,
+      })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+
+    expect(row1).toMatchObject({
+      state: "queued",
+      attempts: 1,
+      reason: "timeout",
+    });
+
+    // Attempt 2 -> queued, attempts = 2
+    await db
+      .update(taskLaunchIntents)
+      .set({ dueAt: new Date(Date.now() - 1_000) })
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+    const r2 = await prepareTaskLaunchIntent(db, accepted.intentId);
+
+    expect(r2.state).toBe("queued");
+    const [row2] = await db
+      .select({
+        state: taskLaunchIntents.state,
+        attempts: taskLaunchIntents.attempts,
+      })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+
+    expect(row2).toEqual({ state: "queued", attempts: 2 });
+
+    // Attempt 3 -> held, attempts = 3 (exhausted within CHECK attempts BETWEEN 0 AND 3)
+    await db
+      .update(taskLaunchIntents)
+      .set({ dueAt: new Date(Date.now() - 1_000) })
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+    const r3 = await prepareTaskLaunchIntent(db, accepted.intentId);
+
+    expect(r3.state).toBe("held");
+    const [row3] = await db
+      .select({
+        state: taskLaunchIntents.state,
+        attempts: taskLaunchIntents.attempts,
+        reason: taskLaunchIntents.reason,
+        stateVersion: taskLaunchIntents.stateVersion,
+      })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+
+    expect(row3).toMatchObject({
+      state: "held",
+      attempts: 3,
+      reason: "timeout",
+    });
+
+    // Subsequent preparation poll on the held intent at attempts = 3 remains cleanly held at 3, no 23514 crash.
+    const r4 = await prepareTaskLaunchIntent(db, accepted.intentId);
+
+    expect(r4.state).toBe("held");
+    const [row4] = await db
+      .select({
+        state: taskLaunchIntents.state,
+        attempts: taskLaunchIntents.attempts,
+        reason: taskLaunchIntents.reason,
+      })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+
+    expect(row4).toEqual({
+      state: "held",
+      attempts: 3,
+      reason: "timeout",
+    });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("PRIMARY_FLOW_SERVER_SOURCE_KINDS integration witness: scheduled_task server source stamps execution_role='primary' and primary_attempt_number on the bound Run", async () => {
+  vi.stubEnv("MAISTER_WORKTREES_ROOT", `${root}/worktrees`);
+  vi.stubEnv("MAISTER_RUNTIME_ROOT", `${root}/runtime`);
+  try {
+    const db = database.db;
+    const targetTask = await task();
+    const qualification = await prepareTaskQualification(db, {
+      projectId: fixture.projectId,
+      taskId: targetTask.id,
+      author: { kind: "user", identity: fixture.userId, userId: fixture.userId },
+      request: {
+        requestKey: randomUUID(),
+        expectedInputRevision: 1,
+        expectedQualificationRevision: null,
+        qualification: qualificationFixture(),
+        enqueue: false,
+      },
+    });
+
+    await db.transaction(qualification.apply);
+    const now = new Date();
+    const fireAt = new Date(
+      Math.floor((now.getTime() - 60_000) / 60_000) * 60_000,
+    );
+    const createdAt = new Date(fireAt.getTime() - 120_000);
+    const created = await createScheduledLaunch({
+      projectId: fixture.projectId,
+      taskId: targetTask.id,
+      actorUserId: fixture.userId,
+      idempotencyKey: `primary-witness-${randomUUID()}`,
+      scheduledLocalTime: fireAt.toISOString().slice(0, 16),
+      timezone: "UTC",
+      launchRequest: { flowId: fixture.flowId },
+      now: createdAt,
+      db,
+    });
+    const claim = await claimScheduledLaunch({
+      scheduledLaunchId: created.intent.id,
+      projectId: fixture.projectId,
+      source: "tick",
+      now,
+      db,
+    });
+    const source = await scheduledTaskLaunchSource(db, {
+      scheduledLaunchId: created.intent.id,
+      reservationId: claim.reservation.id,
+      claimId: claim.claimId,
+      claimFence: claim.claimFence,
+    });
+    const req = await serverTaskLaunchRequest(db, source, {
+      taskId: targetTask.id,
+      flowId: fixture.flowId,
+    });
+    const accepted = await acceptServerTaskLaunch(
+      db,
+      source,
+      req,
+      claim.reservation.id,
+    );
+
+    const [storedIntent] = await db
+      .select({ executionWitness: taskLaunchIntents.executionWitness })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+
+    expect(storedIntent.executionWitness).toMatchObject({
+      version: 1,
+      role: "primary",
+      targetKind: "flow",
+      flowId: fixture.flowId,
+    });
+
+    const bound = await prepareTaskLaunchIntent(db, accepted.intentId);
+
+    expect(bound.state).toBe("run_bound");
+    expect(bound.runId).toBe(claim.reservation.runId);
+    const [boundRun] = await db
+      .select({
+        id: runs.id,
+        executionRole: runs.executionRole,
+        primaryAttemptNumber: runs.primaryAttemptNumber,
+      })
+      .from(runs)
+      .where(eq(runs.id, bound.runId!));
+
+    expect(boundRun).toEqual({
+      id: claim.reservation.runId,
+      executionRole: "primary",
+      primaryAttemptNumber: claim.reservation.taskAttemptNumber,
+    });
+
+    const latest = await getLatestPrimaryRun(targetTask.id, db);
+
+    expect(latest?.id).toBe(claim.reservation.runId);
+    expect(latest?.executionRole).toBe("primary");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

@@ -66,8 +66,11 @@ anthropic_compatible`, policies `default | dangerously_skip_permissions`;
   `not_required`; required rows become effective only when diagnostics carry
   successful read-only-session smoke evidence. Each row also declares
   `nativeSubagentProhibitionSmoke: "required"` in lockstep with
-  `supervisor/src/adapter-registry.ts` (ADR-255 P6): native runner subagent
-  prohibition remains unproven until fresh tuple-bound smoke evidence is cached.
+  `supervisor/src/adapter-registry.ts` (ADR-255 P6): the diagnostics/cache
+  schema and fail-closed launch/resume gate are **Implemented**, while the live
+  `adapter-smoke` prohibition probe/producer is **Designed**, so native runner
+  subagent prohibition remains unproven and unavailable until that producer is
+  implemented and caches fresh tuple-bound evidence.
   Gemini/OpenCode/MiMo/Antigravity CLI (`agy`) are code-owned adapter
   families, not operator-created arbitrary commands.
 - **Runner presets** — static templates (`platformRunnerPresetRows()`) offered

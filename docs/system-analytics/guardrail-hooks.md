@@ -87,15 +87,19 @@ optional claude-native backend delivered through a clean seam.
   `readOnlySession`), surfaced through `GET /diagnostics`. An adapter enforces only
   once its dimension is cached `ok`; see [`configuration.md`](../configuration.md)
   (`MAISTER_ADAPTER_SMOKE_CACHE_PATH`) + [`getting-started.md`](../getting-started.md).
-- **`forbidNativeSubagents` & `nativeSubagentProhibition` evidence** _(Implemented — ADR-255 P6)_ —
+- **`forbidNativeSubagents` & `nativeSubagentProhibition` evidence** _(runtime seam & fail-closed gate Implemented — ADR-255 P6; live `adapter-smoke` prohibition producer Designed)_ —
   an optional boolean on `SessionEnforcementProfile` denying recognized native
   runner subagent spawn tools (`Agent`, `Task`, `Subagent`, `spawn_agent`,
   `delegate_subagent`, `subagent_spawn`) inside `resolveCapabilityGuardDecision`
-  before child execution. Armed only when `agent_project_links.native_subagent_policy`
-  is `forbidden` AND fresh host/adapter/version/mode/policy-digest/resume evidence
-  is confirmed in `diagnostics.adapters[].smoke.nativeSubagentProhibition`; any
-  unproven, stale, `pending_smoke`, or `dangerously_skip_permissions` tuple blocks
-  before session create and resume.
+  before child execution. The runtime seam, diagnostics/cache schema, and
+  fail-closed launch/resume reader are **Implemented**, while the live
+  `adapter-smoke` probe that produces `nativeSubagentProhibition` evidence is
+  **Designed**. Armed only when `agent_project_links.native_subagent_policy`
+  is `forbidden` AND fresh host/adapter/version/mode/policy-digest/resume
+  evidence is confirmed in `diagnostics.adapters[].smoke.nativeSubagentProhibition`;
+  any unproven, stale, `pending_smoke`, or `dangerously_skip_permissions` tuple
+  blocks before session create and resume (so `forbidden` fails closed until the
+  live smoke producer is implemented).
 
 ## Rule × lifecycle matrix (frozen)
 
@@ -494,8 +498,12 @@ captured before attachment controls. A fresh attempt computes a new profile.
 Some launches are gated on **cached live-adapter smoke evidence** written by
 `pnpm -C supervisor smoke:acp --cache <path>` into `MAISTER_ADAPTER_SMOKE_CACHE_PATH`.
 The following two probes update independent dimensions of the same cache.
-Neither qualifies native-subagent prohibition. That control needs its own
-`nativeSubagentProhibition` evidence for the current runtime and policy digest.
+Neither qualifies native-subagent prohibition. The live `adapter-smoke`
+prohibition probe/producer for `nativeSubagentProhibition` is **Designed** (not
+yet implemented in `smoke:acp`); the diagnostics/cache schema and fail-closed
+reader are **Implemented**, so `nativeSubagentPolicy = "forbidden"` refuses
+launch and resume until that producer is implemented and caches verified
+evidence for the current runtime and policy digest.
 
 | Dimension | Ritual command | Gates | Pass criterion (per adapter) |
 | --- | --- | --- | --- |

@@ -207,7 +207,7 @@ function validateAgentDefinitionFile(
           : undefined;
 
       if (
-        engineMin !== undefined &&
+        engineMin === undefined ||
         !semverGte(engineMin, AGENT_ROUTE_WHEN_ENGINE_MIN)
       ) {
         issues.push({

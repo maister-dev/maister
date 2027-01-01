@@ -58,7 +58,7 @@ async function installCoreFixture(): Promise<string> {
     inventory: {
       skills: [],
       agents: [],
-      platformAgents: ["triager", "improver"],
+      platformAgents: ["improver"],
     },
   };
 

@@ -250,6 +250,11 @@ export function getAdapterSupportById(
   return ADAPTER_SUPPORT.find((adapter) => adapter.id === adapterId);
 }
 
+/** Assigned sessions can continue in place only with verified adapter support. */
+export function supportsAssignedSessionResume(adapter: string | null | undefined): boolean {
+  return !!adapter && getAdapterSupportById(adapter)?.resumeStrategy === "session_resume";
+}
+
 // ADR-179: the accessor that makes `mcpTransports` load-bearing. It was dead
 // data with zero readers repo-wide, which is why the documented
 // "agent-unsupported transport" edge case was never implemented. An unknown

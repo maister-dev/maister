@@ -2,9 +2,10 @@
 // CONTENT (a maister-agents/triager.md shipped in maister-plugins). Its
 // acceptance is that the real parser accepts it and yields the declared shape:
 // the 5 config params, risk_tier=read_only, workspace=repo_read, no flow, and the
-// domain_event + manual triggers. The maister-repo fixture under
-// fixtures/core-package/ is byte-identical to the maister-plugins deliverable,
-// so this test does not depend on the sibling repo being present.
+// domain_event + manual triggers. The canonical hermetic fixture under
+// test-support/fixtures/operational-core/ is byte-identical to the
+// maister-plugins deliverable, so this test does not depend on the sibling repo
+// being present.
 import { readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -13,12 +14,8 @@ import { describe, expect, it } from "vitest";
 import { parseAgentDefinition } from "@/lib/agents/definition";
 
 const TRIAGER_MD = readFileSync(
-  path.join(
-    __dirname,
-    "fixtures",
-    "core-package",
-    "maister-agents",
-    "triager.md",
+  path.resolve(
+    "test-support/fixtures/operational-core/maister-agents/triager.md",
   ),
   "utf8",
 );

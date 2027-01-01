@@ -10,7 +10,8 @@ import { splitQualifiedAgentId } from "./effective";
 
 import { MaisterError } from "@/lib/errors";
 import { contentDigest } from "@/lib/evaluations/digest";
-import { lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
+import { lockTaskLaunchRowsByTaskIdsForEdit } from "@/lib/tasks/launch-edit";
+import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 
 export const bindingReviewSchema = z.strictObject({
   installRevision: z.string().min(1).nullable(),
@@ -154,8 +155,13 @@ export async function readBindingImpact(
   return current;
 }
 
-/** Reserve assigned tasks before the project lock, including token write claims.
- * The binding lock below verifies that this set did not change in between. */
+/**
+ * Reserve assigned tasks with advisory locks only before the project lock,
+ * including token write claims. Row-level locks (`runs -> intents/requests ->
+ * tasks -> agent_project_links`) are acquired inside `lockBindingImpact`
+ * strictly after `projects FOR NO KEY UPDATE` to match canonical lock order
+ * (`detachPackage`, `tryStartRun`, `launch-first-dispatch`).
+ */
 export async function reserveDetachTasks(
   tx: SqlTransaction,
   { projectId, agentId }: BindingTarget,
@@ -172,7 +178,7 @@ export async function reserveDetachTasks(
   `);
   const taskIds = rows.map((row) => z.string().parse(row.id));
   for (const taskId of taskIds)
-    await lockTaskLaunchesForEdit(tx as Db, projectId, taskId);
+    await lockTaskLaunchReservation(tx as Db, taskId);
 
   return taskIds;
 }
@@ -193,12 +199,14 @@ export async function lockBindingImpact(
   await tx.execute(
     sql`SELECT id FROM projects WHERE id=${projectId} FOR NO KEY UPDATE`,
   );
-  if (preLockedTaskIds) {
-    for (const taskId of preLockedTaskIds) {
-      await tx.execute(
-        sql`SELECT id FROM tasks WHERE id = ${taskId} FOR UPDATE`,
-      );
-    }
+  if (preLockedTaskIds && preLockedTaskIds.length > 0) {
+    await lockTaskLaunchRowsByTaskIdsForEdit(
+      tx as Db,
+      preLockedTaskIds.map((id) => ({ id, projectId })),
+    );
+    await tx.execute(
+      sql`SELECT id FROM tasks WHERE project_id = ${projectId} AND id = ANY(${sql.param([...preLockedTaskIds])}::text[]) ORDER BY id FOR UPDATE`,
+    );
   }
   await tx.execute(sql`SELECT id FROM agents WHERE id=${agentId} FOR SHARE`);
   await tx.execute(sql`SELECT pin.id FROM project_package_attachments pin JOIN package_installs i ON i.id=pin.package_install_id

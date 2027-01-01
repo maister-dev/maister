@@ -77,10 +77,12 @@ import {
   operationalLaunchLog,
   operationalRequiresSessionResume,
 } from "@/lib/agents/operational-remote-launch";
-import { retryDigest } from "@/lib/agents/retry-digest";
 import { retryRefusal } from "@/lib/agents/retry-guards";
 import { assertAgentRetryClaim } from "@/lib/agents/retry-ownership";
-import { assertNativeSubagentPolicySupported } from "@/lib/agents/execution-policy";
+import {
+  assertNativeSubagentPolicySupported,
+  nativeSubagentPolicyDigest,
+} from "@/lib/agents/execution-policy";
 import { resolveAgentToolEnforcementProfile } from "@/lib/agents/tool-authority";
 import { resolveCurrentAgentMcps } from "@/lib/agents/project-instance-profile";
 import { assertReadOnlySessionEvidence } from "@/lib/agents/runner-readonly-evidence";
@@ -1162,10 +1164,19 @@ async function preflightHostReadinessAndSource(
   // ADR-255 (P6/DAD-06 + EDGE-DAD-01): enforce native-subagent prohibition and
   // strict tool/MCP authority evidence BEFORE session allocation/worktree creation.
   const nativeSubagentPolicy = ctx.link.nativeSubagentPolicy ?? "inherited";
-  const policyDigest = retryDigest({
-    toolAuthorityOverride: ctx.link.toolAuthorityOverride ?? null,
+  const policyDigest = nativeSubagentPolicyDigest(
+    ctx.link.toolAuthorityOverride ?? null,
     nativeSubagentPolicy,
-  });
+  );
+  const requiredIsolationSlot = protectedLaunch
+    ? acceptedIsolation?.slots.find((slot) => slot.required)
+    : undefined;
+  const isolationPolicyCeiling = requiredIsolationSlot
+    ? {
+        toolIds: requiredIsolationSlot.policy.toolIds,
+        mcpIds: requiredIsolationSlot.policy.mcpIds,
+      }
+    : null;
 
   await assertNativeSubagentPolicySupported({
     policy: nativeSubagentPolicy,
@@ -1197,6 +1208,7 @@ async function preflightHostReadinessAndSource(
       platformFacadeEnabled: ctx.effective.parsed.platformMcp,
       toolAuthorityOverride: ctx.link.toolAuthorityOverride,
       forbidNativeSubagents: nativeSubagentPolicy === "forbidden",
+      isolationPolicyCeiling,
       checkDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
     });
   }

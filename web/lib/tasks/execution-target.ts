@@ -147,6 +147,45 @@ export function proposedAssignmentSettings(
   return { candidate, preloadedAdditionalMcpRefs: patch.additionalMcpRefs };
 }
 
+/** The effective project pin, not the shared catalog definition, owns routing eligibility. */
+export async function evaluateAssignmentPin(
+  agentId: string,
+  pin: AgentInstallPin | undefined,
+  config: typeof agentProjectLinks.$inferSelect.config,
+  files: TaskAgentFiles = taskAgentFiles,
+): Promise<{
+  effective: EffectiveAgentDefinition | null;
+  resolvedConfig: ReturnType<typeof resolveAgentConfig> | null;
+  blockers: AttachmentEligibilityBlocker[];
+}> {
+  const blockers: AttachmentEligibilityBlocker[] = [];
+
+  if (!pin) {
+    return { effective: null, resolvedConfig: null, blockers: ["package_unattached"] };
+  }
+  if (pin.packageStatus !== "Installed") blockers.push("package_not_installed");
+  if (pin.trustStatus !== "trusted" && pin.trustStatus !== "trusted_by_policy")
+    blockers.push("package_untrusted");
+  if (blockers.length > 0) return { effective: null, resolvedConfig: null, blockers };
+
+  let effective: EffectiveAgentDefinition;
+
+  try {
+    effective = await files.definition(agentId, pin);
+  } catch (error) {
+    if (!isMaisterError(error) || !["PRECONDITION", "CONFIG"].includes(error.code))
+      throw error;
+    return { effective: null, resolvedConfig: null, blockers: ["definition_unavailable"] };
+  }
+  blockers.push(...classifyAgentDefinitionForTaskAssignment(effective.parsed));
+  const resolvedConfig = resolveAgentConfig(effective.parsed.config, config);
+
+  if (validateInstanceConfig(effective.parsed.config, resolvedConfig))
+    blockers.push("config_invalid");
+
+  return { effective, resolvedConfig, blockers };
+}
+
 async function evaluateOneAttachment(
   db: Db,
   input: Readonly<{
@@ -187,57 +226,15 @@ async function evaluateOneAttachment(
   if (!agent.enabled) structuralBlockers.push("agent_disabled");
   if (agent.quarantinedAt !== null) structuralBlockers.push("agent_quarantined");
 
-  if (!pin) {
-    structuralBlockers.push("package_unattached");
-  } else {
-    if (pin.packageStatus !== "Installed") {
-      structuralBlockers.push("package_not_installed");
-    }
-    if (
-      pin.trustStatus !== "trusted" &&
-      pin.trustStatus !== "trusted_by_policy"
-    ) {
-      structuralBlockers.push("package_untrusted");
-    }
-  }
+  const { effective, resolvedConfig, blockers: pinBlockers } = await evaluateAssignmentPin(
+    agent.id, pin, link.config, input.agentFiles,
+  );
 
-  let effective: EffectiveAgentDefinition | null = null;
-
-  if (pin && pin.packageStatus === "Installed" && (pin.trustStatus === "trusted" || pin.trustStatus === "trusted_by_policy")) {
-    try {
-      effective = await (input.agentFiles ?? taskAgentFiles).definition(agent.id, pin);
-    } catch (error) {
-      if (
-        !isMaisterError(error) ||
-        !["PRECONDITION", "CONFIG"].includes(error.code)
-      ) {
-        throw error;
-      }
-      structuralBlockers.push("definition_unavailable");
-    }
-  }
-
+  structuralBlockers.push(...pinBlockers);
   let resolvedRunnerId: string | null =
     effectiveRunnerOverride ?? effective?.parsed.runner ?? null;
 
   if (effective) {
-    structuralBlockers.push(
-      ...classifyAgentDefinitionForTaskAssignment(effective.parsed),
-    );
-
-    const resolvedConfig = resolveAgentConfig(
-      effective.parsed.config,
-      link.config,
-    );
-    const configError = validateInstanceConfig(
-      effective.parsed.config,
-      resolvedConfig,
-    );
-
-    if (configError) {
-      structuralBlockers.push("config_invalid");
-    }
-
     // Only check runner, host and isolation when the definition itself is a
     // launchable code_delivery session (worktree, repo_read, or none).
     if (
@@ -579,6 +576,8 @@ export async function evaluateAttachmentTaskEligibility(
     candidate?: Partial<AssignmentSettings>;
     preloadedAdditionalMcpRefs?: readonly string[];
     agentFiles?: TaskAgentFiles;
+    /** Acquire `FOR SHARE` on `agent_project_links` inside a write tx (strictly after `projects`/`tasks` locks). */
+    lockLinkShare?: boolean;
   }>,
 ): Promise<AttachmentTaskEligibility> {
   const requireOptIn = input.requireOptIn ?? true;
@@ -629,11 +628,14 @@ export async function evaluateAttachmentTaskEligibility(
     );
   }
 
-  const [row] = await db
+  const linkQuery = db
     .select({ link: agentProjectLinks, agent: agents })
     .from(agentProjectLinks)
     .innerJoin(agents, eq(agentProjectLinks.agentId, agents.id))
     .where(linkWhere);
+  const [row] = input.lockLinkShare
+    ? await linkQuery.for("share", { of: agentProjectLinks })
+    : await linkQuery;
 
   if (!row) {
     return {

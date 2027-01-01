@@ -8,8 +8,11 @@ import type { SessionEnforcementProfile } from "@/lib/flows/enforcement-profile"
 
 import pino from "pino";
 
-import { assertNativeSubagentPolicySupported } from "./execution-policy";
-import { retryDigest } from "./retry-digest";
+import { agentAuthorityInputError } from "../../../runtime/agent-tool-authority";
+import {
+  assertNativeSubagentPolicySupported,
+  nativeSubagentPolicyDigest,
+} from "./execution-policy";
 import { capabilityAgentSchema } from "@/lib/config.schema";
 import { assertCapabilityGuardEvidence } from "@/lib/flows/enforcement-evidence";
 import {
@@ -49,6 +52,10 @@ export async function resolveAgentSessionGuard(input: {
   toolAuthorityOverride: AgentToolAuthorityOverride | null;
   effectiveExternalMcps: readonly string[];
   platformFacadeEnabled: boolean;
+  isolationPolicyCeiling?: Readonly<{
+    toolIds?: readonly string[];
+    mcpIds?: readonly string[];
+  }> | null;
   checkDiagnostics: () => Promise<SupervisorDiagnosticsStatus>;
 }): Promise<SessionEnforcementProfile | undefined> {
   const { runner, nativeSubagentPolicy, toolAuthorityOverride } = input;
@@ -62,7 +69,10 @@ export async function resolveAgentSessionGuard(input: {
     adapter: runner.adapter,
     permissionPolicy: runner.permissionPolicy,
     mode: input.mode,
-    policyDigest: retryDigest({ toolAuthorityOverride, nativeSubagentPolicy }),
+    policyDigest: nativeSubagentPolicyDigest(
+      toolAuthorityOverride,
+      nativeSubagentPolicy,
+    ),
     isResume: input.isResume,
     checkDiagnostics,
   });
@@ -75,6 +85,7 @@ export async function resolveAgentSessionGuard(input: {
     platformFacadeEnabled: input.platformFacadeEnabled,
     toolAuthorityOverride,
     forbidNativeSubagents: native.forbidNativeSubagents,
+    isolationPolicyCeiling: input.isolationPolicyCeiling,
     checkDiagnostics,
   });
   return authority.enforcementProfile;
@@ -86,22 +97,10 @@ export function assertAgentToolAuthority(
   override: AgentToolAuthorityOverride | null,
 ): void {
   if (!override) return;
-  if (override.allowedTools?.length === 0)
-    throw new MaisterError(
-      "CONFIG",
-      "Tool enforcement requires a non-empty allowedTools set",
-      { details: { reason: "empty_tools_allowlist" } },
-    );
-  if (
-    override.strictEnforcement &&
-    !override.allowedTools &&
-    !override.allowedMcpServers
-  )
-    throw new MaisterError(
-      "CONFIG",
-      "Strict enforcement requires a tool or MCP allowlist",
-      { details: { reason: "missing_authority_allowlist" } },
-    );
+  const invalid = agentAuthorityInputError(override);
+
+  if (invalid)
+    throw new MaisterError("CONFIG", invalid.message, { details: { reason: invalid.reason } });
 
   const withheld = new Set(override.withheldOptionalMcps);
   const allowed =
@@ -278,13 +277,11 @@ export async function resolveAgentToolEnforcementProfile(input: {
   }
 
   const ceilingTools =
-    input.isolationPolicyCeiling?.toolIds &&
-    input.isolationPolicyCeiling.toolIds.length > 0
+    input.isolationPolicyCeiling?.toolIds !== undefined
       ? new Set(input.isolationPolicyCeiling.toolIds)
       : null;
   const ceilingMcps =
-    input.isolationPolicyCeiling?.mcpIds &&
-    input.isolationPolicyCeiling.mcpIds.length > 0
+    input.isolationPolicyCeiling?.mcpIds !== undefined
       ? new Set(input.isolationPolicyCeiling.mcpIds)
       : null;
 

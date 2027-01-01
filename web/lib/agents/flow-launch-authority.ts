@@ -37,7 +37,7 @@ import {
 import { createTaskLaunchServerSource } from "@/lib/tasks/launch-server-source";
 import { projectCommentCarrierMatchesSource } from "@/lib/specialist-assignments/project-source-handoff";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
-import { agentTargetMetadataToken } from "@/lib/tasks/launch-agent-resolution";
+import { agentTargetMetadataToken, agentTargetMetadataTokens } from "@/lib/tasks/launch-agent-resolution";
 import { taskExecutionChildAdmissionProof } from "@/lib/tasks/qualification-admission";
 
 type AgentFlowLaunchInput = LaunchAgentRunInput & Readonly<{ taskId: string }>;
@@ -385,12 +385,13 @@ export async function assertStoredAgentTriggerLaunchSource(
     attemptId: execution.agentTriggerReservation?.attemptId ?? null,
     ...(source.agentWorkspace ? { agentWorkspace: source.agentWorkspace } : {}),
   };
-  const digest = retryDigest({
+  const metadata = await agentTargetMetadataTokens(db, project, {
+    agentId: execution.agentId,
+    ...(source.agentWorkspace ? { workspace: source.agentWorkspace } : {}),
+  });
+  const digest = (metadataDigest: string) => retryDigest({
     identity,
-    metadataDigest: await agentTargetMetadataToken(db, project, {
-      agentId: execution.agentId,
-      ...(source.agentWorkspace ? { workspace: source.agentWorkspace } : {}),
-    }),
+    metadataDigest,
     execution,
     branchBase: source.branchBase ?? null,
     ...(source.agentWorkspace ? { agentWorkspace: source.agentWorkspace } : {}),
@@ -398,7 +399,9 @@ export async function assertStoredAgentTriggerLaunchSource(
 
   if (
     source.id !== `agent:${retryDigest(identity)}` ||
-    digest !== source.revisionDigest
+    (digest(metadata.current) !== source.revisionDigest &&
+      !(execution.agentDeliveryPolicyOverride === undefined && metadata.legacy &&
+        digest(metadata.legacy) === source.revisionDigest))
   )
     throw launchRefusal("launch_source_changed", "PRECONDITION");
 }

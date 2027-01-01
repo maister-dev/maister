@@ -155,6 +155,42 @@ export type TaskAgentAttachmentDigestExtras = Readonly<{
   additionalMcpRefs?: readonly string[];
 }>;
 
+/** Fields frozen by the 0552 helper admission contract, shared by both versions. */
+function helperAttachmentFields(link: typeof agentProjectLinks.$inferSelect) {
+  return {
+    id: link.id,
+    enabled: link.enabled,
+    runnerOverrideId: link.runnerOverrideId,
+    branchBase: link.branchBase,
+    executionPolicyOverride: link.executionPolicyOverride,
+    config: link.config,
+    canReadBrain: link.canReadBrain,
+    canWriteBrain: link.canWriteBrain,
+    memoryEnabled: link.memoryEnabled,
+    crossProjectReach: link.crossProjectReach,
+    contextRepos: link.contextRepos,
+  };
+}
+
+/** A v1 receipt cannot prove any non-default grant added to the v2 digest. */
+export function inheritedHelperAttachmentDigest(
+  link: typeof agentProjectLinks.$inferSelect,
+  additionalMcpRefs: readonly string[],
+): string | null {
+  if (
+    link.taskParticipation !== "off" ||
+    link.memoryWritePolicy !== "auto" ||
+    link.promptOverride !== null ||
+    additionalMcpRefs.length > 0 ||
+    link.selectedSkillPins !== null ||
+    link.toolAuthorityOverride !== null ||
+    link.nativeSubagentPolicy !== "inherited" ||
+    link.deliveryPolicyOverride !== null
+  ) return null;
+
+  return retryDigest(helperAttachmentFields(link));
+}
+
 /**
  * Version 2 attachment digest (ADR-255, T06 + P6/T31): freezes all
  * execution-relevant attachment fields including task participation, prompt
@@ -189,22 +225,12 @@ export function taskAgentAttachmentDigest(
 
   return retryDigest({
     version: 2,
-    id: link.id,
-    enabled: link.enabled,
+    ...helperAttachmentFields(link),
     taskParticipation: link.taskParticipation ?? "off",
-    runnerOverrideId: link.runnerOverrideId,
-    branchBase: link.branchBase,
-    executionPolicyOverride: link.executionPolicyOverride,
-    config: link.config,
-    canReadBrain: link.canReadBrain,
-    canWriteBrain: link.canWriteBrain,
-    memoryEnabled: link.memoryEnabled,
     memoryWritePolicy: link.memoryWritePolicy ?? "auto",
     promptOrigin,
     promptOverrideSha256,
     additionalMcpRefs,
-    crossProjectReach: link.crossProjectReach,
-    contextRepos: link.contextRepos,
     ...(selectedSkillPins !== null ? { selectedSkillPins } : {}),
     ...(toolAuthorityOverride !== null ? { toolAuthorityOverride } : {}),
     ...(nativeSubagentPolicy !== "inherited" ? { nativeSubagentPolicy } : {}),

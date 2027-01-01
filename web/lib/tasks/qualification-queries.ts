@@ -7,22 +7,23 @@ import type {
   TaskQualificationValue,
 } from "@/lib/tasks/qualification-types";
 import type { TaskQualificationReceipt } from "@/lib/tasks/qualification";
+import type { TaskLaunchInputV1Snapshot } from "@/lib/tasks/launch-types";
 import type { ActivityPage } from "@/lib/agents/activity-queries";
+
+import { createHash } from "node:crypto";
 
 import { eq, and, desc, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { evaluateAssignmentPin } from "@/lib/tasks/execution-target";
+import { canonicalCommandJson } from "../../../runtime/command-json";
+import { loadTaskQualificationMaterials } from "@/lib/tasks/launch-input";
+import { loadQualifierAnswerAdvances } from "@/lib/tasks/qualification-snapshot";
 import {
-  loadQualifierAnswerAdvances,
-  matchesQualifierAfterAnswers,
-} from "@/lib/tasks/qualification-snapshot";
-import {
-  loadTaskQualificationInput,
   summarizeQualificationRouting,
   taskQualificationReceipt,
 } from "@/lib/tasks/qualification";
 import {
-  attachedAgentPackagePredicate,
   incomingWorkPredicate,
   manualBacklogAdmissionPredicate,
 } from "@/lib/tasks/qualification-predicates";
@@ -30,6 +31,8 @@ import {
   agentProjectLinks,
   agents,
   flows,
+  packageInstalls,
+  projectPackageAttachments,
   taskQualifications,
 } from "@/lib/db/schema";
 import {
@@ -158,28 +161,41 @@ async function loadRoutingTargetLookup(
         agentId: agents.id,
         agentName: agents.name,
         agentEnabled: agents.enabled,
-        packageAttached: attachedAgentPackagePredicate(
-          sql`${agentProjectLinks.projectId}`, sql`${agents.packageName}`,
-        ).mapWith(Boolean),
+        config: agentProjectLinks.config,
+        pin: {
+          packageInstallId: packageInstalls.id,
+          installedPath: packageInstalls.installedPath,
+          manifest: packageInstalls.manifest,
+          packageStatus: packageInstalls.packageStatus,
+          trustStatus: packageInstalls.trustStatus,
+          versionLabel: packageInstalls.versionLabel,
+          resolvedRevision: packageInstalls.resolvedRevision,
+        },
         quarantinedAt: agents.quarantinedAt,
       })
       .from(agentProjectLinks)
       .innerJoin(agents, eq(agents.id, agentProjectLinks.agentId))
+      .leftJoin(projectPackageAttachments, and(
+        eq(projectPackageAttachments.projectId, agentProjectLinks.projectId),
+        eq(projectPackageAttachments.packageName, agents.packageName),
+      ))
+      .leftJoin(packageInstalls, eq(packageInstalls.id, projectPackageAttachments.packageInstallId))
       .where(inArray(agentProjectLinks.id, [...attachmentIds]));
 
-    for (const row of rows) {
-      const eligible =
-        row.linkEnabled &&
-        row.agentEnabled &&
-        row.packageAttached &&
-        row.quarantinedAt === null &&
-        row.taskParticipation !== "off";
+    // One batched pin lookup and one definition read per distinct visible attachment.
+    await Promise.all(rows.map(async (row) => {
+      const candidate = row.linkEnabled && row.agentEnabled &&
+        row.quarantinedAt === null && row.taskParticipation !== "off";
+      const pin = candidate
+        ? await evaluateAssignmentPin(row.agentId, row.pin ?? undefined, row.config)
+        : null;
+
       agentMap.set(`${row.projectId}:${row.linkId}`, {
-        label: row.agentName?.trim() || row.agentId,
-        eligible,
+        label: pin?.effective?.parsed.name ?? (row.agentName?.trim() || row.agentId),
+        eligible: pin?.blockers.length === 0,
         linkRevision: Number(row.linkRevision ?? 1),
       });
-    }
+    }));
   }
 
   return { flows: flowMap, agents: agentMap };
@@ -423,21 +439,34 @@ export async function getTaskQualificationSummaries(
     }),
   );
 
-  // Pre-batch answered agent_question lookups for all source_failure candidate rows (avoids N+1 queries)
+  // Pre-batch answered agent_question lookups and qualification materials for
+  // all source_failure candidate rows (avoids N+1 queries).
+  const failureRows = result.rows.filter(
+    (row) =>
+      !(
+        row.state === "accepted" &&
+        row.assessment_input_revision === row.input_revision
+      ) && row.source_failure !== null,
+  );
   const failureRunIds = [
-    ...new Set(
-      result.rows
-        .filter(
-          (row) =>
-            !(
-              row.state === "accepted" &&
-              row.assessment_input_revision === row.input_revision
-            ) && row.source_failure !== null,
-        )
-        .map((row) => row.source_failure!.runId),
-    ),
+    ...new Set(failureRows.map((row) => row.source_failure!.runId)),
   ];
-  const answerAdvances = await loadQualifierAnswerAdvances(db, failureRunIds);
+  const failureTaskIds = [...new Set(failureRows.map((row) => row.id))];
+  const [answerAdvances, failureMaterials] = await Promise.all([
+    loadQualifierAnswerAdvances(db, failureRunIds),
+    loadTaskQualificationMaterials(db, failureTaskIds),
+  ]);
+
+  const qualificationDigestFor = (
+    snapshot: TaskLaunchInputV1Snapshot,
+    inputRevision: number,
+  ): string => {
+    const { number: _number, ...semanticInput } = snapshot;
+
+    return createHash("sha256")
+      .update(canonicalCommandJson({ ...semanticInput, inputRevision }))
+      .digest("hex");
+  };
 
   for (const row of result.rows) {
     const current =
@@ -448,32 +477,40 @@ export async function getTaskQualificationSummaries(
     let sourceFailure: TaskQualificationSummary["sourceFailure"];
 
     if (!current && row.source_failure) {
-      const currentInput = await loadTaskQualificationInput(
-        db,
-        row.project_id,
-        row.id,
-      );
+      const material = failureMaterials.get(row.id);
 
       if (
-        currentInput.inputRevision === row.input_revision &&
-        currentInput.inputDigest === row.source_input_digest
+        material &&
+        material.task.projectId === row.project_id &&
+        material.task.qualificationInputRevision === row.input_revision
       ) {
-        sourceFailure = row.source_failure;
-      } else if (
-        row.source_input_revision !== null &&
-        row.source_input_digest !== null &&
-        currentInput.inputRevision === row.input_revision &&
-        (await matchesQualifierAfterAnswers(
-          db,
-          currentInput,
-          {
-            inputRevision: row.source_input_revision,
-            inputDigest: row.source_input_digest,
-          },
-          answerAdvances.get(`${row.source_failure.runId}:${row.id}`),
-        ))
-      ) {
-        sourceFailure = row.source_failure;
+        const currentDigest = qualificationDigestFor(
+          material.snapshot,
+          material.task.qualificationInputRevision,
+        );
+
+        if (currentDigest === row.source_input_digest) {
+          sourceFailure = row.source_failure;
+        } else if (
+          row.source_input_revision !== null &&
+          row.source_input_digest !== null
+        ) {
+          const advances = answerAdvances.get(
+            `${row.source_failure.runId}:${row.id}`,
+          );
+
+          if (
+            advances &&
+            material.task.qualificationInputRevision ===
+              row.source_input_revision + advances &&
+            qualificationDigestFor(
+              material.snapshot,
+              row.source_input_revision,
+            ) === row.source_input_digest
+          ) {
+            sourceFailure = row.source_failure;
+          }
+        }
       }
     }
 

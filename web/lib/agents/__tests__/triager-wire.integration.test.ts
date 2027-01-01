@@ -858,6 +858,37 @@ describe("IT-DAR-04: consistent task_get revisions, proposed vs applied targets,
       staleReason: null,
     });
 
+    // A trusted repin can change the effective definition without changing the link.
+    const eventOnlyDir = path.join(cacheRoot, `team-${randomUUID()}`);
+    const eventOnlyId = randomUUID();
+    const developer = await readFile(path.join(teamPkgDir, "maister-agents", "developer.md"), "utf8");
+
+    await mkdir(path.join(eventOnlyDir, "maister-agents"), { recursive: true });
+    await writeFile(path.join(eventOnlyDir, "maister-agents", "developer.md"),
+      developer.replace("triggers: [manual]", "triggers: [domain_event]"));
+    await pool.query(
+      `INSERT INTO package_installs
+         (id, source_url, name, version_label, resolved_revision, manifest, manifest_digest,
+          installed_path, package_status, trust_status)
+       SELECT $1, source_url, name, 'v2.0.0', 'rev-team-2', manifest, 'digest-team-2',
+              $2, package_status, trust_status FROM package_installs WHERE id=$3`,
+      [eventOnlyId, eventOnlyDir, teamPkgId],
+    );
+    const repin = (installId: string) => pool.query(
+      "UPDATE project_package_attachments SET package_install_id=$1 WHERE project_id=$2 AND package_name='project-team'",
+      [installId, projectId],
+    );
+
+    await repin(eventOnlyId);
+    expect(await fetchExtTask(taskId)).toMatchObject({
+      qualification: { decision: "ready", routingStatus: "stale", proposedRouting: { staleReason: "target_ineligible" } },
+    });
+    expect((await getTaskQualificationHistory(db, { projectId, taskId })).items[0]?.proposedRouting)
+      .toMatchObject({ attachmentId: devLink.linkId, expectedLinkRevision: 1, staleReason: "target_ineligible" });
+    await repin(teamPkgId);
+    expect(await fetchExtTask(taskId)).toMatchObject({ qualification: { decision: "ready", routingStatus: "applied" } });
+    expect((await getTaskQualificationHistory(db, { projectId, taskId })).items).toEqual(history.items);
+
     // Detaching the provider leaves the historical decision and link in place.
     await pool.query("DELETE FROM project_package_attachments WHERE project_id=$1 AND package_install_id=$2",
       [projectId, teamPkgId]);

@@ -40,7 +40,9 @@ export type RunManifest = RunManifestIdentity &
 
 /**
  * Resolve a run's flow id, owning project id, and pinned manifest. Prefer the
- * immutable flow_revisions.manifest (launch-time snapshot); fall back to the
+ * immutable flow_revisions.manifest (launch-time snapshot). A removed package
+ * member retains its original identity in the immutable execution witness.
+ * Fall back to the
  * mutable flows.manifest for legacy rows. Returns null for a flow-less run
  * (e.g. scratch) or when no manifest is reachable. This is the sole read
  * boundary for stored run manifests used by run-detail consumers.
@@ -54,6 +56,7 @@ export async function loadRunManifest(
   const rows = await client
     .select({
       flowId: runs.flowId,
+      executionWitness: runs.executionWitness,
       projectId: runs.projectId,
       flowRevisionId: runs.flowRevisionId,
     })
@@ -61,7 +64,10 @@ export async function loadRunManifest(
     .where(eq(runs.id, runId));
   const row = rows[0];
 
-  if (!row?.flowId) {
+  const flowId = row?.flowId ?? (row?.flowRevisionId && row.executionWitness?.targetKind === "flow"
+    ? row.executionWitness.flowId : null);
+
+  if (!flowId) {
     log.debug({ runId }, "[run-manifest] run has no flow");
 
     return null;
@@ -82,19 +88,19 @@ export async function loadRunManifest(
     const flowRows = await client
       .select({ manifest: flows.manifest })
       .from(flows)
-      .where(eq(flows.id, row.flowId));
+      .where(eq(flows.id, flowId));
 
     manifest = flowRows[0]?.manifest ?? null;
   }
 
   if (!manifest) {
-    log.debug({ runId, flowId: row.flowId }, "[run-manifest] no manifest");
+    log.debug({ runId, flowId }, "[run-manifest] no manifest");
 
     return null;
   }
 
   const identity = {
-    flowId: row.flowId,
+    flowId,
     projectId: requireRunProjectId(row.projectId, runId),
   };
   const compatibility = classifyStoredFlowManifest(manifest);
@@ -103,7 +109,7 @@ export async function loadRunManifest(
     log.warn(
       {
         runId,
-        flowId: row.flowId,
+        flowId,
         kind: compatibility.reason.kind,
         manifestShape: compatibility.manifestShape,
       },

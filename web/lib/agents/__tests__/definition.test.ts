@@ -884,4 +884,25 @@ describe("renderAgentDefinition", () => {
       /route_when|2000/i,
     );
   });
+
+  it("refuses qualifier-only workspace_ref=task_target on non-qualifier code_delivery definitions (F24)", () => {
+    const badDesigner = [
+      "---",
+      "name: Broken designer",
+      'description: "Attempts qualifier-only workspace_ref."',
+      "kind: code_delivery",
+      "workspace: repo_read",
+      "workspace_ref: task_target",
+      "mode: session",
+      "triggers: [manual]",
+      "risk_tier: read_only",
+      "---",
+      "Produce a design report.",
+    ].join("\n");
+
+    expectConfig(
+      () => parseAgentDefinition("project-team:broken-designer", badDesigner),
+      /workspace_ref=task_target is supported only for task qualifier agents/,
+    );
+  });
 });

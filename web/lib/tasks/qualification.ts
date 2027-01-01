@@ -245,6 +245,7 @@ async function resolveSubmittedQualificationRouting(
         projectId,
         linkId: request.routing.attachmentId,
         requireOptIn: true,
+        lockLinkShare: true,
       });
 
       if (!evaluated.eligible) {
@@ -643,6 +644,15 @@ export async function prepareTaskQualification(
 
   return {
     apply: async (tx) => {
+      // Canonical lock order: lock `projects FOR SHARE` before `runs`/`tasks`/
+      // `agent_project_links` when an agent routing proposal will share-lock the link.
+      if (request.routing?.targetKind === "agent") {
+        await tx
+          .select({ id: projects.id })
+          .from(projects)
+          .where(eq(projects.id, input.projectId))
+          .for("share");
+      }
       const source =
         author.kind === "agent_run"
           ? (
@@ -1512,6 +1522,7 @@ export async function prepareQualificationPublication(
               projectId,
               linkId: proposal.attachmentId!,
               requireOptIn: true,
+              lockLinkShare: true,
             });
 
             if (

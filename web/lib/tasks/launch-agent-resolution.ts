@@ -28,6 +28,7 @@ import { and, eq, isNotNull } from "drizzle-orm";
 import {
   loadTaskAgentAttachmentAdditionalMcpRefs,
   taskAgentAttachmentDigest,
+  inheritedHelperAttachmentDigest,
   taskAgentPackageChanged,
   taskAgentPackageContentDigest,
 } from "./agent-attachment-digest";
@@ -208,12 +209,21 @@ function selectedAgentHost(selection: Partial<TaskLaunchV2Request>): string | un
     : selection.executionHostId;
 }
 
+type AgentMetadataTokens = Readonly<{ current: string; legacy: string | null }>;
+
+/** Only current tokens are issued. Replay checks derive both formats from one locked read. */
 export async function agentTargetMetadataToken(
+  ...args: Parameters<typeof agentTargetMetadataTokens>
+): Promise<string> {
+  return (await agentTargetMetadataTokens(...args)).current;
+}
+
+export async function agentTargetMetadataTokens(
   db: Db,
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchV2Request>,
   agentFiles: TaskAgentFiles = taskAgentFiles,
-): Promise<string> {
+): Promise<AgentMetadataTokens> {
   if (!selection.agentId)
     throw launchRefusal("launch_agent_target_invalid", "CONFIG");
   const { packageName } = splitQualifiedAgentId(selection.agentId);
@@ -285,7 +295,7 @@ export async function agentTargetMetadataToken(
     }, sources);
   }
 
-  return retryDigest({
+  const metadata = {
     project: {
       id: project.id,
       repository:
@@ -323,7 +333,6 @@ export async function agentTargetMetadataToken(
       runnerId: agent.runnerId,
       recommended: agent.recommended,
     },
-    attachmentDigest: taskAgentAttachmentDigest(link, { additionalMcpRefs }),
     install: {
       id: installed.install.id,
       revision: installed.install.resolvedRevision,
@@ -338,19 +347,31 @@ export async function agentTargetMetadataToken(
       .map((runner) => ({ id: runner.id, digest: retryDigest(runner) }))
       .sort((left, right) => left.id.localeCompare(right.id)),
     capabilities: await agentTaskLaunchCapabilityDigest(db, project.id),
-  });
+  };
+  const legacy = inheritedHelperAttachmentDigest(link, additionalMcpRefs);
+
+  return {
+    current: retryDigest({ ...metadata, attachmentDigest: taskAgentAttachmentDigest(link, { additionalMcpRefs }) }),
+    legacy: legacy && retryDigest({ ...metadata, attachmentDigest: legacy }),
+  };
 }
 
 /** Combine current task settings and source authority with the checked package inputs. */
 export async function agentTaskLaunchMetadataToken(
+  ...args: Parameters<typeof agentTaskLaunchMetadataTokens>
+): Promise<string> {
+  return (await agentTaskLaunchMetadataTokens(...args)).current;
+}
+
+export async function agentTaskLaunchMetadataTokens(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchV2Request>,
   agentFiles: TaskAgentFiles = taskAgentFiles,
-): Promise<string> {
-  return retryDigest({
-    target: await agentTargetMetadataToken(db, project, selection, agentFiles),
+): Promise<AgentMetadataTokens> {
+  const target = await agentTargetMetadataTokens(db, project, selection, agentFiles);
+  const metadata = {
     task: taskLaunchSelectedConfiguration(task),
     relaunchSource: selection.relaunchOfRunId
       ? await captureConcurrentTaskLaunchRelaunchSource(db, {
@@ -359,7 +380,12 @@ export async function agentTaskLaunchMetadataToken(
           taskId: task.id,
         })
       : null,
-  });
+  };
+
+  return {
+    current: retryDigest({ ...metadata, target: target.current }),
+    legacy: target.legacy && retryDigest({ ...metadata, target: target.legacy }),
+  };
 }
 
 function agentResolutionToken(
@@ -1092,6 +1118,16 @@ export async function assertTaskAgentParentCheckout(
     throw launchRefusal("launch_workspace_changed", "PRECONDITION");
 }
 
+/** The branch list must be complete and scoped to project-visible refs. */
+export function taskLaunchBranchesVisible(
+  branches: readonly string[],
+  source: string,
+  deliveryTarget?: string,
+): boolean {
+  return branches.includes(source) &&
+    (deliveryTarget === undefined || branches.includes(deliveryTarget));
+}
+
 /** None has no repository requirement; automatic qualification evidence remains a separate real repository fact. */
 export async function resolveTaskLaunchBase(
   db: Db,
@@ -1259,12 +1295,11 @@ export async function resolveTaskLaunchBase(
     repoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
     viewerUserId: null,
   };
-  const branches = new Set(await listVisibleProjectBranches(gitSource));
+  const branches = await listVisibleProjectBranches(gitSource);
 
-  if (
-    !branches.has(settings.baseBranch) ||
-    (needsDeliveryTarget && !branches.has(settings.targetBranch))
-  )
+  if (!taskLaunchBranchesVisible(
+    branches, settings.baseBranch, needsDeliveryTarget ? settings.targetBranch : undefined,
+  ))
     throw launchRefusal("launch_target_unavailable", "PRECONDITION");
   const currentBaseCommit = await resolveVisibleProjectBase(
     gitSource,
