@@ -79,6 +79,10 @@ function responseTo(page: Page, runId: string, path: string) {
 }
 
 test.describe("run git panel (ADR-181)", () => {
+  // These cases publish from one fixture repository. A sibling push changes
+  // its refs and tracking config between preparation and the dispatch check.
+  test.describe.configure({ mode: "default" });
+
   test("a Failed run: commit, publish under its public name, open a PR, finalize to Done", async ({
     page,
   }) => {
