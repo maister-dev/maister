@@ -120,7 +120,7 @@ describe("AgentsAttachPanel — Detach confirmation and attach memory preservati
     await act(async () => confirmBtn.click());
     expect(fetcher).toHaveBeenCalledOnce();
     expect(fetcher.mock.calls[0]?.[0]).toBe(
-      "/api/projects/demo/agents/aif:triager",
+      "/api/projects/demo/agents/aif%3Atriager",
     );
     expect(fetcher.mock.calls[0]?.[1]?.method).toBe("DELETE");
     expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body))).toEqual({});

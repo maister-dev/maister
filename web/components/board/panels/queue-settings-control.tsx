@@ -196,8 +196,12 @@ export function QueueSettingsControl({
         },
       );
 
-      if (response.status === 409 &&
-          (await response.clone().json()).details?.reason === "task_queue_settings_changed") {
+      if (
+        response.status === 409 &&
+        ((await response.clone().json().catch(() => null)) as {
+          details?: { reason?: string };
+        } | null)?.details?.reason === "task_queue_settings_changed"
+      ) {
         setConflict(true);
         startRefresh(() => router.refresh());
 
@@ -280,11 +284,10 @@ export function QueueSettingsControl({
           />
         </div>
         <Button
-          className="border-line bg-ink text-[13px] font-semibold text-paper"
           isDisabled={pending || !changed || conflict}
           size="sm"
           type="button"
-          variant="secondary"
+          variant="primary"
           onClick={() => void save()}
         >
           {pending ? t("saving") : t("save")}

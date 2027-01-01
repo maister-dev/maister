@@ -559,8 +559,6 @@ export default async function ProjectBoardPage({
                   promptPlaceholder: tNewTask("promptPlaceholder"),
                   flowLabel: tNewTask("flowLabel"),
                   flowNone: tNewTask("flowNone"),
-                  agentLabel: tNewTask("agentLabel"),
-                  agentNone: tNewTask("agentNone"),
                   noEnabledFlow: tNewTask("noEnabledFlow"),
                   managePackages: tNewTask("managePackages"),
                   create: tNewTask("create"),

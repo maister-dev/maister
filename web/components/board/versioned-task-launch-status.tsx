@@ -153,7 +153,10 @@ export function VersionedTaskLaunchStatus({
             reconnect: t("admission.reconnect"),
           }}
           liveness={liveness}
-          onReconnect={() => setAttempt((value) => value + 1)}
+          onReconnect={() => {
+            setLiveness("connecting");
+            setAttempt((value) => value + 1);
+          }}
         />
       ) : null}
       {canChange && replacementBlocker ? (

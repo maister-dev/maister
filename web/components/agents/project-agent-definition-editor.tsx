@@ -13,7 +13,7 @@ import { CheckboxField } from "@/components/ui/checkbox-field";
 import { TextareaField } from "@/components/ui/text-field";
 import { RawDiff } from "@/components/runs/raw-diff";
 import { useOptionalFeedback } from "@/components/feedback/feedback-provider";
-import { readApiErrorBody } from "@/lib/api-error";
+import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
 
 import { boundedTextDiff } from "./agent-change-diff";
 
@@ -33,6 +33,7 @@ export function ProjectAgentDefinitionEditor({
   prompt: string;
 }) {
   const t = useTranslations("agentActivity");
+  const tApiErrors = useTranslations("apiErrors");
   const router = useRouter();
   const feedback = useOptionalFeedback();
   const [editing, setEditing] = useState(false);
@@ -44,9 +45,7 @@ export function ProjectAgentDefinitionEditor({
   >(instance.nativeSubagentPolicy ?? "inherited");
   const [restore, setRestore] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<"instanceStale" | "instanceError" | null>(
-    null,
-  );
+  const [error, setError] = useState<string | null>(null);
 
   const inherited = new Set(instance.inheritedMcpRefs);
   const refs = [
@@ -91,7 +90,11 @@ export function ProjectAgentDefinitionEditor({
         const failure = await readApiErrorBody(result);
 
         setError(
-          failure?.code === "CONFLICT" ? "instanceStale" : "instanceError",
+          failure?.code === "CONFLICT"
+            ? t("instanceStale")
+            : failure?.code
+              ? apiErrorText(failure, tApiErrors)
+              : t("instanceError"),
         );
 
         return;
@@ -103,7 +106,7 @@ export function ProjectAgentDefinitionEditor({
       });
       router.refresh();
     } catch {
-      setError("instanceError");
+      setError(t("instanceError"));
     } finally {
       setSaving(false);
     }
@@ -302,7 +305,7 @@ export function ProjectAgentDefinitionEditor({
       ) : null}
       {error ? (
         <p className="m-0 text-xs text-danger" role="alert">
-          {t(error)}
+          {error}
         </p>
       ) : null}
     </section>

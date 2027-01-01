@@ -2358,11 +2358,13 @@
     "editAgentBaseLink": "Set by the project’s agent settings",
     "editAgentBaseRecommended": "Set by the agent’s recommended branch",
     "editAgentUnavailable": "unavailable",
+    "editSavedAgentUnavailable": "The saved project agent is no longer available for direct task assignment.",
+    "editAgentClearsFlowRunner": "Saving with a project agent clears the Flow runner override; switching back to a Flow restores your selection.",
     "agentTarget": "Agent",
     "executionTarget": "Execution target",
     "unassignedTarget": "No Flow or agent assigned",
     "editTargetOnly": "After a failed attempt, only the Flow or project agent can be changed here.",
-    "editStale": "The task changed while you were editing. Your draft is preserved. Reopen to load the latest version.",
+    "editStale": "The task changed while you were editing. Your draft is preserved. Reload latest to view the current version.",
     "editTargetExclusiveHint": "Choose either a Flow or an eligible project agent.",
     "editBaseBranchPlaceholder": "default base",
     "editTargetBranchPlaceholder": "default target",
@@ -2431,7 +2433,10 @@
       "capacity_wait": "Waiting for execution capacity",
       "attachment_capacity_wait": "Waiting for agent concurrency slot"
     },
-    "editReloadLatest": "Reload latest"
+    "editReloadLatest": "Reload latest",
+    "editReloadDiscardWarning": "Reloading replaces your edited title and description with the latest version.",
+    "editReloadKeepDraft": "Keep my draft",
+    "editReloadDiscardConfirm": "Replace draft"
   },
   "hitl": {
     "allowRun": "allow this run",
@@ -3309,8 +3314,6 @@
     "promptLabel": "Prompt",
     "promptPlaceholder": "What should the agent do?",
     "flowLabel": "Flow",
-    "agentLabel": "Assigned agent",
-    "agentNone": "— no assigned agent",
     "targetHint": "Optional: assign either a Flow or an eligible project agent.",
     "create": "Create task",
     "flowNone": "— no flow (triage later)",
@@ -8224,6 +8227,7 @@
     "detachBlockedActive": "Resolve active work on {count, plural, one {# assigned task} other {# assigned tasks}} before detaching {name}.",
     "detachBodyAssigned": "Detaching {name} will clear its assignment from {count, plural, one {# task} other {# tasks}}. Existing runs remain readable.",
     "runnerOverride": "Runner override",
+    "runnerInherit": "Inherit ({runner})",
     "runnerNone": "— none (agent/project default)",
     "schedules": "Trigger bindings",
     "addCron": "+ cron",

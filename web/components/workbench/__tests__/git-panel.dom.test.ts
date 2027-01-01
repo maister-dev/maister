@@ -310,6 +310,17 @@ describe("WorkbenchGitPanel", () => {
     const panel = render();
 
     await settle();
+    const continuationDds = [
+      ...must("git-panel-branch-continuation").querySelectorAll("dd"),
+    ];
+
+    for (const dd of continuationDds) {
+      expect(dd.className).toContain("break-all");
+      expect(dd.className).not.toContain("truncate");
+    }
+    expect(continuationDds[1]?.getAttribute("title")).toContain(
+      expectedPriorHead,
+    );
     await click(must("git-panel-continuation-confirm"));
     const current = states[0];
 

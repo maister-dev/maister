@@ -27,8 +27,6 @@ export interface NewTaskModalLabels {
   promptPlaceholder: string;
   flowLabel: string;
   flowNone: string;
-  agentLabel?: string;
-  agentNone?: string;
   noEnabledFlow: string;
   managePackages: string;
   create: string;

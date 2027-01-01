@@ -420,4 +420,52 @@ describe("AttachCapabilityControls (F19)", () => {
     });
     expect(latest.delivery).toBeNull();
   });
+
+  it("handles duplicate or untrimmed external allowlist props without a render loop", () => {
+    const host = document.createElement("div");
+
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    roots.push(root);
+    const renderWith = (allowedTools?: string[], allowedMcpServers?: string[]) =>
+      act(() => {
+        root.render(
+          createElement(AttachCapabilityControls, {
+            busy: false,
+            availableSkills: [],
+            selectedSkillDrift: [],
+            inheritedSkillPins: [],
+            selectedSkillPins: null,
+            onSelectedSkillPinsChange: vi.fn(),
+            optionalMcpRefs: [],
+            toolAuthorityOverride:
+              allowedTools || allowedMcpServers
+                ? { allowedTools, allowedMcpServers }
+                : null,
+            onToolAuthorityOverrideChange: vi.fn(),
+            nativeSubagentPolicy: "inherited",
+            nativeSubagentProhibitionAvailable: true,
+            onNativeSubagentPolicyChange: vi.fn(),
+            deliveryPolicyOverride: null,
+            onDeliveryPolicyOverrideChange: vi.fn(),
+          }),
+        );
+      });
+
+    renderWith(["Read", "Read", " Bash "], ["github", "github"]);
+    expect(findInputByTestId(host, "agent-allowed-tools-input").value).toBe(
+      "Read, Read,  Bash ",
+    );
+    expect(findInputByTestId(host, "agent-allowed-mcps-input").value).toBe(
+      "github, github",
+    );
+
+    // Updating parent prop to another list or null syncs cleanly.
+    renderWith(["Edit"], undefined);
+    expect(findInputByTestId(host, "agent-allowed-tools-input").value).toBe(
+      "Edit",
+    );
+    expect(findInputByTestId(host, "agent-allowed-mcps-input").value).toBe("");
+  });
 });

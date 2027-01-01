@@ -20,8 +20,8 @@ vi.mock("next-intl", () => ({
   useLocale: () => "en",
   useTranslations:
     (namespace: string) =>
-    (key: string, params?: { summary?: string }): string =>
-      `${namespace}.${key}${params?.summary ? " " + params.summary : ""}`,
+    (key: string, params?: { summary?: string; runner?: string }): string =>
+      `${namespace}.${key}${params?.summary ? " " + params.summary : ""}${params?.runner ? " " + params.runner : ""}`,
 }));
 
 import { AttachEditModal } from "@/components/board/panels/agents-attach-edit-modal";
@@ -522,7 +522,7 @@ describe("AttachEditModal configuration section (ADR-111)", () => {
 
     // Exactly one PATCH to the agent endpoint (single aggregating call).
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(calls[0].url).toBe("/api/projects/proj/agents/core:triager");
+    expect(calls[0].url).toBe("/api/projects/proj/agents/core%3Atriager");
     expect(calls[0].body.configValues).toEqual({
       detect_duplicates: false,
       auto_enqueue: "when_confident",
@@ -780,5 +780,56 @@ describe("AttachEditModal (M39 instance policy controls)", () => {
     await click(findButton("agentsAttach.cancel"));
     expect(onSaved).toHaveBeenCalledOnce();
     expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("shows recommended runner on Inherit option and preserves an unknown persisted runnerOverrideId", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    document.body.appendChild(container);
+    roots.push(root);
+
+    const baseRow = buildRow({ configSchema: null });
+
+    act(() => {
+      root.render(
+        createElement(AttachEditModal, {
+          slug: "proj",
+          row: {
+            ...baseRow,
+            runnerOverrideId: "deleted-runner-99",
+            agent: {
+              ...baseRow.agent,
+              recommended: { runner: "runner-rec" },
+            },
+          },
+          runners: [{ id: "runner-rec", label: "Claude Sonnet" }],
+          eventKinds: [],
+          onClose: vi.fn(),
+          onSaved: vi.fn(),
+        }),
+      );
+    });
+
+    const trigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="agent-runner-override"] button[aria-haspopup="listbox"]',
+    )!;
+
+    expect(trigger.textContent).toContain("deleted-runner-99");
+    await act(async () => trigger.click());
+    const inheritOpt = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="__maister_select_empty__"]',
+    )!;
+    const unknownOpt = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="v:deleted-runner-99"]',
+    )!;
+
+    expect(inheritOpt.textContent).toContain(
+      "agentsAttach.runnerInherit Claude Sonnet",
+    );
+    expect(unknownOpt.textContent).toContain("deleted-runner-99");
+    expect(unknownOpt.textContent).toContain(
+      "agentsAttach.blockerReason_runner_unavailable",
+    );
   });
 });

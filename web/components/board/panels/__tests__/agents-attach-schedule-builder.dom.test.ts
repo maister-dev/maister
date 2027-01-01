@@ -231,7 +231,7 @@ describe("AttachEditModal schedule & event builders (RSF-12, RSF-16, RSF-17)", (
     expect(fetchMock).toHaveBeenCalledOnce();
     const [url, init] = fetchMock.mock.calls[0]!;
 
-    expect(url).toBe("/api/projects/demo/agents/pkg:watcher");
+    expect(url).toBe("/api/projects/demo/agents/pkg%3Awatcher");
     const payload = JSON.parse(String(init?.body)) as {
       schedulesRevision: number;
       schedules: Array<Record<string, unknown>>;

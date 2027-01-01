@@ -202,14 +202,20 @@ export function GitPublishSection({
       <p className="m-0 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-ink">
         {t("continuation.title")}
       </p>
-      <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 font-mono text-[10px] text-ink-2">
+      <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-[10px] text-ink-2">
         <dt>{t("continuation.source")}</dt>
-        <dd className="m-0 truncate text-ink">
+        <dd
+          className="m-0 min-w-0 break-all text-ink"
+          title={`${continuation.preparationRef} @ ${continuation.preparationCommitSha}`}
+        >
           {continuation.preparationRef} @{" "}
           {continuation.preparationCommitSha.slice(0, 12)}
         </dd>
         <dt>{t("continuation.destination")}</dt>
-        <dd className="m-0 truncate text-ink">
+        <dd
+          className="m-0 min-w-0 break-all text-ink"
+          title={`${continuation.remote}/${continuation.remoteBranch} (${continuation.expectedPriorHead})`}
+        >
           {continuation.remote}/{continuation.remoteBranch} (
           {t("continuation.expectedHead", {
             head: continuation.expectedPriorHead.slice(0, 12),
@@ -217,11 +223,20 @@ export function GitPublishSection({
           )
         </dd>
         <dt>{t("continuation.target")}</dt>
-        <dd className="m-0 truncate text-ink">{reviewedTarget}</dd>
+        <dd
+          className="m-0 min-w-0 break-all text-ink"
+          title={
+            state.targetHead
+              ? `${continuation.targetBranch} @ ${state.targetHead}`
+              : continuation.targetBranch
+          }
+        >
+          {reviewedTarget}
+        </dd>
         {continuation.originalPr ? (
           <>
             <dt>{t("continuation.originalPr")}</dt>
-            <dd className="m-0 truncate">
+            <dd className="m-0 min-w-0 break-all">
               <a
                 className="text-amber hover:underline"
                 data-testid="git-panel-continuation-pr-link"

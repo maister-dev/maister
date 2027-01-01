@@ -8,13 +8,17 @@ import { expect, it, vi } from "vitest";
 
 import { TaskCardEditModal } from "@/components/board/task-card-editing";
 
+const routerRefresh = vi.hoisted(() => vi.fn());
+
 vi.mock("next-intl", () => ({
   useLocale: () => "en",
-  useTranslations: (namespace: string) => (key: string, args?: { value?: string }) =>
-    `${namespace}.${key}${args?.value ? " " + args.value : ""}`,
+  useTranslations:
+    (namespace: string) =>
+    (key: string, args?: { value?: string; blockers?: string }) =>
+      `${namespace}.${key}${args?.value ? " " + args.value : ""}${args?.blockers ? " " + args.blockers : ""}`,
 }));
 vi.mock("next/navigation", () => ({
-  useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
+  useRouter: () => ({ refresh: routerRefresh, push: vi.fn() }),
 }));
 
 (
@@ -456,6 +460,283 @@ it("F08: omits unchanged flowId/executionTarget on unrelated edit and clears run
       expectedRevision: 4,
     });
     expect(putBodies).toHaveLength(1);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it("Step 35: refreshes on 409 conflict, guards edited draft reload, preserves Flow runnerId across toggles, surfaces unavailable-agent blockers, and pins actions in Modal footer", async () => {
+  routerRefresh.mockClear();
+  const putBodies: Array<Record<string, unknown>> = [];
+  let return409 = true;
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.startsWith("/api/runs/launch-options?")) {
+        const target = new URL(url, "http://localhost").searchParams.get(
+          "editorTarget",
+        );
+
+        return Response.json({
+          flows: [{ id: "flow-1", name: "Default Flow", enabled: true }],
+          taskAgents: [
+            {
+              linkId: "link-dev",
+              agentId: "team:dev",
+              name: "Developer",
+              packageName: "team",
+              eligible: true,
+              blockers: [],
+            },
+            {
+              linkId: "link-disabled",
+              agentId: "team:blocked",
+              name: "Blocked Agent",
+              packageName: "team",
+              eligible: false,
+              blockers: ["link_disabled", "runner_unavailable"],
+            },
+          ],
+          assignedAgent:
+            target === "agent:link-disabled"
+              ? {
+                  linkId: "link-disabled",
+                  agentId: "team:blocked",
+                  name: "Blocked Agent",
+                  packageName: "team",
+                  eligible: false,
+                  blockers: ["link_disabled", "runner_unavailable"],
+                  runnerId: null,
+                  continuationSupport: "supported",
+                }
+              : undefined,
+          runners: [
+            {
+              id: "runner-1",
+              adapter: "claude",
+              capabilityAgent: "claude",
+              model: "sonnet",
+              readinessStatus: "Ready",
+              enabled: true,
+            },
+          ],
+          selectedRunnerId: "runner-1",
+          defaultBaseBranch: "main",
+          defaultTargetBranch: "main",
+          deliveryPolicyDefault: {
+            strategy: "merge",
+            push: "never",
+            trigger: "manual",
+            targetBranch: "main",
+          },
+          executionPolicyDefault: { preset: "supervised" },
+          branches: ["main"],
+        });
+      }
+      if (init?.method === "PUT" && return409) {
+        return Response.json({ code: "CONFLICT" }, { status: 409 });
+      }
+      if (init?.method === "PUT") {
+        putBodies.push(JSON.parse(String(init.body)));
+
+        return Response.json({ ok: true });
+      }
+      throw new Error(`Unexpected fetch ${url}`);
+    }),
+  );
+
+  const flowCard: TaskEditableTarget = {
+    ...task,
+    revision: 2,
+    targetRevision: 1,
+    flowId: "flow-1",
+    assignedAgentLinkId: null,
+    runnerId: "runner-1",
+  };
+  const host = document.createElement("div");
+  const root = createRoot(host);
+
+  document.body.append(host);
+  try {
+    act(() =>
+      root.render(
+        createElement(TaskCardEditModal, {
+          card: flowCard,
+          slug: "my project",
+          canEdit: true,
+          relationCandidates: [],
+        }),
+      ),
+    );
+    const opener = host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-card-edit-trigger"]',
+    )!;
+
+    await act(async () => opener.click());
+
+    // Footer actions sit in Modal.Footer outside the scrolling body.
+    const footer = document.querySelector('[data-slot="modal-footer"]')!;
+
+    expect(footer).not.toBeNull();
+    expect(footer.textContent).toContain("common.cancel");
+    expect(footer.textContent).toContain("common.save");
+
+    // 1. Flow -> Agent -> Flow preserves runnerId in local state and warns while Agent is selected.
+    const choose = async (target: string) => {
+      await act(async () =>
+        document
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="task-execution-target"] button[aria-haspopup="listbox"]',
+          )!
+          .click(),
+      );
+      await act(async () =>
+        document
+          .querySelector<HTMLElement>(`[role="option"][data-key="v:${target}"]`)!
+          .click(),
+      );
+    };
+
+    await choose("agent:link-dev");
+    expect(
+      document.querySelector('[data-testid="task-edit-flow-runner-clear-notice"]'),
+    ).not.toBeNull();
+    await choose("flow:flow-1");
+    expect(
+      document.querySelector('[data-testid="task-edit-flow-runner-clear-notice"]'),
+    ).toBeNull();
+
+    // 2. Edit title, hit Save -> 409 calls router.refresh() and shows Reload latest even before props update.
+    const titleInput = document.querySelector<HTMLInputElement>(
+      'input[value="Review the rollout"]',
+    )!;
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )!.set!.call(titleInput, "My edited title");
+      titleInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const saveBtn = [...footer.querySelectorAll("button")].find(
+      (b) => b.textContent === "common.save",
+    )!;
+
+    await act(async () => saveBtn.click());
+    expect(routerRefresh).toHaveBeenCalledTimes(1);
+    expect(
+      document.querySelector('[data-testid="task-edit-reload-latest"]'),
+    ).not.toBeNull();
+
+    // When a newer server revision arrives, Reload latest confirms before overwriting edited text.
+    await act(async () =>
+      root.render(
+        createElement(TaskCardEditModal, {
+          card: { ...flowCard, title: "Remote title", revision: 3 },
+          slug: "my project",
+          canEdit: true,
+          relationCandidates: [],
+        }),
+      ),
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="task-edit-reload-latest"]',
+        )!
+        .click(),
+    );
+    expect(
+      document.querySelector('[data-testid="task-edit-reload-confirm-banner"]'),
+    ).not.toBeNull();
+    expect(titleInput.value).toBe("My edited title");
+
+    // Keep draft preserves edits; Replace draft overwrites with server state.
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="task-edit-reload-keep-draft"]',
+        )!
+        .click(),
+    );
+    expect(
+      document.querySelector('[data-testid="task-edit-reload-confirm-banner"]'),
+    ).toBeNull();
+    expect(titleInput.value).toBe("My edited title");
+
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="task-edit-reload-latest"]',
+        )!
+        .click(),
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="task-edit-reload-confirm"]',
+        )!
+        .click(),
+    );
+    expect(
+      document.querySelector<HTMLInputElement>('input[value="Remote title"]'),
+    ).not.toBeNull();
+
+    // Save now succeeds and still carries the preserved Flow runnerId!
+    return409 = false;
+    await act(async () =>
+      [
+        ...document.querySelectorAll<HTMLButtonElement>(
+          '[data-slot="modal-footer"] button',
+        ),
+      ]
+        .find((b) => b.textContent === "common.save")!
+        .click(),
+    );
+    expect(putBodies[0]).toMatchObject({
+      title: "Remote title",
+      runnerId: "runner-1",
+      expectedRevision: 3,
+    });
+
+    // 3. Unavailable saved agent shows blocker reasons and Manage project agents link.
+    act(() =>
+      root.render(
+        createElement(TaskCardEditModal, {
+          card: {
+            ...task,
+            flowId: null,
+            assignedAgentLinkId: "link-disabled",
+            revision: 4,
+            targetRevision: 2,
+          },
+          slug: "my project",
+          canEdit: true,
+          relationCandidates: [],
+        }),
+      ),
+    );
+    await act(async () => opener.click());
+    const unavailableNotice = document.querySelector(
+      '[data-testid="task-edit-agent-unavailable-notice"]',
+    );
+
+    expect(unavailableNotice?.textContent).toContain(
+      "agentsAttach.blockerReason_link_disabled",
+    );
+    expect(unavailableNotice?.textContent).toContain(
+      "agentsAttach.blockerReason_runner_unavailable",
+    );
+    const manageLink = document.querySelector<HTMLAnchorElement>(
+      '[data-testid="task-edit-manage-agents-link"]',
+    );
+
+    expect(manageLink?.getAttribute("href")).toBe(
+      "/projects/my%20project?tab=agents",
+    );
   } finally {
     act(() => root.unmount());
     host.remove();

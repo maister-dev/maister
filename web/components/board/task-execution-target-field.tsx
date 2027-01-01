@@ -3,6 +3,7 @@
 import type { SelectOption } from "@/components/ui/select-field";
 import type { ReactElement } from "react";
 
+import Link from "next/link";
 import { useTranslations } from "next-intl";
 
 import { SelectField } from "@/components/ui/select-field";
@@ -16,6 +17,9 @@ export function TaskExecutionTargetField({
   flows,
   agents,
   disabled,
+  unavailableReason,
+  manageAgentsHref,
+  manageAgentsLabel,
   onChange,
 }: {
   flowLabel: string;
@@ -25,6 +29,9 @@ export function TaskExecutionTargetField({
   flows: readonly SelectOption[];
   agents: readonly SelectOption[];
   disabled: boolean;
+  unavailableReason?: string | null;
+  manageAgentsHref?: string;
+  manageAgentsLabel?: string;
   onChange: (flowId: string, agentLinkId: string) => void;
 }): ReactElement {
   const t = useTranslations("board");
@@ -42,41 +49,64 @@ export function TaskExecutionTargetField({
       : agents;
 
   return (
-    <SelectField
-      disabled={disabled}
-      label={hasAgents ? t("executionTarget") : flowLabel}
-      options={
-        hasAgents
-          ? [
-              { value: "", label: t("unassignedTarget") },
-              ...flows.map((flow) => ({
-                ...flow,
-                value: "flow:" + flow.value,
-                label: flowLabel + " · " + flow.label,
-              })),
-              ...choices.map((agent) => ({
-                ...agent,
-                value: "agent:" + agent.value,
-                label: t("agentTarget") + " · " + agent.label,
-              })),
-            ]
-          : [{ value: "", label: flowNone }, ...flows]
-      }
-      testId="task-execution-target"
-      value={
-        !hasAgents
-          ? flowId
-          : agentLinkId
-            ? "agent:" + agentLinkId
-            : flowId
-              ? "flow:" + flowId
-              : ""
-      }
-      onChange={(next) => {
-        if (!hasAgents) onChange(next, "");
-        else if (next.startsWith("agent:")) onChange("", next.slice(6));
-        else onChange(next.slice(5), "");
-      }}
-    />
+    <div className="grid gap-1.5">
+      <SelectField
+        disabled={disabled}
+        label={hasAgents ? t("executionTarget") : flowLabel}
+        options={
+          hasAgents
+            ? [
+                { value: "", label: t("unassignedTarget") },
+                ...flows.map((flow) => ({
+                  ...flow,
+                  value: "flow:" + flow.value,
+                  label: flowLabel + " · " + flow.label,
+                })),
+                ...choices.map((agent) => ({
+                  ...agent,
+                  value: "agent:" + agent.value,
+                  label: t("agentTarget") + " · " + agent.label,
+                })),
+              ]
+            : [{ value: "", label: flowNone }, ...flows]
+        }
+        testId="task-execution-target"
+        value={
+          !hasAgents
+            ? flowId
+            : agentLinkId
+              ? "agent:" + agentLinkId
+              : flowId
+                ? "flow:" + flowId
+                : ""
+        }
+        onChange={(next) => {
+          if (!hasAgents) onChange(next, "");
+          else if (next.startsWith("agent:")) onChange("", next.slice(6));
+          else onChange(next.slice(5), "");
+        }}
+      />
+      {unavailableReason ? (
+        <p
+          className="m-0 text-xs text-attention"
+          data-testid="task-edit-agent-unavailable-notice"
+          role="alert"
+        >
+          {unavailableReason}
+          {manageAgentsHref && manageAgentsLabel ? (
+            <>
+              {" "}
+              <Link
+                className="underline"
+                data-testid="task-edit-manage-agents-link"
+                href={manageAgentsHref}
+              >
+                {manageAgentsLabel}
+              </Link>
+            </>
+          ) : null}
+        </p>
+      ) : null}
+    </div>
   );
 }

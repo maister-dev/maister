@@ -397,7 +397,7 @@ export function AgentsAttachPanel({
       (detaching.taskAssignment?.assignedTaskCount ?? 0) > 0;
     try {
       await sendJson(
-        `/api/projects/${encodeURIComponent(slug)}/agents/${detaching.agent.id}`,
+        `/api/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(detaching.agent.id)}`,
         "DELETE",
         {
           review: detaching.review,
@@ -513,7 +513,7 @@ export function AgentsAttachPanel({
                   {row.activity?.lastLaunched ? (
                     <Link
                       className="mt-1 block text-[11px] text-mute hover:underline"
-                      href={`/runs/${row.activity.lastLaunched.runId}`}
+                      href={`/runs/${encodeURIComponent(row.activity.lastLaunched.runId)}`}
                     >
                       {activityLabels("lastLaunched")}:{" "}
                       {activityLabels(

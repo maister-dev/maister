@@ -92,20 +92,32 @@ describe("AssignmentLiveRefresh", () => {
     expect(router.refresh).toHaveBeenCalledTimes(1);
   });
 
-  it("resets the unavailable status when assignmentId or runId changes", async () => {
-    fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }));
-    render();
-    stream.eventCount = 1;
-    render();
-    await advance(750);
+  it.each(["assignmentId", "runId"] as const)(
+    "resets the unavailable status when %s changes while the stream stays live",
+    async (field) => {
+      const statuses = () =>
+        Array.from(
+          container.querySelectorAll('[role="status"]'),
+          (element) => element.textContent,
+        );
 
-    expect(container.querySelector('[role="status"]')?.textContent).toBe(
-      "specialistAssignments.progressUnavailable",
-    );
+      fetchMock.mockResolvedValueOnce(new Response(null, { status: 500 }));
+      render();
+      stream.eventCount = 1;
+      render();
+      await advance(750);
 
-    render({ ...baseProps, runId: "run-2" });
-    expect(container.querySelector('[role="status"]')).toBeNull();
-  });
+      expect(statuses()).toEqual(
+        expect.arrayContaining([
+          "run.streamLive",
+          "specialistAssignments.progressUnavailable",
+        ]),
+      );
+
+      render({ ...baseProps, [field]: `${baseProps[field]}-next` });
+      expect(statuses()).toEqual(["run.streamLive"]);
+    },
+  );
 
   it("renders RunStreamLiveness for an active run and invokes reconnect when disconnected", () => {
     render();
