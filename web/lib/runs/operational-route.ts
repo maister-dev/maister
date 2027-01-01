@@ -204,7 +204,8 @@ function operationalRouteError(error: unknown): NextResponse {
       {
         code: error.code,
         message: error.message,
-        ...(error.details?.reason === "agent_continuation_attention_stale"
+        ...(error.details?.reason === "agent_continuation_attention_stale" ||
+          error.details?.reason === "operational_revision_stale"
           ? { details: { reason: error.details.reason } }
           : {}),
       },

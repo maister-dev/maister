@@ -1024,6 +1024,8 @@ and offers retry. See [agent memory](system-analytics/agent-memory.md#human-cata
 
 `PRECONDITION / agent_continuation_settlement_pending` declines create or prompt admission when the Run already has a retained continuation failure. `CONFLICT / agent_continuation_attention_stale` means an operator's settlement recheck observation is no longer current. Refresh the Run and inspect its latest diagnosis before rechecking again.
 
+`CONFLICT / operational_revision_stale` means the attention reason or revision changed before acknowledgement or cleanup retry. Refresh the Run and review the latest revision before acting again.
+
 ## Flow wait and autonomous delivery reasons (Designed)
 
 | Code | Reasons | Meaning |

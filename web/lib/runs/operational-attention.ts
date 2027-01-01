@@ -288,6 +288,7 @@ export async function acknowledgeOperationalAttention(
       throw new MaisterError(
         "CONFLICT",
         "operational attention reason or revision is stale",
+        { details: { reason: "operational_revision_stale" } },
       );
     const inserted = await tx
       .insert(operationalRunAcknowledgements)
@@ -352,14 +353,14 @@ export async function retryOperationalCleanup(
       );
     if (cleanup.rearmReceipt?.expectedRevision === args.expectedRevision)
       return cleanup;
-    if (
-      cleanup.state !== "exhausted" ||
-      cleanup.revision !== args.expectedRevision
-    )
+    if (cleanup.revision !== args.expectedRevision)
       throw new MaisterError(
         "CONFLICT",
-        "operational cleanup revision is stale or not exhausted",
+        "operational cleanup revision is stale",
+        { details: { reason: "operational_revision_stale" } },
       );
+    if (cleanup.state !== "exhausted")
+      throw new MaisterError("CONFLICT", "operational cleanup is not exhausted");
     const revision = cleanup.revision + 1;
     const next: OperationalCleanup = {
       ...cleanup,

@@ -11,7 +11,7 @@ import { useRouter } from "next/navigation";
 import { WorkspaceIntegrityNotice } from "./workspace-integrity-notice";
 
 import { operationalSafeReasonMessageKey } from "@/lib/agents/operational-reason-presenter";
-import { readApiError } from "@/lib/api-error";
+import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
 import { useIsClient } from "@/lib/use-is-client";
 import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
@@ -50,10 +50,13 @@ function useOperationalAction(runId: string) {
       );
 
       if (!response.ok) {
-        const stale = path === "continuation/retry" && response.status === 409;
+        const error = await readApiErrorBody(response);
+        const stale = error?.details?.reason === "agent_continuation_attention_stale";
         const msg = stale
           ? t("continuationStale")
-          : await readApiError(response, tApiErrors);
+          : error?.details?.reason === "operational_revision_stale"
+            ? t("actionFailed")
+            : apiErrorText(error, tApiErrors);
 
         setActionError(msg);
         feedback.error({
