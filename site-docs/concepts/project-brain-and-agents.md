@@ -107,11 +107,27 @@ agents for recurring routines such as task triage, log checks, dependency
 reviews, pull-request help, or knowledge upkeep. You can also assign a task
 directly to an eligible project agent that supports code delivery.
 
-Open the agent in the project and select **Work → Tasks**. Expand a task
-to compare attempts and see who delivered the accepted result. Select
-**Discuss this Run** on the attempt you want to review. A private conversation
-requires a Linux supervisor in local-direct mode with verified Claude
-isolation. You can still browse authorized work history without that setup.
+Open the agent in the project and select **Work → Tasks**. Use the filters to
+narrow tasks by task key or title, responsibility (assigned, previously
+assigned, primary, helper, qualifier, Flow initiator, specialist, carrier task,
+or node participant), outcome, delivery status, and date range (**From** /
+**Through**; undated assignments remain discoverable when no date filter is
+set). The separate **Runs** and **Trigger attempts** views stay available
+alongside **Tasks**. Under **Detached agents with retained history**, you can
+also open previously attached agents whose link was removed and inspect their
+authorized task history without reattaching them.
+
+Expand a task to compare attempts and see who delivered the accepted result.
+Select **Discuss this Run** to [ask the agent about that attempt](/guides/project-agent-conversations), or choose
+**Compare work** to select finished Runs across up to **10 tasks** and
+**20 Runs** within a **90-day** UTC window. Multi-task comparisons inspect only
+the chosen Runs, surface contrary cases alongside repeated findings, and require
+at least two independent supporting tasks before reporting a recurring pattern.
+A private conversation requires a Linux supervisor in local-direct mode with
+verified Claude isolation; see
+[private project agent conversations on Linux](/operations/execution-hosts#private-project-agent-conversations-on-linux)
+for operator setup. You can still browse authorized work history without that
+setup.
 
 Built-in examples from the `core` package:
 
@@ -163,11 +179,12 @@ Asking the agent to remember something leaves its notes and instructions unchang
 1. With access to repository files and project settings, open your
    conversation with the agent. After a reply, click **Propose an improvement**.
    Choose a note to create, correct or retire. Enter the path, such as
-   `deployment.md`, select supporting sources and explain the change.
-2. Review the exact text and audience. Write a self-contained rule, such as
-   “Check the release manifest before deploying.” Keep private messages and
-   secrets out of the note. Confirm to send it to **Inbox** for review,
-   even if automatic memory edits are enabled.
+   `deployment.md`, select at least one source you can share and explain the
+   change. Private messages, transcripts, and tool activity stay out of the proposal.
+2. For a new or revised note, write the full text without secrets. For
+   example, “Check the release manifest before deploying.” Click **Preview
+   change**, check the diff and audience, then **Submit for memory review**.
+   The proposal goes to **Inbox** even if automatic memory edits are enabled.
 3. Check **Memory → Revision history** after approval. Pending and rejected
    changes leave the note unchanged. If someone edited it first, compare
    against the current version and review the new diff.
@@ -181,9 +198,24 @@ Asking the agent to remember something leaves its notes and instructions unchang
 
 Reviewers see the proposed text and authorized sources. Your conversation
 stays private. If the source is withdrawn, its dependent record can become
-unavailable. To check whether a later Run used the lesson, look for the
-exact version it read and a matching change or check. A search match alone
-cannot show that the agent followed the rule.
+unavailable.
+
+## Check whether a later Run used the lesson
+
+Open **Discuss this Run** on the later primary attempt. Ask “Which version
+of `deployment.md` did you read? What confirms that you checked the release
+manifest?” Open the memory citation and compare its revision with the one
+you approved.
+
+| Label | What the Run confirms |
+| --- | --- |
+| **Memory was available** | The agent could see this revision. A path alone tells you nothing about whether it read the note. |
+| **Included in the context** | The text of this revision reached the session in its prompt. |
+| **Consultation was recorded** | The session received text from this revision. Check the extent of the read. A search snippet or excerpt confirms only that portion. |
+| **Evidence of application was recorded** | The agent read the full approved revision, the accepted result identified it as applied, and an independent check matched both the revision and the result. |
+
+If the evidence is missing, use of the note is unknown. A matching result
+alone cannot tell you why the agent made a decision.
 
 ## Personal librarian memory
 

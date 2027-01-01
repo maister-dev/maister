@@ -210,6 +210,10 @@ intact. Runtime files follow retention rules, and MAIster flags any missing or
 expired artifact. Live file browsing and working-copy diffs require an active
 working copy.
 
+For an eligible project agent, **Discuss this Run** opens a
+[private conversation](/guides/project-agent-conversations) using retained
+evidence. You can check a recorded decision without restoring the working copy.
+
 The [Git panel](/guides/run-git) offers **Reattach** whenever a local branch,
 published branch, or archive ref can rebuild the working copy. Reattaching
 restores files without restarting the agent. Failed working copies also carry a

@@ -31,7 +31,7 @@ URLs so you can link straight to a filter or item.
 | Integrations | Project-scoped API tokens and external access connections. |
 | MCPs | Package MCP requirements, server bindings, project-local servers, overrides, trust status, and connection checks. |
 | Automations | One-time launches, recurring task schedules, and active platform-agent bindings. |
-| Agents | Platform agents from attached packages, with project-specific runner, trigger, Brain, branch, and policy settings. |
+| Agents | Open an agent’s work history, [private conversations](/guides/project-agent-conversations), memory, and definition. Configure its runner, triggers, Brain access, branch, and policies. |
 | Members | Project roster with `owner`, `admin`, `member`, and `viewer` roles. |
 | Webhooks | Outbound event subscriptions and delivery logs. |
 | Settings | Project defaults, Brain toggle, agent behavior, and Git/delivery rules. |

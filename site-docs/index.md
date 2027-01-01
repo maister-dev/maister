@@ -9,11 +9,11 @@ repository or across several repos through initiatives in **Spaces**. Human
 tasks and agent work live on one board showing progress, acceptance checks, and
 what is ready to ship.
 
-**Platform and project agents** keep persistent memory across runs. Assign them
-to Flow steps, call them with `@mentions` in task comments, hand them standalone
-assignments, or run them on schedules, platform events, and webhooks to triage
-requests, inspect logs, and diagnose stands. Changes pass through team review or
-move forward automatically under your project rules.
+Assign a task to a **project agent**, open its work history, and
+[ask about a specific Run in private](/guides/project-agent-conversations).
+Check the sources in the reply and decide what the agent should remember
+for future tasks. Changes pass through team review or move forward
+automatically under your project rules.
 
 When you want quick chat mode without setting up a pipeline, open a **Scratch
 Run** (`Cmd/Ctrl+K`) or your **Personal Librarian** and turn repeated work into
@@ -89,11 +89,13 @@ If your team delivers through pull requests, configure your workflow to
 
 ## Platform and project agents
 
-Packaged agents run either inside a project (with repository and Project Brain
-access) or at the platform level without a code repository. Assign them to Flow
+Packaged agents run inside a project with the permissions you grant or at
+the platform level without a code repository. Assign them to Flow
 steps, give them standalone tasks, summon them with `@mentions` in task
 comments, or trigger them on schedules, platform events, and webhooks:
 
+- [Talk to a project agent](/guides/project-agent-conversations) shows how to
+  compare attempts, discuss a memory revision, and propose a lasting change.
 - [Project platform agents](/administration/project-platform-agents) covers
   authoring agents in Flow Studio, attaching them to projects, editing prompts
   and MCPs, persistent Markdown memory, and trigger bindings.

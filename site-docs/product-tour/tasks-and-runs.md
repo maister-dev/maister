@@ -58,7 +58,7 @@ saved snapshot stays unchanged even if project defaults change later.
 
 When the project has [eligible agents](/administration/project-platform-agents),
 **Execution target** lets you choose one agent, one Flow or no target.
-This choice is separate from the human assignee. A task waiting for a manual
+A task waiting for a manual
 start stays on the board until you choose **Launch**. Check the agent,
 workspace, runner and host. Only writable attempts offer delivery settings.
 One-time scheduling is unavailable for assigned agents.
@@ -68,6 +68,10 @@ capacity wait. Resume a paused task or refresh its assessment when required.
 A queued request starts when capacity is available. **More → Run agent** starts
 a helper. Its work stays separate from the primary attempt and cannot close the
 task. After a failed attempt the editor may allow just a target change.
+
+Use **Discuss this task** to [ask the assigned agent a private question](/guides/project-agent-conversations)
+about the current task, even before launch. To ask about a decision from an
+earlier attempt, open **Discuss this Run** on that attempt.
 
 ## Read the task page
 

@@ -67,9 +67,12 @@ server declared in the package stays active. Edits take effect on future Runs.
 If someone else saves first or the project adopts a new package revision,
 reload the definition before saving.
 
-You can also review a change from your private conversation with the agent.
-After the agent replies, select the supporting sources and explain why the
-instructions should change. Compare the proposed full text with the current
+You can also review a change from a
+[private conversation with the agent](/guides/project-agent-conversations).
+After the agent replies, click **Propose an improvement** and choose
+**Replace project instructions**. Select supporting sources, explain why the
+instructions should change, and click **Preview change**.
+Compare the proposed full text with the current
 instructions and the package version. Earlier instructions appear only when
 MAIster can verify what the selected Run received.
 
@@ -96,7 +99,9 @@ upgrades. Edits coming from webhook-triggered Runs and tasks from external
 sources go to review even under the automatic write policy. Sharing a note with
 Project Brain requires a proposal.
 
-A note you propose from a private conversation always goes to review.
+To ask about a specific version, open the note or a saved revision and click
+**Discuss this revision**. A note you propose from a private conversation
+always goes to review.
 See [how to review and share a lesson](/concepts/project-brain-and-agents#review-a-lesson-from-a-private-conversation).
 
 ## 3. Configure triggers
