@@ -782,6 +782,46 @@ it("DB02 upgrades immutable v1 intent history without inventing missing executio
         "INSERT INTO runs(id,project_id,flow_version,status,run_kind) VALUES($1,$2,'v1','Pending','flow')",
         [randomUUID(), source.projectId],
       );
+      // 0569: task-linked Flow runs, project-scoped agent runs, and queue_claimed_at
+      // still require direct_task_assignment_writer='v1' (taskless Flow stays v3-compatible).
+      const unreservedTaskId = randomUUID();
+      const seedClient = await partial.pool.connect();
+
+      try {
+        await seedClient.query("BEGIN");
+        await seedClient.query("SET LOCAL maister.direct_task_assignment_writer='v1'");
+        await seedClient.query(
+          "INSERT INTO tasks(id,project_id,number,title,prompt) VALUES($1,$2,9901,'Unreserved writer floor task','prompt')",
+          [unreservedTaskId, source.projectId],
+        );
+        await seedClient.query("COMMIT");
+      } finally {
+        seedClient.release();
+      }
+      await expect(
+        oldWriter.query(
+          "INSERT INTO runs(id,project_id,task_id,flow_version,status,run_kind) VALUES($1,$2,$3,'v1','Pending','flow')",
+          [randomUUID(), source.projectId, unreservedTaskId],
+        ),
+      ).rejects.toMatchObject({
+        constraint: "direct_task_assignment_writer_required",
+      });
+      await expect(
+        oldWriter.query(
+          "INSERT INTO runs(id,project_id,flow_version,status,run_kind) VALUES($1,$2,'agent','Pending','agent')",
+          [randomUUID(), source.projectId],
+        ),
+      ).rejects.toMatchObject({
+        constraint: "direct_task_assignment_writer_required",
+      });
+      await expect(
+        oldWriter.query(
+          "UPDATE tasks SET queue_claimed_at=clock_timestamp() WHERE id=$1",
+          [unreservedTaskId],
+        ),
+      ).rejects.toMatchObject({
+        constraint: "direct_task_assignment_writer_required",
+      });
     } finally {
       await oldWriter.query(
         "SET maister.task_launch_writer='v3'; SET maister.direct_task_assignment_writer='v1'",

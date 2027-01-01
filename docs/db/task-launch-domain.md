@@ -168,6 +168,12 @@ compatibility floor. The public receipt remains schemaVersion 1 and exposes only
 its existing metadata fields. This change does not version the seven-check result
 or alter existing qualification digests.
 
+Queued helpers accepted through `0552` retain their original input and settings
+digests. The verifier accepts the original attachment digest only at inherited
+defaults for participation, prompt, MCP additions, memory write policy,
+selected skills, tool authority, native subagents and delivery policy. A changed
+grant holds the launch. Current admissions always issue the version 2 digest.
+
 ## Bearer-origin identity
 
 An automatic bearer basis additionally retains a bounded version-1 origin object:

@@ -183,7 +183,7 @@ erDiagram
         text task_id FK "nullable for scratch"
         text project_id FK "NULLABLE (0059): NULL for the project-less local-package assistant run"
         text local_package_id FK "0059: local_packages SET via CASCADE; set iff project-less (launch snapshot)"
-        text flow_id FK "nullable for scratch"
+        text flow_id FK "nullable for scratch or detached package history"
         text runner_id FK "Implemented ADR-114 (0082): moved to run_sessions.runner_id (FK+index relocated)"
         text runner_resolution_tier "Implemented ADR-114 (0082): moved to run_sessions"
         text capability_agent "Implemented ADR-114 (0082): moved to run_sessions"
@@ -1223,6 +1223,14 @@ Memory-capable Runs store the guide revision ID, the accepted prompt command ID 
 ## Direct task assignment primary ownership (Implemented — ADR-255, migration `0553`)
 
 Main migration `0553_direct_task_assignment_ownership` adds mutually exclusive project-scoped task target columns (`tasks.assigned_agent_link_id`, `tasks.target_revision`, `tasks.target_source`) backed by `tasks_project_flow_fk` (`flows(project_id, id)`) and SQL-authored `DEFERRABLE INITIALLY DEFERRED` `tasks_project_assigned_agent_link_fk` (`agent_project_links(project_id, id)`, `NO ACTION` so direct link/agent deletion fails while project cascade succeeds; omitted from Drizzle `schema/runs-core.ts` per the migration `0344` convention). `runs` gains immutable `execution_role` (`primary | auxiliary`), `primary_attempt_number` with partial unique `runs_task_primary_attempt_uq` and latest-primary index `runs_task_primary_latest_idx`, `execution_witness`, and bidirectional `runs_agent_task_contract_check`. `task_activity_event_kind_check` adds `execution_target_changed`. See [Direct task assignment](../system-analytics/direct-task-assignment.md).
+
+Migration `0570_retain_primary_flow_history` permits a package detach or upgrade
+to clear `runs.flow_id` on a terminal primary Flow Run with a retained
+`flow_revision_id`. Both paths first lock the affected Runs and refuse live
+execution or incomplete crash archival. The Run keeps its original revision,
+attempt and `execution_witness.flowId`. Historical manifest reads use that
+identity and revision after the project enablement is removed. A live Run
+still requires its matching Flow foreign key.
 
 Migration `0555` stores `agent_link_id` on Runs and launch intents. Migration
 `0566` requires new witnessed assignments to match their project attachment.

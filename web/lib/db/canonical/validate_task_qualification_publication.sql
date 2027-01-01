@@ -4,6 +4,13 @@ CREATE OR REPLACE FUNCTION public.validate_task_qualification_publication()
 AS $function$
 DECLARE assessment task_qualifications%ROWTYPE; owner_task tasks%ROWTYPE; source runs%ROWTYPE; result_value jsonb;
 BEGIN
+  IF TG_OP = 'UPDATE'
+    AND ROW(NEW.publication_state,NEW.publication_reason,NEW.published_at)
+      IS NOT DISTINCT FROM ROW(OLD.publication_state,OLD.publication_reason,OLD.published_at)
+    AND ((OLD.author_user_id IS NOT NULL AND NEW.author_user_id IS NULL)
+      OR (OLD.author_run_id IS NOT NULL AND NEW.author_run_id IS NULL)) THEN
+    RETURN NULL;
+  END IF;
   SELECT * INTO assessment FROM task_qualifications WHERE id=NEW.id;
   IF NOT FOUND THEN RETURN NULL; END IF;
   SELECT * INTO owner_task FROM tasks WHERE id=assessment.task_id;

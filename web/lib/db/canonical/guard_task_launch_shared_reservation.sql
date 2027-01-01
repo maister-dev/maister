@@ -56,6 +56,7 @@ BEGIN
     IF EXISTS (
       SELECT 1 FROM task_launch_intents
       WHERE task_id = NEW.task_id
+        AND reservation_lane = 'ordinary'
         AND state IN ('queued', 'preparing', 'run_bound', 'held')
     ) OR EXISTS (
       SELECT 1 FROM task_launch_requests WHERE task_id = NEW.task_id
@@ -80,6 +81,7 @@ BEGIN
 
     PERFORM id FROM tasks WHERE id = NEW.task_id FOR UPDATE;
     IF EXISTS (SELECT 1 FROM task_launch_intents WHERE task_id=NEW.task_id AND id<>NEW.id
+      AND reservation_lane = 'ordinary'
       AND state IN ('queued','preparing','run_bound','held')) OR EXISTS (
       SELECT 1 FROM task_launch_requests WHERE task_id = NEW.task_id AND id <> NEW.id
         AND policy_version = 2 AND reservation_lane = 'ordinary'

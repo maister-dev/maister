@@ -19,6 +19,17 @@ BEGIN
     RAISE EXCEPTION 'Run primary execution role, attempt number and witness are immutable'
       USING ERRCODE = '23514', CONSTRAINT = 'runs_primary_execution_immutable';
   END IF;
+  IF OLD.execution_role = 'primary' AND OLD.run_kind = 'flow' AND (
+    NEW.flow_revision_id IS DISTINCT FROM OLD.flow_revision_id
+    OR (NEW.flow_id IS DISTINCT FROM OLD.flow_id AND (
+      NEW.flow_id IS NOT NULL OR OLD.status NOT IN ('Done', 'Failed', 'Abandoned', 'Crashed')
+      OR NOT EXISTS (SELECT 1 FROM flows f WHERE f.id = OLD.flow_id
+        AND f.project_id = OLD.project_id AND f.package_install_id IS NOT NULL)
+    ))
+  ) THEN
+    RAISE EXCEPTION 'Primary Flow identity may only unlink a finished package member'
+      USING ERRCODE = '23514', CONSTRAINT = 'runs_primary_execution_immutable';
+  END IF;
   IF OLD.agent_link_id IS DISTINCT FROM NEW.agent_link_id THEN
     RAISE EXCEPTION 'Run agent link attribution is immutable'
       USING ERRCODE = '23514', CONSTRAINT = 'runs_agent_link_immutable';

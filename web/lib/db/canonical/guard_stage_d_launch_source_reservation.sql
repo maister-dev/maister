@@ -48,6 +48,7 @@ BEGIN
   IF EXISTS (
     SELECT 1 FROM task_launch_intents
     WHERE task_id = NEW.task_id AND id <> NEW.id
+      AND reservation_lane = 'ordinary'
       AND state IN ('queued','preparing','run_bound','held')
   ) OR EXISTS (
     SELECT 1 FROM runs

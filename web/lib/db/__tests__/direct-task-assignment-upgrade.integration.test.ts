@@ -19,7 +19,7 @@ import {
 
 const MASTER_BASELINE_TAG = "0552_company_flow_namespace";
 
-describe("direct task assignment upgrade from populated master (0552 -> 0568)", () => {
+describe("direct task assignment upgrade from populated master (0552 -> 0570)", () => {
   it("applies all renumbered migrations monotonically and preserves master package-namespace and task rows", async () => {
     const database = await startMainPostgresTestDbUpTo(
       { databaseName: "dta_master_upgrade" },
@@ -142,7 +142,7 @@ describe("direct task assignment upgrade from populated master (0552 -> 0568)", 
     expect(ledgerRows).toHaveLength(journal.entries.length);
     const ledgerWhenSet = new Set(ledgerRows.map((row) => Number(row.created_at)));
 
-    for (const entry of journal.entries.slice(-15)) {
+    for (const entry of journal.entries.filter(({ idx }) => idx > 552)) {
       expect(
         ledgerWhenSet.has(entry.when),
         `Expected migration ${entry.tag} (when=${entry.when}) to be applied`,
@@ -255,6 +255,48 @@ describe("direct task assignment upgrade from populated master (0552 -> 0568)", 
         [projectId],
       ),
     ).rejects.toMatchObject({ constraint: "direct_task_assignment_writer_required" });
+
+    // 0569: queue_claimed_at, task-linked Flow runs, and project-scoped agent runs require direct writer capability,
+    // while taskless Flow runs remain allowed for v3-only writers (DB02 compatibility).
+    const v3OnlyClient = await database.pool.connect();
+
+    try {
+      await v3OnlyClient.query("SET maister.task_launch_writer = 'v3'");
+      await expect(
+        v3OnlyClient.query(
+          `UPDATE tasks SET queue_claimed_at = clock_timestamp() WHERE id = $1`,
+          [taskId],
+        ),
+      ).rejects.toMatchObject({
+        constraint: "direct_task_assignment_writer_required",
+      });
+      await expect(
+        v3OnlyClient.query(
+          `INSERT INTO runs (id, project_id, task_id, flow_version, status, run_kind)
+           VALUES ($1, $2, $3, '1.0.0', 'Pending', 'flow')`,
+          [randomUUID(), projectId, taskId],
+        ),
+      ).rejects.toMatchObject({
+        constraint: "direct_task_assignment_writer_required",
+      });
+      await expect(
+        v3OnlyClient.query(
+          `INSERT INTO runs (id, project_id, agent_id, agent_kind, agent_workspace, flow_version, status, run_kind)
+           VALUES ($1, $2, $3, 'code_delivery', 'none', 'agent', 'Pending', 'agent')`,
+          [randomUUID(), projectId, agentId],
+        ),
+      ).rejects.toMatchObject({
+        constraint: "direct_task_assignment_writer_required",
+      });
+      // Taskless Flow run still succeeds under v3-only writer.
+      await v3OnlyClient.query(
+        `INSERT INTO runs (id, project_id, flow_version, status, run_kind)
+         VALUES ($1, $2, '1.0.0', 'Pending', 'flow')`,
+        [randomUUID(), projectId],
+      );
+    } finally {
+      v3OnlyClient.release();
+    }
 
     // Current writer capability enables direct task assignment writes post-upgrade.
     await declareCurrentTestDatabaseWriter(database);
@@ -372,6 +414,101 @@ describe("direct task assignment upgrade from populated master (0552 -> 0568)", 
         `UPDATE runs SET status = 'Review' WHERE id = $1`,
         [runId],
       );
+
+      // 0569: deleting a user who authored an accepted agent-routed qualification
+      // succeeds even after the referenced agent_project_links row is detached.
+      const detachedLinkId = randomUUID();
+      const detachedAgentId = "team-pkg:detached-agent";
+      const qualUserId = randomUUID();
+      const qualTaskId = randomUUID();
+      const qualId = randomUUID();
+
+      await client.query(
+        `INSERT INTO agents (id, package_name, version_label, origin, name, description, kind, workspace, mode, risk_tier, triggers, source_path, enabled)
+         VALUES ($1, 'team-pkg', '1.0.0', 'git', 'Detached', 'Detached agent', 'code_delivery', 'worktree', 'session', 'standard', '["manual"]'::jsonb, '/tmp/team-pkg/maister-agents/detached.md', true)`,
+        [detachedAgentId],
+      );
+      await client.query(
+        `INSERT INTO agent_project_links (id, project_id, agent_id, enabled, task_participation)
+         VALUES ($1, $2, $3, true, 'manual')`,
+        [detachedLinkId, projectId, detachedAgentId],
+      );
+      await client.query(
+        `INSERT INTO users (id, email, name, role, account_status)
+         VALUES ($1, $2, 'Qual Author', 'member', 'active')`,
+        [qualUserId, `qual-author-${qualUserId}@example.test`],
+      );
+      await client.query(
+        `INSERT INTO tasks (id, project_id, number, title, prompt, qualification_mode, qualification_revision_counter)
+         VALUES ($1, $2, 99, 'Qualified Task', 'Qualify me', 'required', 1)`,
+        [qualTaskId, projectId],
+      );
+      const validQualValue = JSON.stringify({
+        schemaVersion: 1,
+        requestType: "feature",
+        decision: "ready",
+        checks: [
+          { dimension: "goal_scope", state: "pass", rationale: "Clear scope", evidenceIds: ["e1"] },
+          { dimension: "acceptance", state: "pass", rationale: "Clear criteria", evidenceIds: ["e1"] },
+          { dimension: "consistency", state: "pass", rationale: "Consistent", evidenceIds: ["e1"] },
+          { dimension: "constraints_dependencies", state: "pass", rationale: "Checked", evidenceIds: ["e1"] },
+          { dimension: "duplicates", state: "pass", rationale: "Unique", evidenceIds: ["e1"] },
+          { dimension: "relevance", state: "pass", rationale: "Relevant", evidenceIds: ["e1"] },
+          { dimension: "bug_evidence", state: "not_applicable", rationale: "Feature request", evidenceIds: [] },
+        ],
+        reasonCodes: [],
+        nextActions: [],
+        evidenceRefs: [{ id: "e1", kind: "repository", reference: "README.md" }],
+      });
+      await client.query(
+        `INSERT INTO task_qualifications (
+           id, project_id, task_id, revision, policy_version, input_revision,
+           input_digest, request_key, payload_digest, author_kind, author_identity,
+           author_user_id, evidence_target, evidence_sha, value, routing,
+           publication_state, published_at
+         ) VALUES (
+           $1, $2, $3, 1, 1, 1,
+           $4, $5, $4, 'user', $6,
+           $6, 'main', $7,
+           $9::jsonb,
+           jsonb_build_object(
+             'schemaVersion', 2,
+             'targetKind', 'agent',
+             'attachmentId', $8::text,
+             'expectedLinkRevision', 1,
+             'enqueue', false,
+             'routeDigest', $4::text
+           ),
+           'accepted', now()
+         )`,
+        [
+          qualId,
+          projectId,
+          qualTaskId,
+          sha,
+          `qual-rk-${qualId}`,
+          qualUserId,
+          "a".repeat(40),
+          detachedLinkId,
+          validQualValue,
+        ],
+      );
+      await client.query("COMMIT");
+
+      // In a subsequent transaction, detach the agent link first, then delete the authoring user.
+      await client.query("BEGIN");
+      await client.query(`SET LOCAL maister.direct_task_assignment_writer = 'v1'`);
+      await client.query(`DELETE FROM agent_project_links WHERE id = $1`, [
+        detachedLinkId,
+      ]);
+      await client.query(`DELETE FROM users WHERE id = $1`, [qualUserId]);
+      const { rows: afterUserDelete } = await client.query<{
+        author_user_id: string | null;
+      }>(`SELECT author_user_id FROM task_qualifications WHERE id = $1`, [
+        qualId,
+      ]);
+
+      expect(afterUserDelete[0]?.author_user_id).toBeNull();
       await client.query("COMMIT");
     } finally {
       client.release();

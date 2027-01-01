@@ -9,6 +9,8 @@ BEGIN
   IF TG_TABLE_NAME = 'runs' THEN
     guarded := NEW.task_launch_intent_id IS NOT NULL;
     direct_guarded := NEW.task_launch_intent_id IS NOT NULL
+      OR NEW.task_id IS NOT NULL
+      OR (NEW.run_kind = 'agent' AND NEW.company_id IS NULL AND NEW.project_id IS NOT NULL)
       OR NEW.execution_role IS NOT NULL
       OR NEW.primary_attempt_number IS NOT NULL
       OR NEW.execution_witness IS NOT NULL
@@ -24,6 +26,7 @@ BEGIN
     ELSE
       direct_guarded := guarded
         OR OLD.assigned_agent_link_id IS NOT NULL
+        OR OLD.queue_claimed_at IS DISTINCT FROM NEW.queue_claimed_at
         OR OLD.queue_claim_generation IS DISTINCT FROM NEW.queue_claim_generation
         OR OLD.flow_id IS DISTINCT FROM NEW.flow_id
         OR OLD.assigned_agent_link_id IS DISTINCT FROM NEW.assigned_agent_link_id
