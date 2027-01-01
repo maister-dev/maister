@@ -31,6 +31,7 @@ import { getWorkTable } from "@/lib/queries/work-table";
 import { runAutoLaunchTriagedJob } from "@/lib/scheduler/handlers/auto-launch-triaged";
 import { projectRunnerRevision } from "@/lib/acp-runners/readiness";
 import { acceptedTaskAgentLaunchExecution } from "@/lib/tasks/launch-agent-execution";
+import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
 import { launchAcceptedTaskAgentRun } from "@/lib/agents/launch";
 import { defaultTransport, setDefaultTransportForTests } from "@/lib/execution-host/default-transport";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
@@ -791,22 +792,21 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       );
     expect(eligibleRows.map((r) => r.id)).toEqual([armedTask.taskId]);
 
-    const [armedTaskRowRaw] = await db
-      .select()
-      .from(tasks)
-      .where(eq(tasks.id, armedTask.taskId));
-    const armedTaskRow =
-      armedTaskRowRaw as typeof fullSchema.tasks.$inferSelect;
-    const fakeSettings = {
-      workspace: "worktree",
-      baseBranch: "main",
+    const [{ armedTaskRow, project }] = await testDatabase.db
+      .select({ armedTaskRow: fullSchema.tasks, project: fullSchema.projects })
+      .from(fullSchema.tasks)
+      .innerJoin(fullSchema.projects, eq(fullSchema.projects.id, fullSchema.tasks.projectId))
+      .where(eq(fullSchema.tasks.id, armedTask.taskId));
+    const launchSettings = {
+      ...await resolveAgentTaskLaunchSettings(testDatabase.db, armedTaskRow, project,
+        { agentId: allowed.agentId }, { assignedPrimary: true }),
       baseCommit: allowed.baseSha,
-    } as any;
+    };
 
     const basis = await armedAutomaticTaskLaunchBasis(
       db as unknown as Db,
       armedTaskRow,
-      fakeSettings,
+      launchSettings,
       allowed.baseSha,
     );
     expect(basis.kind).toBe("automatic");
@@ -848,7 +848,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       armedAutomaticTaskLaunchBasis(
         db as unknown as Db,
         armedTaskRow,
-        fakeSettings,
+        launchSettings,
         "0".repeat(40),
       ),
     ).rejects.toMatchObject({
@@ -860,7 +860,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       armedAutomaticTaskLaunchBasis(
         db as unknown as Db,
         armedTaskRow,
-        { ...fakeSettings, baseBranch: "release" },
+        { ...launchSettings, baseBranch: "release" },
         allowed.baseSha,
       ),
     ).rejects.toMatchObject({
@@ -872,7 +872,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       armedAutomaticTaskLaunchBasis(
         db as unknown as Db,
         { ...armedTaskRow, queuePaused: true },
-        fakeSettings,
+        launchSettings,
         allowed.baseSha,
       ),
     ).rejects.toMatchObject({
@@ -921,7 +921,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       armedAutomaticTaskLaunchBasis(
         db as unknown as Db,
         clarificationTaskRow,
-        fakeSettings,
+        launchSettings,
         allowed.baseSha,
       ),
     ).rejects.toMatchObject({
@@ -952,7 +952,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       armedAutomaticTaskLaunchBasis(
         db as unknown as Db,
         armedTaskRow,
-        fakeSettings,
+        launchSettings,
         allowed.baseSha,
       ),
     ).rejects.toMatchObject({
@@ -972,7 +972,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       armedAutomaticTaskLaunchBasis(
         db as unknown as Db,
         armedTaskRow,
-        fakeSettings,
+        launchSettings,
         allowed.baseSha,
       ),
     ).rejects.toMatchObject({
