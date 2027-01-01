@@ -29,6 +29,7 @@ export type BindingImpactSummary = Readonly<{
   assignedTaskIds: string[];
   activeAssignedTaskIds: string[];
   terminalAssignedTaskIds: string[];
+  armedTaskIds?: readonly string[];
 }>;
 
 export function bindingChanged(): never {
@@ -159,11 +160,11 @@ export async function readBindingImpact(
 }
 
 /**
- * Reserve assigned tasks with advisory locks only before the project lock,
- * including token write claims. Row-level locks (`runs -> intents/requests ->
- * tasks -> agent_project_links`) are acquired inside `lockBindingImpact`
- * strictly after `projects FOR NO KEY UPDATE` to match canonical lock order
- * (`detachPackage`, `tryStartRun`, `launch-first-dispatch`).
+ * Reserve assigned tasks with advisory locks strictly AFTER `projects FOR NO KEY UPDATE`.
+ * Row-level locks (`runs -> intents/requests -> tasks -> agents -> agent_project_links ->
+ * agent_schedules`) follow inside `lockBindingImpact` in canonical lock order
+ * (`projects -> lockTaskLaunchReservation -> runs -> intents/requests -> tasks ->
+ * agents -> agent_project_links -> agent_schedules`).
  */
 export async function reserveDetachTasks(
   tx: SqlTransaction,
@@ -180,6 +181,39 @@ export async function reserveDetachTasks(
      ORDER BY tk.id
   `);
   const taskIds = rows.map((row) => z.string().parse(row.id));
+
+  for (const taskId of taskIds)
+    await lockTaskLaunchReservation(tx as Db, taskId);
+
+  return taskIds;
+}
+
+async function readArmedAgentTaskIds(
+  tx: SqlTransaction,
+  { projectId, agentId }: BindingTarget,
+): Promise<readonly string[]> {
+  const { rows } = await tx.execute(sql`
+    SELECT tk.id
+      FROM tasks tk
+      JOIN agent_project_links l
+        ON l.id = tk.assigned_agent_link_id
+       AND l.project_id = tk.project_id
+     WHERE l.project_id = ${projectId}
+       AND l.agent_id = ${agentId}
+       AND tk.status IN ('Backlog', 'InFlight')
+       AND tk.launch_mode = 'auto'
+     ORDER BY tk.id
+  `);
+
+  return rows.map((row) => z.string().parse(row.id));
+}
+
+async function reserveDisarmTasks(
+  tx: SqlTransaction,
+  target: BindingTarget,
+): Promise<readonly string[]> {
+  const taskIds = await readArmedAgentTaskIds(tx, target);
+
   for (const taskId of taskIds)
     await lockTaskLaunchReservation(tx as Db, taskId);
 
@@ -190,18 +224,28 @@ export async function lockBindingImpact(
   tx: SqlTransaction,
   target: BindingTarget,
   expected?: BindingReview,
-  options?: Readonly<{ lockMode?: "update" | "detach"; reservedTaskIds?: readonly string[] }>,
+  options?: Readonly<{
+    lockMode?: "update" | "disarm" | "detach";
+    reservedTaskIds?: readonly string[];
+  }>,
 ): Promise<BindingImpactSummary> {
   const { projectId, agentId } = target;
   const { packageName } = splitQualifiedAgentId(agentId);
   const lockMode = options?.lockMode ?? "update";
-  const preLockedTaskIds = lockMode === "detach"
-    ? options?.reservedTaskIds ?? await reserveDetachTasks(tx, target)
-    : null;
 
+  // Canonical lock order: acquire projects FOR NO KEY UPDATE BEFORE any task
+  // reservation advisory lock or task/link row lock.
   await tx.execute(
     sql`SELECT id FROM projects WHERE id=${projectId} FOR NO KEY UPDATE`,
   );
+
+  const preLockedTaskIds =
+    lockMode === "detach"
+      ? (options?.reservedTaskIds ?? (await reserveDetachTasks(tx, target)))
+      : null;
+  const preLockedArmedTaskIds =
+    lockMode === "disarm" ? await reserveDisarmTasks(tx, target) : null;
+
   if (preLockedTaskIds && preLockedTaskIds.length > 0) {
     await lockTaskLaunchRowsByTaskIdsForEdit(
       tx as Db,
@@ -209,6 +253,10 @@ export async function lockBindingImpact(
     );
     await tx.execute(
       sql`SELECT id FROM tasks WHERE project_id = ${projectId} AND id = ANY(${sql.param([...preLockedTaskIds])}::text[]) ORDER BY id FOR UPDATE`,
+    );
+  } else if (preLockedArmedTaskIds && preLockedArmedTaskIds.length > 0) {
+    await tx.execute(
+      sql`SELECT id FROM tasks WHERE project_id = ${projectId} AND id = ANY(${sql.param([...preLockedArmedTaskIds])}::text[]) ORDER BY id FOR UPDATE`,
     );
   }
   await tx.execute(sql`SELECT id FROM agents WHERE id=${agentId} FOR SHARE`);
@@ -232,8 +280,21 @@ export async function lockBindingImpact(
     bindingChanged();
   }
 
+  if (preLockedArmedTaskIds !== null) {
+    const liveArmedTaskIds = await readArmedAgentTaskIds(tx, target);
+
+    if (
+      preLockedArmedTaskIds.length !== liveArmedTaskIds.length ||
+      preLockedArmedTaskIds.some((id, idx) => id !== liveArmedTaskIds[idx])
+    ) {
+      bindingChanged();
+    }
+  }
+
   if (expected && contentDigest(current.guard) !== contentDigest(expected))
     bindingChanged();
 
-  return current;
+  return preLockedArmedTaskIds !== null
+    ? { ...current, armedTaskIds: preLockedArmedTaskIds }
+    : current;
 }

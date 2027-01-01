@@ -6,11 +6,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MaisterError } from "@/lib/errors";
 
 type Row = Record<string, unknown>;
+type OrderedRows = Promise<Row[]> & { for: (mode: "update") => Promise<Row[]> };
 type FakeDb = {
   transaction: <T>(fn: (tx: FakeDb) => Promise<T>) => Promise<T>;
   select: () => {
     from: (table: unknown) => {
-      where: () => Promise<Row[]>;
+      where: () => OrderedRows & { orderBy: () => OrderedRows };
     };
   };
   update: (table: unknown) => {
@@ -22,6 +23,7 @@ type FakeDb = {
 
 const mocks = vi.hoisted(() => ({
   lockProjectSettingsGrant: vi.fn(),
+  lockTaskLaunchReservation: vi.fn(),
   requireActiveSession: vi.fn(),
   requireProjectAction: vi.fn(),
 }));
@@ -29,10 +31,12 @@ const mocks = vi.hoisted(() => ({
 const state: {
   projects: Row[];
   runners: Row[];
+  armedTasks: Array<{ id: string }>;
   updates: Array<{ tableName: string; values: Row }>;
 } = {
   projects: [],
   runners: [],
+  armedTasks: [],
   updates: [],
 };
 
@@ -41,6 +45,7 @@ function rowsForTable(table: unknown): Row[] {
 
   if (tableName === "projects") return state.projects;
   if (tableName === "platform_acp_runners") return state.runners;
+  if (tableName === "tasks") return state.armedTasks;
 
   return [];
 }
@@ -49,7 +54,12 @@ const fakeDb: FakeDb = {
   transaction: async <T>(fn: (tx: typeof fakeDb) => Promise<T>) => fn(fakeDb),
   select: () => ({
     from: (table: unknown) => ({
-      where: async () => rowsForTable(table),
+      where: () => {
+        const rows = Promise.resolve(rowsForTable(table));
+        const ordered = Object.assign(rows, { for: () => rows });
+
+        return Object.assign(ordered, { orderBy: () => ordered });
+      },
     }),
   }),
   update: (table: unknown) => ({
@@ -72,7 +82,7 @@ const fakeDb: FakeDb = {
           promise.returning = async () => {
             await promise;
 
-            return [];
+            return rowsForTable(table);
           };
 
           return promise;
@@ -85,6 +95,9 @@ const fakeDb: FakeDb = {
 vi.mock("@/lib/project-action-authority", () => ({
   lockProjectSettingsGrant: mocks.lockProjectSettingsGrant,
 }));
+vi.mock("@/lib/tasks/launch-locks", () => ({
+  lockTaskLaunchReservation: mocks.lockTaskLaunchReservation,
+}));
 vi.mock("@/lib/authz", () => ({
   requireActiveSession: mocks.requireActiveSession,
   requireProjectAction: mocks.requireProjectAction,
@@ -94,7 +107,10 @@ vi.mock("@/lib/db/client", () => ({ getDb: () => fakeDb }));
 function request(body: unknown): NextRequest {
   return new Request("http://x/api/projects/demo/settings", {
     method: "PATCH",
-    headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://x").origin },
+    headers: {
+      "content-type": "application/json",
+      origin: new URL(process.env.AUTH_URL || "http://x").origin,
+    },
     body: JSON.stringify(body),
   }) as NextRequest;
 }
@@ -125,6 +141,7 @@ describe("PATCH /api/projects/[slug]/settings", () => {
       },
     ];
     state.updates = [];
+    state.armedTasks = [];
     mocks.lockProjectSettingsGrant.mockResolvedValue(true);
     mocks.requireActiveSession.mockResolvedValue({ id: "user-1" });
     mocks.requireProjectAction.mockResolvedValue({ role: "owner" });
@@ -136,7 +153,11 @@ describe("PATCH /api/projects/[slug]/settings", () => {
     const response = await patch("demo", { runnerId: null });
 
     expect(response.status).toBe(403);
-    expect(mocks.lockProjectSettingsGrant).toHaveBeenCalledWith(fakeDb, "project-1", "user-1");
+    expect(mocks.lockProjectSettingsGrant).toHaveBeenCalledWith(
+      fakeDb,
+      "project-1",
+      "user-1",
+    );
     expect(state.updates).toEqual([]);
   });
 
@@ -207,9 +228,14 @@ describe("PATCH /api/projects/[slug]/settings", () => {
     expect(setRes.status).toBe(200);
     expect(setBody.taskQueueSettings).toEqual(settings);
 
+    state.armedTasks = [{ id: "armed-agent-task" }];
     const clearRes = await patch("demo", { taskQueueSettings: null });
 
     expect(clearRes.status).toBe(200);
+    expect(mocks.lockTaskLaunchReservation).toHaveBeenCalledWith(
+      fakeDb,
+      "armed-agent-task",
+    );
     expect(state.updates).toEqual([
       { tableName: "projects", values: { taskQueueSettings: settings } },
       { tableName: "projects", values: { taskQueueSettings: null } },

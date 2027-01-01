@@ -27,6 +27,7 @@ import {
   vi,
 } from "vitest";
 
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import {
   seedActiveUser,
   addProjectMember,
@@ -2706,5 +2707,65 @@ describe("project agent links (attach panel service)", () => {
     });
     expect(afterClearCap.limit).toBeNull();
     expect(afterClearCap.available).toBe(true);
+  });
+
+  it("inspectBinding evaluates update eligibility, disabled skip, and detach task blockers against Postgres (R17)", async () => {
+    const { linkId } = await attachAgent(fx, db);
+    const { guard } = await readBindingImpact(db, fx);
+    const installRevision = guard.installRevision!;
+    const client: Db = db;
+
+    // Disabling an attachment skips task eligibility evaluation cleanly.
+    const disablePreview = await client.transaction((tx) =>
+      inspectBinding(tx, fx, "preview-token", {
+        action: "update",
+        linkId,
+        expectedRevision: guard.expectedRevision!,
+        schedulesRevision: guard.schedulesRevision!,
+        installRevision,
+        enabled: false,
+      }),
+    );
+
+    expect(disablePreview.blockers).toEqual([]);
+
+    // Detach preview blocks when an assigned task exists and clears when clearAssignedTasks=true.
+    const taskId = randomUUID();
+
+    await insertAssignedTask(db, {
+      id: taskId,
+      projectId: fx.projectId,
+      number: 9991,
+      title: "Preview detach blocker task",
+      prompt: "Check detach blockers",
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+    });
+
+    const detachBlocked = await client.transaction((tx) =>
+      inspectBinding(tx, fx, "preview-token", {
+        action: "detach",
+        linkId,
+        expectedRevision: guard.expectedRevision!,
+        schedulesRevision: guard.schedulesRevision!,
+        installRevision,
+      }),
+    );
+
+    expect(detachBlocked.blockers).toEqual(["agent_detach_assigned_tasks_exist"]);
+
+    const detachCleared = await client.transaction((tx) =>
+      inspectBinding(tx, fx, "preview-token", {
+        action: "detach",
+        linkId,
+        expectedRevision: guard.expectedRevision!,
+        schedulesRevision: guard.schedulesRevision!,
+        installRevision,
+        clearAssignedTasks: true,
+      }),
+    );
+
+    expect(detachCleared.blockers).toEqual([]);
   });
 });

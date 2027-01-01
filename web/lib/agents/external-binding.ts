@@ -12,7 +12,7 @@ import {
   agentToolAuthorityOverrideSchema,
   nativeSubagentPolicySchema,
 } from "./capability-controls-schema";
-import { bindingChanged, lockBindingImpact, reserveDetachTasks } from "./binding-review";
+import { bindingChanged, lockBindingImpact } from "./binding-review";
 import {
   publicAgentConfiguration,
   publicAgentFields,
@@ -116,16 +116,57 @@ const commands = {
 type Command = keyof typeof commands;
 type Preview = z.infer<typeof preview>;
 
+export function evaluateDetachPreviewBlockers(
+  impact: Readonly<{
+    activeAssignedTaskIds: readonly string[];
+    assignedTaskIds: readonly string[];
+  }>,
+  clearAssignedTasks?: boolean,
+): string[] {
+  if (impact.activeAssignedTaskIds.length > 0) {
+    return ["agent_detach_active_owner"];
+  }
+  if (impact.assignedTaskIds.length > 0 && !clearAssignedTasks) {
+    return ["agent_detach_assigned_tasks_exist"];
+  }
+
+  return [];
+}
+
+export function evaluateFlowAgentCapabilityOverrideBlocker(
+  definition: Readonly<{ flow: string | null }>,
+  input: Readonly<{
+    toolAuthorityOverride?: unknown;
+    nativeSubagentPolicy?: string;
+  }>,
+): string | null {
+  if (
+    definition.flow !== null &&
+    ((input.toolAuthorityOverride !== undefined &&
+      input.toolAuthorityOverride !== null) ||
+      input.nativeSubagentPolicy === "forbidden")
+  ) {
+    return "flow_agent_capability_override_unsupported";
+  }
+
+  return null;
+}
+
 export async function inspectBinding(
   tx: Db,
   target: BindingTarget,
   tokenId: string,
   input: Preview,
-  reservedTaskIds?: readonly string[],
 ) {
+  const lockMode =
+    input.action === "detach"
+      ? "detach"
+      : input.action === "update" &&
+          (input.enabled !== true || input.taskParticipation !== "automatic")
+        ? "disarm"
+        : "update";
   const impact = await lockBindingImpact(tx, target, undefined, {
-    lockMode: input.action === "detach" ? "detach" : "update",
-    reservedTaskIds,
+    lockMode,
   });
   const { guard, impacts } = impact;
 
@@ -145,14 +186,9 @@ export async function inspectBinding(
   const blockers: string[] = [];
 
   if (input.action === "detach") {
-    if (impact.activeAssignedTaskIds.length > 0) {
-      blockers.push("agent_detach_active_owner");
-    } else if (
-      impact.assignedTaskIds.length > 0 &&
-      !input.clearAssignedTasks
-    ) {
-      blockers.push("agent_detach_assigned_tasks_exist");
-    }
+    blockers.push(
+      ...evaluateDetachPreviewBlockers(impact, input.clearAssignedTasks),
+    );
   } else {
     if (input.runnerOverrideId)
       await validateRunnerOverride(tx, input.runnerOverrideId);
@@ -185,13 +221,13 @@ export async function inspectBinding(
 
     // R17 / F19: Validate P6/P7 controls during preview so invalid mutations
     // report structured blockers instead of returning an empty blocker list.
-    if (
-      effective.parsed.flow !== null &&
-      ((input.toolAuthorityOverride !== undefined &&
-        input.toolAuthorityOverride !== null) ||
-        input.nativeSubagentPolicy === "forbidden")
-    ) {
-      blockers.push("flow_agent_capability_override_unsupported");
+    const flowOverrideBlocker = evaluateFlowAgentCapabilityOverrideBlocker(
+      effective.parsed,
+      input,
+    );
+
+    if (flowOverrideBlocker) {
+      blockers.push(flowOverrideBlocker);
     }
 
     if (
@@ -393,7 +429,7 @@ export async function bindingResponse(
         const body = commands[operation].parse(raw);
         const destination = `/api/v1/ext/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agentId)}/binding${suffix}`;
 
-        const write = (connection: Db, reservedTaskIds?: readonly string[]) => projectWrite({
+        const write = (connection: Db) => projectWrite({
           db: connection,
           request,
           context,
@@ -423,7 +459,6 @@ export async function bindingResponse(
               target,
               tokenId,
               input,
-              reservedTaskIds,
             );
 
             if (approved !== digest) bindingChanged();
@@ -479,7 +514,6 @@ export async function bindingResponse(
                   review: guard,
                   clearAssignedTasks: input.clearAssignedTasks,
                   actorUserId: context.actor.ownerUserId,
-                  reservedTaskIds,
                 },
                 tx,
               );
@@ -500,13 +534,6 @@ export async function bindingResponse(
             };
           },
         });
-        // projectWrite locks the project during token authorization. Match
-        // first dispatch by reserving affected tasks in the same transaction first.
-        if (operation === "externalAgentDetach")
-          return await db.transaction(async (tx) =>
-            write(tx, await reserveDetachTasks(tx, target)),
-          );
-
         const response = await write(db);
 
         if (response.ok && operation === "externalAgentUpdate" && "maxConcurrentRuns" in body)

@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { projectAgentSummary } from "@/lib/agents/admin-shared";
+import {
+  agentsErrorResponse,
+  projectAgentSummary,
+} from "@/lib/agents/admin-shared";
+import { MaisterError } from "@/lib/errors";
 
 describe("projectAgentSummary", () => {
   it("projects a logical package definition path instead of a host source path", () => {
@@ -43,6 +47,37 @@ describe("projectAgentSummary", () => {
 
     expect(summary).toMatchObject({
       definitionPath: "maister-agents/triager.v2.md",
+    });
+  });
+});
+
+describe("agentsErrorResponse", () => {
+  it("maps CONFIG json_body_too_large to HTTP 413 with allowlisted details.reason", async () => {
+    const res = agentsErrorResponse(
+      new MaisterError("CONFIG", "JSON body exceeds its byte limit", {
+        details: { reason: "json_body_too_large", extra: "hidden" },
+      }),
+    );
+
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({
+      code: "CONFIG",
+      message: "JSON body exceeds its byte limit",
+      details: { reason: "json_body_too_large" },
+    });
+  });
+
+  it("maps ordinary CONFIG errors to HTTP 422 without leaking non-allowlisted reasons", async () => {
+    const res = agentsErrorResponse(
+      new MaisterError("CONFIG", "Invalid field", {
+        details: { reason: "internal_detail_reason" },
+      }),
+    );
+
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({
+      code: "CONFIG",
+      message: "Invalid field",
     });
   });
 });

@@ -2,7 +2,7 @@ import "server-only";
 
 import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
 
-import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
@@ -35,6 +35,7 @@ import {
   resolveAllowAgentAutoLaunch,
   taskQueueSettingsSchema,
 } from "@/lib/tasks/queue-settings";
+import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 import { autoPromotionConfigSchema } from "@/lib/auto-promotion/config";
 import { projectCompletionPatchSchema } from "@/lib/auto-promotion/completion-policy";
 import { setProjectCompletion } from "@/lib/auto-promotion/completion-settings";
@@ -328,7 +329,7 @@ export async function PATCH(
             .for("update");
 
           if (!current) {
-            log.debug({ projectId: project.id }, "[FIX:AB11] queue settings changed before save");
+            log.debug({ projectId: project.id }, "queue settings changed before save");
             throw new MaisterError("CONFLICT", "Reload the changed task queue settings before saving", {
               details: { reason: "task_queue_settings_changed" },
             });
@@ -365,19 +366,17 @@ export async function PATCH(
         // direct-agent launch disarms ALL non-terminal (Backlog + InFlight
         // failure-backoff) armed agent tasks so re-enabling later never
         // triggers a delayed dispatch of a stale arm.
+        // Canonical lock order (under projects FOR UPDATE): sorted
+        // lockTaskLaunchReservation ASC -> tasks ORDER BY id FOR UPDATE -> UPDATE.
         if (
           body.taskQueueSettings !== undefined &&
           !resolveAllowAgentAutoLaunch({
             taskQueueSettings: body.taskQueueSettings,
           })
         ) {
-          const disarmed = await tx
-            .update(tasks)
-            .set({
-              launchMode: null,
-              launchArmedAt: null,
-              queueClaimedAt: null,
-            })
+          const armedRows = await tx
+            .select({ id: tasks.id })
+            .from(tasks)
             .where(
               and(
                 eq(tasks.projectId, project.id),
@@ -386,17 +385,53 @@ export async function PATCH(
                 eq(tasks.launchMode, "auto"),
               ),
             )
-            .returning({ id: tasks.id });
+            .orderBy(asc(tasks.id));
 
-          if (disarmed.length > 0) {
-            log.info(
-              {
-                projectId: project.id,
-                disarmedCount: disarmed.length,
-                reason: "project_agent_auto_launch_disabled",
-              },
-              "agent-automatic-tasks-disarmed",
-            );
+          if (armedRows.length > 0) {
+            const armedTaskIds = armedRows.map((row) => row.id);
+
+            for (const taskId of armedTaskIds) {
+              await lockTaskLaunchReservation(tx, taskId);
+            }
+            await tx
+              .select({ id: tasks.id })
+              .from(tasks)
+              .where(
+                and(
+                  eq(tasks.projectId, project.id),
+                  inArray(tasks.id, armedTaskIds),
+                ),
+              )
+              .orderBy(asc(tasks.id))
+              .for("update");
+            const disarmed = await tx
+              .update(tasks)
+              .set({
+                launchMode: null,
+                launchArmedAt: null,
+                queueClaimedAt: null,
+              })
+              .where(
+                and(
+                  eq(tasks.projectId, project.id),
+                  inArray(tasks.id, armedTaskIds),
+                  inArray(tasks.status, ["Backlog", "InFlight"]),
+                  isNotNull(tasks.assignedAgentLinkId),
+                  eq(tasks.launchMode, "auto"),
+                ),
+              )
+              .returning({ id: tasks.id });
+
+            if (disarmed.length > 0) {
+              log.info(
+                {
+                  projectId: project.id,
+                  disarmedCount: disarmed.length,
+                  reason: "project_agent_auto_launch_disabled",
+                },
+                "agent-automatic-tasks-disarmed",
+              );
+            }
           }
         }
 

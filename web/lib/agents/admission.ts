@@ -1293,7 +1293,9 @@ async function preflightHostReadinessAndSource(
       }
 
       const triggerEnvelope =
-        input.trigger.payload && typeof input.trigger.payload === "object"
+        input.trigger.source === "domain_event" &&
+        input.trigger.payload &&
+        typeof input.trigger.payload === "object"
           ? (input.trigger.payload as Record<string, unknown>)
           : null;
       const nestedTriggerPayload =
@@ -1301,7 +1303,7 @@ async function preflightHostReadinessAndSource(
         triggerEnvelope.payload &&
         typeof triggerEnvelope.payload === "object"
           ? (triggerEnvelope.payload as Record<string, unknown>)
-          : triggerEnvelope;
+          : null;
       const rawTriageRound = nestedTriggerPayload?.triageRound;
       const frozenTriageRound =
         typeof rawTriageRound === "string" &&

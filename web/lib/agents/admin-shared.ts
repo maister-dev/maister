@@ -14,6 +14,10 @@ const log = pino({
 });
 
 function statusForCode(code: string, reason?: unknown): number {
+  if (code === "CONFIG" && reason === "json_body_too_large") {
+    return 413;
+  }
+
   if (
     code === "PRECONDITION" &&
     (reason === "target_ineligible" || reason === "continuation_unsupported")
@@ -46,7 +50,8 @@ export function agentsErrorResponse(err: unknown): NextResponse {
     const safeReason =
       isAllowlistedOperationalReason(rawReason) ||
       (typeof rawReason === "string" &&
-        (rawReason === "host_ineligible" ||
+        (rawReason === "json_body_too_large" ||
+          rawReason === "host_ineligible" ||
           rawReason === "host_unavailable" ||
           rawReason === "invalid_placement" ||
           rawReason === "capacity_exhausted" ||

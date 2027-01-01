@@ -1,3 +1,4 @@
+import type { Db } from "@/lib/execution-host/db";
 import type { TokenScope } from "@/types/token-scopes";
 
 import { randomUUID } from "node:crypto";
@@ -35,7 +36,10 @@ import {
 } from "@/lib/db/schema";
 import { resolveTokenAgentActivityAccess } from "@/lib/agents/activity-access";
 import { verifyToken } from "@/lib/tokens/verify";
-import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
+import {
+  lockTaskLaunchProject,
+  tryLockTaskLaunchReservation,
+} from "@/lib/tasks/launch-locks";
 import { issueToken } from "@/lib/tokens/issue";
 import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
@@ -406,17 +410,20 @@ it("IT-EXAS-02 and IT-EDGE-EXAS-02 serialize binding changes, reject stale ident
   const drop = (input: unknown) =>
     detach(request(secret, base + "/binding/detach", "POST", input), route);
 
-  // First dispatch holds the reservation before sharing the project. A
-  // concurrent token detach must not hold the project while it waits.
-  const { removing } = await pg.db.transaction(async (dispatcher) => {
-    await lockTaskLaunchReservation(dispatcher, assigned.id);
+  // First dispatch shares the project before reserving the task. A token
+  // detach waiting on that share must leave the reservation available.
+  const dispatchDb: Db = pg.db;
+  const { removing } = await dispatchDb.transaction(async (dispatcher) => {
+    await lockTaskLaunchProject(dispatcher, projectId);
     const [{ pid }] = (await dispatcher.execute(sql`SELECT pg_backend_pid() AS pid`)).rows;
     const removing = drop(remove);
+
     await expect.poll(async () => (await pg.pool.query(
-      "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) AND query ILIKE '%pg_advisory_xact_lock%'",
+      "SELECT pid FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)) AND query ILIKE '%projects%FOR%UPDATE%'",
       [pid],
     )).rowCount, { timeout: 5000 }).toBe(1);
-    await dispatcher.execute(sql`SELECT id FROM projects WHERE id=${projectId} FOR SHARE NOWAIT`);
+    expect(await tryLockTaskLaunchReservation(dispatcher, assigned.id)).toBe(true);
+
     return { removing };
   });
   expect((await removing).status).toBe(200);

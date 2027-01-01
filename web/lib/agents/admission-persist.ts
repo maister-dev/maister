@@ -775,7 +775,7 @@ async function insertAdmittedRunAndPlacementTx(
     ))
   )) {
     log.warn({ runId, projectId: input.projectId, agentId: input.agentId },
-      "[FIX:V09] Addressed skill selection changed before admission");
+      "Addressed skill selection changed before admission");
     throw new MaisterError(
       "PRECONDITION",
       "Addressed package skill selection changed before admission",

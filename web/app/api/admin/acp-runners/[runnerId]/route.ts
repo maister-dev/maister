@@ -288,6 +288,7 @@ export async function DELETE(
 
   try {
     await requireGlobalRole("admin");
+    assertIsolationMutationOrigin(req);
 
     const db = getDb();
 
@@ -330,14 +331,11 @@ export async function PATCH(
 
   try {
     const actor = await requireGlobalRole("admin");
-    const body = await readSettingsBody(req, patchBodySchema, {
-      requireOrigin: false,
-    });
+    const body = await readSettingsBody(req, patchBodySchema);
 
     submitted = body;
     const { isolation, ...changes } = body;
 
-    if (isolation !== undefined) assertIsolationMutationOrigin(req);
     const patch =
       isolation === undefined ? undefined : parseIsolationPatch(isolation);
     const diagnostics = await loadDiagnosticsForReadiness();

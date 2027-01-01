@@ -157,7 +157,8 @@ describe("POST /api/admin/acp-runners — concurrency (real postgres)", () => {
     expect(await read()).toMatchObject({
       isolation: { version: 1, revision: 1, value },
     });
-    expect((await patch({ model: "legacy" }, null)).status).toBe(200);
+    expect((await patch({ model: "legacy" }, null)).status).toBe(403);
+    expect((await patch({ model: "legacy" })).status).toBe(200);
     for (const source of [null, "https://foreign.example"]) {
       expect(
         (

@@ -639,7 +639,7 @@ async function assertRetainedAgentGrants(
         revokedSkill,
         revokedTool,
       },
-      "[FIX:P11] Agent grants changed since admission",
+      "Agent grants changed since admission",
     );
     throw new MaisterError(
       "PRECONDITION",
