@@ -24,6 +24,7 @@ import { sealWorkspaceOutput } from "./workspace-output-object";
 import {
   inspectOwnedRestart,
   inspectOwnedGitState,
+  inspectRestartTrees,
   resolveOwnedCheckpoint,
 } from "./workspace-git-checkpoint";
 import { withPreparedGitIndex } from "./workspace-git-index";
@@ -210,14 +211,19 @@ export async function readWorkspaceChangeSummary(
     state,
     query,
     async (workspace, git, baseCommit) => {
-      const inspect = () =>
-        query.fingerprint === "current"
-          ? inspectOwnedGitState({ workspace, git }, baseCommit, baseCommit)
-          : inspectOwnedRestart({ workspace, git }, baseCommit);
-      const restart =
-        query.fingerprint === "restart" || query.fingerprint === "current"
-          ? await inspect()
-          : null;
+      const inspect = () => {
+        switch (query.fingerprint) {
+          case "restart":
+            return inspectOwnedRestart({ workspace, git }, baseCommit);
+          case "current":
+            return inspectRestartTrees({ workspace, git }, baseCommit, baseCommit);
+          case "writable":
+            return inspectOwnedGitState({ workspace, git }, baseCommit, baseCommit);
+          default:
+            return null;
+        }
+      };
+      const restart = await inspect();
       const { files, review } = await inspectWorkspaceReview(
         workspace,
         git,
@@ -227,15 +233,17 @@ export async function readWorkspaceChangeSummary(
       if (restart) {
         const verified = await inspect();
         if (
+          !verified ||
           verified.head !== restart.head ||
           verified.headRef !== restart.headRef ||
           verified.tree !== restart.tree ||
           verified.indexDigest !== restart.indexDigest ||
-          verified.nestedDigest !== restart.nestedDigest
+          verified.writableDigest !== restart.writableDigest
         )
           throw diffRefusal();
       }
       const result: WorkspaceChangeSummary = {
+        ...(query.fingerprint === "current" && { writableFingerprintVersion: 1 }),
         ...(restart ? { restart } : {}),
         handle: query.handle,
         runId: workspace.runId,

@@ -1716,6 +1716,20 @@ it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflig
       expect((await getActiveAssignment(db, runId))?.id).toBe(assignment.id);
       await db.update(runs).set({ flowDriverToken: null, flowDriverLeaseExpiresAt: null }).where(eq(runs.id, runId));
       const activeReview = await review();
+      const observe = (fingerprint: "current" | "writable") => readAddressedWorkspaceChangeSummary(
+        db, workspace, { fingerprint }, AbortSignal.timeout(10_000),
+      );
+      const parentState = await observe("current");
+      expect(parentState.writableFingerprintVersion).toBe(1);
+      expect(parentState.restart?.writableDigest).toBeUndefined();
+      const writableState = await observe("writable");
+      expect(writableState.restart).toMatchObject({
+        ...parentState.restart,
+        writableDigest: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      });
+      await expect(validateExecutionHostReadResult(second, hostId, {
+        operation: "getWorkspaceChangeSummary", arguments: [handle, { generation, fingerprint: "current" }],
+      }, { status: 200, body: writableState })).rejects.toMatchObject({ code: "ACP_PROTOCOL" });
       await db.transaction((tx) => releaseAssignmentForRun(tx, runId, "run_terminal"));
       const summary = await review();
       expect(summary).toEqual(activeReview);

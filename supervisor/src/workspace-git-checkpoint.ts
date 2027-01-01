@@ -12,11 +12,12 @@ import type { HostState, WorkspaceRow } from "./host-state";
 
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
+import path from "node:path";
 
 import { isMaisterError } from "../../runtime/maister-error";
 import {
   digestWritableEntries,
-  normalizeAndValidateRelativePath,
+  writableCheckpointPaths,
 } from "../../runtime/writable-checkpoint";
 import { overwritesIgnoredPath } from "../../runtime/workspace-restart";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
@@ -184,33 +185,72 @@ export async function inspectOwnedGitState(
   checkpointHead: string,
   snapshot: string,
 ): Promise<WorkspaceRestartState> {
-  const state = await inspectRestartTrees(owned, checkpointHead, snapshot);
   const startedAt = performance.now();
-  // Use the captured tree, not just the live index. Git also records untracked
-  // embedded repositories as gitlinks when staging into the temporary index.
-  const listing = await executeWorkspaceGitBytes(
-    [...owned.git, "ls-tree", "-r", "-z", state.tree],
-    { maxBuffer: GIT_LISTING_MAX_BUFFER },
-  );
+  const state = await inspectRestartTrees(owned, checkpointHead, snapshot);
+  // Git clean filters can collapse distinct bytes into the same tree. Discover
+  // ordinary dirty paths without asking Git to walk nested checkouts. The
+  // captured tree includes gitlinks for untracked embedded repositories too.
+  const [listing, status] = await Promise.all([
+    executeWorkspaceGitBytes(
+      [...owned.git, "ls-tree", "-r", "-z", state.tree],
+      { maxBuffer: GIT_LISTING_MAX_BUFFER },
+    ),
+    executeWorkspaceGitBytes(
+      [...owned.git, "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z",
+        "--untracked-files=all", "--ignore-submodules=all"],
+      { maxBuffer: GIT_LISTING_MAX_BUFFER },
+    ),
+  ]);
   const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
   try {
-    // Default ls-tree -z emits raw names after the first tab. A custom
-    // %(path) format can still quote non-ASCII names even with -z.
-    const paths = decoder.decode(listing).split("\0")
-      .filter((entry) => entry.startsWith("160000 commit "))
-      .map((entry) => normalizeAndValidateRelativePath(entry.slice(entry.indexOf("\t") + 1)));
-    const nestedDigest = paths.length === 0 ? null : await digestWritableEntries({
+    const porcelain = decoder.decode(status);
+    const paths = writableCheckpointPaths(porcelain, decoder.decode(listing));
+    const gitDirsRaw = decoder
+      .decode(
+        await executeWorkspaceGitBytes(
+          [...owned.git, "rev-parse", "--git-dir", "--git-common-dir"],
+          { maxBuffer: GIT_LISTING_MAX_BUFFER, ignoreGlobalConfig: true },
+        ),
+      )
+      .trim()
+      .split(/\r?\n/u);
+    const [rawGitDir, rawCommonGitDir] = gitDirsRaw;
+
+    if (!rawGitDir || !rawCommonGitDir) return state;
+    const gitDirReal = await realpath(
+      path.resolve(owned.workspace.realPath, rawGitDir),
+    );
+    const commonGitDirReal = await realpath(
+      path.resolve(owned.workspace.realPath, rawCommonGitDir),
+    );
+    const allowedNestedGitRoots = Array.from(
+      new Set([
+        owned.workspace.realPath,
+        path.join(commonGitDirReal, "modules"),
+        path.join(gitDirReal, "modules"),
+      ]),
+    );
+    const allowedCommonGitDirs = Array.from(
+      new Set([owned.workspace.realPath, commonGitDirReal]),
+    );
+
+    const writableDigest = await digestWritableEntries({
       rootReal: owned.workspace.realPath,
       paths,
-      prefix: ["nested-worktrees-v1\0"],
+      prefix: ["writable-checkout-v1\0", porcelain],
       startedAt,
-      readNestedGit: async (cwd, args) => decoder.decode(await executeWorkspaceGitBytes(
-        ["--no-optional-locks", "--no-replace-objects", "-C", cwd, ...args],
-        { maxBuffer: GIT_LISTING_MAX_BUFFER },
-      )),
+      allowedNestedGitRoots,
+      allowedCommonGitDirs,
+      readNestedGit: async (cwd, args) =>
+        decoder.decode(
+          await executeWorkspaceGitBytes(
+            ["--no-optional-locks", "--no-replace-objects", "-C", cwd, ...args],
+            { maxBuffer: GIT_LISTING_MAX_BUFFER, ignoreGlobalConfig: true },
+          ),
+        ),
     });
 
-    return { ...state, nestedDigest };
+    return { ...state, writableDigest };
   } catch (error) {
     // An unrepresentable tree can still support non-resuming dispositions.
     if ((error as NodeJS.ErrnoException).code === "ERR_ENCODING_INVALID_ENCODED_DATA" ||
@@ -223,7 +263,7 @@ export async function inspectOwnedGitState(
   }
 }
 
-async function inspectRestartTrees(
+export async function inspectRestartTrees(
   owned: Pick<OwnedGit, "workspace" | "git">,
   checkpointHead: string,
   snapshot: string,

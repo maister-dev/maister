@@ -108,7 +108,7 @@ export type WorkspaceChangeSummaryQuery = Readonly<{
   generation: number;
   base?: string;
   checkpointId?: string;
-  fingerprint?: "review" | "restart" | "current";
+  fingerprint?: "review" | "restart" | "current" | "writable";
 }>;
 export type WorkspaceChangeSummary = Readonly<{
   handle: string;
@@ -117,6 +117,8 @@ export type WorkspaceChangeSummary = Readonly<{
   baseCommit: string;
   checkpointId?: string;
   sha256?: string;
+  /** Only current advertises support for a separate bounded writable read. */
+  writableFingerprintVersion?: 1;
   restart?: WorkspaceRestartState;
   files: WorkspaceGitReviewFile[];
 }>;
@@ -127,8 +129,10 @@ export type WorkspaceRestartState = Readonly<{
   headRef?: string;
   tree: string;
   indexDigest: string;
-  /** Current working bytes under gitlinks. Null certifies no gitlinks, omission supplies no proof. */
+  /** Legacy nested-only evidence. Never sufficient for writable resume. */
   nestedDigest?: string | null;
+  /** Raw dirty bytes and nested checkouts, only for a writable fingerprint. */
+  writableDigest?: string;
 }>;
 export type WorkspaceReviewFingerprint = Readonly<{
   generation: number;

@@ -1935,7 +1935,15 @@ it("IT-RPW-08 IT-EDGE-RPW-05 IT-RPW-06 IT-RPW-07 IT-EDGE-RPW-04 reconciles one e
       arguments: [handle, { generation, fingerprint: "current" }],
     });
     const originalRef = (await exec("git", ["-C", checkout.realPath, "rev-parse", "--symbolic-full-name", "HEAD"])).stdout.trim();
-    expect(current.body).toMatchObject({ restart: { headRef: originalRef } });
+    expect(current.body).toMatchObject({ writableFingerprintVersion: 1, restart: { headRef: originalRef } });
+    const writable = await wss({
+      operation: "getWorkspaceChangeSummary",
+      arguments: [handle, { generation, fingerprint: "writable" }],
+    });
+    expect(writable).toMatchObject({ status: 200, body: { restart: {
+      ...(current.body as { restart: WorkspaceRestartState }).restart,
+      writableDigest: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    } } });
     await exec("git", ["-C", checkout.realPath, "switch", "-c", "same-commit-switch"]);
     const switched = await poll({
       operation: "getWorkspaceChangeSummary",

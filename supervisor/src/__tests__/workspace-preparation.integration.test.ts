@@ -13,6 +13,7 @@ import {
   rm,
   stat,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -26,6 +27,7 @@ import {
   type AddressedPackageSkill,
 } from "../../../runtime/package-skill-tree";
 import { WORKSPACE_CONTEXT_INPUT } from "../../../runtime/workspace-context-input";
+import { WRITABLE_RESUME_DEFAULT_MAX_FILE_BYTES } from "../../../runtime/writable-checkpoint";
 import { WORKSPACE_TEMPLATE_CONTEXT_NAME, workspaceEvidenceDigest, type WorkspacePublicationObservation } from "../../../runtime/workspace-prepare";
 import type {
   PreparedWorkspace,
@@ -1076,8 +1078,10 @@ it("checks nested worktree content and reports bounded summaries on the owning s
   if (!checkout) throw new Error("fixture checkout was not retained");
   const current = () => addressedRequest(host,
     `/v1/workspaces/${handle}/change-summary?generation=${generation}&fingerprint=current`);
+  const writable = () => addressedRequest(host,
+    `/v1/workspaces/${handle}/change-summary?generation=${generation}&fingerprint=writable`);
   const observe = async () => {
-    const response = await current();
+    const response = await writable();
     expect(response.status).toBe(200);
     const { restart } = await response.json() as WorkspaceChangeSummary;
     if (!restart) throw new Error("No restart fingerprint");
@@ -1085,7 +1089,7 @@ it("checks nested worktree content and reports bounded summaries on the owning s
     return restart;
   };
 
-  expect((await observe()).nestedDigest).toBeNull();
+  expect((await observe()).writableDigest).toMatch(/^[a-f0-9]{64}$/);
   const nested = "nested-данные";
   git(checkout, "-c", "protocol.file.allow=always", "submodule", "add", repository, nested);
   git(checkout, "commit", "-m", "add nested checkout");
@@ -1093,14 +1097,25 @@ it("checks nested worktree content and reports bounded summaries on the owning s
   const file = join(checkout, nested, "input.txt");
   await writeFile(file, "first edit");
   const first = await observe();
-  expect(first.nestedDigest).toMatch(/^[a-f0-9]{64}$/);
+  expect(first.writableDigest).toMatch(/^[a-f0-9]{64}$/);
   expect(await observe()).toEqual(first);
   await writeFile(file, "other edit");
   const second = await observe();
   expect(second).toMatchObject({ head: first.head, tree: first.tree, indexDigest: first.indexDigest });
-  expect(second.nestedDigest).not.toEqual(first.nestedDigest);
+  expect(second.writableDigest).not.toEqual(first.writableDigest);
   await writeFile(file, "first edit");
   expect(await observe()).toEqual(first);
+  await truncate(file, WRITABLE_RESUME_DEFAULT_MAX_FILE_BYTES + 1);
+  // Gate Chat and dirty resolution need the parent tree, even if a submodule exceeds writable limits.
+  const parent = await current();
+  expect(parent.status).toBe(200);
+  const summary = await parent.json() as WorkspaceChangeSummary;
+  expect(summary.writableFingerprintVersion).toBe(1);
+  expect(summary.restart?.writableDigest).toBeUndefined();
+  const limited = await writable();
+  expect(limited.status).toBe(409);
+  expect(await limited.json()).toMatchObject({ details: { reason: "workspace_diff_too_large" } });
+  await writeFile(file, "first edit");
   await Promise.all(Array.from({ length: 260 }, (_, i) =>
     writeFile(join(checkout, i + "-" + "a".repeat(218)), "file")));
   const oversized = await current();

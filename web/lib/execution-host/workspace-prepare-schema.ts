@@ -39,6 +39,8 @@ import {
   WORKSPACE_MAX_ARTIFACTS,
   type WorkspaceCancelTarget,
   type WorkspaceAssignmentOwner,
+  type WorkspaceChangeSummary,
+  type WorkspaceChangeSummaryQuery,
   type WorkspaceGenerationTarget,
   type WorkspaceOperationOwner,
 } from "../../../runtime/workspace-prepare";
@@ -345,6 +347,7 @@ export const WorkspaceChangeSummarySchema = z.strictObject({
   baseCommit: gitObject,
   checkpointId: z.uuid().optional(),
   sha256: digest.optional(),
+  writableFingerprintVersion: z.literal(1).optional(),
   restart: z
     .strictObject({
       checkpointHead: gitObject,
@@ -353,10 +356,28 @@ export const WorkspaceChangeSummarySchema = z.strictObject({
       tree: gitObject,
       indexDigest: digest,
       nestedDigest: digest.nullable().optional(),
+      writableDigest: digest.optional(),
     })
     .optional(),
   files: z.array(WorkspaceGitReviewFileSchema),
 });
+
+export function matchesWorkspaceSummaryRange(
+  summary: WorkspaceChangeSummary,
+  query: WorkspaceChangeSummaryQuery,
+): boolean {
+  const { fingerprint } = query;
+  const needsState = fingerprint === "restart" || fingerprint === "current" || fingerprint === "writable";
+
+  return summary.generation === query.generation &&
+    summary.checkpointId === query.checkpointId &&
+    (query.base === undefined || summary.baseCommit === query.base) &&
+    (summary.restart !== undefined) === needsState &&
+    (summary.sha256 !== undefined) === (fingerprint === "review") &&
+    (summary.writableFingerprintVersion === undefined || fingerprint === "current") &&
+    (summary.restart?.writableDigest === undefined || fingerprint === "writable");
+}
+
 export const WorkspaceReviewFingerprintSchema = z.object({ generation, baseCommit: gitObject, sha256: digest }).strict();
 const mode = z.enum([
   "ownWorktree",

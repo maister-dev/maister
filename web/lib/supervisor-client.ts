@@ -124,6 +124,7 @@ import {
   WorkspacePublicationTargetSchema,
   WorkspacePullRequestStatusSchema,
   WorkspaceChangeSummarySchema,
+  matchesWorkspaceSummaryRange,
   WorkspaceReviewFingerprintSchema,
   WorkspaceRevisionObservationSchema,
   WorkspaceSourceRefPageSchema,
@@ -2316,12 +2317,7 @@ export async function getWorkspaceChangeSummary(
     res.status !== 200 ||
     !parsed.success ||
     parsed.data.handle !== handle ||
-    parsed.data.generation !== input.generation ||
-    parsed.data.checkpointId !== input.checkpointId ||
-    (input.base !== undefined && parsed.data.baseCommit !== input.base) ||
-    (parsed.data.restart !== undefined) !==
-      (input.fingerprint === "restart" || input.fingerprint === "current") ||
-    (parsed.data.sha256 !== undefined) !== (input.fingerprint === "review")
+    !matchesWorkspaceSummaryRange(parsed.data, input)
   )
     throw new MaisterError(
       "ACP_PROTOCOL",
