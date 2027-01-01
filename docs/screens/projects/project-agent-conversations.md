@@ -57,9 +57,10 @@ citation focus, then the original selection and page.
 
 ## Layout & regions
 
-1. Show the agent, attachment state and **Only you** in the header.
-   Distinguish the current runner and model from those used in the selected
-   Run. A former attachment has a read-only label.
+1. Show **Only you**, the agent, live stream liveness, and attachment state in
+   the header; a former attachment carries a read-only label. Distinguish the
+   current configured runner and model from those used in the selected Run(s)
+   in the **Preview question** panel and each turn's **Context** disclosure.
 2. Show the question, selected references, visible limitations
    and applicable restrictions. Preview the question before sending.
    Compare the definition, instructions, runner and model for each selected

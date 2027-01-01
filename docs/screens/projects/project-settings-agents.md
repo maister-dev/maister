@@ -85,7 +85,8 @@ with a `min-w`. Forms (the modal) stay narrow (520–760px).
   chips), **Schedules** (cron, event + filter count, and mention summary),
   **Enabled** (`✓` / `—` with screen-reader `Enabled`/`Disabled` text), and
   **Actions**. No inline editing — the row carries data only; the right-hand
-  action cluster reads left→right **Edit · Memory (📄, ADR-152 — Implemented) ·
+  action cluster reads left→right **Edit · Memory (📄, links to
+  `/projects/{slug}/agents/{agentId}?tab=memory`, ADR-152 — Implemented) ·
   Detach (danger-soft button opening the shared portaled `ConfirmDeleteDialog`
   with `variant="danger"` confirm)**, with accessible labels. Enabling or
   disabling an attachment happens inside the Edit modal. On initial **Attach**,
@@ -98,25 +99,11 @@ with a `min-w`. Forms (the modal) stay narrow (520–760px).
   attach `PATCH` (the Memory toggle is edit-only) so `attachAgent` preserves
   package-declared `memory: true` defaults and subagent-mode exclusions
   server-side.
-- **Memory drawer** (ADR-152 — Implemented) — the row's Memory action opens a
-  **dedicated portaled drawer**, deliberately NOT the 520–760px instance-config
-  modal: a memory file is a document up to
-  `MAISTER_AGENT_MEMORY_MAX_CHARS` (default 32 768) characters and needs the
-  width. It renders `memory.md` read-only by default with a live
-  **`sizeChars / max`** indicator (so "compact when near the cap" is actionable),
-  an **Edit** affordance switching to a textarea, and a **Save** that submits
-  directly (the request carries `ifHash` — a stale hash returns 409 with the
-  current content, which is surfaced in place with the agent's version, because
-  a blind human Save must not clobber a concurrent agent write). **Clear** is
-  destructive and goes through the **shared portaled `ConfirmDialog`**; a failed
-  clear reports its own error rather than silently reloading. Clear carries the
-  loaded `ifHash` too (ADR-152 D27), so an agent write that lands while the
-  confirmation is open wins with a 409 showing its content instead of being
-  destroyed. Save is deliberately NOT confirmed — it is reversible and
-  CAS-guarded, and Clear is guarded but not reversible. Accessibility comes from the shared `ModalSurface` (focus trap,
-  initial focus, focus restore, Esc, body scroll lock) plus `aria-labelledby`,
-  `role="alert"` for errors, and `createPortal` to `document.body`. Behavior
-  lives in
+- **Memory link** (ADR-152 — Implemented) — the row's Memory action links
+  directly to `/projects/{slug}/agents/{agentId}?tab=memory` (the dedicated
+  **Agent memory tab** described below), keeping long-form vault browsing,
+  CAS-guarded note editing, history, and redaction out of the 520–760px
+  instance-config modal. Behavior lives in
   [`../../system-analytics/agent-memory.md`](../../system-analytics/agent-memory.md).
 - **Available agents — list.** Agents projected from the project's **attached +
   trusted** packages that are not yet linked. Each shows `packageName:stem` + name
