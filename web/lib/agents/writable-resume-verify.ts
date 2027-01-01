@@ -34,6 +34,7 @@ import {
   computeLocalWorktreeStateDigest,
   hostWorktreeDigest,
   parseParkedWritableWorktreeSnapshot,
+  permanentSnapshotLimit,
   type ParkedWritableWorktreeSnapshot,
 } from "./writable-resume-snapshot";
 import { listWorktrees } from "@/lib/worktree";
@@ -187,6 +188,14 @@ export function assertWritableCheckpoint(
       "The parked writable worktree lacks verified preservation evidence; checkpoint preserved",
     );
   }
+}
+
+function snapshotReadRefusal(cause: unknown, message: string): MaisterError {
+  const limitAxis = permanentSnapshotLimit(cause);
+
+  return limitAxis
+    ? resumeRefusal("writable_resume_snapshot_limit", "Cannot verify a bounded checkout", { limitAxis })
+    : resumeRefusal("resumed_worktree_missing", message);
 }
 
 export function verifyHostWorktreeState(
@@ -496,9 +505,9 @@ export async function verifyAssignedPrimaryResumePreconditions(
         { fingerprint: "current" },
         AbortSignal.timeout(10_000),
       );
-    } catch {
-      throw resumeRefusal(
-        "resumed_worktree_missing",
+    } catch (cause) {
+      throw snapshotReadRefusal(
+        cause,
         "The parked host-owned writable workspace could not be verified on its execution host; checkpoint preserved",
       );
     }
@@ -573,9 +582,9 @@ export async function verifyAssignedPrimaryResumePreconditions(
 
   try {
     currentState = await computeLocalWorktreeStateDigest(ws.worktreePath);
-  } catch {
-    throw resumeRefusal(
-      "resumed_worktree_missing",
+  } catch (cause) {
+    throw snapshotReadRefusal(
+      cause,
       "The parked writable worktree Git state could not be verified",
     );
   }

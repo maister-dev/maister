@@ -24,11 +24,31 @@ const log = pino({
 
 export const PARKED_WRITABLE_SNAPSHOT_VERSION = 1 as const;
 
-type SnapshotLimitAxis = "file_bytes" | "total_bytes" | "entries" | "representation";
+type SnapshotLimitAxis = "file_bytes" | "total_bytes" | "entries" | "representation"
+  | "git_listing_bytes" | "host_summary_bytes";
 
 function snapshotLimitAxis(value: unknown): SnapshotLimitAxis | undefined {
-  if (value === "file_bytes" || value === "total_bytes" || value === "entries" || value === "representation")
+  if (value === "file_bytes" || value === "total_bytes" || value === "entries" || value === "representation" ||
+      value === "git_listing_bytes" || value === "host_summary_bytes")
     return value;
+}
+
+/** Elapsed time, transport failures and checkout races are retryable. */
+export function permanentSnapshotLimit(cause: unknown): SnapshotLimitAxis | undefined {
+  if (typeof cause === "object" && cause && "code" in cause &&
+      cause.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER")
+    return "git_listing_bytes";
+  if (!isMaisterError(cause) || cause.code !== "PRECONDITION") return undefined;
+  switch (cause.details?.reason) {
+    case "workspace_diff_too_large":
+      return "host_summary_bytes";
+    case "writable_resume_snapshot_limit":
+      return snapshotLimitAxis(cause.details?.limitAxis);
+    case "unsupported_checkout":
+    case "writable_resume_invalid_path":
+    case "writable_resume_special_file":
+      return "representation";
+  }
 }
 
 export type ParkedWritableWorktreeSnapshot = Readonly<{
@@ -664,36 +684,31 @@ export async function captureAssignedQuestionCheckpoint(
   let limitAxis: SnapshotLimitAxis | undefined;
 
   if ((run.agentWorkspace ?? "none") === "worktree") {
-    if (ownershipKind === "local") {
-      if (!ws?.worktreePath) unavailableCheckpoint(runId, "worktree_missing");
-      try {
+    if (!ws) unavailableCheckpoint(runId, "worktree_missing");
+    try {
+      if (ownershipKind === "local") {
+        if (!ws.worktreePath) unavailableCheckpoint(runId, "worktree_missing");
         const digest = await computeLocalWorktreeStateDigest(ws.worktreePath);
 
         headSha = digest.headSha;
         statusDigest = digest.statusDigest;
-      } catch (cause) {
-        // A permanent bound cannot be repaired by repeating capture after the
-        // owner edits the checkout. Preserve custody and forbid writable resume.
-        if (isMaisterError(cause)) {
-          const reason = cause.details?.reason;
-          if (reason === "writable_resume_snapshot_limit") limitAxis = snapshotLimitAxis(cause.details?.limitAxis);
-          if (reason === "unsupported_checkout" || reason === "writable_resume_invalid_path" ||
-              reason === "writable_resume_special_file") limitAxis = "representation";
-        }
-        if (!limitAxis) unavailableCheckpoint(runId, "worktree_probe_failed", cause);
-        log.warn({ runId, limitAxis }, "[FIX:AB08] parked checkout retained without writable resume evidence");
+      } else {
+        const summary = await readAddressedWorkspaceChangeSummary(
+          db, ws, { fingerprint: "current" }, AbortSignal.timeout(10_000),
+        );
+        if (!summary.restart?.headRef) unavailableCheckpoint(runId, "host_checkpoint_incomplete");
+        headSha = summary.restart.head;
+        headRef = summary.restart.headRef;
+        statusDigest = hostWorktreeDigest(summary.restart);
       }
-    } else if (ws) {
-      const summary = await readAddressedWorkspaceChangeSummary(
-        db,
-        ws,
-        { fingerprint: "current" },
-        AbortSignal.timeout(10_000),
-      ).catch((cause: unknown) => unavailableCheckpoint(runId, "host_probe_failed", cause));
-      if (!summary.restart?.headRef) unavailableCheckpoint(runId, "host_checkpoint_incomplete");
-      headSha = summary.restart.head;
-      headRef = summary.restart.headRef;
-      statusDigest = hostWorktreeDigest(summary.restart);
+    } catch (cause) {
+      if (isMaisterError(cause) && cause.details?.reason === "resumed_worktree_missing") throw cause;
+      // A permanent bound cannot be repaired by repeating capture after the
+      // owner edits the checkout. Preserve custody and forbid writable resume.
+      limitAxis = permanentSnapshotLimit(cause);
+      if (!limitAxis)
+        unavailableCheckpoint(runId, ownershipKind === "local" ? "worktree_probe_failed" : "host_probe_failed", cause);
+      log.warn({ runId, ownershipKind, limitAxis }, "[FIX:AC04] parked checkout retained without writable resume evidence");
     }
   }
 

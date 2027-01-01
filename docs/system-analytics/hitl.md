@@ -22,6 +22,12 @@ retry with the same per-turn key and payload continues activation. A changed
 payload conflicts. Activation revokes the agent token, so it cannot read or
 replay the receipt afterwards.
 
+For a writable checkout, a bounded Git listing that exceeds 16 MiB on Web
+records `git_listing_bytes`. The supervisor's `workspace_diff_too_large`
+refusal records `host_summary_bytes`. Either limit activates the question
+for a recorded answer and blocks Resume with `writable_resume_snapshot_limit`.
+A timeout or unavailable execution host leaves activation pending for retry.
+
 Idle expiry and Resume serialize on the Run row. Before abandonment the
 sweeper rechecks the selected assignment, exact checkpoint time, elapsed
 deadline and absence of a pending wake. A queued or promoted Resume and a

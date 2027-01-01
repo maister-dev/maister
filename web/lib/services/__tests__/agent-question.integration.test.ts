@@ -41,6 +41,7 @@ import { listAvailableProjectPackageSkills } from "@/lib/capabilities/selected-s
 import { canonicalSelectedSkillPins } from "@/lib/tasks/agent-attachment-digest";
 import { seedReviewSkillPins } from "@/test-support/agent-grants";
 import { assertAgentResumeTurn } from "@/lib/execution-host/agent-permission-handoff";
+import * as workspacePreparation from "@/lib/execution-host/workspace-preparation";
 import { declareExecutionHostLoss } from "@/lib/execution-host/host-loss";
 import { declareExecutionHostRegistryWriter } from "@/lib/execution-host/hosts";
 import { acknowledgeAgentMessage, admitAgentTurnPrompt } from "@/lib/agents/prompt-owner";
@@ -2848,7 +2849,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   });
 
-  it.each(["file_bytes", "total_bytes", "entries"] as const)(
+  it.each(["file_bytes", "total_bytes", "entries", "git_listing_bytes", "host_summary_bytes"] as const)(
     "keeps a bounded checkout answerable without granting writable resume (%s)", async (axis) => {
       const ctx = await seedLiveAssignedSession({});
       const { runId, projectId } = ctx.seeded;
@@ -2856,16 +2857,47 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       const checkout = ctx.workspace!.worktreePath;
       const retained = path.join(checkout, "retained.txt");
 
+      const readSummary = vi.spyOn(workspacePreparation, "readAddressedWorkspaceChangeSummary");
+      const activate = () => createOrActivateAgentQuestion({
+        ...input(ctx.seeded), continuationVersion: 1, requestKey: "bounded",
+        continuationDisposition: "resume",
+      }, { db, executionHosts: ctx.hosts });
       try {
         await writeFile(retained, "keep this work");
-        if (axis === "entries") {
+        if (axis === "host_summary_bytes") {
+          await db.update(schema.workspaces).set({
+            ownershipKind: "host_owned", worktreePath: null, parentRepoPath: null,
+            executionHostId: ctx.hostId, preparationAssignmentId: ctx.assignmentId,
+            executionWorkspaceId: "ws_" + randomUUID().replaceAll("-", ""),
+            workspaceGeneration: 1, workspaceInputDigest: "a".repeat(64),
+          }).where(eq(schema.workspaces.runId, runId));
+          readSummary.mockRejectedValueOnce(new MaisterError("EXECUTOR_UNAVAILABLE", "Host offline", {
+            details: { reason: "host_channel_unavailable" },
+          })).mockRejectedValueOnce(new MaisterError("PRECONDITION", "Oversized workspace summary", {
+            details: { reason: "workspace_diff_too_large" },
+          }));
+          await expect(activate()).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+          const [pending] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.runId, runId));
+          expect(pending.activationState).toBe("pending_termination");
+        } else if (axis === "entries" || axis === "git_listing_bytes") {
           const blob = await git(checkout, "hash-object", "-w", retained);
-          const entries = Array.from({ length: WRITABLE_RESUME_DEFAULT_MAX_ENTRIES }, (_, index) =>
-            `100644 ${blob}\tentry-${index}\0`).join("");
+          const files = axis === "entries"
+            ? Array.from({ length: WRITABLE_RESUME_DEFAULT_MAX_ENTRIES }, (_, i) => `entry-${i}`)
+            : Array.from({ length: 81_000 }, (_, i) => `${i}-${"x".repeat(156)}`);
+          const entries = files.map((file) => `100644 ${blob}\t${file}\0`).join("");
           const update = promisify(execFile)("git", ["-C", checkout, "update-index", "-z", "--index-info"]);
 
           update.child.stdin!.end(entries);
           await update;
+          if (axis === "git_listing_bytes") {
+            // Clean status, but the staged listing alone exceeds 16 MiB.
+            await git(checkout, "add", "retained.txt");
+            await git(checkout, "commit", "-qm", "large clean index");
+            const skip = promisify(execFile)("git", ["-C", checkout, "update-index", "--skip-worktree", "-z", "--stdin"]);
+            skip.child.stdin!.end(files.join("\0") + "\0");
+            await skip;
+            expect(await git(checkout, "status", "--porcelain=v1")).toBe("");
+          }
         } else {
           const maxFile = WRITABLE_RESUME_DEFAULT_MAX_FILE_BYTES;
           const count = axis === "file_bytes" ? 1 : Math.ceil(WRITABLE_RESUME_DEFAULT_MAX_TOTAL_BYTES / maxFile);
@@ -2877,11 +2909,9 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
             await truncate(file, axis === "file_bytes" ? maxFile + 1 : maxFile);
           }
         }
-        const { hitlRequestId, activationState } = await createOrActivateAgentQuestion({
-          ...input(ctx.seeded), continuationVersion: 1, requestKey: "bounded",
-          continuationDisposition: "resume",
-        }, { db, executionHosts: ctx.hosts });
+        const { hitlRequestId, activationState } = await activate();
         expect(activationState).toBe("active");
+        expect(await activate()).toMatchObject({ hitlRequestId, activationState: "active", created: false });
         await settlePausedPrompt(ctx);
         const [hitl] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, hitlRequestId));
         expect(hitl.schema).toMatchObject({ parkedWorkspaceSnapshot: { limitAxis: axis, statusDigest: null } });
@@ -2905,6 +2935,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         await endPausedAssignedQuestion(db, operator);
         expect((await getHitlInbox(projectId, viewer)).count).toBe(0);
       } finally {
+        readSummary.mockRestore();
         await ctx.cleanup();
       }
     },
