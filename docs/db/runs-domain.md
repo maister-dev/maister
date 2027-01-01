@@ -1229,8 +1229,11 @@ to clear `runs.flow_id` on a terminal primary Flow Run with a retained
 `flow_revision_id`. Both paths first lock the affected Runs and refuse live
 execution or incomplete crash archival. The Run keeps its original revision,
 attempt and `execution_witness.flowId`. Historical manifest reads use that
-identity and revision after the project enablement is removed. A live Run
-still requires its matching Flow foreign key.
+identity and revision after the project enablement is removed. Migration
+`0571_recover_retained_primary_flow` checks terminal status at unlink time.
+Recovery can then resume the same pinned Run after workbench reattachment.
+New primary Flows must bind the matching launch intent and live Flow, and an
+active Run cannot lose its Flow reference.
 
 Migration `0555` stores `agent_link_id` on Runs and launch intents. Migration
 `0566` requires new witnessed assignments to match their project attachment.

@@ -22,7 +22,9 @@ BEGIN
   IF OLD.execution_role = 'primary' AND OLD.run_kind = 'flow' AND (
     NEW.flow_revision_id IS DISTINCT FROM OLD.flow_revision_id
     OR (NEW.flow_id IS DISTINCT FROM OLD.flow_id AND (
-      NEW.flow_id IS NOT NULL OR OLD.status NOT IN ('Done', 'Failed', 'Abandoned', 'Crashed')
+      NEW.flow_id IS NOT NULL OR NEW.status IS DISTINCT FROM OLD.status
+      OR OLD.status NOT IN ('Done', 'Failed', 'Abandoned', 'Crashed')
+      OR (OLD.status = 'Crashed' AND (OLD.ended_at IS NULL OR NEW.ended_at IS NULL))
       OR NOT EXISTS (SELECT 1 FROM flows f WHERE f.id = OLD.flow_id
         AND f.project_id = OLD.project_id AND f.package_install_id IS NOT NULL)
     ))

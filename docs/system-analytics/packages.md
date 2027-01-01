@@ -276,6 +276,8 @@ If recovery commits first, detach sees its new status/assignment; if detach
 commits first, removed workspaces still refuse direct recovery. Explicit reattach
 remains supported through retained branch/archive references, then recovery uses
 the retained immutable revision independently of current package enablement.
+For a [primary Flow](../db/runs-domain.md#direct-task-assignment-primary-ownership-implemented--adr-255-migration-0553)
+the execution witness keeps the original Flow ID throughout redispatch.
 Upgrade remains an allowed group-pointer change for in-flight runs; it does not
 remove their immutable runtime bundles. Revision retention guards remain stricter
 than attachment protection and include every historical run reference.

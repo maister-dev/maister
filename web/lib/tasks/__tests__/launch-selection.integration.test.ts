@@ -1,5 +1,6 @@
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 import type { Db } from "@/lib/execution-host/db";
+import type { ProjectAction } from "@/lib/authz";
 
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -30,6 +31,7 @@ import {
   projectMcpBindings,
   flowRevisions,
   tasks,
+  nodeAttempts,
   taskLaunchIntents,
   taskLaunchRequests,
   runs,
@@ -121,7 +123,11 @@ import {
 } from "@/test-support/durable-workers-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { taskLaunchInputForRun } from "@/lib/tasks/launch-execution-input";
-import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
+import { abandonRunInTransaction, crashRunningRun } from "@/lib/runs/state-transitions";
+import { interactiveTaskLaunchRecoveryAuthority } from "@/lib/tasks/launch-continuation";
+import { resumeCrashedRun } from "@/lib/runs/recover";
+import { archiveWorkbench } from "@/lib/workbench-lifecycle/removal";
+import { reattachWorkbench } from "@/lib/workbench-git/service";
 import {
   seedTaskLaunchFixture,
   type TaskLaunchFixture,
@@ -138,6 +144,7 @@ import {
 let database: StartedPostgresTestDb;
 let root: string;
 let fixture: TaskLaunchFixture;
+let hostFixture: Awaited<ReturnType<typeof fakeExecutionHosts>>;
 let sequence = 0;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
@@ -147,10 +154,16 @@ vi.mock("@/lib/supervisor-client", async (original) => ({
   listSessions: async () => [],
 }));
 
-vi.mock("@/lib/authz", async (original) => ({
-  ...(await original<typeof import("@/lib/authz")>()),
-  requireActiveSession: async () => ({ id: fixture.userId }),
-}));
+vi.mock("@/lib/authz", async (original) => {
+  const authz = await original<typeof import("@/lib/authz")>();
+
+  return {
+    ...authz,
+    requireActiveSession: async () => ({ id: fixture.userId, role: "admin" }),
+    requireProjectAction: (projectId: string, action: ProjectAction) =>
+      authz.requireProjectActionForUser(fixture.userId, projectId, action),
+  };
+});
 
 beforeAll(async () => {
   database = await startMainPostgresTestDb({
@@ -158,7 +171,7 @@ beforeAll(async () => {
   });
   root = await mkdtempReal("task-launch-selection-");
   fixture = await seedTaskLaunchFixture(database, root);
-  await fakeExecutionHosts(database.db);
+  hostFixture = await fakeExecutionHosts(database.db);
 }, 180_000);
 
 afterAll(async () => {
@@ -2250,11 +2263,14 @@ it("LA04 freezes the actual revision manifest between preview, acceptance and ru
   ).toBe("queued");
 });
 
-it.each(["detach", "upgrade"] as const)(
-  "package %s protects a live primary launch and preserves its settled Flow witness and manifest",
-  async (operation) => {
+it.each([
+  ["detach", "Done"], ["upgrade", "Done"],
+  ["detach", "Crashed"], ["upgrade", "Crashed"],
+] as const)(
+  "package %s protects a live primary launch and preserves its %s Flow witness and manifest",
+  async (operation, status) => {
     const db = database.db;
-    const name = `history-${operation}`;
+    const name = `history-${operation}-${status.toLowerCase()}`;
     const home = vi.spyOn(os, "homedir").mockReturnValue(root);
 
     onTestFinished(() => { home.mockRestore(); });
@@ -2263,7 +2279,7 @@ it.each(["detach", "upgrade"] as const)(
 
       await mkdir(path.join(source, member), { recursive: true });
       await writeFile(path.join(source, member, "flow.yaml"),
-        `schemaVersion: 1\nname: ${member}\ncompat: {engine_min: 3.0.0}\nnodes:\n  - id: check\n    type: cli\n    action: {command: echo ok}\n    transitions: {success: done}\n`);
+        `schemaVersion: 1\nname: ${member}\ncompat: {engine_min: 3.0.0}\nnodes:\n  - id: check\n    type: cli\n    retry_safe: true\n    action: {command: echo ok}\n    transitions: {success: done}\n`);
       await writeFile(path.join(source, "maister-package.yaml"),
         `schemaVersion: 1\nname: ${name}\nflows: [{id: ${member}, path: ${member}}]\n`);
 
@@ -2302,10 +2318,23 @@ it.each(["detach", "upgrade"] as const)(
     await expect(removeMember()).rejects.toMatchObject({
       code: "PRECONDITION", details: { reason: "package_run_pinned" },
     });
-    await db.transaction(async (tx) => {
-      await tx.update(runs).set({ status: "Done", endedAt: new Date() }).where(eq(runs.id, runId));
-      await releaseAssignmentForRun(tx, runId, "done");
-    });
+    if (status === "Done") {
+      await db.transaction(async (tx) => {
+        await tx.update(runs).set({ status, endedAt: new Date() }).where(eq(runs.id, runId));
+        await releaseAssignmentForRun(tx, runId, "done");
+      });
+    } else {
+      const dispatch = await firstDispatch.prepareTaskLaunchFirstDispatch(db, runId);
+
+      if (!dispatch) throw new Error("Missing primary launch dispatch");
+      await db.transaction(async (tx) => {
+        await takeSchedulerLock(tx);
+        await dispatch.apply(tx);
+        await tx.update(runs).set({ status: "Running", currentStepId: "check" }).where(eq(runs.id, runId));
+      });
+      await crashRunningRun(runId, "agent-session-gone", { db });
+      await archiveWorkbench(runId);
+    }
     await expect(removeMember()).resolves.toEqual(replacement ? { upgraded: true } : { detached: true });
     expect(await db.select().from(flows).where(eq(flows.id, flowRowId))).toEqual([]);
     const [unassigned] = await db.select().from(tasks).where(eq(tasks.id, row.id));
@@ -2314,10 +2343,27 @@ it.each(["detach", "upgrade"] as const)(
     await expect(db.update(runs).set({ flowRevisionId: null }).where(eq(runs.id, runId)))
       .rejects.toMatchObject({ cause: { code: "23514", constraint: "runs_primary_execution_immutable" } });
     expect(await getLatestPrimaryRun(row.id, db)).toMatchObject({
-      id: runId, status: "Done", flowId: null, flowRevisionId: before!.flowRevisionId,
+      id: runId, status, flowId: null, flowRevisionId: before!.flowRevisionId,
       primaryAttemptNumber: before!.primaryAttemptNumber, executionWitness: before!.executionWitness,
     });
     expect(await loadRunManifest(runId, db)).toEqual(manifest);
+    if (status === "Crashed") {
+      await reattachWorkbench(runId);
+      const principal = await interactiveTaskLaunchPrincipal();
+
+      await expect(resumeCrashedRun(runId, {
+        db, executionHosts: hostFixture.hosts,
+        recoveryAuthority: interactiveTaskLaunchRecoveryAuthority(principal),
+      })).resolves.toEqual({ state: "redispatched" });
+      expect(await getLatestPrimaryRun(row.id, db)).toMatchObject({
+        id: runId, status: "Review", flowId: null, flowRevisionId: before!.flowRevisionId,
+        primaryAttemptNumber: before!.primaryAttemptNumber, executionWitness: before!.executionWitness,
+      });
+      expect(await db.select({ nodeId: nodeAttempts.nodeId, status: nodeAttempts.status })
+        .from(nodeAttempts).where(eq(nodeAttempts.runId, runId)))
+        .toEqual([{ nodeId: "check", status: "Succeeded" }]);
+      expect(await loadRunManifest(runId, db)).toEqual(manifest);
+    }
   },
 );
 
