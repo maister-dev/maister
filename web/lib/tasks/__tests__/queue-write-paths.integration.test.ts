@@ -1724,7 +1724,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
   );
 
   it("yields an offline automatic Pending Run only after checkout settles, then restores its exact placement", async () => {
-    const client = testDatabase.db;
+    const client: Db = testDatabase.db;
     const fixture = await seedAutomaticQueue();
     const { projectId, linkId, agentId, slug } = fixture;
     const review = (await readBindingImpact(client, { projectId, agentId })).guard;
@@ -1820,10 +1820,11 @@ describe("joint authorization gate for automatic direct-agent work", () => {
   async function raceProjectWriters(
     projectId: string, taskId: string, start: readonly (() => Promise<string>)[],
   ): Promise<string[]> {
+    const client: Db = testDatabase.db;
     const pending: Promise<string>[] = [];
     try {
-      await testDatabase.db.transaction(async (taskBarrier) => {
-        await testDatabase.db.transaction(async (projectBarrier) => {
+      await client.transaction(async (taskBarrier) => {
+        await client.transaction(async (projectBarrier) => {
           await projectBarrier.execute(sql`SELECT id FROM projects WHERE id=${projectId} FOR UPDATE`);
           for (const writer of start) {
             pending.push(writer());
