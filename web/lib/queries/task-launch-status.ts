@@ -7,6 +7,7 @@ import { and, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { taskLaunchIntents as intent, taskLaunchRequests as request } from "@/lib/db/schema";
+import { getTaskQualificationSummaries } from "@/lib/tasks/qualification-queries";
 import {
   ATTACHMENT_CAPACITY_WAIT_REASON,
   intentAttachmentCapacityAvailableSql,
@@ -20,6 +21,22 @@ type ActiveTaskLaunch = {
 };
 
 const log = pino({ name: "task-launch-status", level: process.env.LOG_LEVEL ?? "info" });
+
+/** The SQL prefilter cannot see the manual trigger in a repinned definition. */
+export async function automaticAgentRouting(
+  db: Db,
+  tasks: readonly {
+    taskId: string;
+    assignedAgentLinkId: string | null;
+    automaticArmState: TaskLaunchStatusInput["automaticArmState"];
+  }[],
+): ReturnType<typeof getTaskQualificationSummaries> {
+  const ids = tasks.filter((task) =>
+    task.assignedAgentLinkId && task.automaticArmState === "ready",
+  ).map((task) => task.taskId);
+
+  return getTaskQualificationSummaries(db, ids);
+}
 
 /**
  * Read the ordinary reservation in one snapshot across both sides of source

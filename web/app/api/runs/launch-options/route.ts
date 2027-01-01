@@ -1178,6 +1178,7 @@ async function readLaunchOptions(
           : null,
       launchArmedAt: task.launchArmedAt ?? null,
       automaticArmState: task.automaticArmState,
+      routingStatus: launchPreview.qualification?.routingStatus,
       allowAgentAutoLaunch: resolveAllowAgentAutoLaunch({
         taskQueueSettings: project.taskQueueSettings ?? null,
       }),

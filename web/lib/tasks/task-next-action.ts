@@ -1,4 +1,5 @@
 import type { RunStatus, TaskStatus } from "@/lib/db/schema";
+import type { TaskQualificationRoutingStatus } from "@/lib/tasks/qualification-queries";
 
 // D10: the task page is organized around one primary next action; everything
 // else lives in the "More" menu. Pure — the page renders, it never decides.
@@ -31,6 +32,7 @@ export type TaskLaunchStatusCode =
   | "launch_pending"
   | "paused"
   | "stale_qualification"
+  | "stale_routing"
   | "capacity_wait"
   | "attachment_capacity_wait";
 
@@ -43,6 +45,7 @@ export type TaskLaunchStatusInput = {
   launchMode: "auto" | "manual" | null;
   launchArmedAt?: Date | null;
   automaticArmState?: "stale" | "consumed" | "ready" | null;
+  routingStatus?: TaskQualificationRoutingStatus;
   allowAgentAutoLaunch?: boolean;
   linkTaskParticipation?: "off" | "manual" | "automatic" | null;
   qualificationFreshness?: "current" | "stale" | "unassessed" | "none" | null;
@@ -128,6 +131,8 @@ export function classifyTaskLaunchStatus(
 
     if (jointlyAutomatic && input.automaticArmState === "stale")
       return "stale_qualification";
+    if (jointlyAutomatic && input.automaticArmState === "ready" && input.routingStatus === "stale")
+      return "stale_routing";
     return jointlyAutomatic && input.automaticArmState !== "consumed"
       ? "automatic_queued"
       : "assigned_manual_start";

@@ -39,6 +39,12 @@ import {
 } from "vitest";
 
 import { GET as GET_EXT_TASK } from "@/app/api/v1/ext/projects/[slug]/tasks/[taskId]/route";
+import { GET as launchOptions } from "@/app/api/runs/launch-options/route";
+import { requireActiveUserById } from "@/lib/authz";
+import { getBoardData } from "@/lib/queries/board";
+import { getWorkTable } from "@/lib/queries/work-table";
+import { loadTaskDetailPageData } from "@/lib/queries/task-detail-page";
+import { taskNextAction } from "@/lib/tasks/task-next-action";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { parseAgentDefinition } from "@/lib/agents/definition";
@@ -99,6 +105,16 @@ vi.mock("pino", async (original) => {
 });
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+vi.mock("@/lib/authz", async (original) => {
+  const actual = await original<typeof import("@/lib/authz")>();
+  return {
+    ...actual,
+    requireActiveSession: () => actual.requireActiveUserById(assessmentUserId, db),
+  };
+});
+vi.mock("@/lib/execution-host/platform-status", () => ({
+  getPlatformStatus: async () => ({ kind: "ready" }),
+}));
 vi.mock(
   import("@/lib/scheduler/start-allocated-run"),
   () => import("@/test-support/queued-allocated-run"),
@@ -600,12 +616,15 @@ describe("IT-DAR-04: consistent task_get revisions, proposed vs applied targets,
     );
     await registerPackageAgents(teamPkgId, db);
 
+    await pool.query("UPDATE projects SET task_queue_settings=$1 WHERE id=$2", [
+      { allowAgentAutoLaunch: true, edgeDrain: true, maxInFlightAuto: 1 }, projectId,
+    ]);
     const devLink = await attachAgent(
       {
         projectId,
         agentId: "project-team:developer",
         enabled: true,
-        taskParticipation: "manual",
+        taskParticipation: "automatic",
       },
       db,
     );
@@ -782,7 +801,7 @@ describe("IT-DAR-04: consistent task_get revisions, proposed vs applied targets,
           targetKind: "agent",
           attachmentId: devLink.linkId,
           expectedLinkRevision: 1,
-          enqueue: false,
+          enqueue: true,
         },
       },
     });
@@ -828,6 +847,7 @@ describe("IT-DAR-04: consistent task_get revisions, proposed vs applied targets,
     });
 
     const afterApply = await fetchExtTask(taskId);
+    if (!afterApply) throw new Error("Expected the qualified task");
     expect(afterApply).toMatchObject({
       targetRevision: 1,
       targetSource: "triage",
@@ -879,13 +899,47 @@ describe("IT-DAR-04: consistent task_get revisions, proposed vs applied targets,
       [installId, projectId],
     );
 
+    const reader = await requireActiveUserById(assessmentUserId, db);
+    const expectLaunchStatus = async (expected: "automatic_queued" | "stale_routing") => {
+      const [board, work, detail, options] = await Promise.all([
+        getBoardData(projectId, reader.id),
+        getWorkTable(reader),
+        loadTaskDetailPageData(projectRow.slug, afterApply.number, reader),
+        launchOptions(new NextRequest(`http://localhost/api/runs/launch-options?taskId=${taskId}`)),
+      ]);
+      if (!detail) throw new Error("Expected a visible task");
+      const card = Object.values(board.columns).flatMap((column) => column.backlog)
+        .find((task) => task.taskId === taskId);
+      const nextAction = taskNextAction({
+        taskStatus: "Backlog",
+        launchable: detail.manualLaunchability === "launchable",
+        latestRun: null,
+        completionReady: false,
+        canAct: detail.canAct,
+        launchStatusInput: detail.launchStatusInput,
+      });
+
+      expect(options.status).toBe(200);
+      expect.soft(card?.launchStatus).toBe(expected);
+      expect.soft(work.rows.find((task) => task.taskId === taskId)?.launchStatus).toBe(expected);
+      expect.soft(nextAction.launchStatus).toBe(expected);
+      expect.soft(await options.json()).toMatchObject({
+        launchStatus: expected,
+        qualification: { freshness: "current", qualificationId: candidateReceipt.qualificationId },
+        assignedAgent: { eligible: expected === "automatic_queued" },
+      });
+    };
+
+    await expectLaunchStatus("automatic_queued");
     await repin(eventOnlyId);
+    await expectLaunchStatus("stale_routing");
     expect(await fetchExtTask(taskId)).toMatchObject({
       qualification: { decision: "ready", routingStatus: "stale", proposedRouting: { staleReason: "target_ineligible" } },
     });
     expect((await getTaskQualificationHistory(db, { projectId, taskId })).items[0]?.proposedRouting)
       .toMatchObject({ attachmentId: devLink.linkId, expectedLinkRevision: 1, staleReason: "target_ineligible" });
     await repin(teamPkgId);
+    await expectLaunchStatus("automatic_queued");
     expect(await fetchExtTask(taskId)).toMatchObject({ qualification: { decision: "ready", routingStatus: "applied" } });
     expect((await getTaskQualificationHistory(db, { projectId, taskId })).items).toEqual(history.items);
 

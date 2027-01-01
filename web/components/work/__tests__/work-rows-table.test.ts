@@ -185,6 +185,7 @@ describe("T-D9 the run stays reachable after its column is removed", () => {
     ["capacity_wait", "trackLaunch"],
     ["paused", "reviewQueue"],
     ["stale_qualification", "triage"],
+    ["stale_routing", "triage"],
   ] as const)("keeps Next consistent with %s before a Run binds", (launchStatus, action) => {
     const html = render([row({ stage: "Ready", runId: null, launchStatus })], "none");
 

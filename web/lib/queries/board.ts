@@ -56,7 +56,7 @@ import {
   visibleRelationProject,
 } from "@/lib/social/relations";
 import { countOpenBlockingClarificationsByTask } from "@/lib/tasks/clarification-gate";
-import { activeTaskLaunches } from "@/lib/queries/task-launch-status";
+import { activeTaskLaunches, automaticAgentRouting } from "@/lib/queries/task-launch-status";
 import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
 import {
   classifyTaskLaunchStatus,
@@ -526,7 +526,10 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
   const allowAgentAutoLaunch = resolveAllowAgentAutoLaunch({
     taskQueueSettings: projectKeyRow?.taskQueueSettings ?? null,
   });
-  const activeIntentByTask = await activeTaskLaunches(client, taskIds);
+  const [activeIntentByTask, routingByTask] = await Promise.all([
+    activeTaskLaunches(client, taskIds),
+    automaticAgentRouting(client, taskRows),
+  ]);
   const relationCandidates: BoardRelationCandidate[] = taskRows.map((task) => ({
     taskId: task.taskId,
     key: projectTaskKey,
@@ -877,6 +880,7 @@ export async function readBoardWithTaskRelations(projectId: string, viewerId?: s
             : null,
         launchArmedAt: task.launchArmedAt ?? null,
         automaticArmState: task.automaticArmState,
+        routingStatus: routingByTask.get(task.taskId)?.routingStatus,
         allowAgentAutoLaunch,
         linkTaskParticipation:
           task.linkTaskParticipation === "off" ||

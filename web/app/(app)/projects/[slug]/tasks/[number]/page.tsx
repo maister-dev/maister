@@ -157,22 +157,7 @@ export default async function TaskDetailPage({
       : null,
     completionReady: detail.latestFlowRun?.completionReady ?? false,
     canAct,
-    launchStatusInput: {
-      awaitingReportAcceptance: detail.task.status === "InFlight" &&
-        latestRun?.status === "Done" && detail.latestAgentReport?.obligation === "non_code_report",
-      queuePaused: detail.task.queuePaused,
-      assignedAgentLinkId: detail.task.assignedAgentLinkId ?? null,
-      launchMode: detail.task.launchMode ?? null,
-      launchArmedAt: detail.task.launchArmedAt ?? null,
-      automaticArmState: detail.task.automaticArmState,
-      allowAgentAutoLaunch: detail.project.allowAgentAutoLaunch ?? false,
-      linkTaskParticipation:
-        detail.task.assignedAgent?.taskParticipation ?? null,
-      qualificationFreshness: qualification?.freshness ?? null,
-      activeIntentReason: activeLaunchIntent?.blockerReason ?? null,
-      activeIntentState: activeLaunchIntent?.state ?? null,
-      activeIntentBasis: activeLaunchIntent?.basisKind ?? null,
-    },
+    launchStatusInput: pageData.launchStatusInput,
   });
   const launchStatusLabel = nextAction.launchStatus
     ? t(`launchStatus.${nextAction.launchStatus}`)

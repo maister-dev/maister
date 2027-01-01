@@ -259,5 +259,22 @@ export async function loadTaskDetailPageData(
     manualAgents,
     graph: loadedGraph,
     activeLaunchIntent,
+    launchStatusInput: {
+      awaitingReportAcceptance: detail.task.status === "InFlight" &&
+        detail.latestFlowRun !== null && detail.runs[0]?.status === "Done" && detail.latestAgentReport?.obligation === "non_code_report",
+      queuePaused: detail.task.queuePaused,
+      assignedAgentLinkId: detail.task.assignedAgentLinkId ?? null,
+      launchMode: detail.task.launchMode ?? null,
+      launchArmedAt: detail.task.launchArmedAt ?? null,
+      automaticArmState: detail.task.automaticArmState,
+      routingStatus: qualification?.routingStatus,
+      allowAgentAutoLaunch: detail.project.allowAgentAutoLaunch ?? false,
+      linkTaskParticipation:
+        detail.task.assignedAgent?.taskParticipation ?? null,
+      qualificationFreshness: qualification?.freshness ?? null,
+      activeIntentReason: activeLaunchIntent?.blockerReason ?? null,
+      activeIntentState: activeLaunchIntent?.state ?? null,
+      activeIntentBasis: activeLaunchIntent?.basisKind ?? null,
+    },
   };
 }

@@ -2423,6 +2423,7 @@
       "automatic_queued": "Automatic launch queued",
       "launch_pending": "Launch requested",
       "paused": "Paused in queue",
+      "stale_routing": "Automatic launch blocked — review the assigned agent",
       "stale_qualification": "Qualification stale — requalify or launch manually",
       "capacity_wait": "Waiting for execution capacity",
       "attachment_capacity_wait": "Waiting for agent concurrency slot"
@@ -3367,6 +3368,7 @@
       "automatic_queued": "Automatic launch queued",
       "launch_pending": "Launch requested",
       "paused": "Paused in queue",
+      "stale_routing": "Automatic launch blocked — review the assigned agent",
       "stale_qualification": "Qualification stale — requalify or launch manually",
       "capacity_wait": "Waiting for execution capacity",
       "attachment_capacity_wait": "Waiting for agent concurrency slot"
@@ -7886,6 +7888,7 @@
       "automatic_queued": "Automatic launch queued",
       "launch_pending": "Launch requested",
       "paused": "Paused in queue",
+      "stale_routing": "Automatic launch blocked — review the assigned agent",
       "stale_qualification": "Qualification stale — requalify or launch manually",
       "capacity_wait": "Waiting for execution capacity",
       "attachment_capacity_wait": "Waiting for agent concurrency slot"
@@ -8714,6 +8717,7 @@
       "automatic_queued": "Automatic launch queued",
       "launch_pending": "Launch requested",
       "paused": "Paused in queue",
+      "stale_routing": "Automatic launch blocked — review the assigned agent",
       "stale_qualification": "Qualification stale",
       "capacity_wait": "Waiting for capacity",
       "attachment_capacity_wait": "Waiting for agent slot"

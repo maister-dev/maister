@@ -218,6 +218,7 @@ export function workNextAction(
       case "paused":
         return "reviewQueue";
       case "stale_qualification":
+      case "stale_routing":
         return "triage";
     }
   }

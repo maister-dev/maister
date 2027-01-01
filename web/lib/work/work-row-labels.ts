@@ -99,6 +99,7 @@ export function buildWorkRowsLabels(
       launch_pending: t("launchStatus.launch_pending"),
       paused: t("launchStatus.paused"),
       stale_qualification: t("launchStatus.stale_qualification"),
+      stale_routing: t("launchStatus.stale_routing"),
       capacity_wait: t("launchStatus.capacity_wait"),
       attachment_capacity_wait: t("launchStatus.attachment_capacity_wait"),
     },

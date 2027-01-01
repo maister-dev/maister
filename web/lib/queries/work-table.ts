@@ -58,7 +58,7 @@ import { computeReadinessByRun } from "@/lib/queries/readiness-batch";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { queryTokensByTaskIds } from "@/lib/runs/cost-rollups";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
-import { activeTaskLaunches } from "@/lib/queries/task-launch-status";
+import { activeTaskLaunches, automaticAgentRouting } from "@/lib/queries/task-launch-status";
 import { countOpenBlockingClarificationsByTask } from "@/lib/tasks/clarification-gate";
 import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
 import {
@@ -524,7 +524,10 @@ async function readWorkRows(
       taskIds,
       client as ReturnType<typeof getDb>,
     );
-  const activeIntentByTask = await activeTaskLaunches(client, taskIds);
+  const [activeIntentByTask, routingByTask] = await Promise.all([
+    activeTaskLaunches(client, taskIds),
+    automaticAgentRouting(client, taskRows),
+  ]);
   const rows: WorkTableRow[] = [];
 
   for (const task of taskRows) {
@@ -572,6 +575,7 @@ async function readWorkRows(
           : null,
       launchArmedAt: task.launchArmedAt ?? null,
       automaticArmState: task.automaticArmState,
+      routingStatus: routingByTask.get(task.taskId)?.routingStatus,
       allowAgentAutoLaunch: resolveAllowAgentAutoLaunch({
         taskQueueSettings: project.taskQueueSettings ?? null,
       }),

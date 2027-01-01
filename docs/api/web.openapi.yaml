@@ -24750,7 +24750,9 @@ paths:
       summary: Acknowledge one operational attention revision
       description:
         Implemented — per authenticated reader; does not change business
-        outcome or another reader. Exact identical prior acknowledgement is
+        outcome or another reader. An outdated attention reason or revision
+        returns 409 CONFLICT with details.reason operational_revision_stale.
+        Exact identical prior acknowledgement is
         idempotent. Company Runs require current explicit assignments:read and
         assignments:answer plus exact retained input/source access, including on
         replay and inside the Run-locked service transaction. Company ownership
@@ -24874,8 +24876,10 @@ paths:
       description:
         Implemented — existing project recovery authority; 202 records
         intent, not removal. Latest identical expectedRevision retry returns the
-        existing re-arm receipt without resetting attempts again. Stale/different
-        revision conflicts. No filesystem path is body-controlled.
+        existing re-arm receipt without resetting attempts again. A stale revision
+        returns 409 CONFLICT with details.reason operational_revision_stale.
+        A current revision outside the exhausted state returns a separate conflict.
+        No filesystem path is body-controlled.
         Company Runs require current explicit assignments:read and assignments:recover
         plus exact retained input/source access, rechecked inside the Run-locked
         transaction before rearming or returning an existing receipt. Revocation
@@ -49521,7 +49525,7 @@ components:
         launchStatus:
           type: string
           nullable: true
-          enum: [assigned_manual_start, launch_pending, automatic_queued, paused, stale_qualification, capacity_wait, attachment_capacity_wait, null]
+          enum: [assigned_manual_start, launch_pending, automatic_queued, paused, stale_qualification, stale_routing, capacity_wait, attachment_capacity_wait, null]
         qualification:
           anyOf:
             - $ref: "#/components/schemas/TaskQualificationSummary"
