@@ -105,6 +105,10 @@ type GuardState = Pick<GitState,
   | "publicationReviews" | "pendingCreation" | "branchContinuation"
 >;
 
+type GuardRead =
+  | { kind: "loading" | "failed" }
+  | { kind: "ready"; value: GuardState };
+
 type GuardPublication =
   | { kind: "ordinary" | "snapshot" | "panel" }
   | { kind: "review"; remote: string; branchName: string; head: string; token: string };
@@ -182,12 +186,12 @@ function unpushedCounts(state: GuardState | null): {
   commits: number | null;
   files: number;
 } {
-  if (!state) return { commits: 0, files: 0 };
+  if (!state) return { commits: null, files: 0 };
 
   const commits = state.publicBranch !== null && state.remoteReachable === false
     ? null
     : state.unpushedCommits ?? (state.publicBranch === null
-      ? state.aheadBehind.base?.ahead ?? state.aheadBehind.target?.ahead ?? 0
+      ? state.aheadBehind.base?.ahead ?? state.aheadBehind.target?.ahead ?? null
       : null);
   const files = state.dirty ? state.dirty.tracked + state.dirty.untracked : 0;
 
@@ -544,7 +548,10 @@ export function WorkbenchLifecycleActions({
   const [errorState, setErrorState] = useState<LifecycleErrorState | null>(
     null,
   );
-  const [guard, setGuard] = useState<GuardState | null>(null);
+  const [guardRead, setGuardRead] = useState<GuardRead>({ kind: "loading" });
+  const [acknowledgedUnknown, setAcknowledgedUnknown] = useState(false);
+  const guardRequest = useRef<AbortController | null>(null);
+  const guard = guardRead.kind === "ready" ? guardRead.value : null;
   const [renameValue, setRenameValue] = useState(runLabel ?? "");
   const renameInputRef = useRef<HTMLInputElement>(null);
   // `menu` variant: the `⋯` trigger lives inside the row's `focus-within` group,
@@ -558,22 +565,33 @@ export function WorkbenchLifecycleActions({
     if (dialogAction === "rename") renameInputRef.current?.focus();
   }, [dialogAction]);
 
+  useEffect(() => () => guardRequest.current?.abort(), [runId]);
+
   // The `menu` variant always offers at least "Open run", so it renders even
   // with no lifecycle actions; other variants hide when there is nothing to do.
   if (variant !== "menu" && actions.length === 0 && !syncAttempt) return null;
 
   // ADR-181 D17: the archive/drop confirmation shows what exists on no remote.
-  // Best effort: a failed read just leaves the plain confirmation.
   async function loadGuard(): Promise<void> {
-    setGuard(null);
+    guardRequest.current?.abort();
+    const controller = new AbortController();
+
+    guardRequest.current = controller;
+    setAcknowledgedUnknown(false);
+    setGuardRead({ kind: "loading" });
 
     try {
-      const res = await fetch(`/api/runs/${runId}/git-state`);
+      const res = await fetch(`/api/runs/${runId}/git-state`, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
+      });
+      const value = res.ok ? await readJson<GuardState>(res) : null;
 
-      if (!res.ok) return;
-      setGuard(await readJson<GuardState>(res));
+      if (controller.signal.aborted) return;
+      setGuardRead(value?.aheadBehind && value.dirty && Array.isArray(value.remotes)
+        ? { kind: "ready", value }
+        : { kind: "failed" });
     } catch {
-      /* no guard — the destructive op still preserves the work locally */
+      if (!controller.signal.aborted) setGuardRead({ kind: "failed" });
     }
   }
 
@@ -583,7 +601,6 @@ export function WorkbenchLifecycleActions({
     }
     setDialogAction(action);
     setErrorState(null);
-    setGuard(null);
 
     if (action === "archive" || action === "drop") void loadGuard();
   }
@@ -591,6 +608,7 @@ export function WorkbenchLifecycleActions({
   function closeDialog(): void {
     if (busyAction !== null) return;
 
+    guardRequest.current?.abort();
     setDialogAction(null);
     setErrorState(null);
   }
@@ -755,10 +773,12 @@ export function WorkbenchLifecycleActions({
     ? tg("errors.review_source_changed")
     : compactErrorText(t, errorState);
   const unpushed = unpushedCounts(guard);
-  const guardShown = unpushed.commits !== 0 || unpushed.files > 0;
-  const publication = guard && guardShown && actions.includes("exportBranch") &&
-    (dialogAction === "archive" || dialogAction === "drop")
-    ? guardPublication(guard, unpushed.files)
+  const removing = dialogAction === "archive" || dialogAction === "drop";
+  const checking = removing && guardRead.kind === "loading";
+  const guardShown = removing && !checking && (unpushed.commits !== 0 || unpushed.files > 0);
+  const unknown = guardShown && unpushed.commits === null;
+  const publication: GuardPublication | null = guardShown && actions.includes("exportBranch")
+    ? guard ? guardPublication(guard, unpushed.files) : { kind: "panel" }
     : null;
   const panelHref = publication?.kind === "panel"
     ? gitPanelHref({ runId, runKind, actionId: "exportBranch" })
@@ -811,11 +831,9 @@ export function WorkbenchLifecycleActions({
               variant === "detail"
                 ? "px-3 py-1.5 text-[10.5px]"
                 : "px-2 py-1 text-[9.5px]",
-              action === "stop"
+              action === "stop" || action === "drop"
                 ? "border-danger/40 bg-danger-soft text-danger hover:bg-danger hover:text-on-danger"
-                : action === "drop"
-                  ? "border-amber-line bg-amber-soft text-amber hover:bg-ivory"
-                  : "border-line bg-paper text-mute hover:border-mute hover:text-ink-2",
+                : "border-line bg-paper text-mute hover:border-mute hover:text-ink-2",
               busyAction === action && "opacity-60",
             )}
             disabled={busyAction !== null}
@@ -858,7 +876,7 @@ export function WorkbenchLifecycleActions({
       {error && !dialogAction ? (
         <span
           aria-live="assertive"
-          className="font-mono text-[9.5px] font-semibold text-amber"
+          className="font-mono text-[9.5px] font-semibold text-danger"
           role="alert"
         >
           {error}
@@ -880,7 +898,7 @@ export function WorkbenchLifecycleActions({
                 {t("dialog.cancel")}
               </button>
               {panelHref ? (
-                <Link className="text-sm font-semibold underline" href={panelHref} onClick={closeDialog}>
+                <Link className="text-sm font-semibold underline" data-testid="lifecycle-open-publish" href={panelHref} onClick={closeDialog}>
                   {tg("guard.openPublish")}
                 </Link>
               ) : null}
@@ -913,8 +931,15 @@ export function WorkbenchLifecycleActions({
               dialogAction === "stopArchive" ||
               dialogAction === "stopDrop" ? (
                 <button
-                  className="rounded-md border border-amber bg-amber px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-on-amber hover:bg-amber-2 disabled:opacity-60"
-                  disabled={busyAction !== null}
+                  className={clsx(
+                    "rounded-md border px-3 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.06em] disabled:opacity-60",
+                    dialogAction === "stop" ||
+                      dialogAction === "drop" ||
+                      dialogAction === "stopDrop"
+                      ? "border-danger bg-danger text-on-danger hover:bg-danger/90"
+                      : "border-amber bg-amber text-on-amber hover:bg-amber-2",
+                  )}
+                  disabled={busyAction !== null || checking || (unknown && !acknowledgedUnknown)}
                   type="button"
                   onClick={() => void postAction(dialogAction)}
                 >
@@ -951,16 +976,37 @@ export function WorkbenchLifecycleActions({
             dialogAction === "stopDrop" ? (
               <p>{t(`dialog.body.${dialogAction}`)}</p>
             ) : null}
-            {(dialogAction === "archive" || dialogAction === "drop") &&
-            guardShown ? (
-              <p
-                className="rounded-md border border-attention/40 bg-attention-soft px-3 py-2 font-mono text-[10px] text-attention"
-                data-testid="lifecycle-unpushed"
-              >
-                {unpushed.commits === null
-                  ? tg("guard.unpushedUnknown")
-                  : tg("guard.unpushed", { commits: unpushed.commits, files: unpushed.files })}
-              </p>
+            {checking ? <p role="status">{tg("guard.checking")}</p> : null}
+            {guardShown ? (
+              <div className="rounded-md border border-attention/40 bg-attention-soft px-3 py-2 text-attention">
+                <p data-testid="lifecycle-unpushed" role="status">
+                  {unpushed.commits === null
+                    ? tg("guard.unpushedUnknown")
+                    : tg("guard.unpushed", { commits: unpushed.commits, files: unpushed.files })}
+                </p>
+                {unknown ? (
+                  <>
+                    <button
+                      className="my-2 font-semibold underline"
+                      disabled={busyAction !== null}
+                      type="button"
+                      onClick={() => void loadGuard()}
+                    >
+                      {tg("guard.retry")}
+                    </button>
+                    <label className="flex items-start gap-2 text-ink">
+                      <input
+                        checked={acknowledgedUnknown}
+                        className="mt-0.5 accent-amber"
+                        disabled={busyAction !== null}
+                        type="checkbox"
+                        onChange={(event) => setAcknowledgedUnknown(event.target.checked)}
+                      />
+                      {tg("guard.acknowledgeUnknown")}
+                    </label>
+                  </>
+                ) : null}
+              </div>
             ) : null}
             {publication?.kind === "review" ? (
               <p className="break-all" data-testid="lifecycle-publication-review">
@@ -976,7 +1022,7 @@ export function WorkbenchLifecycleActions({
                   const itemClass = clsx(
                     "flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left font-mono text-[11px]",
                     danger
-                      ? "text-amber hover:bg-amber-soft"
+                      ? "text-danger hover:bg-danger-soft"
                       : "text-ink-2 hover:bg-ivory hover:text-ink",
                   );
 
@@ -1065,7 +1111,7 @@ export function WorkbenchLifecycleActions({
             ) : null}
             {error ? (
               <div
-                className="flex flex-col gap-1 font-mono text-[10px] font-semibold text-amber"
+                className="flex flex-col gap-1 font-mono text-[10px] font-semibold text-danger"
                 role="alert"
               >
                 <p>{error}</p>

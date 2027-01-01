@@ -1,6 +1,7 @@
 import "server-only";
 
 import { acceptedCorrectionSql, primaryAttemptOrder } from "@/lib/tasks/primary-execution";
+import { reportDeliveryStateSql, type ReportDeliveryState } from "./report-delivery";
 
 import { automaticArmStateSql } from "@/lib/tasks/qualification-predicates";
 
@@ -12,7 +13,7 @@ import type { TaskPriority } from "@/lib/tasks/criticality";
 import type { RunTiming } from "@/lib/runs/run-timing";
 import type { TaskSource } from "@/lib/tasks/external-source/model";
 
-import { and, desc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { requireProjectActionForUser } from "@/lib/authz";
@@ -208,6 +209,7 @@ export type TaskRunRow = {
 };
 
 export type TaskRunArtifact =
+  | { kind: "report"; state: ReportDeliveryState }
   | { kind: "pr"; number: number | null; url: string; state: string | null }
   | { kind: "published"; branch: string }
   | { kind: "merged"; commit: string | null }
@@ -348,6 +350,7 @@ function runnerModelLabel(row: {
 }
 
 function runDelivery(row: {
+  reportDeliveryState: ReportDeliveryState | null;
   promotionMode: string | null;
   promotionState: string | null;
   prUrl: string | null;
@@ -357,6 +360,9 @@ function runDelivery(row: {
   mergeCommitSha: string | null;
   deliveryPolicySnapshot: unknown | null;
 }): TaskRunDelivery {
+  if (row.reportDeliveryState) {
+    return { strategy: null, artifact: { kind: "report", state: row.reportDeliveryState } };
+  }
   const snapshot =
     row.deliveryPolicySnapshot !== null &&
     typeof row.deliveryPolicySnapshot === "object" &&
@@ -491,6 +497,23 @@ export async function getTaskDetail(
       ),
     )) as Array<{ id: string }>;
 
+  const latestWorkspace = db
+    .select({
+      id: workspaces.id,
+      removedAt: workspaces.removedAt,
+      promotionMode: workspaces.promotionMode,
+      promotionState: workspaces.promotionState,
+      prState: workspaces.prState,
+      prUrl: workspaces.prUrl,
+      prNumber: workspaces.prNumber,
+      publishedBranch: workspaces.publishedBranch,
+    })
+    .from(workspaces)
+    .where(eq(workspaces.runId, runs.id))
+    .orderBy(desc(workspaces.createdAt), asc(workspaces.id))
+    .limit(1)
+    .as("latest_workspace");
+
   const runRows = (await db
     .select({
       id: runs.id,
@@ -504,20 +527,21 @@ export async function getTaskDetail(
       resultContract: runs.resultContract,
       executionWitness: runs.executionWitness,
       supersededByCorrection: acceptedCorrectionSql(),
-      hasDiff: sql<boolean>`${workspaces.id} IS NOT NULL AND ${workspaces.removedAt} IS NULL`,
+      hasDiff: sql<boolean>`${latestWorkspace.id} IS NOT NULL AND ${latestWorkspace.removedAt} IS NULL`,
       flowRef: flows.flowRefId,
       flowVersion: runs.flowVersion,
       runnerId: activeSessionRunnerId(runs.id),
       capabilityAgent: activeSessionCapabilityAgent(runs.id),
       runnerSnapshot: activeSessionRunnerSnapshot(runs.id),
-      promotionMode: workspaces.promotionMode,
-      promotionState: workspaces.promotionState,
-      prState: workspaces.prState,
-      prUrl: workspaces.prUrl,
-      prNumber: workspaces.prNumber,
-      publishedBranch: workspaces.publishedBranch,
+      promotionMode: latestWorkspace.promotionMode,
+      promotionState: latestWorkspace.promotionState,
+      prState: latestWorkspace.prState,
+      prUrl: latestWorkspace.prUrl,
+      prNumber: latestWorkspace.prNumber,
+      publishedBranch: latestWorkspace.publishedBranch,
       mergeCommitSha: runs.mergeCommitSha,
       deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
+      reportDeliveryState: reportDeliveryStateSql(),
       startedAt: runs.startedAt,
       endedAt: runs.endedAt,
       currentStepId: runs.currentStepId,
@@ -525,7 +549,7 @@ export async function getTaskDetail(
     .from(runs)
     .leftJoin(flows, eq(flows.id, runs.flowId))
     .leftJoin(agents, eq(agents.id, runs.agentId))
-    .leftJoin(workspaces, eq(workspaces.runId, runs.id))
+    .leftJoinLateral(latestWorkspace, sql`true`)
     .where(
       and(
         eq(runs.taskId, taskId),
@@ -569,6 +593,7 @@ export async function getTaskDetail(
     publishedBranch: string | null;
     mergeCommitSha: string | null;
     deliveryPolicySnapshot: unknown | null;
+    reportDeliveryState: ReportDeliveryState | null;
     startedAt: Date | null;
     endedAt: Date | null;
     currentStepId: string | null;
@@ -906,7 +931,8 @@ async function relationCandidatesOf(
         ne(schemaModule.tasks.id, currentTaskId),
       ),
     )
-    .orderBy(desc(schemaModule.tasks.createdAt))) as Array<{
+    .orderBy(desc(schemaModule.tasks.createdAt))
+    .limit(200)) as Array<{
     taskId: string;
     number: number;
     title: string;

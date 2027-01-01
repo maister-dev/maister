@@ -219,13 +219,13 @@ export function TaskCard({
             </span>
           ) : null}
           {card.triageStatus === "flagged" ? (
-            <span className="rounded border border-amber-line bg-amber-soft px-1.5 py-px font-semibold text-amber">
+            <span className="rounded border border-attention/40 bg-attention-soft px-1.5 py-px font-semibold text-attention">
               {flaggedLabel}
             </span>
           ) : null}
           {card.awaitingClarification ? (
             <span
-              className="ml-1 rounded border border-amber-line bg-amber-soft px-1.5 py-px font-semibold text-amber"
+              className="ml-1 rounded border border-attention/40 bg-attention-soft px-1.5 py-px font-semibold text-attention"
               data-testid="task-card-awaiting-clarification"
             >
               {awaitingClarificationLabel}
@@ -241,7 +241,7 @@ export function TaskCard({
           ) : null}
           {launchDisabledReason ? (
             <span
-              className="block break-words text-[9px] leading-[1.35] text-amber"
+              className="block break-words text-[9px] leading-[1.35] text-attention"
               data-testid="task-card-launch-unavailable-reason"
             >
               {launchDisabledReason}
@@ -252,7 +252,7 @@ export function TaskCard({
           card.parentTask &&
           delegatedRelaunchHint ? (
             <span
-              className="block break-words text-[9px] leading-[1.35] text-amber"
+              className="block break-words text-[9px] leading-[1.35] text-attention"
               data-testid="task-card-delegated-relaunch-hint"
             >
               {delegatedRelaunchHint}

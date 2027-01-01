@@ -449,6 +449,14 @@ export function resolveLayeredDeliveryPolicy(args: {
   };
 }
 
+/** Automatic PR and branch publication push even when the stored push axis is never. */
+export function automaticDeliveryPushesRemote(
+  strategy: DeliveryPolicyStrategy,
+  push: DeliveryPolicyPush,
+): boolean {
+  return strategy === "pull_request" || strategy === "publish_branch" || push === "on_success";
+}
+
 /**
  * ADR-255 (P7/DAD-07): enforces mandatory project-level delivery restrictions
  * against the actual Git/PR operation that will execute. Shared across launch
@@ -506,9 +514,9 @@ export function assertDeliveryPolicyRestrictions(args: {
     args.isAddressedWorkspace === true &&
     effectiveTrigger === "manual" &&
     (strategy !== "publish_branch" || args.isBranchContinuation === true);
-  const performsAutomaticPush =
-    (!isManualAddressedPublish && effectivePush === "on_success") ||
-    (effectiveTrigger === "auto_on_ready" && strategy === "pull_request");
+  const performsAutomaticPush = effectiveTrigger === "auto_on_ready"
+    ? automaticDeliveryPushesRemote(strategy, effectivePush)
+    : !isManualAddressedPublish && effectivePush === "on_success";
 
   if (restrictions.allowAutoPush === false && performsAutomaticPush) {
     throw new MaisterError(

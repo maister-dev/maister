@@ -79,7 +79,7 @@ export function NewTaskModal({
     setError(null);
 
     try {
-      const res = await fetch(`/api/projects/${slug}/tasks`, {
+      const res = await fetch(`/api/projects/${encodeURIComponent(slug)}/tasks`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
@@ -190,7 +190,7 @@ export function NewTaskModal({
           }}
         />
         {launchableFlows.length === 0 && eligibleTaskAgents.length === 0 ? (
-          <p className="m-0 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber">
+          <p className="m-0 rounded-lg border border-attention/40 bg-attention-soft px-3 py-2 text-[12px] text-attention">
             {labels.noEnabledFlow}{" "}
             <Link
               className="font-semibold underline underline-offset-2"
@@ -202,7 +202,7 @@ export function NewTaskModal({
         ) : null}
         {error ? (
           <div
-            className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
+            className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 font-mono text-[11px] font-semibold text-danger"
             role="alert"
           >
             {error}

@@ -38,6 +38,7 @@ import {
   REVIEW_REWORK_CLAIM_DECISION,
   TURN_LOST_DECISION,
 } from "@/lib/flows/graph/attempt-decisions";
+import { buildDeliveryStrategyLabels } from "@/components/runs/delivery-strategy-label";
 import { buildTaskReturnActionLabels } from "@/components/tasks/task-return-labels";
 import { RUN_STATUS_KEYS } from "@/lib/runs/run-status-tone";
 
@@ -119,6 +120,7 @@ export async function buildRunDetailTranslations(loaded: LoadedRunDetailOk) {
     tLifecycle,
     tCommon,
     tTiming,
+    tLaunch,
   ] = await Promise.all([
     getTranslations("run"),
     getLocale(),
@@ -133,11 +135,36 @@ export async function buildRunDetailTranslations(loaded: LoadedRunDetailOk) {
     getTranslations("workbenchLifecycle"),
     getTranslations("common"),
     getTranslations("runTiming"),
+    getTranslations("launch"),
   ]);
 
   const runStatusLabels = Object.fromEntries(
     RUN_STATUS_KEYS.map((key) => [key, tRunStatus(key)]),
   ) as Record<RunStatusKey, string>;
+
+  const runKindLabels: Record<"flow" | "agent" | "scratch", string> = {
+    flow: t("runKindLabels.flow"),
+    agent: t("runKindLabels.agent"),
+    scratch: t("runKindLabels.scratch"),
+  };
+
+  const deliveryStrategyLabels = buildDeliveryStrategyLabels((key) =>
+    tLaunch(key),
+  );
+  const deliveryPushLabels = {
+    never: tLaunch("pushNever"),
+    on_success: tLaunch("pushOnSuccess"),
+  } as const;
+  const deliveryTriggerLabels = {
+    manual: tLaunch("triggerManual"),
+    auto_on_ready: tLaunch("triggerAutoOnReady"),
+  } as const;
+  const executionPresetLabels = {
+    supervised: t("execPolicySupervised"),
+    assisted: t("execPolicyAssisted"),
+    unattended: t("execPolicyUnattended"),
+    custom: t("execPolicyCustom"),
+  } as const;
 
   const resultStatusLabels: Record<ResultStatus, string> = {
     pending: t("publicResultStatusPending"),
@@ -584,6 +611,12 @@ export async function buildRunDetailTranslations(loaded: LoadedRunDetailOk) {
     tReadiness,
     tWorkbench,
     tTiming,
+    runStatusLabels,
+    runKindLabels,
+    deliveryStrategyLabels,
+    deliveryPushLabels,
+    deliveryTriggerLabels,
+    executionPresetLabels,
     resultStatusLabels,
     publicResultLabels,
     inspectorChildRunsLabels,

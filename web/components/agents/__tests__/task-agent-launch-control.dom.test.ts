@@ -70,7 +70,7 @@ describe("TaskAgentLaunchControl auxiliary helper path (F10)", () => {
       label: "Run agent",
     })));
     await act(async () => container.querySelector("button")!.click());
-    const retry = [...container.querySelectorAll("button")].find(
+    const retry = [...document.body.querySelectorAll("button")].find(
       (button) => button.textContent === "launch.admission.retryRequest",
     );
     expect(retry).toBeDefined();
@@ -213,12 +213,12 @@ describe("TaskAgentLaunchControl auxiliary helper path (F10)", () => {
 
       expect(params.get("helper")).toBe("1");
       expect(params.get("agentId")).toBe(agentId);
-      expect(container.textContent).toContain(
+      expect(document.body.textContent).toContain(
         workspace === "none" ? "launch.nonCodeReport" : "launch.strategyMerge",
       );
       if (workspace === "none") {
-        expect(container.textContent).not.toContain("launch.admission.target");
-        expect(container.textContent).not.toContain("launch.admission.promotion");
+        expect(document.body.textContent).not.toContain("launch.admission.target");
+        expect(document.body.textContent).not.toContain("launch.admission.promotion");
       }
 
       const submitBtn = [...document.querySelectorAll("button")].find(

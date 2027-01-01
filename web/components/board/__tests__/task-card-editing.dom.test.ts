@@ -96,6 +96,70 @@ it("UT-UIB-14 opens without a transformed containing block and restores the open
   }
 });
 
+it("retries and reloads the same assigned task with its effective workspace-free policy", async () => {
+  const agent = {
+    linkId: "report-link", agentId: "team:report", name: "Reporter",
+    packageName: "team", eligible: true, workspace: "none",
+  };
+  const fetchOptions = vi.fn()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({
+      flows: [], taskAgents: [agent], assignedAgent: agent, runners: [],
+      branches: [], branchesUnavailable: true, settingsToken: "report-settings",
+      executionPolicyDefault: { preset: "assisted" },
+      deliveryPolicyDefault: { strategy: "merge", push: "never", trigger: "manual" },
+    }))
+    .mockResolvedValueOnce(Response.json({ ok: true }));
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const render = (revision: number) => root.render(createElement(TaskCardEditModal, {
+    card: {
+      ...task, assignedAgentLinkId: agent.linkId, revision, targetRevision: 1,
+      promotionMode: "pull_request", executionPolicy: { preset: "unattended" },
+    },
+    slug: "maister", canEdit: true, relationCandidates: [],
+  }));
+  const clickButton = async (label: string) => {
+    const button = [...document.querySelectorAll("button")].find((node) => node.textContent === label)!;
+
+    await act(async () => button.click());
+  };
+
+  vi.stubGlobal("fetch", fetchOptions);
+  document.body.append(host);
+  try {
+    act(() => render(3));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="task-card-edit-trigger"]')!.click());
+    await clickButton("launch.retryOptions");
+    expect(fetchOptions).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toContain("board.editOptionsUnavailable");
+    act(() => render(4));
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="task-edit-reload-latest"]')!.click());
+    const summary = document.querySelector('[data-testid="task-edit-agent-settings"]')!;
+
+    expect(summary.textContent).toContain("launch.execPresetAssisted");
+    expect(summary.textContent).toContain("launch.nonCodeReport");
+    expect(document.body.textContent).not.toContain("launch.branchesUnavailable");
+    expect(document.body.textContent).not.toContain("launch.execPresetUnattended");
+    expect(document.body.textContent).not.toContain("board.editDeliveryStrategyLabel");
+    expect(document.body.textContent).not.toContain("run.baseBranch");
+    expect(document.body.textContent).not.toContain("run.targetBranch");
+    await clickButton("common.save");
+    const [url, init] = fetchOptions.mock.calls[3];
+
+    expect(url).toBe("/api/projects/maister/tasks/7");
+    expect(init.method).toBe("PATCH");
+    expect(JSON.parse(init.body)).toEqual({
+      title: task.title, prompt: task.prompt, priority: task.priority, runnerId: null, expectedRevision: 4,
+    });
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("F08: omits unchanged flowId/executionTarget on unrelated edit and clears runnerId when switching Flow to Agent", async () => {
   const putBodies: Array<Record<string, unknown>> = [];
   const patchBodies: Array<Record<string, unknown>> = [];
@@ -204,32 +268,92 @@ it("F08: omits unchanged flowId/executionTarget on unrelated edit and clears run
     )!;
 
     await act(async () => agentOpt.click());
+    expect(document.body.textContent).not.toContain("board.editDeliveryStrategyLabel");
+    expect(document.body.textContent).not.toContain("launch.execPreset");
+    expect(document.body.textContent).not.toContain("run.baseBranch");
 
-    // A live refresh must preserve the draft and the originally observed revisions.
+    // A live refresh must preserve the draft and the originally observed revisions,
+    // while offering an explicit Reload latest action on the stale banner.
     await act(async () =>
       root.render(
         createElement(TaskCardEditModal, {
-          card: { ...flowCard, revision: 5, targetRevision: 3 },
+          card: {
+            ...flowCard,
+            title: "Updated remotely",
+            revision: 5,
+            targetRevision: 3,
+          },
           slug: "maister",
           canEdit: true,
           relationCandidates: [],
         }),
       ),
     );
+    expect(
+      document.querySelector('[data-testid="task-edit-reload-latest"]'),
+    ).not.toBeNull();
 
     const saveBtn2 = [...document.querySelectorAll("button")].find(
       (b) => b.textContent === "common.save",
     )!;
 
     await act(async () => saveBtn2.click());
-    expect(putBodies).toHaveLength(2);
-    expect(putBodies[1]).toMatchObject({
+    expect(putBodies).toHaveLength(1);
+    expect(patchBodies[0]).toMatchObject({
       executionTarget: { kind: "agent", attachmentId: "link-dev-1" },
       expectedTargetRevision: 2,
       expectedRevision: 4,
       runnerId: null,
     });
-    expect(putBodies[1]).not.toHaveProperty("flowId");
+    expect(patchBodies[0]).not.toHaveProperty("flowId");
+    expect(patchBodies[0]).not.toHaveProperty("promotionMode");
+    expect(patchBodies[0]).not.toHaveProperty("executionPolicy");
+    expect(patchBodies[0]).not.toHaveProperty("baseBranch");
+    expect(patchBodies[0]).not.toHaveProperty("targetBranch");
+
+    // Reopen on revision 5, receive revision 6 mid-edit, and verify Reload latest refreshes the draft & tokens.
+    await act(async () => opener.click());
+    await act(async () =>
+      root.render(
+        createElement(TaskCardEditModal, {
+          card: {
+            ...flowCard,
+            title: "Latest server title",
+            revision: 6,
+            targetRevision: 4,
+          },
+          slug: "maister",
+          canEdit: true,
+          relationCandidates: [],
+        }),
+      ),
+    );
+    const reloadBtn = document.querySelector<HTMLButtonElement>(
+      '[data-testid="task-edit-reload-latest"]',
+    )!;
+
+    await act(async () => reloadBtn.click());
+    expect(
+      document.querySelector('[data-testid="task-edit-reload-latest"]'),
+    ).toBeNull();
+    expect(
+      document.querySelector<HTMLInputElement>(
+        'input[value="Latest server title"]',
+      ),
+    ).not.toBeNull();
+    const escapeClose = document.querySelector<HTMLInputElement>(
+      'input[value="Latest server title"]',
+    )!;
+
+    await act(async () => {
+      escapeClose.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
 
     act(() =>
       root.render(
@@ -259,14 +383,13 @@ it("F08: omits unchanged flowId/executionTarget on unrelated edit and clears run
         .click(),
     );
     await act(async () => saveRetry.click());
-    expect(patchBodies).toEqual([
-      {
-        executionTarget: { kind: "agent", attachmentId: "link-dev-1" },
-        expectedTargetRevision: 2,
-        expectedRevision: 4,
-      },
-    ]);
-    expect(putBodies).toHaveLength(2);
+    expect(patchBodies).toHaveLength(2);
+    expect(patchBodies[1]).toEqual({
+      executionTarget: { kind: "agent", attachmentId: "link-dev-1" },
+      expectedTargetRevision: 2,
+      expectedRevision: 4,
+    });
+    expect(putBodies).toHaveLength(1);
   } finally {
     act(() => root.unmount());
     host.remove();

@@ -7,7 +7,7 @@ import type { ExecutionHosts } from "@/lib/execution-host/client";
 import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { requireProjectActionForUser } from "@/lib/authz";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { asExecutionDb } from "./promote/types";
 import { projects, runs, workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -218,7 +218,7 @@ export async function deliverRunIfAutoReady(
     return;
   }
 
-  if (isDirectAgent && project.sourceKind === "remote" && !hosts) {
+  if (isDirectAgent && project.sourceKind === "remote") {
     await switchRunToManual({
       db,
       runId,
@@ -348,12 +348,20 @@ export async function deliverRunIfAutoReady(
       });
     }
     await verifyLiveRestrictions(reader);
-    await requireProjectActionForUser(
-      fresh.createdByUserId,
-      projectId,
-      "promoteRun",
-      reader,
-    );
+    if (
+      !(await lockProjectWriteGrant(
+        reader,
+        projectId,
+        fresh.createdByUserId,
+        ["promoteRun"],
+      ))
+    ) {
+      throw new MaisterError(
+        "UNAUTHORIZED",
+        "Project publication access is no longer available",
+        { details: { reason: "promote_unauthorized" } },
+      );
+    }
   };
 
   try {
@@ -380,9 +388,7 @@ export async function deliverRunIfAutoReady(
       {
         sessionUser: { id: durableActorUserId },
         authorize: reauthorizeBeforeEffect,
-        ...(run.deliveryPolicySnapshot.strategy === "publish_branch"
-          ? { actor: { kind: "system" as const } }
-          : {}),
+        actor: { kind: "system" as const },
       },
       db,
     );

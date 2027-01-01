@@ -262,6 +262,7 @@ describe("loadRunDetailLayoutData invariants (ADR-071 D5, readRepoFiles, TOCTOU)
     }
     expect(statusPorcelainMock).not.toHaveBeenCalled();
     expect(getReviewGateThreadCountsMock).not.toHaveBeenCalled();
+    expect(getRunChangeSummaryMock).not.toHaveBeenCalled();
     expect(readPersonalReviewAnswerMock).not.toHaveBeenCalled();
     expect(loadNativeInputForUserMock).not.toHaveBeenCalled();
     expect(loadRunScheduledRequestMock).not.toHaveBeenCalled();
@@ -269,6 +270,85 @@ describe("loadRunDetailLayoutData invariants (ADR-071 D5, readRepoFiles, TOCTOU)
     expect(getFlowRunVerificationMock).not.toHaveBeenCalled();
     expect(lockProjectReadGrantMock).toHaveBeenCalledTimes(1);
     expect(lockProjectRepositoryReadGrantMock).not.toHaveBeenCalled();
+  });
+
+  it("gates Flow review panel, local statusPorcelain, and change summary behind readRepoFiles for viewer role", async () => {
+    getRunDetailMock.mockResolvedValueOnce({
+      runId: "run-flow-review",
+      projectId: "proj-1",
+      projectSlug: "demo",
+      runKind: "flow",
+      status: "Review",
+      agentKind: "code_delivery",
+      pendingHitl: null,
+      pendingHitls: [],
+      startedAt: new Date("2026-01-01T00:00:00Z"),
+      endedAt: null,
+      taskNumber: 1,
+      cutoverFailure: null,
+      addressedCheckout: null,
+      worktreePath: "/tmp/wt-flow-review",
+      pruned: false,
+      archived: false,
+    });
+
+    const reviewResult = await loadRunDetailLayoutData(
+      user,
+      "run-flow-review",
+      makeFakeDb(),
+    );
+
+    expect(reviewResult.kind).toBe("ok");
+    if (reviewResult.kind === "ok") {
+      expect(reviewResult.canReadRepoFiles).toBe(false);
+      expect(reviewResult.showReview).toBe(false);
+      expect(reviewResult.reviewData).toBeNull();
+      expect(reviewResult.changeSummary).toBeNull();
+    }
+    expect(statusPorcelainMock).not.toHaveBeenCalled();
+    expect(getRunChangeSummaryMock).not.toHaveBeenCalled();
+
+    // Also verify a Flow run parked at a human review gate does not leak
+    // local worktree dirty paths via statusPorcelain to a viewer.
+    getRunDetailMock.mockResolvedValueOnce({
+      runId: "run-flow-gate",
+      projectId: "proj-1",
+      projectSlug: "demo",
+      runKind: "flow",
+      status: "NeedsInput",
+      agentKind: "code_delivery",
+      pendingHitl: {
+        id: "hitl-review-1",
+        kind: "human",
+        nodeId: "review",
+        schema: { kind: "review_gate" },
+      },
+      pendingHitls: [],
+      startedAt: new Date("2026-01-01T00:00:00Z"),
+      endedAt: null,
+      taskNumber: 1,
+      cutoverFailure: null,
+      addressedCheckout: null,
+      worktreePath: "/tmp/wt-flow-gate",
+      pruned: false,
+      archived: false,
+    });
+    getReviewGateThreadCountsMock.mockResolvedValueOnce(null);
+
+    const gateResult = await loadRunDetailLayoutData(
+      user,
+      "run-flow-gate",
+      makeFakeDb(),
+    );
+
+    expect(gateResult.kind).toBe("ok");
+    if (gateResult.kind === "ok") {
+      expect(gateResult.canReadRepoFiles).toBe(false);
+      expect(gateResult.dirtySummary).toBeNull();
+      expect(gateResult.changeSummary).toBeNull();
+    }
+    expect(statusPorcelainMock).not.toHaveBeenCalled();
+    expect(getRunChangeSummaryMock).not.toHaveBeenCalled();
   });
 
   it("returns source_unavailable when pre-render TOCTOU assertRunKnowledgeDisclosure fails after load", async () => {

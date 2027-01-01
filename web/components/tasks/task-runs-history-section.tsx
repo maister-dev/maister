@@ -1,10 +1,13 @@
+import type { TaskRunArtifactLabels } from "@/components/tasks/task-run-artifact";
 import type { ReactElement } from "react";
 import type { getTaskDetail } from "@/lib/queries/task-detail";
+import type { DeliveryPolicyStrategy } from "@/lib/runs/delivery-policy";
 
 type TaskDetail = NonNullable<Awaited<ReturnType<typeof getTaskDetail>>>;
 
 import Link from "next/link";
 
+import { isDeliveryPolicyStrategy } from "@/components/runs/delivery-strategy-label";
 import { RunTimingFacts } from "@/components/runs/run-timing-detail";
 import { TaskRunArtifactView } from "@/components/tasks/task-run-artifact";
 import { LocalTime } from "@/components/ui/local-time";
@@ -31,19 +34,9 @@ export type TaskRunsHistoryLabels = {
   open: string;
   resolvingBadge: string;
   returnedFrom: string;
-  strategyPublishBranch: string;
+  strategies: Record<DeliveryPolicyStrategy, string>;
   durationUnits: { h: string; min: string; s: string };
-  artifactLabels: {
-    notDelivered: string;
-    merged: string;
-    pr: {
-      open: string;
-      merged: string;
-      closed: string;
-      conflicts: string;
-      reopen: string;
-    };
-  };
+  artifactLabels: TaskRunArtifactLabels;
 };
 
 export function TaskRunsHistorySection({
@@ -147,11 +140,13 @@ export function TaskRunsHistorySection({
                     ) : null}
                   </td>
                   <td className="px-3 py-2">
-                    <div className="font-mono text-[10.5px] text-mute">
-                      {run.delivery.strategy === "publish_branch"
-                        ? labels.strategyPublishBranch
-                        : (run.delivery.strategy ?? "—")}
-                    </div>
+                    {run.delivery.artifact.kind !== "report" ? (
+                      <div className="font-mono text-[10.5px] text-mute">
+                        {isDeliveryPolicyStrategy(run.delivery.strategy)
+                          ? labels.strategies[run.delivery.strategy]
+                          : (run.delivery.strategy ?? "—")}
+                      </div>
+                    ) : null}
                     <TaskRunArtifactView
                       artifact={run.delivery.artifact}
                       labels={labels.artifactLabels}

@@ -46,7 +46,6 @@ const labels = {
   automatic: "Automatic",
   manual: "Manual",
   branchUnavailable: "Branch unavailable",
-  conflictingLaunch: "Competing launch",
   strategies: {
     merge: "Merge", pull_request: "PR", publish_branch: "Publish",
     ai_rebase_merge: "AI", rebase_merge: "Rebase",
@@ -311,5 +310,109 @@ describe("TaskReturnAction existing-branch continuation UI (F21)", () => {
     await click(element("action"));
     await render("run-3");
     expect(element("dialog")).toBeNull();
+  });
+
+  it("A3: typing instructions preserves reopen consent without requiring preview refresh and renders $-pattern branch names verbatim", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json(
+          makePreview({
+            reopenRequired: true,
+            existingBranchOption: {
+              eligible: true,
+              remote: "origin",
+              remoteBranch: "feature/cost-$&-$$-$1",
+              prNumber: 77,
+              prUrl: "https://github.com/example/repo/pull/77",
+              baseBranch: "release/$&-base",
+              priorHeadSha: "a".repeat(40),
+              unavailableReason: null,
+            },
+          }),
+        ),
+      )
+      .mockResolvedValueOnce(Response.json({ kind: "transferred" }, { status: 201 }));
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+
+    roots.push(root);
+    document.body.appendChild(host);
+
+    await act(async () => {
+      root.render(createElement(TaskReturnAction, { runId: "run-1", labels }));
+    });
+
+    await act(async () => {
+      host.querySelector<HTMLButtonElement>('[data-testid="task-return-action"]')!.click();
+    });
+
+    // $-patterns in branch/base names must not trigger String.prototype.replace substitutions.
+    expect(
+      host.querySelector('[data-testid="task-return-existing-branch-section"]')
+        ?.textContent,
+    ).toContain("origin/feature/cost-$&-$$-$1");
+    expect(
+      host.querySelector('[data-testid="task-return-existing-pr"]')
+        ?.textContent,
+    ).toContain("release/$&-base");
+
+    const reopenCheckbox = host.querySelector<HTMLInputElement>(
+      '[data-testid="task-return-reopen-confirm"] input[type="checkbox"]',
+    )!;
+    const confirmBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-return-confirm"]',
+    )!;
+
+    await act(async () => {
+      reopenCheckbox.click();
+    });
+    expect(reopenCheckbox.checked).toBe(true);
+    expect(confirmBtn.disabled).toBe(false);
+
+    // Typing instructions must NOT wipe reopen consent or require a preview refresh.
+    const textarea = host.querySelector<HTMLTextAreaElement>(
+      '[data-testid="task-return-instructions"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )?.set;
+
+    await act(async () => {
+      setter?.call(textarea, "Also fix edge-case retry logging");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    expect(reopenCheckbox.checked).toBe(true);
+    expect(
+      host.querySelector('[data-testid="task-return-refresh-required"]'),
+    ).toBeNull();
+    expect(confirmBtn.disabled).toBe(false);
+
+    // Over-limit (>10,000 chars) still disables Submit immediately.
+    await act(async () => {
+      setter?.call(textarea, "x".repeat(10_001));
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(confirmBtn.disabled).toBe(true);
+
+    await act(async () => {
+      setter?.call(textarea, "Also fix edge-case retry logging");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(confirmBtn.disabled).toBe(false);
+
+    await act(async () => {
+      confirmBtn.click();
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body))).toMatchObject({
+      instructions: "Also fix edge-case retry logging",
+      reopenCompletedTask: true,
+    });
   });
 });

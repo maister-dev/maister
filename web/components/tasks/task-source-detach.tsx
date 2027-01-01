@@ -90,7 +90,7 @@ export function TaskSourceDetach({
           {failed ? (
             <p
               aria-live="assertive"
-              className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
+              className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 font-mono text-[11px] font-semibold text-danger"
               role="alert"
             >
               {labels.error}

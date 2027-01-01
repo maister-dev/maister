@@ -16,6 +16,10 @@ import type { loadTaskDetailPageData } from "@/lib/queries/task-detail-page";
 
 import { getLocale, getTranslations } from "next-intl/server";
 
+import {
+  buildDeliveryStrategyLabels,
+  deliveryStrategyMessageKey,
+} from "@/components/runs/delivery-strategy-label";
 import { buildTaskReturnActionLabels } from "@/components/tasks/task-return-labels";
 import { ASSIGNED_QUESTION_BLOCKER_REASONS } from "@/lib/hitl-assigned-question-view";
 import { formatTokenCount } from "@/lib/runs/cost-summary-facts";
@@ -26,14 +30,6 @@ type TaskDetail = Pick<TaskDetailData, "totals" | "completionRefusal"> & {
     Partial<Pick<TaskDetailData["task"], "assignedAgent" | "flowId" | "flowRef" | "assignedAgentLinkId">>;
 };
 type TaskLaunchConfig = Awaited<ReturnType<typeof resolveTaskLaunchConfig>>;
-
-const DELIVERY_STRATEGY_LABEL: Record<string, string> = {
-  merge: "strategyMerge",
-  rebase_merge: "strategyRebaseMerge",
-  pull_request: "strategyPullRequest",
-  ai_rebase_merge: "strategyAiRebaseMerge",
-  publish_branch: "strategyPublishBranch",
-};
 
 const EXECUTION_PRESET_LABEL: Record<ExecutionPreset, string> = {
   supervised: "execPresetSupervised",
@@ -189,6 +185,11 @@ export async function buildTaskDetailTranslations({
   };
 
   const artifactLabels = {
+    report: {
+      report: tRun("reportDelivery.report"),
+      review: tRun("reportDelivery.review"),
+      accepted: tRun("reportDelivery.accepted"),
+    },
     notDelivered: t("notDelivered"),
     merged: t("mergedLocally"),
     pr: {
@@ -238,9 +239,11 @@ export async function buildTaskDetailTranslations({
         },
         {
           label: t("lcDeliveryStrategy"),
-          value: showGitDelivery ? tLaunch(
-            DELIVERY_STRATEGY_LABEL[launchConfig.deliveryPolicy.strategy],
-          ) : "—",
+          value: showGitDelivery
+            ? tLaunch(
+                deliveryStrategyMessageKey(launchConfig.deliveryPolicy.strategy),
+              )
+            : "—",
           help: t("lcHelpDeliveryStrategy"),
         },
         {
@@ -350,7 +353,7 @@ export async function buildTaskDetailTranslations({
     open: t("runsOpen"),
     resolvingBadge: t("resolvingBadge"),
     returnedFrom: t("returnedFrom"),
-    strategyPublishBranch: tLaunch("strategyPublishBranch"),
+    strategies: buildDeliveryStrategyLabels((key) => tLaunch(key)),
     durationUnits: {
       h: tTiming("units.h"),
       min: tTiming("units.min"),

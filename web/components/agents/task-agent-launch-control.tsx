@@ -15,7 +15,9 @@ import {
 } from "react";
 import { useTranslations } from "next-intl";
 
+import { deliveryStrategyMessageKey } from "@/components/runs/delivery-strategy-label";
 import { CheckboxField } from "@/components/ui/checkbox-field";
+import { ModalSurface } from "@/components/ui/modal";
 import { SelectField } from "@/components/ui/select-field";
 import { Button } from "@/components/ui/button";
 import { LaunchOwnershipStatus } from "@/components/board/launch-ownership-status";
@@ -71,6 +73,7 @@ export function TaskAgentLaunchControl({
   label: string;
 }): ReactElement {
   const t = useTranslations("launch");
+  const tCommon = useTranslations("common");
   const controlId = useId();
   const [open, setOpen] = useState(false);
   const [workspace, setWorkspace] = useState<AgentWorkspace>(
@@ -613,34 +616,50 @@ export function TaskAgentLaunchControl({
     resetPreview();
   }
 
+  function closePanel(): void {
+    // Closing invalidates availability data. A replacement draft
+    // still belongs to its predecessor until a new decision.
+    setPreview(null);
+    setTrackingOnly(false);
+    if (replacementCurrent || preserveEdits) resetHostPage();
+    else resetHostChoices();
+    setOpen(false);
+  }
+
   return (
     <div className="flex flex-col gap-2">
       <Button
-        aria-controls={controlId}
+        aria-controls={open ? controlId : undefined}
         aria-expanded={open}
+        aria-haspopup="dialog"
         size="sm"
         type="button"
         variant="secondary"
         onClick={() => {
           if (open) {
-            // Closing invalidates availability data. A replacement draft
-            // still belongs to its predecessor until a new decision.
-            setPreview(null);
-            setTrackingOnly(false);
-            if (replacementCurrent || preserveEdits) resetHostPage();
-            else resetHostChoices();
-          } else if (!tracking) resetPreview();
-          setOpen(!open);
+            closePanel();
+          } else {
+            if (!tracking) resetPreview();
+            setOpen(true);
+          }
         }}
       >
         {label}
       </Button>
       {open ? (
-        <section
-          aria-label={t("agent.title")}
-          className="flex min-w-0 flex-col gap-3 rounded-lg border border-line-soft bg-paper p-3"
-          id={controlId}
+        <ModalSurface
+          isOpen
+          busy={intent.busy}
+          closeLabel={tCommon("close")}
+          size="md"
+          title={t("agent.title")}
+          onClose={closePanel}
         >
+          <section
+            aria-label={t("agent.title")}
+            className="flex min-w-0 flex-col gap-3"
+            id={controlId}
+          >
           {intent.pendingOwnership ? (
             <LaunchOwnershipStatus intent={intent} />
           ) : tracking && intent.versionedReceipt ? (
@@ -695,7 +714,6 @@ export function TaskAgentLaunchControl({
             />
           ) : (
             <>
-              <p className="text-sm font-semibold">{t("agent.title")}</p>
               {target.kind === "agent" ? (
                 <SelectField
                   disabled={intent.busy}
@@ -831,18 +849,11 @@ export function TaskAgentLaunchControl({
                         <dt className="text-mute">{t("admission.delivery")}</dt>
                         <dd>
                           {t(
-                            publishesBranch
-                              ? "strategyPublishBranch"
-                              : currentPreview.target.deliveryPolicy.strategy ===
-                                  "pull_request"
-                                ? "strategyPullRequest"
-                                : currentPreview.target.deliveryPolicy
-                                      .strategy === "rebase_merge"
-                                  ? "strategyRebaseMerge"
-                                  : currentPreview.target.deliveryPolicy
-                                        .strategy === "ai_rebase_merge"
-                                    ? "strategyAiRebaseMerge"
-                                    : "strategyMerge",
+                            deliveryStrategyMessageKey(
+                              publishesBranch
+                                ? "publish_branch"
+                                : currentPreview.target.deliveryPolicy.strategy,
+                            ),
                           )}
                         </dd>
                       </div>
@@ -974,7 +985,8 @@ export function TaskAgentLaunchControl({
               </Button>
             </>
           )}
-        </section>
+          </section>
+        </ModalSurface>
       ) : null}
     </div>
   );

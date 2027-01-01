@@ -643,6 +643,22 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
 
     // 1. Retained report review card is visible even with zero workspace rows.
     const reviewCard = main.getByTestId("task-non-code-report-card");
+    const checkReportDelivery = async (expected: string) => {
+      const history = main.getByTestId("task-run-report-delivery");
+
+      await expect(history).toHaveText(expected);
+      const inspector = await page.context().newPage();
+
+      try {
+        await inspector.goto(`/runs/${runId}?inspector=open`);
+        const fact = inspector.getByTestId("run-inspector-fact")
+          .filter({ visible: true, hasText: "Delivery policy" });
+
+        await expect(fact.locator("dd")).toHaveText(expected);
+      } finally {
+        await inspector.close();
+      }
+    };
 
     await expect(reviewCard).toBeVisible();
     await expect(main.getByTestId("task-detail-launch-status")).toHaveCount(0);
@@ -664,6 +680,7 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
     };
 
     await checkWork("Review");
+    await checkReportDelivery("Report · Awaiting acceptance");
     await expect(reviewCard).toContainText(reportSummary);
     await expect(reviewCard).toContainText("Agent report · Reader review · Passed");
     await expect(reviewCard).toContainText(reportWork);
@@ -746,6 +763,7 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
 
     await expect(main.getByTestId("task-detail-launch-status")).toHaveCount(0);
     await checkWork("Promoted");
+    await checkReportDelivery("Report · Accepted");
     const menu = main.getByTestId("task-more-actions");
 
     await menu.locator("> summary").click();

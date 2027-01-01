@@ -319,10 +319,14 @@ describe("WorkbenchGitPanel", () => {
     await settle();
     expect(gets()).toHaveLength(2);
     expect(byTestId("git-panel-continuation-dialog")).toBeNull();
+    expect(must("git-panel-continuation-refreshed").textContent).toBe(
+      "workbenchGit.continuation.refreshedNotice",
+    );
     expect(posts()).toHaveLength(0);
     expect(byTestId("git-panel-handoff-open")).toBeNull();
     expect(byTestId("git-panel-action-exportBranch")).toBeNull();
     await click(must("git-panel-continuation-confirm"));
+    expect(byTestId("git-panel-continuation-refreshed")).toBeNull();
     expect(must("git-panel-continuation-dialog").textContent).toContain("main @ dddddddddddd");
     await click(must("git-panel-continuation-submit"));
     expect(posts()).toMatchObject([{

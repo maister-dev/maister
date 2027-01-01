@@ -38,6 +38,7 @@ import {
 } from "@/components/board/launch/launch-pure";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
+import { automaticDeliveryPushesRemote } from "@/lib/runs/delivery-policy";
 import { expandExecutionPolicy } from "@/lib/runs/execution-policy";
 
 export function LaunchPolicySection({
@@ -98,9 +99,10 @@ export function LaunchPolicySection({
     restrictions.allowedStrategies.includes(strategy);
   const autoPushDisallowed = restrictions?.allowAutoPush === false;
   const autoTriggerDisallowed = restrictions?.allowAutoTrigger === false;
-  const strategyPushesRemote =
-    policy.policyStrategy === "pull_request" ||
-    policy.policyStrategy === "publish_branch";
+  const strategyPushesRemote = automaticDeliveryPushesRemote(
+    policy.policyStrategy,
+    policy.currentPolicy.push,
+  );
   const strategyOptions: Array<SelectOption<DeliveryPolicyStrategy>> = [
     {
       id: "merge",
@@ -230,17 +232,21 @@ export function LaunchPolicySection({
                     <b className="ml-2 text-amber">{t("override")}</b>
                   ) : null}
                 </span>
-                <LaunchSelect
-                  disabled={options.branchesUnavailable || options.assignedAgent?.baseBranchFixed}
-                  label={tRun("baseBranch")}
-                  options={branchOptions}
-                  value={
-                    options.branches.includes(policy.baseBranch) || waitForSource
-                      ? policy.baseBranch
-                      : ""
-                  }
-                  onChange={policy.setBaseBranch}
-                />
+                {options.assignedAgent?.baseBranchFixed ? (
+                  <span className="break-all font-mono text-xs">{options.defaultBaseBranch}</span>
+                ) : (
+                  <LaunchSelect
+                    disabled={options.branchesUnavailable}
+                    label={tRun("baseBranch")}
+                    options={branchOptions}
+                    value={
+                      options.branches.includes(policy.baseBranch) || waitForSource
+                        ? policy.baseBranch
+                        : ""
+                    }
+                    onChange={policy.setBaseBranch}
+                  />
+                )}
               </div>
               {!isAssignedNonCode && !policy.publishesBranch ? (
                 <div className="flex flex-col gap-1">

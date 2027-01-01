@@ -36,7 +36,7 @@ export function LaunchConflictBanner({
 
   return (
     <p
-      className="mb-3 rounded-md border border-amber-line bg-amber-soft p-3 text-sm"
+      className="mb-3 rounded-md border border-attention/40 bg-attention-soft p-3 text-sm text-attention"
       role="alert"
     >
       {t("admission.conflictNotAccepted")}{" "}
@@ -251,7 +251,7 @@ export function LaunchQualificationAndAlerts({
       {previewPending && !optionsError ? (
         <p role="status">{t("loading")}</p>
       ) : null}
-      {optionsError || options.branchesUnavailable ? (
+      {optionsError || (options.branchesUnavailable && options.assignedAgent?.workspace !== "none") ? (
         <div
           className={
             optionsError

@@ -332,6 +332,14 @@ export function AttachEditModal({
       return s.eventKinds.length > 0;
     });
 
+  function handleClose(): void {
+    if (busy) return;
+    if (createdAttachment !== null) {
+      onSaved();
+    }
+    onClose();
+  }
+
   async function save(): Promise<void> {
     if (busy || !valid) return;
     setBusy(true);
@@ -341,10 +349,11 @@ export function AttachEditModal({
         attachAgentId !== undefined &&
         createdAttachment?.agentId === attachAgentId;
       let review = alreadyCreated ? createdAttachment.review : row.review;
+      const encodedSlug = encodeURIComponent(slug);
 
       if (attachAgentId && !alreadyCreated) {
         await sendJson(
-          `/api/projects/${slug}/agents`,
+          `/api/projects/${encodedSlug}/agents`,
           "POST",
           {
             agentId: attachAgentId,
@@ -370,7 +379,7 @@ export function AttachEditModal({
             };
 
       await sendJson(
-        `/api/projects/${slug}/agents/${row.agent.id}`,
+        `/api/projects/${encodedSlug}/agents/${row.agent.id}`,
         "PATCH",
         {
           review,
@@ -521,7 +530,7 @@ export function AttachEditModal({
             size="sm"
             type="button"
             variant="secondary"
-            onClick={onClose}
+            onClick={handleClose}
           >
             {t("cancel")}
           </Button>
@@ -538,9 +547,9 @@ export function AttachEditModal({
       }
       size="xl"
       subtitle={row.agent.id}
-      title={t("editTitle")}
+      title={attachAgentId ? t("attachTitle") : t("editTitle")}
       titleId="attach-edit-title"
-      onClose={onClose}
+      onClose={handleClose}
     >
       <details open className="group/section rounded-lg border border-line-soft p-3">
         <summary className="cursor-pointer text-sm font-semibold text-ink">{t("generalRouting")}</summary>
@@ -584,6 +593,14 @@ export function AttachEditModal({
               {taskParticipation === "automatic" ? (
                 <p className="m-0 font-mono text-[11px] text-mute">
                   {t("taskParticipationAutomaticHint")}
+                </p>
+              ) : null}
+              {!enabled && canParticipateInTasks ? (
+                <p
+                  className="m-0 font-mono text-[11px] text-attention"
+                  data-testid="agent-task-participation-inert"
+                >
+                  {t("taskParticipationDisabledHint")}
                 </p>
               ) : null}
               {!canParticipateInTasks && participationBlockers.length > 0 ? (
@@ -1135,6 +1152,16 @@ export function AttachEditModal({
           ))}
         </div>
       </details>
+
+      {createdAttachment && error ? (
+        <p
+          className="m-0 rounded-md border border-attention/50 bg-attention-soft px-2.5 py-2 text-[11.5px] leading-[1.45] text-attention"
+          data-testid="attach-partial-failure-hint"
+          role="status"
+        >
+          {t("attachPartialFailureHint")}
+        </p>
+      ) : null}
 
       {error ? (
         <p

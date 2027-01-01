@@ -37,6 +37,8 @@ Promote and retry are absent.
 - **Source:** current shared component and related sources:
   `web/components/runs/run-shell.tsx`,
   `web/components/runs/run-inspector.tsx`,
+  `web/components/runs/detail/run-detail-inspector.tsx`,
+  `web/components/runs/detail/run-detail-labels.ts`,
   `web/components/runs/run-isolation-inspector.tsx`,
   `web/components/workbench/lifecycle-actions.tsx`,
   `web/components/board/flow-graph-view-section.tsx`,
@@ -99,19 +101,23 @@ The inspector uses tabbed sections inside a wider fixed sidebar on desktop
 implemented. The run header owns branch and target-branch context; the
 inspector must not repeat branch/worktree facts already visible there.
 
-1. **Overview** - run kind, status, executor, token usage facts (token total,
-   input tokens, output tokens, cache-read input tokens, cache-creation input
-   tokens, and resume tax when present), separate time facts (flow and agent Runs: **Duration** and
-   **Execution** with its breakdown button —
+1. **Overview** - localized Run status and Run kind, executor, branch/base/target
+   facts (omitting integration target when delivery uses `publish_branch`),
+   worktree status (including removed/archived state), PR link when recorded,
+   token usage facts (token total, input tokens, output tokens, cache-read input
+   tokens, cache-creation input tokens, and resume tax when present), separate
+   time facts (flow and agent Runs: **Duration** and **Execution** with its
+   breakdown button —
    [run timing](../../system-analytics/runs.md#run-timing), ADR-208; scratch Runs keep a
-   single wall-clock fact), delivery policy, settings
+   single wall-clock fact), localized delivery policy (`strategy / push / trigger`
+   or **Publish branch**), localized execution policy preset (with custom marker
+   when overridden), settings
    count, capability count, and resolved capability-set count. While the run is
    live the token facts refresh on billed usage and the wall-clock fact ticks
-   client-side, so spend and elapsed time advance without a reload. Branch,
-   target branch, base branch, and worktree path stay in the header or dedicated
-   action dialogs instead of being duplicated here; the scratch inspector keeps
-   its branch/base/target facts and falls back to the scratch metadata when the
-   workspace row's columns are null. PR lifecycle state (ADR-140, Implemented) is
+   client-side, so spend and elapsed time advance without a reload. The scratch
+   inspector keeps its branch/base/target facts and falls back to the scratch
+   metadata when the workspace row's columns are null. PR lifecycle state
+   (ADR-140, Implemented) is
    NOT surfaced here: `getRunDetail` carries `prState` and `prHasConflicts`, and
    they render on the run HEADER's PR-state chip (`components/pr-state-chip.tsx`),
    which also owns the Reopen affordance. `pr_merged_at` and

@@ -156,13 +156,29 @@ export function LaunchRunnerSection({
                 })}{" "}
                 <Link
                   className="underline"
-                  href={"/projects/" + options.task.projectSlug + "?tab=agents"}
+                  href={
+                    "/projects/" +
+                    encodeURIComponent(options.task.projectSlug) +
+                    "?tab=agents"
+                  }
                 >
                   {t("manageAgents")}
                 </Link>
               </p>
             ) : null}
-            {options.assignedAgent.continuationSupport === "resume_unsupported" ? (
+            {options.launchability.reason === "launch_target_unavailable" ? (
+              <p className="break-all text-xs text-attention" role="alert">
+                {t("fixedSourceCorrection", { branch: options.defaultBaseBranch ?? "" })}{" "}
+                <Link
+                  className="underline"
+                  href={`/projects/${encodeURIComponent(options.task.projectSlug)}?tab=agents`}
+                >
+                  {t("manageAgents")}
+                </Link>
+              </p>
+            ) : null}
+            {options.assignedAgent.eligible &&
+            options.assignedAgent.continuationSupport === "resume_unsupported" ? (
               <span
                 className="text-[11px] leading-snug text-attention"
                 data-testid="launch-assigned-agent-resume-unsupported"

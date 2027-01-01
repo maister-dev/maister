@@ -5,6 +5,7 @@ import type { RunStreamLifecycleKind } from "@/lib/run-stream-controller";
 import type { TaskLaunchV2Receipt } from "@/lib/tasks/launch-v2-receipt";
 import type { useTaskLaunchIntent } from "./use-task-launch-intent";
 
+import { ArrowPathIcon, XMarkIcon } from "@heroicons/react/24/outline";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
@@ -158,39 +159,32 @@ export function VersionedTaskLaunchStatus({
         {intent.uncertain ? (
           <Button
             disabled={busy}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => void intent.retryRequest()}
           >
+            <ArrowPathIcon aria-hidden="true" className="size-4" />
             {t("admission.retryRequest")}
           </Button>
         ) : (
           <Button
             disabled={busy}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => void intent.refresh()}
           >
+            <ArrowPathIcon aria-hidden="true" className="size-4" />
             {t("stageDRefresh")}
           </Button>
         )}
-        {canChange ? (
-          <Button
-            disabled={busy}
-            type="button"
-            onClick={() => {
-              void intent.submit(
-                `/api/task-launch-intents/${encodeURIComponent(receipt.requestId)}/cancel`,
-                { expectedStateVersion: receipt.stateVersion },
-                TASK_LAUNCH_V2_MEDIA_TYPE,
-              );
-            }}
-          >
-            {t("stageDCancel")}
-          </Button>
-        ) : null}
         {canChange && onReplace ? (
           <Button
             disabled={busy || Boolean(replacementBlocker)}
+            size="sm"
             type="button"
+            variant="primary"
             onClick={() => onReplace(receipt)}
           >
             {t("stageDReplace")}
@@ -199,15 +193,41 @@ export function VersionedTaskLaunchStatus({
         {receipt.kind === "replaced" && receipt.successorRequestId ? (
           <Button
             disabled={busy}
+            size="sm"
             type="button"
+            variant="secondary"
             onClick={() => void intent.refresh()}
           >
             {t("stageDSuccessor")}
           </Button>
         ) : null}
         {complete && onReset ? (
-          <Button disabled={busy} type="button" onClick={onReset}>
+          <Button
+            disabled={busy}
+            size="sm"
+            type="button"
+            variant="secondary"
+            onClick={onReset}
+          >
             {t("stageDNewLaunch")}
+          </Button>
+        ) : null}
+        {canChange ? (
+          <Button
+            disabled={busy}
+            size="sm"
+            type="button"
+            variant="danger-soft"
+            onClick={() => {
+              void intent.submit(
+                `/api/task-launch-intents/${encodeURIComponent(receipt.requestId)}/cancel`,
+                { expectedStateVersion: receipt.stateVersion },
+                TASK_LAUNCH_V2_MEDIA_TYPE,
+              );
+            }}
+          >
+            <XMarkIcon aria-hidden="true" className="size-4" />
+            {t("stageDCancel")}
           </Button>
         ) : null}
       </div>

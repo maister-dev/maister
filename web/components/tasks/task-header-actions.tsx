@@ -146,7 +146,7 @@ export function TaskHeaderActions({
         );
       case "blocked":
         return (
-          <span className="font-mono text-[11px] text-amber" role="status">
+          <span className="font-mono text-[11px] text-attention" role="status">
             {launchDisabledReason ?? labels.launchBlocked}
           </span>
         );
@@ -294,7 +294,7 @@ export function TaskHeaderActions({
       >
         {qualification?.backlogAdmission === "available" && canAct ? (
           <TaskBacklogAdmission
-            endpoint={`/api/projects/${slug}/tasks/${detail.task.id}/backlog-admission`}
+            endpoint={`/api/projects/${encodeURIComponent(slug)}/tasks/${detail.task.id}/backlog-admission`}
             inputRevision={qualification.inputRevision}
             qualificationRevision={qualification.qualificationRevision}
           />

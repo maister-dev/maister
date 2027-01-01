@@ -32,7 +32,6 @@ export type TaskReturnActionLabels = {
   manual: string;
   strategies: Record<DeliveryPolicyStrategy, string>;
   branchUnavailable: string;
-  conflictingLaunch: string;
   button: string;
   dialogTitle: string;
   loadingPreview: string;
@@ -191,7 +190,7 @@ function RunReturnAction({
   const submitInFlight = useRef(false);
 
   function keyFor(continueBranch: boolean): string {
-    return JSON.stringify([runId, selectedIds, instructions, continueBranch]);
+    return JSON.stringify([runId, selectedIds, continueBranch]);
   }
 
   const currentInputKey = keyFor(continueExistingBranch);
@@ -338,6 +337,7 @@ function RunReturnAction({
     Boolean(preview?.seedReady) &&
     (!continueExistingBranch || Boolean(preview?.existingBranchOption?.eligible && preview.branchContinuation)) &&
     !loadingPreview &&
+    !invalidInstructions &&
     previewForKey === currentInputKey &&
     !submitting &&
     (!preview?.reopenRequired || reopenConfirmed);
@@ -366,7 +366,7 @@ function RunReturnAction({
             setError(null);
             setConfirmedDigest(null);
             setLoadingPreview(true);
-            setRequest({ runId, key: JSON.stringify([runId, [], "", false]), body: "{}" });
+            setRequest({ runId, key: JSON.stringify([runId, [], false]), body: "{}" });
           }}
         >
           <ArrowUturnLeftIcon aria-hidden="true" className="h-3.5 w-3.5" />
@@ -469,7 +469,7 @@ function RunReturnAction({
                     {labels.feedbackEmpty}
                   </p>
                 ) : (
-                  <ul className="m-0 flex list-none flex-col gap-1 p-0">
+                  <ul className="m-0 flex max-h-60 list-none flex-col gap-1 overflow-y-auto p-0">
                     {preview.availableComments.map((comment) => (
                       <li
                         key={comment.id}
@@ -513,7 +513,6 @@ function RunReturnAction({
                 value={instructions}
                 onChange={(next) => {
                   setError(null);
-                  setConfirmedDigest(null);
                   setInstructions(next);
                 }}
               />
@@ -538,7 +537,7 @@ function RunReturnAction({
                   >
                     {preview.existingBranchOption ? (labels.continueExistingBranch ?? "{branch}").replace(
                       "{branch}",
-                      `${preview.existingBranchOption.remote}/${preview.existingBranchOption.remoteBranch}`,
+                      () => `${preview.existingBranchOption!.remote}/${preview.existingBranchOption!.remoteBranch}`,
                     ) : labels.branchUnavailable}
                   </CheckboxField>
                   {preview.existingBranchOption?.prNumber ? (
@@ -549,11 +548,11 @@ function RunReturnAction({
                       {(labels.continueExistingBranchPr ?? "#{number} → {baseBranch}")
                         .replace(
                           "{number}",
-                          String(preview.existingBranchOption.prNumber),
+                          () => String(preview.existingBranchOption!.prNumber),
                         )
                         .replace(
                           "{baseBranch}",
-                          preview.existingBranchOption.baseBranch ?? "main",
+                          () => preview.existingBranchOption!.baseBranch ?? "main",
                         )}
                       {preview.existingBranchOption.priorHeadSha
                         ? ` (${preview.existingBranchOption.priorHeadSha.slice(0, 8)})`
@@ -565,9 +564,15 @@ function RunReturnAction({
                     <span className="font-mono text-[10.5px] text-attention">
                       {(labels.continueExistingBranchUnavailable ?? "{reason}").replace(
                         "{reason}",
-                        Object.hasOwn(labels.branchReasons, preview.existingBranchOption.unavailableReason)
-                          ? labels.branchReasons[preview.existingBranchOption.unavailableReason]
-                          : labels.branchUnavailable,
+                        () =>
+                          Object.hasOwn(
+                            labels.branchReasons,
+                            preview.existingBranchOption!.unavailableReason!,
+                          )
+                            ? labels.branchReasons[
+                                preview.existingBranchOption!.unavailableReason!
+                              ]
+                            : labels.branchUnavailable,
                       )}
                     </span>
                   ) : null}

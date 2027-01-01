@@ -689,4 +689,96 @@ describe("AttachEditModal (M39 instance policy controls)", () => {
     });
     expect(onSaved).toHaveBeenCalledOnce();
   });
+
+  it("A2: unblocks Save after tool edits under forbidden via one-click reset button", async () => {
+    render({
+      ...buildRow({ configSchema: null }),
+      runnerOverrideId: "verified",
+      nativeSubagentPolicy: "forbidden",
+      nativeSubagentProhibitionAvailable: true,
+      nativeSubagentProhibitionByRunner: { verified: true },
+    });
+
+    const save = findButton("agentsAttach.save");
+
+    expect(save.disabled).toBe(false);
+    await setValue(inputByTestId("agent-allowed-tools-input"), "Read");
+    expect(save.disabled).toBe(true);
+
+    const policySection = findByTestId("agent-native-subagent-policy-control");
+    const alert = policySection.querySelector('[role="alert"]');
+
+    expect(alert?.textContent).toContain("agentsAttach.nativeSubagentRecheck");
+
+    const resetBtn = findByTestId<HTMLButtonElement>(
+      "agent-native-subagent-reset-btn",
+    );
+
+    await click(resetBtn);
+    expect(save.disabled).toBe(false);
+    expect(policySection.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("A2: shows partial-attach hint and calls onSaved when closing after POST succeeded and PATCH failed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FetchLike>((_input, init) => {
+        if ((init?.method ?? "GET") === "POST") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                review: { fingerprint: "fp-created", source: "package" },
+              }),
+              { status: 201, headers: { "content-type": "application/json" } },
+            ),
+          );
+        }
+
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ code: "CONFLICT", message: "patch failed" }),
+            { status: 409, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }),
+    );
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    document.body.appendChild(container);
+    roots.push(root);
+    const onSaved = vi.fn();
+    const onClose = vi.fn();
+
+    act(() => {
+      root.render(
+        createElement(AttachEditModal, {
+          slug: "proj",
+          row: buildRow({ configSchema: null }),
+          runners: [],
+          eventKinds: [],
+          attachAgentId: "core:triager",
+          onClose,
+          onSaved,
+        }),
+      );
+    });
+
+    expect(
+      document.body.querySelector("#attach-edit-title")?.textContent,
+    ).toBe("agentsAttach.attachTitle");
+
+    await click(findButton("agentsAttach.save"));
+    await flush();
+
+    expect(
+      findByTestId("attach-partial-failure-hint").textContent,
+    ).toContain("agentsAttach.attachPartialFailureHint");
+    expect(onSaved).not.toHaveBeenCalled();
+
+    await click(findButton("agentsAttach.cancel"));
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
 });

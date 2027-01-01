@@ -121,8 +121,9 @@ session operation and still respects global capacity.
 See [the launch surface](../chrome/launch-dialog.md) and
 [the admission contract](../../system-analytics/task-launch-admission.md).
 
-Task-bound code-delivery agent actions open an inline preview with the actual
-agent/workspace and runner/model, then a separate Launch action. A Flow-driving
+Task-bound code-delivery agent actions open a portaled modal preview
+(`ModalSurface`) with the actual agent/workspace and runner/model, then a
+separate Launch action so narrow menus never clip the controls. A Flow-driving
 agent shows its declared Flow and omits a standalone workspace override.
 Operational agent actions retain their own operational launch contract.
 
@@ -160,13 +161,17 @@ The board is a horizontally scrollable set of columns:
   usual confirmations. A failed attempt's work is therefore reachable from the
   board, and Launch still starts attempt N+1. The card derives this from the
   latest run's workspace facts, never from `tasks.status`.
-- **Full card editor** opens from the card edit icon. It follows an issue-detail
-  layout: title and description on the left; persisted first-level task
-  properties on the right (`flowId`, `runnerId`, `baseBranch`,
-  `targetBranch`, `promotionMode`, `executionPolicy`) plus editable relations.
-  Flow options come from launch-options: launchable Flows are selectable, while
-  non-launchable Flows remain disabled with a short reason. The full save uses
+- **Full card editor** opens from the card edit icon. It shows the title and
+  description on the left and the execution target, applicable properties and
+  relations on the right. Launch options identify unavailable Flows and
+  explain why they are disabled. A Flow or unassigned task uses
   `PUT /api/projects/{slug}/tasks/{number}` with the displayed task revision.
+  For a project agent, the editor hides the Flow runner, delivery mode and
+  execution preset controls. Its `PATCH` clears the Flow runner and preserves
+  dormant Flow policy defaults. The editor shows the saved agent's effective
+  settings when available. After changing the target, save and review the new
+  settings in **Launch**. Workspace-free agents have no Git inputs.
+  **Retry** and **Reload latest** each fetch fresh launch options.
   Changing the target also sends the displayed target revision. When a failed
   or abandoned primary returns an InFlight task to Backlog without an editable
   launch, the shared Board and task-detail editor enables only the target
@@ -328,9 +333,10 @@ Configuration status appears below the HITL inbox and task board. A late checkou
 Board action buttons, HITL response fields, and configuration review controls use the shared primitives. New-task and project-token dialogs use a scrollable body with their actions in a separate footer. The new-task dialog focuses the title field and preserves the draft when a request fails.
 
 The editor keeps drafts and the task and target revisions captured on open
-when a live refresh updates relations. A changed revision triggers a warning.
-Reopening loads the newer version. A target-only edit explains why the other
-fields are read-only.
+when a live refresh updates relations. A changed revision triggers a warning
+banner with an inline **Reload latest** action that reloads the committed task
+into the open dialog without closing it. A target-only edit explains why the
+other fields are read-only.
 
 ## States
 

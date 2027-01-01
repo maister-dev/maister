@@ -457,7 +457,7 @@ export function WorkbenchGitPanel({
         ) : null}
         {state?.busy ? (
           <span
-            className="rounded-full border border-amber-line bg-amber-soft px-2 py-px font-mono text-[10px] text-amber"
+            className="rounded-full border border-attention/40 bg-attention-soft px-2 py-px font-mono text-[10px] text-attention"
             data-testid="git-panel-busy"
           >
             {t("busy", { name: state.busy.name })}
@@ -469,7 +469,7 @@ export function WorkbenchGitPanel({
 
       {state && state.warnings.length > 0 ? (
         <p
-          className="m-0 font-mono text-[10px] text-amber"
+          className="m-0 font-mono text-[10px] text-attention"
           data-testid="git-panel-warnings"
           role="status"
         >
@@ -501,7 +501,7 @@ export function WorkbenchGitPanel({
         </p>
       ) : null}
       {loadFailed ? (
-        <p className="font-mono text-[10px] text-amber" role="alert">
+        <p className="font-mono text-[10px] text-danger" role="alert">
           {t("loadFailed")}
         </p>
       ) : null}
@@ -546,7 +546,7 @@ export function WorkbenchGitPanel({
       {error ? (
         <p
           aria-live="assertive"
-          className="m-0 font-mono text-[10px] font-semibold text-amber"
+          className="m-0 font-mono text-[10px] font-semibold text-danger"
           data-testid="git-panel-error"
           role="alert"
         >

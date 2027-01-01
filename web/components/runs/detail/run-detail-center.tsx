@@ -556,7 +556,7 @@ export function RunDetailTopBanners({
 
       {detail.runnerResolutionWarnings.length > 0 ? (
         <section
-          className="flex gap-2 rounded-[10px] border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber"
+          className="flex gap-2 rounded-[10px] border border-attention/40 bg-attention-soft px-3 py-2 text-[12px] text-attention"
           data-testid="run-runner-resolution-warnings"
         >
           <ExclamationTriangleIcon
@@ -625,11 +625,11 @@ export function RunDetailTopBanners({
 
       {policy?.trigger === "auto_on_ready" && detail.status === "Review" ? (
         <section
-          className="rounded-[10px] border border-amber-line bg-amber-soft p-4"
+          className="rounded-[10px] border border-attention/40 bg-attention-soft p-4"
           data-testid="run-delivery-policy-auto"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="m-0 font-mono text-[11px] text-amber">
+            <p className="m-0 font-mono text-[11px] text-attention">
               {t("policyAutoBanner")}
             </p>
             <DeliveryPolicyCancelButton
@@ -700,12 +700,12 @@ export function RunDetailTerminalAndCrash({
 
       {detail.status === "Crashed" ? (
         <section
-          className="mb-6 rounded-[14px] border border-red-300 bg-red-50/60 p-5 dark:border-red-900/60 dark:bg-red-950/30"
+          className="mb-6 rounded-[14px] border border-danger/40 bg-danger-soft p-5"
           data-testid="run-crashed-section"
           id="run-recovery"
           tabIndex={-1}
         >
-          <h2 className="mb-1 inline-flex items-center gap-2 font-sans text-[14px] font-bold tracking-[-0.01em] text-ink before:h-[7px] before:w-[7px] before:rounded-full before:bg-red-500 before:content-['']">
+          <h2 className="mb-1 inline-flex items-center gap-2 font-sans text-[14px] font-bold tracking-[-0.01em] text-ink before:h-[7px] before:w-[7px] before:rounded-full before:bg-danger before:content-['']">
             {t("crashTitle")}
           </h2>
           <TerminalCauseNotice

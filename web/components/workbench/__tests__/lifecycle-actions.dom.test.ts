@@ -310,6 +310,7 @@ describe("WorkbenchLifecycleActions dialogs", () => {
       vi.stubGlobal("fetch", fetchMock);
       renderActions(["drop"]);
       await click(findButton(document.body, "workbenchLifecycle.action.drop"));
+      await click(findInput(document.body));
       await click(
         findButton(document.body, "workbenchLifecycle.dialog.confirm"),
       );
@@ -849,6 +850,48 @@ describe("ADR-181 — unpushed-work guard on archive", () => {
     });
   }
 
+  it.each(["archive", "drop"] as const)("blocks %s during a slow read and retries failed checks before removal", async (action) => {
+    const pending = Promise.withResolvers<Response>();
+    const fetchMock = vi.fn<FetchLike>()
+      .mockReturnValueOnce(pending.promise)
+      .mockRejectedValueOnce(new TypeError("private network error"))
+      .mockResolvedValueOnce(jsonResponse({ ...usableGitState(), unpushedCommits: 0, dirty: null }))
+      .mockResolvedValueOnce(jsonResponse({ ...usableGitState(), unpushedCommits: 0 }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true }));
+    const confirm = () => findButton(document.body, "workbenchLifecycle.dialog.confirm");
+    const retry = () => findButton(document.body, "guard.retry");
+
+    vi.stubGlobal("fetch", fetchMock);
+    renderActions(["archive", "drop", "exportBranch"]);
+    await click(findButton(document.body, `workbenchLifecycle.action.${action}`));
+    expect(confirm().disabled).toBe(true);
+    expect(textOf(document.body)).toContain("guard.checking");
+    await click(confirm());
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => pending.resolve(jsonResponse({ message: "private diagnostic" }, { status: 503 })));
+    expect(textOf(document.body)).toContain("guard.unpushedUnknown");
+    expect(textOf(document.body)).not.toContain("private diagnostic");
+    expect(confirm().disabled).toBe(true);
+    expect(byTestId(document.body, "lifecycle-open-publish")).toBeTruthy();
+    await click(retry());
+    expect(textOf(document.body)).not.toContain("private network error");
+    expect(confirm().disabled).toBe(true);
+    await click(findInput(document.body));
+    expect(confirm().disabled).toBe(false);
+
+    // Zero commits alone says nothing about an unavailable working-tree read.
+    await click(retry());
+    expect(confirm().disabled).toBe(true);
+    expect(findInput(document.body).checked).toBe(false);
+    await click(retry());
+    expect(document.querySelector('[data-testid="lifecycle-unpushed"]')).toBeNull();
+    expect(confirm().disabled).toBe(false);
+    await click(confirm());
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "POST").map(([url]) => url))
+      .toEqual([`/api/runs/run-1/${action}`]);
+  });
+
   it.each(["archive", "drop"] as const)("keeps the publication action when %s cannot verify the remote", async (action) => {
     const fetchMock = vi.fn<FetchLike>(async () => jsonResponse({
       ...(await unpushedState().json()),
@@ -865,6 +908,7 @@ describe("ADR-181 — unpushed-work guard on archive", () => {
 
     expect(textOf(byTestId(document.body, "lifecycle-unpushed"))).toContain("guard.unpushedUnknown");
     expect(byTestId(document.body, "lifecycle-publish-then-remove")).toBeTruthy();
+    expect(findButton(document.body, "workbenchLifecycle.dialog.confirm").disabled).toBe(true);
   });
 
   it("names the unpushed commits and dirty files, then publishes before archiving", async () => {

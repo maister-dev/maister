@@ -23,9 +23,19 @@ import * as schema from "@/lib/db/schema";
 import { launchedLineageRunIds } from "@/lib/evaluations/membership";
 import { isPhaseReady } from "@/lib/flows/graph/readiness-core";
 import { computeReadinessByRun } from "@/lib/queries/readiness-batch";
-import { evaluateAgentTaskResultEvidence } from "@/lib/tasks/completion-evidence";
+import {
+  evaluateAgentTaskResultEvidence,
+  ownsTaskTargetRevision,
+} from "@/lib/tasks/completion-evidence";
+import { acceptedCorrectionSql } from "@/lib/tasks/primary-execution";
 
-const { projects, runResults, runs, tasks, workspaces } = schema;
+const {
+  projects,
+  runResults,
+  runs,
+  tasks,
+  workspaces,
+} = schema;
 
 type DbClient = NodePgDatabase<typeof schema>;
 
@@ -92,11 +102,13 @@ type CandidateRow = {
   projectId: string | null;
   runKind: string;
   executionRole?: string | null;
+  executionWitness?: { targetRevision?: number } | null;
   resultContract?: { kind?: string; sha256?: string } | null;
   status: string;
   promotionHold: unknown;
   taskId: string | null;
   taskTitle: string | null;
+  taskTargetRevision?: number | null;
   projectTaskKey: string | null;
   taskNumber: number | null;
   targetBranch: string | null;
@@ -126,11 +138,13 @@ async function loadPromotableCandidates(
       projectId: runs.projectId,
       runKind: runs.runKind,
       executionRole: runs.executionRole,
+      executionWitness: runs.executionWitness,
       resultContract: runs.resultContract,
       status: runs.status,
       promotionHold: runs.promotionHold,
       taskId: runs.taskId,
       taskTitle: tasks.title,
+      taskTargetRevision: tasks.targetRevision,
       projectTaskKey: projects.taskKey,
       taskNumber: tasks.number,
       targetBranch: workspaces.targetBranch,
@@ -151,12 +165,29 @@ async function loadPromotableCandidates(
         // A decision must still be actionable for the task it belongs to.
         // Completing/abandoning a task does not rewrite historical attempts,
         // so an older Review run may legitimately remain in the runs table.
-        // Likewise, relaunching creates a newer primary run without destroying
-        // the reviewed attempt. Auxiliary helpers never displace a primary run.
+        // Likewise, relaunching, returning for corrections, or reserving a
+        // competing ordinary attempt supersedes the reviewed attempt.
+        // Auxiliary helpers never displace a primary run.
         or(
           isNull(runs.taskId),
           and(
             notInArray(tasks.status, ["Done", "Abandoned"]),
+            sql`NOT (${acceptedCorrectionSql()})`,
+            sql`NOT EXISTS (
+              SELECT 1 FROM task_launch_intents competing_intent
+              WHERE competing_intent.task_id = ${runs.taskId}
+                AND competing_intent.reservation_lane = 'ordinary'
+                AND competing_intent.state IN ('queued', 'preparing', 'run_bound', 'held')
+                AND (${runs.taskLaunchIntentId} IS NULL OR competing_intent.id <> ${runs.taskLaunchIntentId})
+            )`,
+            sql`NOT EXISTS (
+              SELECT 1 FROM task_launch_requests competing_request
+              WHERE competing_request.task_id = ${runs.taskId}
+                AND competing_request.policy_version = 2
+                AND competing_request.reservation_lane = 'ordinary'
+                AND competing_request.state IN ('pending_source', 'held')
+                AND (${runs.taskLaunchIntentId} IS NULL OR competing_request.id <> ${runs.taskLaunchIntentId})
+            )`,
             notExists(
               client
                 .select({ id: newerFlowRun.id })
@@ -189,7 +220,22 @@ async function loadPromotableCandidates(
   // the left join is one-to-MANY in principle and would emit the same runId
   // twice. Collapse to the first row per run: the list is a set of runs, and a
   // duplicate would also break the deterministic ordering REQ-A2 AC4 promises.
-  return [...new Map(joined.map((row) => [row.runId, row])).values()];
+  const deduped = [...new Map(joined.map((row) => [row.runId, row])).values()];
+
+  return deduped.filter((row) => {
+    if (row.taskId === null) return true;
+    if (row.taskTargetRevision === undefined) return true;
+    if (row.taskTargetRevision === null) return false;
+
+    return ownsTaskTargetRevision(
+      {
+        executionWitness: row.executionWitness,
+        executionRole: row.executionRole,
+        runKind: row.runKind,
+      },
+      row.taskTargetRevision,
+    );
+  });
 }
 
 async function classifyPromotable(

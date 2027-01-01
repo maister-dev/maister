@@ -39,8 +39,9 @@ resolve the task. Writable work still needs verified delivery.
 
 Open **Return for corrections** on the task result or the primary Run in
 **Review**. Check the responsible agent, starting point and delivery policy.
-Select the relevant comments and add instructions. Choose **Refresh preview**
-after editing. Preserve any outstanding work before retrying a blocked return.
+Select the relevant comments and choose **Refresh preview**. You can edit
+instructions without refreshing. Changing the branch choice refreshes the
+preview automatically. Preserve any outstanding work before retrying a blocked return.
 
 Confirm reopening a completed task only when its dependents should wait
 again. Submitting queues a new attempt and keeps earlier deliveries in the
@@ -76,7 +77,7 @@ MAIster stops at repository delivery. Your existing CI/CD pipeline handles
 deployment.
 
 With **Pull request**, automatic completion requires a finalized primary Run
-and a confirmed merge. Check **Partial work: keep the task open** before
+and a confirmed merge. Check **Partial work — keep the task open** before
 promoting if the pull request covers part of the task. See
 [when the task completes](/guides/run-git#when-the-task-completes).
 

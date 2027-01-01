@@ -1,5 +1,6 @@
 import { getTranslations } from "next-intl/server";
 
+import { buildDeliveryStrategyLabels } from "@/components/runs/delivery-strategy-label";
 import { ATTACHMENT_ELIGIBILITY_BLOCKERS } from "@/lib/tasks/execution-target-schema";
 
 export async function buildTaskReturnActionLabels() {
@@ -64,15 +65,8 @@ export async function buildTaskReturnActionLabels() {
     deliveryLabel: t("returnAction.deliveryLabel"),
     automatic: t("returnAction.automatic"),
     manual: t("returnAction.manual"),
-    strategies: {
-      merge: tLaunch("strategyMerge"),
-      rebase_merge: tLaunch("strategyRebaseMerge"),
-      ai_rebase_merge: tLaunch("strategyAiRebaseMerge"),
-      publish_branch: tLaunch("strategyPublishBranch"),
-      pull_request: tLaunch("strategyPullRequest"),
-    },
+    strategies: buildDeliveryStrategyLabels((key) => tLaunch(key)),
     branchUnavailable: t("returnAction.branchUnavailable"),
-    conflictingLaunch: t("returnAction.conflictingLaunch"),
     button: t("returnAction.button"),
     dialogTitle: t("returnAction.dialogTitle"),
     loadingPreview: t("returnAction.loadingPreview"),

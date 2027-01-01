@@ -1,3 +1,4 @@
+import type { TaskRunArtifactLabels } from "@/components/tasks/task-run-artifact";
 import type { ReactElement } from "react";
 import type { TaskEditableTarget } from "@/components/board/task-card-editing";
 import type { TaskHeaderActionsLabels } from "@/components/tasks/task-header-actions";
@@ -7,6 +8,7 @@ import type {
   TaskSecondaryAction,
 } from "@/lib/tasks/task-next-action";
 
+import { ChevronRightIcon } from "@heroicons/react/24/outline";
 import Link from "next/link";
 
 import { TaskInlineEditableField } from "@/components/board/task-card-editing";
@@ -50,17 +52,7 @@ export type TaskDetailHeaderLabels = {
   flagged: string;
   confidence: string | null;
   headerActions: TaskHeaderActionsLabels;
-  artifactLabels: {
-    notDelivered: string;
-    merged: string;
-    pr: {
-      open: string;
-      merged: string;
-      closed: string;
-      conflicts: string;
-      reopen: string;
-    };
-  };
+  artifactLabels: TaskRunArtifactLabels;
   resultCard: TaskResultCardLabels;
   returnAction: TaskReturnActionLabels;
   completionRefused: string | null;
@@ -149,7 +141,7 @@ export function TaskDetailHeader({
             </span>
           ) : null}
           {detail.task.triageStatus === "flagged" ? (
-            <span className="rounded border border-amber-line bg-amber-soft px-1.5 py-px font-semibold uppercase tracking-[0.08em] text-amber">
+            <span className="rounded border border-attention/40 bg-attention-soft px-1.5 py-px font-semibold uppercase tracking-[0.08em] text-attention">
               {labels.flagged}
             </span>
           ) : null}
@@ -234,7 +226,7 @@ export function TaskDetailHeader({
       ) : null}
       {labels.completionRefused ? (
         <p
-          className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber"
+          className="rounded-lg border border-attention/40 bg-attention-soft px-3 py-2 text-[12px] text-attention"
           data-testid="task-completion-refusal"
           role="status"
         >
@@ -242,19 +234,25 @@ export function TaskDetailHeader({
         </p>
       ) : null}
       <details
-        className="rounded-lg border border-line-soft bg-paper p-3"
+        className="group/statement rounded-lg border border-line-soft bg-paper p-3"
         data-testid="task-statement"
         open={
           detail.task.status !== "Done" &&
           detail.task.prompt.split("\n").length <= STATEMENT_PREVIEW_LINES
         }
       >
-        <summary className="cursor-pointer list-none">
-          <span className="line-clamp-3 whitespace-pre-line text-[13px] text-ink-2">
-            {detail.task.prompt}
-          </span>
-          <span className="mt-1 block font-mono text-[11px] text-amber">
-            {labels.statementShowFull}
+        <summary className="flex cursor-pointer list-none items-start gap-2 [&::-webkit-details-marker]:hidden">
+          <ChevronRightIcon
+            aria-hidden="true"
+            className="mt-1 h-3.5 w-3.5 flex-none text-mute transition-transform group-open/statement:rotate-90"
+          />
+          <span className="min-w-0 flex-1">
+            <span className="line-clamp-3 whitespace-pre-line text-[13px] text-ink-2 group-open/statement:hidden">
+              {detail.task.prompt}
+            </span>
+            <span className="mt-1 block font-mono text-[11px] text-amber group-open/statement:mt-0">
+              {labels.statementShowFull}
+            </span>
           </span>
         </summary>
         <div className="mt-2">

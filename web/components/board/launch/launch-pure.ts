@@ -229,6 +229,7 @@ const LAUNCH_UNAVAILABLE_REASON_KEY: Record<string, string> = {
   queue_paused: "launchUnavailableReason.queuePaused",
   launch_task_held: "launchUnavailableReason.flagged",
   target_ineligible: "launchUnavailableReason.targetIneligible",
+  launch_target_unavailable: "launchUnavailableReason.fixedSourceUnavailable",
   assignment_changed: "launchUnavailableReason.assignmentChanged",
   concurrent_primary_agent_forbidden:
     "launchUnavailableReason.concurrentPrimaryAgentForbidden",
@@ -750,15 +751,15 @@ export function deriveLaunchDialogState(input: {
   const launchVerdict = options
     ? effectiveLaunchVerdict(options, input.forceRelaunch)
     : null;
+  const requiresBranchSelection = options?.assignedAgent?.workspace !== "none";
   const waitForSource = Boolean(
+    requiresBranchSelection &&
     options?.placementV2 &&
     options.branchesUnavailable &&
     input.baseBranch &&
     input.baseBranch === options.defaultBaseBranch &&
     input.targetBranch === options.defaultTargetBranch,
   );
-  const requiresBranchSelection =
-    options?.assignedAgent?.workspace !== "none";
   const createDisabled =
     input.busy ||
     input.pending ||

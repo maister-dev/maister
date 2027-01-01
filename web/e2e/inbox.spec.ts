@@ -668,6 +668,12 @@ test.describe("Inbox card redesign", () => {
     const task3Id = randomUUID();
     const run3Id = randomUUID();
     const hitl3Id = randomUUID();
+    const task5Id = randomUUID();
+    const run5Id = randomUUID();
+    const hitl5Id = randomUUID();
+    const task6Id = randomUUID();
+    const run6Id = randomUUID();
+    const hitl6Id = randomUUID();
 
     const digest64 = "a".repeat(64);
     const sha40 = "b".repeat(40);
@@ -710,7 +716,9 @@ test.describe("Inbox card redesign", () => {
         title: string;
         prompt: string;
         runId: string;
+        adapter?: "claude" | "gemini";
       }): Promise<string> {
+        const adapter = opts.adapter ?? "claude";
         const intentId = randomUUID();
         const assignmentId = randomUUID();
         const inputSnapshot = JSON.stringify({
@@ -750,11 +758,14 @@ test.describe("Inbox card redesign", () => {
           sessions: [
             {
               sessionName: "default",
-              runnerId: "r-dac06",
+              runnerId: adapter === "gemini" ? "r-dac06-gemini" : "r-dac06",
               runnerSnapshot: {
-                id: "r-dac06",
-                adapter: "claude",
-                model: "claude-sonnet-4-6",
+                id: adapter === "gemini" ? "r-dac06-gemini" : "r-dac06",
+                adapter,
+                model:
+                  adapter === "gemini"
+                    ? "gemini-2.5-pro"
+                    : "claude-sonnet-4-6",
               },
               runnerConfigDigest: digest64,
             },
@@ -890,7 +901,7 @@ test.describe("Inbox card redesign", () => {
         await seedDefaultRunSession(client, {
           runId: opts.runId,
           runnerId: null,
-          capabilityAgent: "claude",
+          capabilityAgent: adapter,
         });
 
         return assignmentId;
@@ -1086,6 +1097,101 @@ test.describe("Inbox card redesign", () => {
           );
         }
 
+        // Task 5: answered assigned question queued on capacity_wait.
+        const capacityWaitOwner = await seedParkedPrimaryRun({
+          taskId: task5Id,
+          taskNumber: 5,
+          title: "Capacity-queued checkpoint",
+          prompt: "Wait for an execution slot before resuming",
+          runId: run5Id,
+        });
+        await client.query(
+          `INSERT INTO hitl_requests(
+             id,run_id,task_id,step_id,kind,activation_state,retrigger_mode,
+             assigned_question_version,assigned_question_turn_ordinal,assigned_question_request_key,
+             assigned_question_payload_digest,requested_disposition,chosen_disposition,
+             continuation_outcome,continuation_reason,
+             prompt,schema,response,responded_at,accepted_id,answer_accepted_at
+           ) VALUES (
+             $1,$2,$3,'agent','agent_question','active','agent',
+             1,0,'dac06-capacity-wait',$4,'human_choice','resume',
+             'queued','capacity_wait',
+             'Confirm shard allocation before resuming?',
+             $5::jsonb,$6::jsonb,now(),$7,now()
+           )`,
+          [
+            hitl5Id,
+            run5Id,
+            task5Id,
+            digest64,
+            checkpointSchema(capacityWaitOwner, "shard"),
+            JSON.stringify({ shard: "shard-alpha" }),
+            randomUUID(),
+          ],
+        );
+        await client.query(
+          `INSERT INTO task_clarifications(id,task_id,seq,source_hitl_request_id,origin_run_id,origin_agent_id,origin_kind,question,question_schema,answer,answered_by_user_id,answered_at,status,retrigger_mode)
+           VALUES ($1,$2,1,$3,$4,$5,'agent_run','Confirm shard allocation before resuming?',$6::jsonb,$7::jsonb,$8,now(),'answered','agent')`,
+          [
+            randomUUID(),
+            task5Id,
+            hitl5Id,
+            run5Id,
+            agentId,
+            JSON.stringify({
+              schemaVersion: 1,
+              fields: [{ name: "shard", type: "string", required: true }],
+            }),
+            JSON.stringify({ shard: "shard-alpha" }),
+            reviewerId,
+          ],
+        );
+
+        // Task 6: unanswered human_choice question on an adapter without verified writable session resume.
+        const nonResumableOwner = await seedParkedPrimaryRun({
+          taskId: task6Id,
+          taskNumber: 6,
+          title: "Non-resumable adapter clarification",
+          prompt: "Clarify deployment region on a non-resumable adapter",
+          runId: run6Id,
+          adapter: "gemini",
+        });
+        await client.query(
+          `INSERT INTO hitl_requests(
+             id,run_id,task_id,step_id,kind,activation_state,retrigger_mode,
+             assigned_question_version,assigned_question_turn_ordinal,assigned_question_request_key,
+             assigned_question_payload_digest,requested_disposition,
+             prompt,schema
+           ) VALUES (
+             $1,$2,$3,'agent','agent_question','active','agent',
+             1,0,'dac06-nonresumable',$4,'human_choice',
+             'Which fallback cluster should be used?',
+             $5::jsonb
+           )`,
+          [
+            hitl6Id,
+            run6Id,
+            task6Id,
+            digest64,
+            checkpointSchema(nonResumableOwner, "cluster"),
+          ],
+        );
+        await client.query(
+          `INSERT INTO task_clarifications(id,task_id,seq,source_hitl_request_id,origin_run_id,origin_agent_id,origin_kind,question,question_schema,retrigger_mode)
+           VALUES ($1,$2,1,$3,$4,$5,'agent_run','Which fallback cluster should be used?',$6::jsonb,'agent')`,
+          [
+            randomUUID(),
+            task6Id,
+            hitl6Id,
+            run6Id,
+            agentId,
+            JSON.stringify({
+              schemaVersion: 1,
+              fields: [{ name: "cluster", type: "string", required: true }],
+            }),
+          ],
+        );
+
         await client.query("COMMIT");
       } catch (err) {
         await client.query("ROLLBACK");
@@ -1148,6 +1254,9 @@ test.describe("Inbox card redesign", () => {
       picker.locator('[data-disposition="record_only"]'),
     ).toBeVisible();
 
+    const assignedForm = openCard.getByTestId("agent-question-response");
+    await expect(assignedForm).toContainText("This run is paused.");
+    await expect(assignedForm).not.toContainText("the original run stays complete");
     const regionInput = openCard.locator('input[type="text"]').first();
     const submitClarificationBtn = openCard
       .getByTestId("agent-question-response")
@@ -1163,9 +1272,14 @@ test.describe("Inbox card redesign", () => {
     ).toBeVisible();
     await expect(regionInput).toHaveValue("eu-west-1");
 
+    await picker.getByText("Resume session", { exact: true }).click();
+    await expect(assignedForm).toContainText("requests a resume of the paused session");
+    await picker.getByText("Start new attempt", { exact: true }).click();
+    await expect(assignedForm).toContainText("Confirm the new attempt separately to start it.");
     // Select record_only and submit -> becomes paused checkpoint with saved answer!
     await picker.getByText("Record answer only", { exact: true }).click();
     await expect(picker.getByRole("radio", { name: /Record answer only/ })).toBeChecked();
+    await expect(assignedForm).toContainText("No new attempt will start.");
     const respondPromise = page.waitForResponse(
       (res) =>
         res.url().includes(`/api/runs/${run1Id}/hitl/${hitl1Id}/respond`) &&
@@ -1190,6 +1304,72 @@ test.describe("Inbox card redesign", () => {
     ).toHaveCount(0);
     await expect(
       openCard.getByTestId("assigned-question-end-btn"),
+    ).toBeVisible();
+
+    // 1b. Capacity-wait recoverable checkpoint card: paused banner, no resume/new-attempt buttons, End stays available.
+    const capacityCard = page
+      .getByTestId("hitl-card")
+      .filter({ hasText: "Capacity-queued checkpoint" })
+      .first();
+
+    await expect(capacityCard).toBeVisible();
+    await expect(
+      capacityCard.locator(
+        '[data-testid="assigned-question-checkpoint"][data-blocker-reason="capacity_wait"]',
+      ),
+    ).toBeVisible();
+    const capacityBlocker = capacityCard.getByTestId(
+      "assigned-question-blocker",
+    );
+
+    await expect(capacityBlocker).toContainText(
+      "Session paused — answer saved",
+    );
+    await expect(capacityBlocker).toContainText(
+      "Resume is queued and waiting for execution capacity.",
+    );
+    await expect(capacityBlocker).not.toContainText("capacity_wait");
+    await expect(
+      capacityCard.getByTestId("assigned-question-resume-btn"),
+    ).toHaveCount(0);
+    await expect(
+      capacityCard.getByTestId("assigned-question-new-attempt-btn"),
+    ).toHaveCount(0);
+    await expect(
+      capacityCard.getByTestId("assigned-question-end-btn"),
+    ).toBeVisible();
+
+    // 1c. Adapter without verified writable resume: adapter notice shown, Resume hidden, New attempt & Record only available.
+    const nonResumableCard = page
+      .getByTestId("hitl-card")
+      .filter({ hasText: "Non-resumable adapter clarification" })
+      .first();
+
+    await expect(nonResumableCard).toBeVisible();
+    await nonResumableCard
+      .getByRole("button", { name: "Answer clarification" })
+      .click();
+    const nonResumablePicker = nonResumableCard.getByTestId(
+      "assigned-question-disposition-picker",
+    );
+
+    await expect(nonResumablePicker).toBeVisible();
+    const adapterNotice = nonResumablePicker.getByTestId(
+      "assigned-question-adapter-notice",
+    );
+
+    await expect(adapterNotice).toBeVisible();
+    await expect(adapterNotice).toContainText(
+      "This runner cannot resume the same session after a question.",
+    );
+    await expect(
+      nonResumablePicker.locator('[data-disposition="resume"]'),
+    ).toHaveCount(0);
+    await expect(
+      nonResumablePicker.locator('[data-disposition="new_attempt"]'),
+    ).toBeVisible();
+    await expect(
+      nonResumablePicker.locator('[data-disposition="record_only"]'),
     ).toBeVisible();
 
     // 2. Blocked recoverable checkpoint card (resumed_worktree_missing) on Inbox & Run Detail.
@@ -1324,5 +1504,14 @@ test.describe("Inbox card redesign", () => {
     await expect(
       history.getByTestId("task-clarification-continuation-state").first(),
     ).toBeVisible();
+
+    await page.goto("/inbox");
+    await nonResumableCard.getByRole("button", { name: "Ответить на уточнение" }).click();
+    const ruForm = nonResumableCard.getByTestId("agent-question-response");
+    await expect(ruForm).toContainText("Запуск приостановлен.");
+    await nonResumablePicker.getByText("Начать новую попытку", { exact: true }).click();
+    await expect(ruForm).toContainText("Для запуска новой попытки потребуется отдельное подтверждение.");
+    await nonResumablePicker.getByText("Только сохранить ответ", { exact: true }).click();
+    await expect(ruForm).toContainText("новая попытка не начнётся.");
   });
 });

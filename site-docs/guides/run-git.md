@@ -119,7 +119,7 @@ order. Only the newest primary attempt for the current task assignment can
 complete the task. A helper Run cannot take its place. If completion is
 refused, check the reason on the task page.
 
-For a partial delivery, check **Partial work: keep the task open** before
+For a partial delivery, check **Partial work — keep the task open** before
 opening the pull request or promoting. That choice locks when the pull
 request opens. MAIster leaves the task open and omits its generated GitHub
 closing reference. Check your own description for closing keywords too.
@@ -144,7 +144,9 @@ snapshot; see
 
 Archive and drop confirmations highlight commits absent from any remote and can
 publish them before removal. Verify that publication succeeded before relying on
-the remote copy.
+the remote copy. Wait for the check to finish. If it cannot verify publication,
+choose **Check again** or explicitly acknowledge the risk of losing unpublished
+work before continuing.
 
 Operational agents use a result-and-evidence view with automatic workspace
 cleanup and offer no Git delivery actions; see

@@ -235,6 +235,8 @@ export async function validateAgentTaskEvidenceReferences(
             ids.map((id) => sql`${id}`),
             sql`, `,
           )})
+        ORDER BY id
+        FOR SHARE
       `)
     ).rows as Array<{ id: string; hash: string | null; validity: string }>;
     const byId = new Map(rows.map((row) => [row.id, row]));

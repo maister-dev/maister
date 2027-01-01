@@ -2,6 +2,7 @@
 
 import type { ReactElement } from "react";
 
+import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
@@ -68,10 +69,14 @@ export function TaskAgentActions({
   labels,
 }: TaskAgentActionsProps): ReactElement {
   const router = useRouter();
+  const tApiErrors = useTranslations("apiErrors");
   const [, startTransition] = useTransition();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [agentId, setAgentId] = useState(agents[0]?.id ?? "");
+  const [selectedAgentId, setSelectedAgentId] = useState(agents[0]?.id ?? "");
+  const agentId = agents.some((agent) => agent.id === selectedAgentId)
+    ? selectedAgentId
+    : (agents[0]?.id ?? "");
   const [consent, setConsent] = useState<{
     taskId: string;
     expectedInputRevision: number;
@@ -97,7 +102,7 @@ export function TaskAgentActions({
       });
 
       if (!res.ok) {
-        setError(await readApiError(res, () => labels.errorGeneric));
+        setError(await readApiError(res, tApiErrors));
 
         return;
       }
@@ -112,7 +117,7 @@ export function TaskAgentActions({
   }
 
   function handleSendToTriage(): void {
-    const url = `/api/projects/${slug}/tasks/${taskNumber}/send-to-triage`;
+    const url = `/api/projects/${encodeURIComponent(slug)}/tasks/${taskNumber}/send-to-triage`;
 
     if (allowReassignment) {
       void post(url, {
@@ -141,7 +146,7 @@ export function TaskAgentActions({
             }))}
             size="sm"
             value={agentId}
-            onChange={(nextValue) => setAgentId(nextValue)}
+            onChange={(nextValue) => setSelectedAgentId(nextValue)}
           />
           {selectedAgent?.kind === "code_delivery" ? (
             <TaskAgentLaunchControl

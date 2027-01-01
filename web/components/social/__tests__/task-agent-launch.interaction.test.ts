@@ -49,7 +49,7 @@ afterEach(async () => {
 });
 
 async function click(label: string): Promise<void> {
-  const button = [...container.querySelectorAll("button")].find(
+  const button = [...document.body.querySelectorAll("button")].find(
     (element) => element.textContent?.trim() === label,
   );
 
@@ -173,13 +173,13 @@ it.each(["agent", "flow"] as const)(
     );
     expect(new Headers(fetcher.mock.calls[0][1]?.headers).get("accept")).toContain(TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE);
     expect(fetcher.mock.calls[0][1]?.method).not.toBe("POST");
-    expect(container.textContent).toContain("gpt-6.1-sol");
-    expect(container.textContent).toContain("8");
-    expect(container.textContent).toContain("launch.admission.triageFailed");
+    expect(document.body.textContent).toContain("gpt-6.1-sol");
+    expect(document.body.textContent).toContain("8");
+    expect(document.body.textContent).toContain("launch.admission.triageFailed");
     expect(
-      container.querySelector('a[href="/runs/failed-qualifier"]')?.textContent,
+      document.body.querySelector('a[href="/runs/failed-qualifier"]')?.textContent,
     ).toBe("launch.admission.openFailure");
-    expect(container.textContent).not.toContain(
+    expect(document.body.textContent).not.toContain(
       "launch.admission.beforeModelFailure",
     );
     await click("launch.createRun");
@@ -197,7 +197,7 @@ it.each(["agent", "flow"] as const)(
     expect(
       new Headers(request?.[1]?.headers).get("Idempotency-Key"),
     ).toBeTruthy();
-    expect(container.textContent).toContain("launch.admission.manual");
+    expect(document.body.textContent).toContain("launch.admission.manual");
   },
 );
 
@@ -287,7 +287,7 @@ it("blocks an ineligible direct agent and uses the verified v2 placement when it
     ),
   );
   await click("Run agent");
-  const create = [...container.querySelectorAll("button")].find(
+  const create = [...document.body.querySelectorAll("button")].find(
     (button) => button.textContent?.trim() === "launch.createRun",
   );
 
@@ -297,7 +297,7 @@ it("blocks an ineligible direct agent and uses the verified v2 placement when it
     fetcher.mock.calls.filter(([, init]) => init?.method === "POST"),
   ).toHaveLength(0);
   expect(create.disabled).toBe(true);
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
     "launch.admission.reason.isolationUnavailable",
   );
   expect(
@@ -307,7 +307,7 @@ it("blocks an ineligible direct agent and uses the verified v2 placement when it
   await click("Run agent");
   eligible = true;
   await click("Run agent");
-  expect(container.textContent).not.toContain(
+  expect(document.body.textContent).not.toContain(
     "launch.admission.reason.isolationUnavailable",
   );
   await click("launch.createRun");
@@ -327,7 +327,7 @@ it("blocks an ineligible direct agent and uses the verified v2 placement when it
     expectedSettingsToken: "verified-agent-settings",
     placement,
   });
-  expect(container.textContent).toContain("launch.stageDStatus.pendingSource");
+  expect(document.body.textContent).toContain("launch.stageDStatus.pendingSource");
 });
 
 it("keeps a held v2 replacement versioned and starts a new request after its successor settles", async () => {
@@ -421,14 +421,14 @@ it("keeps a held v2 replacement versioned and starts a new request after its suc
   );
   await click("Run agent");
   await click("launch.stageDReplace");
-  const create = [...container.querySelectorAll("button")].find(
+  const create = [...document.body.querySelectorAll("button")].find(
     (button) => button.textContent?.trim() === "launch.createRun",
   );
 
   if (!create) throw new Error("Missing agent Create control");
   await act(async () => create.click());
   expect(create.disabled).toBe(true);
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+  expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
     "launch.admission.reason.executionHostUnavailable",
   );
   expect(
@@ -472,7 +472,7 @@ async function chooseSelectOption(
   optionText: string,
 ): Promise<void> {
   const trigger = [
-    ...container.querySelectorAll<HTMLButtonElement>(
+    ...document.body.querySelectorAll<HTMLButtonElement>(
       'button[aria-haspopup="listbox"]',
     ),
   ].find((button) => {
@@ -601,12 +601,12 @@ it("lets a choose_host refusal switch to an eligible host and submit the refresh
   );
   await click("Run agent");
 
-  const create = [...container.querySelectorAll("button")].find(
+  const create = [...document.body.querySelectorAll("button")].find(
     (button) => button.textContent?.trim() === "launch.createRun",
   );
 
   expect(create?.disabled).toBe(true);
-  expect(container.textContent).toContain(
+  expect(document.body.textContent).toContain(
     "launch.isolationPreview.action.choose_host",
   );
 
@@ -755,10 +755,10 @@ it("lets replacement switch off an ineligible pinned host and explains zero-host
   await click("Run agent");
   await click("launch.stageDReplace");
 
-  expect(container.textContent).toContain(
+  expect(document.body.textContent).toContain(
     "launch.isolationPreview.action.choose_host",
   );
-  expect(container.textContent).not.toContain("host-old");
+  expect(document.body.textContent).not.toContain("host-old");
 
   await chooseSelectOption("launch.executionHost", "Enrolled Mac");
   await click("launch.createRun");
@@ -806,8 +806,8 @@ it("lets replacement switch off an ineligible pinned host and explains zero-host
   );
   await click("Run agent");
   await click("launch.stageDReplace");
-  expect(container.textContent).toContain("launch.executionHostUnavailableHint");
-  const createAfterZeroHosts = [...container.querySelectorAll("button")].find(
+  expect(document.body.textContent).toContain("launch.executionHostUnavailableHint");
+  const createAfterZeroHosts = [...document.body.querySelectorAll("button")].find(
     (button) => button.textContent?.trim() === "launch.createRun",
   );
 
@@ -884,9 +884,9 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
   );
   await click("Run agent");
 
-  expect(container.textContent).toContain("Direct Host");
-  expect(container.textContent).not.toContain("Enrolled Mac");
-  expect(container.textContent).not.toContain("launch.executionHostMore");
+  expect(document.body.textContent).toContain("Direct Host");
+  expect(document.body.textContent).not.toContain("Enrolled Mac");
+  expect(document.body.textContent).not.toContain("launch.executionHostMore");
   await chooseSelectOption("launch.executionHost", "Direct Host");
   const direct = new URL(flowFetcher.mock.calls.at(-1)![0], "http://localhost");
   expect(direct.searchParams.get("executionHostId")).toBe("direct-1");
@@ -894,7 +894,7 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
   await click("Run agent");
   versionedFlow = true;
   await click("Run agent");
-  expect(container.textContent).toContain("launch.executionHostMore");
+  expect(document.body.textContent).toContain("launch.executionHostMore");
   await chooseSelectOption("launch.executionHost", "Enrolled Mac");
   const enrolled = new URL(flowFetcher.mock.calls.at(-1)![0], "http://localhost");
   expect(enrolled.searchParams.get("executionHostId")).toBe("enrolled-1");
@@ -1012,14 +1012,14 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
     ),
   );
   await click("Run agent");
-  expect(container.textContent).toContain("Enrolled Page 1");
-  expect(container.textContent).not.toContain("Enrolled Page 2");
+  expect(document.body.textContent).toContain("Enrolled Page 1");
+  expect(document.body.textContent).not.toContain("Enrolled Page 2");
 
   await click("launch.executionHostMore");
-  expect(container.textContent).toContain("Enrolled Page 2");
+  expect(document.body.textContent).toContain("Enrolled Page 2");
 
   await chooseSelectOption("launch.executionHost", "Enrolled Page 2");
-  expect(container.textContent).toContain("Enrolled Page 2");
+  expect(document.body.textContent).toContain("Enrolled Page 2");
 
   // Submit page-2 host choice first and verify pinned v2 placement + token.
   await click("launch.createRun");
@@ -1063,7 +1063,7 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
   await click("Run agent");
   await click("launch.executionHostMore");
   await chooseSelectOption("launch.executionHost", "Enrolled Page 2");
-  expect(container.textContent).toContain("Enrolled Page 2");
+  expect(document.body.textContent).toContain("Enrolled Page 2");
 
   // Close and reopen the launch popover.
   await click("Run agent");
@@ -1081,8 +1081,8 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
   for (const [url] of reopenOptionsCalls) {
     expect(String(url)).not.toContain("executionHostId=enrolled-2");
   }
-  expect(container.textContent).not.toContain("Enrolled Page 2");
-  const reopenLaunchButton = [...container.querySelectorAll("button")].find(
+  expect(document.body.textContent).not.toContain("Enrolled Page 2");
+  const reopenLaunchButton = [...document.body.querySelectorAll("button")].find(
     (button) => button.textContent?.trim() === "launch.createRun",
   );
 
@@ -1114,7 +1114,7 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
   );
   await click("Run agent");
   await click("launch.executionHostMore");
-  expect(container.textContent).toContain("Enrolled Page 2");
+  expect(document.body.textContent).toContain("Enrolled Page 2");
 
   // An authorized preview can still be in flight when the next page revokes access.
   await chooseSelectOption("launch.agent.workspace", "launch.agent.workspaceOptions.none");
@@ -1123,13 +1123,13 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
   expect(pending?.[0]).toContain("workspace=none");
   hostPageStatus = 403;
   await click("launch.executionHostMore");
-  const launchButton = () => [...container.querySelectorAll("button")].find(
+  const launchButton = () => [...document.body.querySelectorAll("button")].find(
     (button) => button.textContent?.trim() === "launch.createRun",
   );
   const expectRevoked = (): void => {
-    expect(container.textContent).not.toContain("Enrolled Page 1");
-    expect(container.textContent).not.toContain("Enrolled Page 2");
-    expect(container.textContent).toContain("launch.executionHostPageUnavailable");
+    expect(document.body.textContent).not.toContain("Enrolled Page 1");
+    expect(document.body.textContent).not.toContain("Enrolled Page 2");
+    expect(document.body.textContent).toContain("launch.executionHostPageUnavailable");
     expect(launchButton()?.disabled).toBe(true);
   };
 
@@ -1138,7 +1138,7 @@ it("R2-16 restricts legacy Flow-agent launches to direct hosts and paginates enr
   expectRevoked();
   expect(pending?.[1]?.signal?.aborted).toBe(true);
   await click("launch.retryPreview");
-  expect(container.textContent).toContain("Enrolled Page 1");
-  expect(container.textContent).not.toContain("Enrolled Page 2");
+  expect(document.body.textContent).toContain("Enrolled Page 1");
+  expect(document.body.textContent).not.toContain("Enrolled Page 2");
   expect(launchButton()?.disabled).toBe(false);
 });

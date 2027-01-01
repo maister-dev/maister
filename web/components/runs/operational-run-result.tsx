@@ -11,12 +11,14 @@ import { useRouter } from "next/navigation";
 import { WorkspaceIntegrityNotice } from "./workspace-integrity-notice";
 
 import { operationalSafeReasonMessageKey } from "@/lib/agents/operational-reason-presenter";
+import { readApiError } from "@/lib/api-error";
 import { useIsClient } from "@/lib/use-is-client";
 import { Button } from "@/components/ui/button";
 import { useFeedback } from "@/components/feedback/feedback-provider";
 
 function useOperationalAction(runId: string) {
   const t = useTranslations("operationalAgents");
+  const tApiErrors = useTranslations("apiErrors");
   const router = useRouter();
   const feedback = useFeedback();
   const [busy, setBusy] = useState(false);
@@ -49,7 +51,9 @@ function useOperationalAction(runId: string) {
 
       if (!response.ok) {
         const stale = path === "continuation/retry" && response.status === 409;
-        const msg = t(stale ? "continuationStale" : "actionFailed");
+        const msg = stale
+          ? t("continuationStale")
+          : await readApiError(response, tApiErrors);
 
         setActionError(msg);
         feedback.error({
@@ -495,19 +499,33 @@ export function OperationalOutcomeDetails({
           ))}
         </div>
       ) : null}
-      {!outcome.successful && outcome.reasonCodes.length ? (
+      {!outcome.successful &&
+      !outcome.infrastructureFailure &&
+      outcome.reasonCodes.length ? (
         <div className="my-2 space-y-1 text-sm">
-          <p>
-            {t("reasons")}: {outcome.reasonCodes.join(", ")}
-          </p>
-          {outcome.reasonCodes.map((code) => {
-            const safeKey = operationalSafeReasonMessageKey(code);
-            return safeKey ? (
-              <p key={code} className="text-mute">
-                {t(safeKey)}
-              </p>
-            ) : null;
-          })}
+          <p className="font-medium">{t("reasons")}</p>
+          <ul className="m-0 list-disc space-y-0.5 pl-4 text-mute">
+            {[
+              ...new Set(
+                outcome.reasonCodes.map((code) => {
+                  const safeKey = operationalSafeReasonMessageKey(code);
+
+                  if (safeKey) return t(safeKey);
+                  if (code === "operational_execution_failed") {
+                    return t("executionFailed");
+                  }
+                  if (code === "schema_mismatch") return t("invalidResult");
+                  if (code === "operational_legacy_baseline_unverifiable") {
+                    return t("continuationRefused");
+                  }
+
+                  return t("unknownReason");
+                }),
+              ),
+            ].map((reasonText) => (
+              <li key={reasonText}>{reasonText}</li>
+            ))}
+          </ul>
         </div>
       ) : null}
       <p data-testid="operational-integrity-verdict">
@@ -530,7 +548,6 @@ export function OperationalOutcomeDetails({
         <div className="my-1 space-y-1 text-sm" data-testid="operational-cleanup-status">
           <p>
             {t("cleanup")}: {t(`cleanupState.${outcome.cleanup.state}`)}
-            {outcome.cleanup.errorCode ? ` · ${outcome.cleanup.errorCode}` : ""}
           </p>
           {outcome.cleanup.errorCode &&
           outcome.cleanup.errorCode !== "operational_evidence_limit" ? (
@@ -538,9 +555,12 @@ export function OperationalOutcomeDetails({
               const cleanupReasonKey = operationalSafeReasonMessageKey(
                 outcome.cleanup.errorCode,
               );
-              return cleanupReasonKey ? (
-                <p className="text-mute">{t(cleanupReasonKey)}</p>
-              ) : null;
+
+              return (
+                <p className="text-mute">
+                  {t(cleanupReasonKey ?? "unknownReason")}
+                </p>
+              );
             })()
           ) : null}
         </div>

@@ -11,6 +11,9 @@ const { refreshMock } = vi.hoisted(() => ({
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: refreshMock }),
 }));
+vi.mock("next-intl", () => ({
+  useTranslations: (ns: string) => (key: string) => `${ns}.${key}`,
+}));
 
 import { TaskAgentActions } from "@/components/social/task-agent-actions";
 
@@ -169,5 +172,73 @@ describe("TaskAgentActions browser reassignment consent (F15)", () => {
     expect(typeof firstBody.idempotencyKey).toBe("string");
     expect(firstBody.idempotencyKey.length).toBeGreaterThan(0);
     expect(secondBody.idempotencyKey).toBe(firstBody.idempotencyKey);
+  });
+
+  it("reconciles stale selected agentId when the available agents list changes", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+
+    vi.stubGlobal("fetch", fetchMock);
+    const host = document.createElement("div");
+
+    document.body.appendChild(host);
+    const root = createRoot(host);
+
+    roots.push(root);
+
+    const agentA = {
+      id: "core:a",
+      name: "Agent A",
+      flowRef: null,
+      kind: "operational" as const,
+      workspace: "none" as const,
+    };
+    const agentB = {
+      id: "core:b",
+      name: "Agent B",
+      flowRef: null,
+      kind: "operational" as const,
+      workspace: "none" as const,
+    };
+
+    act(() => {
+      root.render(
+        createElement(TaskAgentActions, {
+          slug: "demo project",
+          taskId: "task-1",
+          taskNumber: 42,
+          showSendToTriage: false,
+          agents: [agentA, agentB],
+          labels,
+        }),
+      );
+    });
+
+    // Remove Agent A on refresh -> Run agent must target Agent B instead of stale Agent A.
+    act(() => {
+      root.render(
+        createElement(TaskAgentActions, {
+          slug: "demo project",
+          taskId: "task-1",
+          taskNumber: 42,
+          showSendToTriage: false,
+          agents: [agentB],
+          labels,
+        }),
+      );
+    });
+
+    const runBtn = Array.from(host.querySelectorAll("button")).find((btn) =>
+      btn.textContent?.includes("Run agent"),
+    )!;
+
+    await act(async () => {
+      runBtn.click();
+    });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/projects/demo%20project/agents/core%3Ab/launch",
+      expect.objectContaining({ method: "POST" }),
+    );
   });
 });

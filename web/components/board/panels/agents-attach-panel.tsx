@@ -30,6 +30,7 @@ import Link from "next/link";
 import { useTranslations } from "next-intl";
 
 import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
+import { deliveryStrategyLabel } from "@/components/runs/delivery-strategy-label";
 import { formatCronSummary } from "@/components/schedules/cron-summary-text";
 import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
@@ -286,17 +287,11 @@ function policySummary(
     parts.push(t("policyBadgeSubagents", { policy: policyLabel }));
   }
   if (row.deliveryPolicyOverride && !isReportOnlyAttachment(row.agent)) {
-    const strategyKeyMap: Record<string, string> = {
-      pull_request: "strategyPullRequest",
-      merge: "strategyMerge",
-      rebase_merge: "strategyRebaseMerge",
-      ai_rebase_merge: "strategyAiRebaseMerge",
-      publish_branch: "strategyPublishBranch",
-    };
     const strategyLabel = row.deliveryPolicyOverride.strategy
-      ? t(
-          strategyKeyMap[row.deliveryPolicyOverride.strategy] ??
-            "originOverride",
+      ? deliveryStrategyLabel(
+          row.deliveryPolicyOverride.strategy,
+          (key) => t(key),
+          t("originOverride"),
         )
       : t("originOverride");
 
@@ -402,7 +397,7 @@ export function AgentsAttachPanel({
       (detaching.taskAssignment?.assignedTaskCount ?? 0) > 0;
     try {
       await sendJson(
-        `/api/projects/${slug}/agents/${detaching.agent.id}`,
+        `/api/projects/${encodeURIComponent(slug)}/agents/${detaching.agent.id}`,
         "DELETE",
         {
           review: detaching.review,
@@ -489,7 +484,7 @@ export function AgentsAttachPanel({
                 <td className="px-4 py-3">
                   <Link
                     className="font-mono font-semibold text-ink underline underline-offset-2"
-                    href={`/projects/${slug}/agents/${encodeURIComponent(row.agent.id)}`}
+                    href={`/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(row.agent.id)}`}
                   >
                     {row.agent.id}
                   </Link>
@@ -498,7 +493,7 @@ export function AgentsAttachPanel({
                       <Link
                         aria-label={activityLabels("instanceDiverged")}
                         className="ml-2 inline-flex h-6 w-6 items-center justify-center rounded border border-line text-xs font-semibold text-ink"
-                        href={`/projects/${slug}/agents/${encodeURIComponent(row.agent.id)}?tab=definition&compare=1`}
+                        href={`/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(row.agent.id)}?tab=definition&compare=1`}
                       >
                         !
                       </Link>
@@ -604,7 +599,10 @@ export function AgentsAttachPanel({
                   {scheduleSummary(row.schedules, (k, v) => tBuilder(k, v))}
                 </td>
                 <td className="px-4 py-3 text-ink-2">
-                  {row.enabled ? "✓" : "—"}
+                  <span aria-hidden="true">{row.enabled ? "✓" : "—"}</span>
+                  <span className="sr-only">
+                    {row.enabled ? t("statusEnabled") : t("statusDisabled")}
+                  </span>
                 </td>
                 {canManage ? (
                   <td className="px-4 py-3 text-right">

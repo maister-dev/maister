@@ -230,8 +230,8 @@ export async function loadRunDetailLayoutData(
   const hasReviewGate = isFlowReviewGate(detail.runKind, detail.pendingHitl);
   const showReview =
     detail.status === "Review" &&
-    ((detail.runKind === "flow" && (!detail.addressedCheckout || canReadRepoFiles)) ||
-      (detail.runKind === "agent" && canReadRepoFiles));
+    canReadRepoFiles &&
+    (detail.runKind === "flow" || detail.runKind === "agent");
   const isCutoverHistory = detail.cutoverFailure !== null;
   const flowResultDegradations: FlowResultDegradationCode[] = [];
 
@@ -282,8 +282,10 @@ export async function loadRunDetailLayoutData(
       ? getRunNodeStatusesFromTimeline(runId, timeline)
       : null,
     // ADR-071 D5 & M30 (ADR-082): pre-review dirty detection ONLY when the
-    // pending gate is a human review gate; every other run pays nothing.
+    // pending gate is a human review gate and viewer can read repo files; every
+    // other run pays nothing and never leaks local dirty paths to viewers.
     hasReviewGate &&
+    canReadRepoFiles &&
     (detail.status === "NeedsInput" || detail.status === "NeedsInputIdle")
       ? (async (): Promise<{
           summary: DirtySummary | null;
@@ -502,7 +504,7 @@ export async function loadRunDetailLayoutData(
           return null;
         })()
       : null,
-    detail.runKind === "agent" && !canReadRepoFiles
+    !canReadRepoFiles
       ? Promise.resolve({
           value: null as RunInspectorChangeSummary | null,
           unavailable: false,

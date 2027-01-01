@@ -29,7 +29,12 @@
     "pick": "Mark a point on the image",
     "point": "Point",
     "rectangle": "Rectangle",
-    "coordinate": { "x": "Left (%)", "y": "Top (%)", "width": "Width (%)", "height": "Height (%)" },
+    "coordinate": {
+      "x": "Left (%)",
+      "y": "Top (%)",
+      "width": "Width (%)",
+      "height": "Height (%)"
+    },
     "comment": "Comment",
     "submit": "Send feedback",
     "loading": "Loading image",
@@ -97,7 +102,13 @@
     "open": "Open live preview",
     "close": "Close live preview",
     "newTab": "Open in new tab",
-    "state": { "starting": "Starting", "ready": "Ready", "stopping": "Stopping", "stopped": "Stopped", "failed": "Failed" }
+    "state": {
+      "starting": "Starting",
+      "ready": "Ready",
+      "stopping": "Stopping",
+      "stopped": "Stopped",
+      "failed": "Failed"
+    }
   },
   "webPreview": {
     "title": "Web previews",
@@ -457,7 +468,8 @@
     "nextPage": "Next",
     "pageNumber": "Page {page}",
     "pageExpired": "This page link is no longer valid.",
-    "filtering": "Updating results…"
+    "filtering": "Updating results…",
+    "close": "Close"
   },
   "errorBoundary": {
     "eyebrow": "Recovery",
@@ -2341,6 +2353,7 @@
     "editNoFlow": "No flow",
     "editAgentLabel": "Assigned agent",
     "editNoAgent": "No assigned agent",
+    "editAgentSettingsHint": "Agent and project settings determine how this task runs. Review the effective settings in Launch after saving.",
     "editAgentUnavailable": "unavailable",
     "agentTarget": "Agent",
     "executionTarget": "Execution target",
@@ -2413,7 +2426,8 @@
       "stale_qualification": "Qualification stale — requalify or launch manually",
       "capacity_wait": "Waiting for execution capacity",
       "attachment_capacity_wait": "Waiting for agent concurrency slot"
-    }
+    },
+    "editReloadLatest": "Reload latest"
   },
   "hitl": {
     "allowRun": "allow this run",
@@ -3049,6 +3063,8 @@
     "pkgTrust": "Trust",
     "pkgTrustFailed": "Failed to trust package.",
     "queueSettingsTitle": "Task queue",
+    "queueSettingsChanged": "The queue settings changed while you were editing. Load the latest settings and reapply your changes.",
+    "queueLoadLatest": "Load latest settings",
     "queueSettingsHint": "Controls how Backlog tasks are auto-drained into runs. Blank values fall back to platform defaults.",
     "queueEdgeDrain": "Auto-drain the queue",
     "queueEdgeDrainInherit": "Inherit platform default ({value})",
@@ -3330,6 +3346,7 @@
       "capabilityUnavailable": "A required Flow capability is unavailable.",
       "runnerUnresolved": "A Flow role has no resolved runner. Choose a runner for the highlighted role.",
       "queuePaused": "The task queue is paused. Resume it before launching.",
+      "fixedSourceUnavailable": "The source branch fixed by this agent is unavailable.",
       "targetIneligible": "The assigned project agent is no longer eligible for task execution.",
       "assignmentChanged": "The task execution target changed. Reload and try again.",
       "concurrentPrimaryAgentForbidden": "An assigned project agent can run only one primary attempt at a time.",
@@ -3337,6 +3354,7 @@
       "automaticParticipationUnavailable": "Check that the project and assigned agent allow automatic launches and that the task has a current ready assessment.",
       "technical": "Execution is unavailable. Review the Flow and runner settings, then refresh this preview."
     },
+    "fixedSourceCorrection": "Restore {branch} or update the source branch in the agent’s definition.",
     "manageAgents": "Manage project agents",
     "workspace": {
       "none": "No workspace",
@@ -3353,7 +3371,7 @@
       "capacity_wait": "Waiting for execution capacity",
       "attachment_capacity_wait": "Waiting for agent concurrency slot"
     },
-    "writableResumeUnsupportedNotice": "The selected adapter does not support in-place writable session resume; if a question interrupts this run, you can record the answer or start a verified new attempt.",
+    "writableResumeUnsupportedNotice": "This adapter cannot resume the same session after a question. You can still save the answer.",
     "boardIncompatibility": {
       "legacySteps": "This task's enabled Flow uses the removed steps[] format. Republish the package with a non-empty nodes[] graph before launching.",
       "engine": "This task's enabled Flow is incompatible with this MAIster engine: {reason}.",
@@ -3993,6 +4011,11 @@
     "inspectorBinary": "Binary",
     "inspectorDisabled": "Unavailable now",
     "inspectorStale": "May be stale",
+    "reportDelivery": {
+      "report": "Report",
+      "review": "Report · Awaiting acceptance",
+      "accepted": "Report · Accepted"
+    },
     "inspectorRunKind": "Run kind",
     "inspectorWorktree": "Worktree",
     "inspectorWorktreeRemoved": "removed",
@@ -4600,10 +4623,12 @@
       "new_attempt_disposition_required": "To start a new attempt, choose “Start new attempt” when answering the question.",
       "launch_request_key_conflict": "This continuation request key was already used with a different action.",
       "transfer_precondition_changed": "The checkpoint state changed before the new attempt could take over. Refresh and retry.",
+      "writable_resume_snapshot_limit": "The checkout exceeds the checkpoint limit. Preserve your work before starting a new attempt or ending this one.",
+      "resumed_capability_evidence_unavailable": "The host cannot confirm the required agent capabilities. Restore support on the host and retry.",
       "resumed_worktree_missing": "The parked worktree is missing on the execution host. Inspect the run or end this attempt.",
       "resumed_worktree_commit_changed": "The parked worktree branch or commit changed after the checkpoint. Inspect the run or end this attempt.",
       "resumed_worktree_dirty_bytes_changed": "Files in the parked worktree changed after checkpoint. Inspect the run, preserve changes, or end this attempt.",
-      "writable_adapter_resume_unsupported": "This adapter does not support verified session resume for writable worktrees.",
+      "writable_adapter_resume_unsupported": "This adapter cannot resume the paused session.",
       "resumed_session_mismatch": "The original ACP session or host no longer matches the checkpoint. Inspect the run or end this attempt.",
       "resumed_link_revoked": "The assigned project agent attachment is disabled or revoked. Inspect the run or end this attempt.",
       "resumed_task_owner_changed": "The task execution target changed while this session was parked. End this attempt or inspect the task.",
@@ -4611,6 +4636,12 @@
       "resumed_workspace_generation_changed": "The host-owned workspace generation changed after checkpoint. Inspect the run or end this attempt."
     },
     "assignedQuestion": {
+      "instructions": {
+        "choose": "This run is paused. Choose what happens after you submit your answer.",
+        "resume": "Submitting saves your answer and requests a resume of the paused session.",
+        "new_attempt": "Submitting saves your answer. Confirm the new attempt separately to start it.",
+        "record_only": "Submitting saves your answer and leaves this run paused. No new attempt will start."
+      },
       "dispositionTitle": "After answering",
       "chooseDispositionRequired": "Select how the assigned agent should continue before submitting.",
       "preserveTitle": "How to preserve work",
@@ -4622,11 +4653,11 @@
       "dispositions": {
         "resume": {
           "label": "Resume session",
-          "description": "Continue the exact checkpointed agent session with its preserved worktree and local commits."
+          "description": "Continue the same agent session from its checkpoint, including any preserved local work."
         },
         "new_attempt": {
           "label": "Start new attempt",
-          "description": "Save this answer and confirm a fresh attempt seeded from the clean committed state."
+          "description": "Save this answer, then confirm a fresh attempt separately. Uncommitted changes do not carry over."
         },
         "record_only": {
           "label": "Record answer only",
@@ -4634,10 +4665,12 @@
         }
       },
       "blockers": {
+        "writable_resume_snapshot_limit": "The checkout exceeds the checkpoint limit. Preserve your work before starting a new attempt or ending this one.",
+        "resumed_capability_evidence_unavailable": "The host cannot confirm the required agent capabilities. Restore support on the host and retry.",
         "resumed_worktree_missing": "The retained worktree is missing on the host. Inspect the run to recover it or end this attempt.",
         "resumed_worktree_commit_changed": "The retained worktree branch or commit changed after the checkpoint. Inspect the run before resuming or end this attempt.",
         "resumed_worktree_dirty_bytes_changed": "Uncommitted files in the retained worktree changed after checkpoint. Inspect the run, preserve changes, or end this attempt.",
-        "writable_adapter_resume_unsupported": "This runner cannot safely resume the session with its writable worktree.",
+        "writable_adapter_resume_unsupported": "This runner cannot resume the same session after a question.",
         "resumed_session_mismatch": "The original session or execution host no longer matches the checkpoint. Inspect the run or end this attempt.",
         "resumed_link_revoked": "The project agent attachment is disabled or revoked. Inspect the run or end this attempt.",
         "resumed_task_owner_changed": "This task is now assigned to another execution target or closed. Inspect the run or end this attempt.",
@@ -4868,6 +4901,11 @@
         "unknown_error": "The resume stopped on an unknown error.",
         "legacy_steps_engine_3_cutover": "The run used the retired step engine and ended at the engine 3 cut-over."
       }
+    },
+    "runKindLabels": {
+      "flow": "Flow",
+      "agent": "Agent",
+      "scratch": "Scratch"
     }
   },
   "checkoutContext": {
@@ -5614,7 +5652,10 @@
       "activeTransport": "Active: {transport}",
       "lastTransport": "Last used: {transport}",
       "slots": "Slots: {occupied} / {total}",
-      "transport": { "wss": "WSS", "httpsPoll": "HTTPS long polling" },
+      "transport": {
+        "wss": "WSS",
+        "httpsPoll": "HTTPS long polling"
+      },
       "fallbackUnavailable": "WebSocket upgrade unavailable on this network.",
       "fallbackStatus": "WebSocket upgrade returned HTTP {status}.",
       "missingRunOperations": "Missing Run operations",
@@ -6815,7 +6856,8 @@
       "retryVerificationBody": "Check {ref} at {head} and confirm any linked pull request. This check won’t push again.",
       "verified": "Updated {ref} to {head}",
       "conflictBanner": "Remote branch moved (expected {expected}, observed {observed}). Inspect the branch before retrying; history was not rewritten.",
-      "pushedUnverifiedPr": "Remote branch moved to {head}, but original PR verification did not complete. Completion claims remain withheld."
+      "pushedUnverifiedPr": "Remote branch moved to {head}, but original PR verification did not complete. Completion claims remain withheld.",
+      "refreshedNotice": "Branch or target state updated during refresh. Review the latest commits and confirm again."
     },
     "syncAttempt": {
       "title": "Branch sync #{attempt}",
@@ -6904,6 +6946,9 @@
     },
     "guard": {
       "unpushed": "{commits} commits and {files} changed files exist on no remote.",
+      "checking": "Checking for unpublished work…",
+      "retry": "Check again",
+      "acknowledgeUnknown": "I understand that unpublished changes may remain on this host.",
       "unpushedUnknown": "Could not verify whether all commits were published. Check the remote before removing this workspace.",
       "snapshot": "Commit changes for review",
       "openPublish": "Review publication",
@@ -7805,13 +7850,12 @@
       "prNotOpen": "The pull request is no longer open.",
       "prMismatch": "The pull request no longer matches the previous publication.",
       "branchUnavailable": "Check the published branch and refresh the preview.",
-      "conflictingLaunch": "Another launch or delivery is active.",
       "seedBlocked": "Preservation required before returning this attempt",
       "feedbackHeading": "Review feedback to include",
       "feedbackEmpty": "No comments recorded on this task yet.",
       "instructionsLabel": "Correction instructions",
       "instructionsPlaceholder": "Describe what needs to be fixed in the new attempt…",
-      "reopenConfirm": "Reopen this completed task to InFlight and re-gate dependents",
+      "reopenConfirm": "Reopen this completed task to In Flight and re-gate dependents",
       "continueExistingBranch": "Continue existing branch ({branch}) instead of opening a new branch",
       "continueExistingBranchPr": "Updates existing PR #{number} → {baseBranch}",
       "continueExistingBranchUnavailable": "Existing branch continuation unavailable ({reason})",
@@ -8045,7 +8089,7 @@
     "quarantined": "Quarantined",
     "edit": "Edit",
     "detach": "Detach",
-    "editTitle": "Attachment",
+    "editTitle": "Edit attachment",
     "cancel": "Cancel",
     "save": "Save",
     "linkEnabled": "Attachment enabled",
@@ -8127,7 +8171,7 @@
     "resetUnsupportedCapabilities": "Clear unsupported settings",
     "modeSession": "Session",
     "modeSubagent": "Subagent",
-    "nativeSubagentRecheck": "The tool permissions changed. Save them and verify this runner again before selecting Forbidden.",
+    "nativeSubagentRecheck": "Tool permissions changed. Switch delegation back to Inherited or Allowed to save these changes, then verify this runner again before selecting Forbidden.",
     "nativeSubagentForbiddenUnavailable": "Forbidden is unavailable until the selected execution host passes live capability-guard smoke verification.",
     "nativeSubagentPolicyHint": "Setting Forbidden refuses launch or resume unless the selected host has fresh capability-guard smoke evidence.",
     "toolAuthorityEffectiveMcps": "Effective MCPs: {mcps}",
@@ -8234,7 +8278,19 @@
     "reviewForAssignmentsHint": "Approve this recurring request for the current pinned specialist using your project authority. Turn off to clear approval or repair settings without approving work.",
     "requestHint": "Optional current request for this schedule, alongside the agent’s standing instructions. Up to {limit} characters. Blank keeps the default behavior. Permissions and human approvals still apply.",
     "requestTooLong": "Use at most {limit} characters.",
-    "requestInvalid": "Remove invalid text characters."
+    "requestInvalid": "Remove invalid text characters.",
+    "attachTitle": "Attach agent",
+    "statusEnabled": "Enabled",
+    "statusDisabled": "Disabled",
+    "attachPartialFailureHint": "The agent attachment was created in a disabled state, but saving its settings failed. Retry Save to apply your settings, or close this dialog to refresh the list.",
+    "taskParticipationDisabledHint": "Enable the attachment above to allow direct task assignment.",
+    "nativeSubagentResetToInherited": "Switch to Inherited",
+    "deliveryPolicyAiRebaseFlowOnly": "AI rebase and merge is available only for Flow-backed attachments.",
+    "deliveryPolicyInconsistent": "This delivery combination is inconsistent with direct agent or publish-branch rules. Adjust strategy, auto-push, or trigger, or reset to project defaults.",
+    "deliveryPolicyRestrictedStrategy": "This delivery strategy is disallowed by project delivery restrictions.",
+    "deliveryPolicyRestrictedPush": "Automatic push is disallowed by project delivery restrictions.",
+    "deliveryPolicyRestrictedTrigger": "Automatic delivery trigger is disallowed by project delivery restrictions.",
+    "deliveryPolicyRestrictedTargetBranch": "This target branch is disallowed by project delivery restrictions."
   },
   "autoPromotion": {
     "reason": {
@@ -9274,7 +9330,8 @@
       "released": "Released",
       "retry": "Retry scheduled",
       "exhausted": "Needs operator action"
-    }
+    },
+    "unknownReason": "An unspecified operational failure prevented verification."
   },
   "agentActivity": {
     "allRuns": "All {agent} runs",
@@ -10363,7 +10420,10 @@
       "reloadPersonalLessonTarget": "Load current version",
       "interveningEdit": "The page changed since this proposal",
       "authoringLanguage": "Knowledge language · {language}",
-      "language": { "en": "English", "ru": "Russian" },
+      "language": {
+        "en": "English",
+        "ru": "Russian"
+      },
       "reviewCurrentRevision": "Compare the intervening edit and submit a new proposal against the current revision.",
       "publishPersonalLesson": "Accept into My Memory",
       "dismissLesson": "Dismiss suggestion",

@@ -1,5 +1,7 @@
 import "server-only";
 
+import { reportDeliveryStateSql, type ReportDeliveryState } from "./report-delivery";
+
 import type { CapabilityAgent } from "@/lib/config.schema";
 import type {
   Assignment,
@@ -354,6 +356,7 @@ export interface RunDetail {
   syncStrategyDefault: "rebase" | "merge";
   syncRunnerId: string | null;
   deliveryPolicySnapshot: DeliveryPolicy | null;
+  reportDeliveryState?: ReportDeliveryState | null;
   branchDelivery: {
     error: string | null;
     attempted: boolean;
@@ -881,6 +884,7 @@ export const getRunDetail = cache(async function getRunDetail(
       syncStrategyDefault: projects.syncStrategyDefault,
       syncRunnerId: projects.syncRunnerId,
       deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
+      reportDeliveryState: reportDeliveryStateSql(),
       executionPolicy: runs.executionPolicy,
       resultContract: runs.resultContract,
       budgetState: runs.budgetState,
@@ -1125,6 +1129,7 @@ export const getRunDetail = cache(async function getRunDetail(
       pendingBudgetContextByHitlRequestId.get(pending.id) ?? null;
 
     const assignedContinuation = projectAssignedQuestionContinuationView({
+      schema: pending.rawSchema,
       assignedQuestionVersion: pending.assignedQuestionVersion,
       requestedDisposition: pending.requestedDisposition,
       chosenDisposition: pending.chosenDisposition,
@@ -1366,6 +1371,7 @@ export const getRunDetail = cache(async function getRunDetail(
     syncStrategyDefault: row.syncStrategyDefault ?? "rebase",
     syncRunnerId: row.syncRunnerId ?? null,
     deliveryPolicySnapshot: row.deliveryPolicySnapshot ?? null,
+    reportDeliveryState: row.reportDeliveryState,
     branchDelivery:
       row.deliveryPolicySnapshot?.strategy === "publish_branch"
         ? {

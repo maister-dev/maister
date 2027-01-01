@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import type { NonCodeResultAcceptance } from "@/lib/run-results/retained-result-digest";
 
 import { CheckIcon } from "@heroicons/react/24/outline";
+import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
@@ -30,6 +31,7 @@ export function TaskCompleteAction({
   labels: TaskCompleteActionLabels;
 }): ReactElement {
   const router = useRouter();
+  const tApiErrors = useTranslations("apiErrors");
   const [busy, setBusy] = useState(false);
   const [, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +54,7 @@ export function TaskCompleteAction({
       );
 
       if (!response.ok) {
-        setError(await readApiError(response, () => labels.error));
+        setError(await readApiError(response, tApiErrors));
 
         return;
       }

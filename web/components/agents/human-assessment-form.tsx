@@ -89,7 +89,16 @@ export function HumanAssessmentForm({
   const [error, setError] = useState<string | null>(null);
   const fieldsRef = useRef<HTMLFieldSetElement>(null);
   const issuesRef = useRef<HTMLUListElement>(null);
+  const readAbortRef = useRef<AbortController | null>(null);
   const frozen = busy || submitted !== null;
+
+  useEffect(
+    () => () => {
+      readAbortRef.current?.abort();
+      readAbortRef.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!open || issues.length === 0) return;
@@ -125,13 +134,19 @@ export function HumanAssessmentForm({
   }
 
   async function loadChoices(): Promise<void> {
+    readAbortRef.current?.abort();
+    const controller = new AbortController();
+
+    readAbortRef.current = controller;
     setBusy(true);
     setError(null);
     try {
       const response = await fetch(
         `${endpoint}?${new URLSearchParams({ search })}`,
+        { signal: controller.signal },
       );
 
+      if (controller.signal.aborted) return;
       if (!response.ok) {
         setError(t("loadError"));
 
@@ -139,6 +154,7 @@ export function HumanAssessmentForm({
       }
       const next = (await response.json()) as HumanAssessmentDraft;
 
+      if (controller.signal.aborted) return;
       if (next.contextToken !== draft.contextToken) {
         setError(t("conflict"));
 
@@ -146,21 +162,32 @@ export function HumanAssessmentForm({
       }
       setDraft(next);
     } catch {
+      if (controller.signal.aborted) return;
       setError(t("loadError"));
     } finally {
-      setBusy(false);
+      if (readAbortRef.current === controller) {
+        readAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
   async function browse(path = ""): Promise<void> {
+    readAbortRef.current?.abort();
+    const controller = new AbortController();
+
+    readAbortRef.current = controller;
     setBusy(true);
     setError(null);
     try {
       let current = repository;
 
       if (!current) {
-        const response = await fetch(`${endpoint}?repository=1`);
+        const response = await fetch(`${endpoint}?repository=1`, {
+          signal: controller.signal,
+        });
 
+        if (controller.signal.aborted) return;
         if (!response.ok) {
           setError(t(response.status === 403 ? "permission" : "loadError"));
 
@@ -168,6 +195,7 @@ export function HumanAssessmentForm({
         }
         const next = (await response.json()) as HumanAssessmentDraft;
 
+        if (controller.signal.aborted) return;
         if (next.contextToken !== draft.contextToken || !next.repository) {
           setError(t("conflict"));
 
@@ -177,43 +205,64 @@ export function HumanAssessmentForm({
         setRepository(current);
       }
       const response = await fetch(
-        `/api/projects/${slug}/files?${new URLSearchParams(current.branch ? { ref: current.branch, commit: current.ref, path } : { ref: current.ref, path })}`,
+        `/api/projects/${encodeURIComponent(slug)}/files?${new URLSearchParams(current.branch ? { ref: current.branch, commit: current.ref, path } : { ref: current.ref, path })}`,
+        { signal: controller.signal },
       );
 
+      if (controller.signal.aborted) return;
       if (!response.ok) {
         setError(t(response.status === 403 ? "permission" : "loadError"));
 
         return;
       }
-      setTree((await response.json()) as Tree);
+      const nextTree = (await response.json()) as Tree;
+
+      if (controller.signal.aborted) return;
+      setTree(nextTree);
     } catch {
+      if (controller.signal.aborted) return;
       setError(t("loadError"));
     } finally {
-      setBusy(false);
+      if (readAbortRef.current === controller) {
+        readAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
   async function refresh(): Promise<void> {
+    readAbortRef.current?.abort();
+    const controller = new AbortController();
+
+    readAbortRef.current = controller;
     setBusy(true);
     setError(null);
     try {
-      const response = await fetch(endpoint);
+      const response = await fetch(endpoint, { signal: controller.signal });
 
+      if (controller.signal.aborted) return;
       if (!response.ok) {
         setError(t("loadError"));
 
         return;
       }
-      setDraft((await response.json()) as HumanAssessmentDraft);
+      const nextDraft = (await response.json()) as HumanAssessmentDraft;
+
+      if (controller.signal.aborted) return;
+      setDraft(nextDraft);
       setValue(initialValue());
       setSelected([]);
       setRepository(undefined);
       setTree(null);
       setIssues([]);
     } catch {
+      if (controller.signal.aborted) return;
       setError(t("loadError"));
     } finally {
-      setBusy(false);
+      if (readAbortRef.current === controller) {
+        readAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 

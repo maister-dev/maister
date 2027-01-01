@@ -174,8 +174,10 @@ risk cannot be the execution target.
    qualifier choose among agents and grants no permissions.
 3. Check **Selected skills** and the MCP and tool permissions. After a
    package upgrade, remap missing skills or restore inheritance. Connect
-   required servers before launching. Forbidding native subagents requires
-   a [runtime that can enforce the restriction](/reference/agent-runtimes).
+   required servers before launching. Strict native-subagent prohibition stays
+   unavailable until adapter verification evidence is available for the
+   selected [runtime](/reference/agent-runtimes) and permission mode; reset any
+   blocked attachment back to the inherited policy before launching.
 4. For writable work, open **Delivery policy override** to check the
    effective strategy, target, push and trigger. Project restrictions
    still apply. A branch-only publication requires automatic push and

@@ -8,10 +8,7 @@ import type {
   HumanGateAutonomy,
   PromotionTrigger,
 } from "@/lib/runs/execution-policy";
-import type {
-  DeliveryPolicy,
-  DeliveryPolicyStrategy,
-} from "@/lib/runs/delivery-policy";
+import type { LaunchOptions as LaunchOptionsPayload } from "@/components/board/launch/launch-pure";
 import type {
   RelationCandidate,
   RelationsEditorLabels,
@@ -37,6 +34,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useId, useRef, useState, useTransition } from "react";
 
+import { deliveryStrategyMessageKey } from "@/components/runs/delivery-strategy-label";
 import { ModalSurface } from "@/components/ui/modal";
 import { TaskExecutionTargetField } from "@/components/board/task-execution-target-field";
 import { SelectField as SharedSelectField } from "@/components/ui/select-field";
@@ -48,6 +46,7 @@ import {
   markdownEditorLabels,
   TaskMarkdownEditor,
 } from "@/components/social/task-markdown-editor";
+import { readApiError } from "@/lib/api-error";
 import {
   blindShipLockedOptions,
   expandExecutionPolicy,
@@ -73,41 +72,24 @@ type LaunchRunnerOption = {
   enabled: boolean;
 };
 
-type LaunchTaskAgentOption = {
-  linkId: string;
-  agentId: string;
-  name: string;
-  packageName: string;
-  eligible: boolean;
-};
-
-type LaunchOptions = {
+type LaunchOptions = Pick<
+  LaunchOptionsPayload,
+  | "assignedAgent"
+  | "taskAgents"
+  | "settingsToken"
+  | "selectedRunnerId"
+  | "defaultBaseBranch"
+  | "defaultTargetBranch"
+  | "deliveryPolicyDefault"
+  | "executionPolicyDefault"
+  | "branches"
+  | "branchesUnavailable"
+> & {
   flows: LaunchFlowOption[];
-  taskAgents?: LaunchTaskAgentOption[];
   runners: LaunchRunnerOption[];
-  selectedRunnerId: string | null;
-  defaultBaseBranch: string | null;
-  defaultTargetBranch: string | null;
-  deliveryPolicyDefault: DeliveryPolicy;
-  executionPolicyDefault: ExecutionPolicy;
-  branches: string[];
-  branchesUnavailable?: boolean;
-};
-
-type TaskEditErrorBody = {
-  code?: string;
-  message?: string;
 };
 
 type TranslationFn = (key: string) => string;
-
-const DELIVERY_STRATEGY_LABEL: Record<DeliveryPolicyStrategy, string> = {
-  merge: "strategyMerge",
-  rebase_merge: "strategyRebaseMerge",
-  pull_request: "strategyPullRequest",
-  ai_rebase_merge: "strategyAiRebaseMerge",
-  publish_branch: "strategyPublishBranch",
-};
 
 const EXECUTION_PRESET_LABEL: Record<ExecutionPreset, string> = {
   supervised: "execPresetSupervised",
@@ -172,10 +154,6 @@ function taskApiPath(slug: string, taskNumber: number): string {
   return `/api/projects/${encodeURIComponent(slug)}/tasks/${taskNumber}`;
 }
 
-function readErrorCode(body: TaskEditErrorBody | null): string | null {
-  return body?.code ?? body?.message ?? null;
-}
-
 function SelectField<T extends string>(props: {
   label: string;
   value: T;
@@ -198,18 +176,6 @@ function SelectField<T extends string>(props: {
       }}
     />
   );
-}
-
-function errorLabel(code: string | null, tBoard: TranslationFn): string {
-  if (code === "CONFIG") return tBoard("editErrorConfig");
-  if (code === "UNAUTHORIZED" || code === "PASSWORD_CHANGE_REQUIRED") {
-    return tBoard("editErrorForbidden");
-  }
-  if (code === "PRECONDITION" || code === "CONFLICT") {
-    return tBoard("editErrorPrecondition");
-  }
-
-  return tBoard("editErrorGeneric");
 }
 
 function relationLabels(tTaskDetail: TranslationFn): RelationsEditorLabels {
@@ -392,6 +358,7 @@ export function TaskInlineEditableField({
   renderView,
 }: TaskInlineEditableFieldProps): ReactElement {
   const tBoard = useTranslations("board");
+  const tApiErrors = useTranslations("apiErrors");
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [editing, setEditing] = useState(false);
@@ -434,11 +401,7 @@ export function TaskInlineEditableField({
       });
 
       if (!res.ok) {
-        const err = (await res
-          .json()
-          .catch(() => null)) as TaskEditErrorBody | null;
-
-        setError(errorLabel(readErrorCode(err), tBoard));
+        setError(await readApiError(res, tApiErrors));
 
         return;
       }
@@ -588,6 +551,7 @@ export function TaskCardEditModal({
   triggerClassName,
 }: TaskCardEditModalProps): ReactElement | null {
   const tBoard = useTranslations("board");
+  const tApiErrors = useTranslations("apiErrors");
   const tCommon = useTranslations("common");
   const tLaunch = useTranslations("launch");
   const tRun = useTranslations("run");
@@ -602,6 +566,7 @@ export function TaskCardEditModal({
   const [error, setError] = useState<string | null>(null);
   const [options, setOptions] = useState<LaunchOptions | null>(null);
   const [optionsError, setOptionsError] = useState(false);
+  const [optionsGeneration, setOptionsGeneration] = useState(0);
   const loadingOptions = open && options === null && !optionsError;
   const [title, setTitle] = useState(card.title);
   const [prompt, setPrompt] = useState(card.prompt);
@@ -625,32 +590,46 @@ export function TaskCardEditModal({
     useState<PromotionTrigger>("manual");
   const dialogId = useId();
   const branchListId = useId();
+  const descriptionLabelId = useId();
 
   function close(): void {
     setOpen(false);
   }
 
-  function openEditor(): void {
-    setSeed(liveCard);
-    setOpen(true);
-    setTitle(card.title);
-    setPrompt(card.prompt);
-    setFlowId(card.flowId ?? "");
-    setAssignedAgentLinkId(card.assignedAgentLinkId ?? "");
-    setRunnerId(card.runnerId ?? "");
-    setBaseBranch(card.baseBranch ?? "");
-    setTargetBranch(card.targetBranch ?? "");
-    setPromotionMode(card.promotionMode ?? "");
-    setPriority(card.priority);
+  function reloadOptions(): void {
     setOptions(null);
     setOptionsError(false);
+    setOptionsGeneration((generation) => generation + 1);
+  }
+
+  function hydrateFromCard(source: TaskEditableTarget): void {
+    setSeed(source);
+    setTitle(source.title);
+    setPrompt(source.prompt);
+    setFlowId(source.flowId ?? "");
+    setAssignedAgentLinkId(source.assignedAgentLinkId ?? "");
+    setRunnerId(source.runnerId ?? "");
+    setBaseBranch(source.baseBranch ?? "");
+    setTargetBranch(source.targetBranch ?? "");
+    setPromotionMode(source.promotionMode ?? "");
+    setPriority(source.priority);
+    reloadOptions();
     setError(null);
-    resetExecutionPolicy(card.executionPolicy, {
+    resetExecutionPolicy(source.executionPolicy, {
       setExecPreset,
       setExecChecks,
       setExecHumanGate,
       setExecPromotion,
     });
+  }
+
+  function openEditor(): void {
+    hydrateFromCard(liveCard);
+    setOpen(true);
+  }
+
+  function reloadLatest(): void {
+    hydrateFromCard(liveCard);
   }
 
   if (open && seed.taskId !== liveCard.taskId) setOpen(false);
@@ -671,13 +650,15 @@ export function TaskCardEditModal({
 
         return (await res.json()) as LaunchOptions;
       })
-      .then((payload) => setOptions(payload))
+      .then((payload) => {
+        if (!controller.signal.aborted) setOptions(payload);
+      })
       .catch(() => {
         if (!controller.signal.aborted) setOptionsError(true);
       });
 
     return () => controller.abort();
-  }, [card.taskId, open, options]);
+  }, [card.taskId, open, options, optionsGeneration]);
 
   useEffect(() => {
     if (
@@ -721,6 +702,15 @@ export function TaskCardEditModal({
     setExecPromotion(expanded.promotion);
   }
 
+  const agentSelected = assignedAgentLinkId !== "";
+  const previewAgent =
+    agentSelected && options?.assignedAgent?.linkId === assignedAgentLinkId &&
+    options.settingsToken ? options.assignedAgent : null;
+  const editBase = !agentSelected ||
+    ((previewAgent?.workspace === "worktree" || previewAgent?.workspace === "repo_read") &&
+      !previewAgent.baseBranchFixed);
+  const editTarget = !agentSelected ||
+    (previewAgent?.workspace === "worktree" && options?.deliveryPolicyDefault.strategy !== "publish_branch");
   const targetChanged =
     (card.assignedAgentLinkId ?? "") !== assignedAgentLinkId ||
     (card.flowId ?? "") !== flowId;
@@ -756,7 +746,8 @@ export function TaskCardEditModal({
           : {}),
       };
       const res = await fetch(taskApiPath(slug, card.number), {
-        method: card.targetOnly ? "PATCH" : "PUT",
+        // Partial saves preserve dormant Flow defaults when an agent owns execution.
+        method: card.targetOnly || agentSelected ? "PATCH" : "PUT",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(
           card.targetOnly
@@ -765,28 +756,28 @@ export function TaskCardEditModal({
                 ...targetPatch,
                 title: nextTitle,
                 prompt: nextPrompt,
-                runnerId: assignedAgentLinkId !== "" ? null : runnerId || null,
-                baseBranch: baseBranch.trim() || null,
-                targetBranch: targetBranch.trim() || null,
-                promotionMode: promotionMode || null,
                 priority,
-                executionPolicy: buildExecutionPolicy({
-                  initialPolicy: card.executionPolicy,
-                  preset: execPreset,
-                  checks: execChecks,
-                  humanGate: execHumanGate,
-                  promotion: execPromotion,
-                }),
+                ...(editBase ? { baseBranch: baseBranch.trim() || null } : {}),
+                ...(editTarget ? { targetBranch: targetBranch.trim() || null } : {}),
+                ...(agentSelected
+                  ? { runnerId: null }
+                  : {
+                      runnerId: runnerId || null,
+                      promotionMode: promotionMode || null,
+                      executionPolicy: buildExecutionPolicy({
+                        initialPolicy: card.executionPolicy,
+                        preset: execPreset,
+                        checks: execChecks,
+                        humanGate: execHumanGate,
+                        promotion: execPromotion,
+                      }),
+                    }),
               },
         ),
       });
 
       if (!res.ok) {
-        const err = (await res
-          .json()
-          .catch(() => null)) as TaskEditErrorBody | null;
-
-        setError(errorLabel(readErrorCode(err), tBoard));
+        setError(await readApiError(res, tApiErrors));
 
         return;
       }
@@ -827,13 +818,17 @@ export function TaskCardEditModal({
     ? tBoard("editDefaultValue", { value: baseBranchDefaultValue })
     : tBoard("editBaseBranchPlaceholder");
   const effectiveBaseBranch = baseBranch.trim() || baseBranchDefaultValue;
-  const targetBranchDefaultLabel = effectiveBaseBranch
-    ? tBoard("editDefaultValue", { value: effectiveBaseBranch })
+  const effectiveTargetBranch =
+    previewAgent && previewAgent.targetBranchOrigin !== "base_derived"
+      ? options?.defaultTargetBranch
+      : effectiveBaseBranch;
+  const targetBranchDefaultLabel = effectiveTargetBranch
+    ? tBoard("editDefaultValue", { value: effectiveTargetBranch })
     : tBoard("editTargetBranchPlaceholder");
   const deliveryStrategyDefaultLabel = options?.deliveryPolicyDefault
     ? tBoard("editDefaultValue", {
         value: tLaunch(
-          DELIVERY_STRATEGY_LABEL[options.deliveryPolicyDefault.strategy],
+          deliveryStrategyMessageKey(options.deliveryPolicyDefault.strategy),
         ),
       })
     : tBoard("editPromotionDefault");
@@ -872,9 +867,22 @@ export function TaskCardEditModal({
           ) : null}
           {card.revision !== liveCard.revision ||
           card.targetRevision !== liveCard.targetRevision ? (
-            <p className="text-xs text-attention" role="status">
-              {tBoard("editStale")}
-            </p>
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-attention/40 bg-attention-soft px-2.5 py-2 text-xs text-attention"
+              role="status"
+            >
+              <span>{tBoard("editStale")}</span>
+              <Button
+                data-testid="task-edit-reload-latest"
+                disabled={disabled}
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={reloadLatest}
+              >
+                {tBoard("editReloadLatest")}
+              </Button>
+            </div>
           ) : null}
           <TextField
             disabled={fieldsDisabled}
@@ -884,8 +892,15 @@ export function TaskCardEditModal({
             onChange={(nextValue) => setTitle(nextValue)}
           />
 
-          <div className="flex min-h-[290px] flex-col gap-1.5">
-            <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] text-mute">
+          <div
+            aria-labelledby={descriptionLabelId}
+            className="flex min-h-[290px] flex-col gap-1.5"
+            role="group"
+          >
+            <span
+              className="font-mono text-[9.5px] font-bold uppercase tracking-[0.06em] text-mute"
+              id={descriptionLabelId}
+            >
               {tBoard("editDescriptionLabel")}
             </span>
             <TaskMarkdownEditor
@@ -918,7 +933,7 @@ export function TaskCardEditModal({
               </span>
             ) : null}
           </div>
-          {options?.branchesUnavailable ? (
+          {options?.branchesUnavailable && options.assignedAgent?.workspace !== "none" ? (
             <div
               className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[color-mix(in_oklab,var(--attention)_45%,var(--line))] bg-[color-mix(in_oklab,var(--attention)_14%,var(--paper))] px-2 py-1.5 text-[11px] font-medium text-attention"
               role="status"
@@ -929,7 +944,7 @@ export function TaskCardEditModal({
                 size="sm"
                 type="button"
                 variant="secondary"
-                onClick={() => setOptions(null)}
+                onClick={reloadOptions}
               >
                 {tLaunch("retryBranches")}
               </Button>
@@ -946,10 +961,7 @@ export function TaskCardEditModal({
                 size="sm"
                 type="button"
                 variant="secondary"
-                onClick={() => {
-                  setOptionsError(false);
-                  setOptions(null);
-                }}
+                onClick={reloadOptions}
               >
                 {tLaunch("retryOptions")}
               </Button>
@@ -980,70 +992,97 @@ export function TaskCardEditModal({
                 if (agent !== "") setRunnerId("");
               }}
             />
-            {flowOptions.length > 0 && !hasLaunchableFlowOptions ? (
+            {agentSelected ? (
+              <div className="grid gap-1 text-xs text-mute" data-testid="task-edit-agent-settings">
+                {previewAgent && options ? (
+                  <>
+                    <strong className="text-ink">
+                      {tLaunch(EXECUTION_PRESET_LABEL[options.executionPolicyDefault.preset])}
+                      {defaultRunner ? ` · ${runnerLabel(defaultRunner)}` : ""}
+                    </strong>
+                    <span>
+                      {previewAgent.workspace === "worktree"
+                        ? [
+                            tLaunch(deliveryStrategyMessageKey(options.deliveryPolicyDefault.strategy)),
+                            tLaunch(options.deliveryPolicyDefault.trigger === "auto_on_ready" ? "triggerAutoOnReady" : "triggerManual"),
+                          ].join(" · ")
+                        : tLaunch("nonCodeReport")}
+                    </span>
+                    {previewAgent.baseBranchFixed ? (
+                      <span>{tRun("baseBranch")} · {options.defaultBaseBranch}</span>
+                    ) : null}
+                  </>
+                ) : null}
+                <p>{tBoard("editAgentSettingsHint")}</p>
+              </div>
+            ) : null}
+            {!agentSelected && flowOptions.length > 0 && !hasLaunchableFlowOptions ? (
               <p className="m-0 font-mono text-[10px] leading-snug text-mute">
                 {tBoard("editNoLaunchableFlows")}
               </p>
             ) : null}
-            <SelectField
-              disabled={
-                fieldsDisabled ||
-                loadingOptions ||
-                optionsError ||
-                assignedAgentLinkId !== ""
-              }
-              label={tLaunch("runner")}
-              options={[
-                { value: "", label: runnerDefaultOptionLabel },
-                ...runnerOptions.map((runner) => ({
-                  value: runner.id,
-                  label: runnerLabel(runner),
-                  disabled:
-                    !runner.enabled || runner.readinessStatus !== "Ready",
-                })),
-              ]}
-              value={runnerId}
-              onChange={setRunnerId}
-            />
-            <TextField
-              disabled={fieldsDisabled}
-              label={tRun("baseBranch")}
-              list={branchListId}
-              placeholder={baseBranchDefaultLabel}
-              size="sm"
-              value={baseBranch}
-              onChange={(nextValue) => setBaseBranch(nextValue)}
-            />
-            <TextField
-              disabled={fieldsDisabled}
-              label={tRun("targetBranch")}
-              list={branchListId}
-              placeholder={targetBranchDefaultLabel}
-              value={targetBranch}
-              onChange={setTargetBranch}
-            />
+            {!agentSelected ? (
+              <SelectField
+                disabled={fieldsDisabled || loadingOptions || optionsError}
+                label={tLaunch("runner")}
+                options={[
+                  { value: "", label: runnerDefaultOptionLabel },
+                  ...runnerOptions.map((runner) => ({
+                    value: runner.id,
+                    label: runnerLabel(runner),
+                    disabled:
+                      !runner.enabled || runner.readinessStatus !== "Ready",
+                  })),
+                ]}
+                value={runnerId}
+                onChange={setRunnerId}
+              />
+            ) : null}
+            {editBase ? (
+              <TextField
+                disabled={fieldsDisabled}
+                label={tRun("baseBranch")}
+                list={branchListId}
+                placeholder={baseBranchDefaultLabel}
+                size="sm"
+                value={baseBranch}
+                onChange={(nextValue) => setBaseBranch(nextValue)}
+              />
+            ) : null}
+            {editTarget ? (
+              <TextField
+                disabled={fieldsDisabled}
+                label={tRun("targetBranch")}
+                list={branchListId}
+                placeholder={targetBranchDefaultLabel}
+                value={targetBranch}
+                onChange={setTargetBranch}
+              />
+            ) : null}
             <datalist id={branchListId}>
               {(options?.branches ?? []).map((branch) => (
                 <option key={branch} value={branch} />
               ))}
             </datalist>
-            <SelectField<PromotionMode>
-              disabled={fieldsDisabled}
-              label={tBoard("editDeliveryStrategyLabel")}
-              options={[
-                { value: "", label: deliveryStrategyDefaultLabel },
-                {
-                  value: "local_merge",
-                  label: tBoard("editPromotionLocalMerge"),
-                },
-                {
-                  value: "pull_request",
-                  label: tLaunch("promotionPullRequest"),
-                },
-              ]}
-              value={promotionMode}
-              onChange={setPromotionMode}
-            />
+            {!agentSelected ? (
+              <SelectField<PromotionMode>
+                disabled={fieldsDisabled}
+                label={tBoard("editDeliveryStrategyLabel")}
+                options={[
+                  { value: "", label: deliveryStrategyDefaultLabel },
+                  {
+                    value: "local_merge",
+                    label: tBoard("editPromotionLocalMerge"),
+                  },
+                  {
+                    value: "pull_request",
+                    label: tLaunch("promotionPullRequest"),
+                  },
+                ]}
+                value={promotionMode}
+                onChange={setPromotionMode}
+              />
+            ) : null}
             <SelectField<TaskPriority>
               disabled={fieldsDisabled}
               label={tBoard("editPriorityLabel")}
@@ -1058,87 +1097,89 @@ export function TaskCardEditModal({
             />
           </div>
 
-          <div className="border-t border-line-soft pt-3">
-            <div className="grid gap-3">
-              <SelectField<ExecutionPresetChoice>
-                disabled={fieldsDisabled}
-                label={tLaunch("execPreset")}
-                options={[
-                  {
-                    value: "",
-                    label: executionPresetDefaultLabel,
-                  },
-                  {
-                    value: "supervised",
-                    label: tLaunch("execPresetSupervised"),
-                  },
-                  {
-                    value: "assisted",
-                    label: tLaunch("execPresetAssisted"),
-                  },
-                  {
-                    value: "unattended",
-                    label: tLaunch("execPresetUnattended"),
-                  },
-                ]}
-                value={execPreset}
-                onChange={onExecPresetChange}
-              />
-              <SelectField<CheckStrictness>
-                disabled={execDisabled}
-                label={tLaunch("execChecks")}
-                options={[
-                  { value: "strict", label: tLaunch("execChecksStrict") },
-                  {
-                    value: "advisory",
-                    label: tLaunch("execChecksAdvisory"),
-                    disabled: execLocks.relaxedChecksDisabled,
-                  },
-                  {
-                    value: "skip",
-                    label: tLaunch("execChecksSkip"),
-                    disabled: execLocks.relaxedChecksDisabled,
-                  },
-                ]}
-                value={execChecks}
-                onChange={setExecChecks}
-              />
-              <SelectField<HumanGateAutonomy>
-                disabled={execDisabled}
-                label={tLaunch("execHumanGate")}
-                options={[
-                  {
-                    value: "stop",
-                    label: tLaunch("execHumanGateStop"),
-                  },
-                  {
-                    value: "auto_pass",
-                    label: tLaunch("execHumanGateAutoPass"),
-                    disabled: execLocks.autoPassDisabled,
-                  },
-                ]}
-                value={execHumanGate}
-                onChange={setExecHumanGate}
-              />
-              <SelectField<PromotionTrigger>
-                disabled={execDisabled}
-                label={tBoard("editExecutionPromotionLabel")}
-                options={[
-                  {
-                    value: "manual",
-                    label: tLaunch("execPromotionManual"),
-                  },
-                  {
-                    value: "auto_on_ready",
-                    label: tLaunch("execPromotionAuto"),
-                    disabled: execLocks.autoPromoteDisabled,
-                  },
-                ]}
-                value={execPromotion}
-                onChange={setExecPromotion}
-              />
+          {!agentSelected ? (
+            <div className="border-t border-line-soft pt-3">
+              <div className="grid gap-3">
+                <SelectField<ExecutionPresetChoice>
+                  disabled={fieldsDisabled}
+                  label={tLaunch("execPreset")}
+                  options={[
+                    {
+                      value: "",
+                      label: executionPresetDefaultLabel,
+                    },
+                    {
+                      value: "supervised",
+                      label: tLaunch("execPresetSupervised"),
+                    },
+                    {
+                      value: "assisted",
+                      label: tLaunch("execPresetAssisted"),
+                    },
+                    {
+                      value: "unattended",
+                      label: tLaunch("execPresetUnattended"),
+                    },
+                  ]}
+                  value={execPreset}
+                  onChange={onExecPresetChange}
+                />
+                <SelectField<CheckStrictness>
+                  disabled={execDisabled}
+                  label={tLaunch("execChecks")}
+                  options={[
+                    { value: "strict", label: tLaunch("execChecksStrict") },
+                    {
+                      value: "advisory",
+                      label: tLaunch("execChecksAdvisory"),
+                      disabled: execLocks.relaxedChecksDisabled,
+                    },
+                    {
+                      value: "skip",
+                      label: tLaunch("execChecksSkip"),
+                      disabled: execLocks.relaxedChecksDisabled,
+                    },
+                  ]}
+                  value={execChecks}
+                  onChange={setExecChecks}
+                />
+                <SelectField<HumanGateAutonomy>
+                  disabled={execDisabled}
+                  label={tLaunch("execHumanGate")}
+                  options={[
+                    {
+                      value: "stop",
+                      label: tLaunch("execHumanGateStop"),
+                    },
+                    {
+                      value: "auto_pass",
+                      label: tLaunch("execHumanGateAutoPass"),
+                      disabled: execLocks.autoPassDisabled,
+                    },
+                  ]}
+                  value={execHumanGate}
+                  onChange={setExecHumanGate}
+                />
+                <SelectField<PromotionTrigger>
+                  disabled={execDisabled}
+                  label={tBoard("editExecutionPromotionLabel")}
+                  options={[
+                    {
+                      value: "manual",
+                      label: tLaunch("execPromotionManual"),
+                    },
+                    {
+                      value: "auto_on_ready",
+                      label: tLaunch("execPromotionAuto"),
+                      disabled: execLocks.autoPromoteDisabled,
+                    },
+                  ]}
+                  value={execPromotion}
+                  onChange={setExecPromotion}
+                />
+              </div>
             </div>
-          </div>
+          ) : null}
 
           <div className="border-t border-line-soft pt-3">
             <RelationsEditor

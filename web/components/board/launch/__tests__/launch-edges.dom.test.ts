@@ -79,6 +79,36 @@ afterEach(() => {
 });
 
 describe("LaunchPopover edge cases (Phase 5a)", () => {
+  it("names an unavailable fixed source and links to the attachment while launch stays disabled", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({
+      ...baseOptions,
+      selectedFlowId: null,
+      defaultBaseBranch: "deleted-report-source",
+      settingsToken: null,
+      launchability: { launchable: false, reason: "launch_target_unavailable" },
+      assignedAgent: {
+        linkId: "designer", agentId: "team:design", packageName: "team", name: "Designer",
+        eligible: true, blockers: [], workspace: "repo_read", baseBranchFixed: true,
+        deliveryObligation: "non_code_report", continuationSupport: "resume_unsupported",
+      },
+    })));
+    act(() => root.render(createElement(LaunchPopover, {
+      taskId: "task-1", label: "Launch", disabledLabel: "Unavailable",
+    })));
+    await act(async () => container.querySelector("button")!.click());
+    const card = document.querySelector('[data-testid="launch-assigned-agent"]')!;
+
+    expect(card.textContent).toContain("launch.fixedSourceCorrection");
+    expect(card.querySelector('a[href="/projects/demo?tab=agents"]')).not.toBeNull();
+    expect(card.textContent).toContain("launch.writableResumeUnsupportedNotice");
+    expect(document.querySelector('[data-testid="launch-advanced-options"]')?.textContent)
+      .toContain("deleted-report-source");
+    const submit = [...document.querySelectorAll("button")]
+      .find((button) => button.textContent === "launch.createRun");
+
+    expect(submit?.disabled).toBe(true);
+  });
+
   it("launchPreviewMatches detects host, packageVersions, and draftKey mismatches", () => {
     const base = {
       flowId: "f1",
@@ -302,7 +332,8 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
               deliveryObligation: workspace === "worktree" ? "code_delivery" : "non_code_report",
               continuationSupport: "supported",
             },
-            branches: ["main", "develop", "release"],
+            branches: workspace === "none" ? [] : ["main", "develop", "release"],
+            branchesUnavailable: workspace === "none",
             defaultBaseBranch: "develop",
             defaultTargetBranch: "release",
             deliveryPolicyDefault: {
@@ -387,6 +418,8 @@ describe("LaunchPopover edge cases (Phase 5a)", () => {
       expect(advanced?.textContent).not.toContain("launch.pushNever");
     } else if (workspace === "none") {
       expect(advanced).toBeNull();
+      expect(document.body.textContent).not.toContain("launch.branchesUnavailable");
+      expect(document.body.textContent).not.toContain("launch.waitForSource");
     }
 
     // The inherited runner was changed elsewhere before this host switch.

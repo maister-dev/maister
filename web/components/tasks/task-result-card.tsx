@@ -158,8 +158,9 @@ export function TaskResultCard({
         </h2>
         {isNonCode ? (
           <span className="rounded border border-good/40 bg-paper px-1.5 py-0.5 font-mono text-[10px] font-semibold text-good">
-            {labels.reportAcceptedBadge} · {labels.reportRevision}{" "}
-            {retainedReport.revision}
+            {resolvingRun?.delivery.artifact.kind === "report" &&
+            resolvingRun.delivery.artifact.state === "accepted" ? `${labels.reportAcceptedBadge} · ` : null}
+            {labels.reportRevision} {retainedReport.revision}
           </span>
         ) : null}
       </div>
@@ -236,12 +237,12 @@ export function TaskNonCodeReportReviewCard({
 }): ReactElement {
   return (
     <section
-      className="flex flex-col gap-2.5 rounded-lg border border-amber-line bg-amber-soft/40 p-3"
+      className="flex flex-col gap-2.5 rounded-lg border border-attention/40 bg-attention-soft/40 p-3"
       data-testid="task-non-code-report-card"
       id="task-non-code-report"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="m-0 inline-flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-[0.08em] text-amber">
+        <h2 className="m-0 inline-flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-[0.08em] text-attention">
           <DocumentTextIcon aria-hidden="true" className="h-4 w-4" />
           {labels.reportTitle}
         </h2>

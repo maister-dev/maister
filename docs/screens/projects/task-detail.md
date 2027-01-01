@@ -95,14 +95,19 @@ both surfaces suppress the pre-launch assignment badge. **View result** links to
 report's single **Accept result** action. An authorized reader with `editTask`
 accepts the exact current evidence. An incomplete or stale report cannot
 close the task. The accepted report stays readable without a checkout.
+Task history and the Run inspector show **Report · Awaiting acceptance** for
+a complete report under review and **Report · Accepted** for the exact
+revision accepted on the current task target. A different revision or
+superseded attempt retains the **Report** label without an acceptance claim.
 
 **Return for corrections** opens a preview on an eligible primary result
 or in [Run Review](../runs/workbench.md). It identifies the responsible agent,
 the preserved starting point, delivery settings and eligible feedback.
 The latest primary agent Run also supports this handoff while its PR is
 open and the task remains in flight. A superseded attempt cannot offer it.
-After edits to instructions or selected comments, the primary action
-refreshes the preview. Review the refreshed evidence before submitting.
+Editing instructions alone keeps the preview valid. After changing the
+selected comments, choose **Refresh preview**. Changing the branch option
+requests a new preview automatically. Review the evidence before submitting.
 Confirm reopening a completed task and any proposed use of an existing
 branch separately. The accepted handoff queues a successor attempt. It
 preserves prior delivery records. Stale evidence or an active competing

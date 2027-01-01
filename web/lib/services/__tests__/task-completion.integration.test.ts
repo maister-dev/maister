@@ -7,6 +7,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { parseAgentDefinition } from "@/lib/agents/definition";
 import * as fullSchema from "@/lib/db/schema";
 import { getBoardData } from "@/lib/queries/board";
+import { getRunDetail } from "@/lib/queries/run";
+import { getTaskDetail } from "@/lib/queries/task-detail";
 import { getDeskWorkTable, getWorkTable } from "@/lib/queries/work-table";
 import {
   completeTask,
@@ -1441,10 +1443,18 @@ Produce a bounded spec.`);
 
     const reader = { id: memberId, role: "member" } as const;
     const workReport = async () => (await getWorkTable(reader)).rows.find((row) => row.runId === reportRunId);
+    const checkReportState = async (state: "review" | "accepted" | "report") => {
+      const task = await getTaskDetail(slug, 2, memberId);
+      const run = await getRunDetail(reportRunId);
+
+      expect(task?.runs[0]?.delivery).toEqual({ strategy: null, artifact: { kind: "report", state } });
+      expect(run?.reportDeliveryState).toBe(state);
+    };
     const reviewRuns = async () => (await getDeskWorkTable(reader, "Review")).rows.map((row) => row.runId);
 
     expect(await workReport()).toMatchObject({ stage: "Review", promotedKind: null, runStatus: "Done" });
     expect(await reviewRuns()).toContain(reportRunId);
+    await checkReportState("review");
     expect((await getBoardData(projectId)).columns.InDelivery.flight.find((card) => card.runId === reportRunId))
       .toMatchObject({ workStage: "Review", workStagePromotedKind: null });
 
@@ -1474,6 +1484,7 @@ Produce a bounded spec.`);
     });
     expect(await workReport()).toMatchObject({ stage: "Promoted", promotedKind: "result" });
     expect(await reviewRuns()).not.toContain(reportRunId);
+    await checkReportState("accepted");
 
     const [auditRow] = await db
       .select({
@@ -1506,6 +1517,12 @@ Produce a bounded spec.`);
     expect(typeof (auditRow.payload as Record<string, unknown>).acceptedAt).toBe(
       "string",
     );
+    // A decision about revision 1 must not follow a later retained result.
+    await insertAgentRunResultRow({
+      runId: reportRunId, revision: 2, contract, schemaSha256: AGENT_TASK_CONTRACT_SHA256,
+      producerRef: reportAgentId, value: { ...reportValue, summary: "Revised specification" },
+    });
+    await checkReportState("report");
   }, 60_000);
 
   it("IT-EDGE-DAD-03: rejects changed result/target/run/artifact, invalid/partial/blocked outcome, and viewer/revoked evidence access with zero task closure", async () => {

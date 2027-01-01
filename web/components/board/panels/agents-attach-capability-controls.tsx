@@ -533,13 +533,37 @@ export function AttachCapabilityControls({
                 onNativeSubagentPolicyChange(nextValue as NativeSubagentPolicy)
               }
             />
-            <p className="m-0 text-[11px] text-mute">
-              {toolAuthorityChanged
-                ? t("nativeSubagentRecheck")
-                : nativeSubagentProhibitionAvailable !== true
-                  ? t("nativeSubagentForbiddenUnavailable")
-                  : t("nativeSubagentPolicyHint")}
-            </p>
+            {nativeSubagentPolicy === "forbidden" &&
+            nativeSubagentProhibitionAvailable !== true ? (
+              <div
+                className="flex flex-col items-start gap-1.5 rounded-md border border-attention/50 bg-attention-soft px-2.5 py-2 text-[11px] text-attention"
+                role="alert"
+              >
+                <p className="m-0">
+                  {toolAuthorityChanged
+                    ? t("nativeSubagentRecheck")
+                    : t("nativeSubagentForbiddenUnavailable")}
+                </p>
+                <Button
+                  data-testid="agent-native-subagent-reset-btn"
+                  disabled={busy}
+                  size="sm"
+                  type="button"
+                  variant="secondary"
+                  onClick={() => onNativeSubagentPolicyChange("inherited")}
+                >
+                  {t("nativeSubagentResetToInherited")}
+                </Button>
+              </div>
+            ) : (
+              <p className="m-0 text-[11px] text-mute">
+                {toolAuthorityChanged
+                  ? t("nativeSubagentRecheck")
+                  : nativeSubagentProhibitionAvailable !== true
+                    ? t("nativeSubagentForbiddenUnavailable")
+                    : t("nativeSubagentPolicyHint")}
+              </p>
+            )}
           </section>
         </>
       )}

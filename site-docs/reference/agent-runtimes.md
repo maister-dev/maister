@@ -40,11 +40,14 @@ that manual attempt. Automatic launches use the attachment's effective runner.
 A change to the attachment or runner can require a fresh preview.
 
 The selected host must support the workspace and the effective tool policy.
-A runner that can start a session may lack verified session resume or native
-subagent controls. Check the adapter diagnostics for that host and permission
-mode. When required enforcement cannot be verified, fix the configuration
-before launching or resuming. Required MCP servers must be connected and
-permitted by the project and attachment.
+A runner that can start a session may lack verified session resume. Strict
+native-subagent prohibition stays unavailable until verified enforcement
+evidence for that restriction is available for the selected host, adapter, and
+permission mode. Check the adapter diagnostics for that host and permission
+mode. When required enforcement cannot be verified, switch back to the
+inherited policy or adjust the configuration before launching or resuming.
+Required MCP servers must be connected and permitted by the project and
+attachment.
 
 ## Credentials and multi-host execution
 

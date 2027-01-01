@@ -11,6 +11,7 @@ vi.mock("next-intl", () => ({
 }));
 
 import { AttachCapabilityControls } from "@/components/board/panels/agents-attach-capability-controls";
+import { AttachmentDeliveryControls } from "@/components/board/panels/attachment-delivery-controls";
 
 (
   globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -142,6 +143,44 @@ function setInputValue(input: HTMLInputElement, value: string): void {
 }
 
 describe("AttachCapabilityControls (F19)", () => {
+  it.each(["merge", "rebase_merge", "ai_rebase_merge", "pull_request"] as const)(
+    "allows only local automatic delivery with automatic pushes disabled (%s)",
+    async (strategy) => {
+      const host = document.createElement("div");
+      const root = createRoot(host);
+      const change = vi.fn();
+
+      roots.push(root);
+      document.body.appendChild(host);
+      await act(async () => root.render(createElement(AttachmentDeliveryControls, {
+        busy: false,
+        projectDelivery: {
+          flowBacked: true, mainBranch: "main", strategy, push: "never",
+          trigger: "manual", targetBranch: "main", allowedStrategies: null,
+          allowAutoPush: false, allowAutoTrigger: true,
+        },
+        deliveryPolicyOverride: { strategy },
+        onDeliveryPolicyOverrideChange: change,
+      })));
+      const trigger = host.querySelector<HTMLButtonElement>(
+        '[data-testid="agent-delivery-trigger-select"] button[aria-haspopup="listbox"]',
+      )!;
+
+      await act(async () => trigger.click());
+      const option = document.querySelector<HTMLElement>('[role="option"][data-key="v:auto_on_ready"]')!;
+
+      expect(option.getAttribute("aria-disabled") === "true").toBe(strategy === "pull_request");
+      if (strategy === "pull_request") return;
+      await act(async () => option.click());
+      expect(change).toHaveBeenCalledWith({ strategy, trigger: "auto_on_ready" });
+      await act(async () => host.querySelector<HTMLButtonElement>(
+        '[data-testid="agent-delivery-strategy-select"] button[aria-haspopup="listbox"]',
+      )!.click());
+      expect(document.querySelector('[role="option"][data-key="v:publish_branch"]')
+        ?.getAttribute("aria-disabled")).toBe("true");
+    },
+  );
+
   it("shows the actual automatic branch policy and permits a proven native restriction", async () => {
     let latest: Record<string, unknown> = {};
     const host = document.createElement("div");

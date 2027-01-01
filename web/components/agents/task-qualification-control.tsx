@@ -8,7 +8,7 @@ import type {
 import type { ActivityPage } from "@/lib/agents/activity-queries";
 import type { HumanAssessmentDraft } from "@/lib/tasks/human-assessment-schema";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -47,13 +47,30 @@ export function TaskQualificationControl({
   const [busy, setBusy] = useState(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const historyInFlight = useRef(false);
+  const historyAbortRef = useRef<AbortController | null>(null);
+  const assessmentAbortRef = useRef<AbortController | null>(null);
   const viewEvidenceRef = useRef<HTMLButtonElement | null>(null);
   const humanAssessmentRef = useRef<HTMLButtonElement | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
-  const endpoint = `/api/projects/${slug}/tasks/${taskId}`;
+  const endpoint = `/api/projects/${encodeURIComponent(slug)}/tasks/${encodeURIComponent(taskId)}`;
+
+  useEffect(
+    () => () => {
+      historyAbortRef.current?.abort();
+      historyAbortRef.current = null;
+      assessmentAbortRef.current?.abort();
+      assessmentAbortRef.current = null;
+    },
+    [],
+  );
+
   const load = async (cursor?: string): Promise<void> => {
     if (busy || historyInFlight.current) return;
+    historyAbortRef.current?.abort();
+    const controller = new AbortController();
+
+    historyAbortRef.current = controller;
     historyInFlight.current = true;
     setLoadingOlder(Boolean(cursor));
     setBusy(true);
@@ -61,24 +78,34 @@ export function TaskQualificationControl({
     try {
       const response = await fetch(
         `${endpoint}/qualifications${cursor ? `?${new URLSearchParams({ cursor })}` : ""}`,
+        { signal: controller.signal },
       );
 
+      if (controller.signal.aborted) return;
       if (!response.ok) {
         setError(t(response.status === 403 ? "permission" : "loadError"));
         requestAnimationFrame(() => viewEvidenceRef.current?.focus());
 
         return;
       }
-      setHistory(
-        (await response.json()) as ActivityPage<TaskQualificationHistoryItem>,
-      );
+      const data =
+        (await response.json()) as ActivityPage<TaskQualificationHistoryItem>;
+
+      if (controller.signal.aborted) return;
+      setHistory(data);
     } catch {
+      if (controller.signal.aborted) return;
       setError(t("loadError"));
       requestAnimationFrame(() => viewEvidenceRef.current?.focus());
     } finally {
+      if (historyAbortRef.current === controller) {
+        historyAbortRef.current = null;
+      }
       historyInFlight.current = false;
-      setLoadingOlder(false);
-      setBusy(false);
+      if (!controller.signal.aborted) {
+        setLoadingOlder(false);
+        setBusy(false);
+      }
     }
   };
   const openAssessment = async (): Promise<void> => {
@@ -87,24 +114,40 @@ export function TaskQualificationControl({
 
       return;
     }
+    assessmentAbortRef.current?.abort();
+    const controller = new AbortController();
+
+    assessmentAbortRef.current = controller;
     setBusy(true);
     setError(null);
     try {
-      const response = await fetch(`${endpoint}/human-assessment`);
+      const response = await fetch(`${endpoint}/human-assessment`, {
+        signal: controller.signal,
+      });
 
+      if (controller.signal.aborted) return;
       if (!response.ok) {
         setError(t(response.status === 403 ? "permission" : "loadError"));
         requestAnimationFrame(() => humanAssessmentRef.current?.focus());
 
         return;
       }
-      setDraft((await response.json()) as HumanAssessmentDraft);
+      const data = (await response.json()) as HumanAssessmentDraft;
+
+      if (controller.signal.aborted) return;
+      setDraft(data);
       setAssessmentOpen(true);
     } catch {
+      if (controller.signal.aborted) return;
       setError(t("loadError"));
       requestAnimationFrame(() => humanAssessmentRef.current?.focus());
     } finally {
-      setBusy(false);
+      if (assessmentAbortRef.current === controller) {
+        assessmentAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) {
+        setBusy(false);
+      }
     }
   };
 

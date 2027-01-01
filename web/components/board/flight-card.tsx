@@ -500,7 +500,7 @@ export function FlightCard({
         >
           {launchDisabledReason ? (
             <span
-              className="min-w-0 break-words font-mono text-[9px] leading-[1.35] text-amber"
+              className="min-w-0 break-words font-mono text-[9px] leading-[1.35] text-attention"
               data-testid="flight-card-launch-unavailable-reason"
             >
               {launchDisabledReason}

@@ -56,6 +56,7 @@ export function GitPublishSection({
   const [publishedRef, setPublishedRef] = useState<string | null>(null);
   const [handoffOpen, setHandoffOpen] = useState(false);
   const [confirmedReview, setConfirmedReview] = useState<string | null>(null);
+  const [continuationResetNotice, setContinuationResetNotice] = useState(false);
   const continuation = state.branchContinuation ?? null;
   const addressed = state.workspaceStatus !== undefined;
   const reviewedTarget = continuation && state.targetHead
@@ -88,8 +89,10 @@ export function GitPublishSection({
       : null;
 
   // A live refresh must never grant consent to a different source, target or receipt.
-  if (confirmedReview && confirmedReview !== reviewKey)
+  if (confirmedReview && confirmedReview !== reviewKey) {
     setConfirmedReview(null);
+    setContinuationResetNotice(true);
+  }
   const nameFixed = !pending && (
     (state.publicBranch !== null && state.publishedRemote === remote) ||
     (state.upstream != null && state.upstream.remote === remote &&
@@ -244,6 +247,15 @@ export function GitPublishSection({
           })}
         </p>
       ) : null}
+      {continuationResetNotice ? (
+        <p
+          className="m-0 rounded border border-attention/40 bg-attention-soft px-2 py-1 text-[11px] text-attention"
+          data-testid="git-panel-continuation-refreshed"
+          role="status"
+        >
+          {t("continuation.refreshedNotice")}
+        </p>
+      ) : null}
       {continuation.hasConflict || retryVerification || retryUpdate ? (
         <p
           className="m-0 rounded border border-danger/40 bg-danger/10 px-2 py-1 text-[11px] text-danger"
@@ -290,7 +302,10 @@ export function GitPublishSection({
             data-testid="git-panel-continuation-confirm"
             disabled={busy !== null || !reviewKey}
             type="button"
-            onClick={() => setConfirmedReview(reviewKey)}
+            onClick={() => {
+              setContinuationResetNotice(false);
+              setConfirmedReview(reviewKey);
+            }}
           >
             <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
             {retryUpdate

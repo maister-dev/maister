@@ -1729,7 +1729,8 @@ test.describe("Manual task admission through the real browser and controlled pro
     expect(stale.status()).toBe(409);
     expect(stale.request().postDataJSON().replacement).toEqual({ requestId: helper.requestId, expectedStateVersion: 1 });
     await expect(region.getByText("Launch needs review", { exact: true })).toBeVisible();
-    await tab.getByRole("button", { name: "Run agent", exact: true }).click();
+    await tab.getByRole("dialog").getByRole("button", { name: "Close", exact: true }).click();
+    await expect(region).toBeHidden();
     await tab.getByRole("button", { name: "Run agent", exact: true }).click();
     await region.getByRole("button", { name: "Replace launch", exact: true }).click();
     await expect(region.getByRole("button", { name: /Supervisor/u })).toContainText("Any eligible supervisor");
@@ -1746,31 +1747,17 @@ test.describe("Manual task admission through the real browser and controlled pro
     expect(successor).toMatchObject({ placement: { kind: "anyEligible" } });
   });
 
-  test("E2E-DAR-09: surfaces Assigned · manual start, paused, stale, and automatic queued states across Board, Work, Task Detail, and Launch Dialog without spurious comments", async ({
-    page,
-    baseURL,
-  }) => {
-    const { origin, devLinkId, devAgentId, created } = await seedAssignedTask(page, baseURL!);
+  test("E2E-DAR-09: shows manual and paused assignment across Board, Work, Task Detail and Launch in both locales", async ({ page, baseURL }) => {
+    const { origin, created } = await seedAssignedTask(page, baseURL!);
+    const { boardCard, workRow, taskHref, detailStatus, dialog } = assignedSurfaces(page, created);
 
     // 1. Assigned · manual start visible on Board, Work, Task Detail, and Launch Dialog
     await page.goto(`/projects/${fixture.slug}`);
-    const boardCard = page
-      .getByRole("region", { name: "Task board", exact: true })
-      .getByText("DAR-09 direct agent status", { exact: true })
-      .locator("xpath=ancestor::article");
-
     await expect(
       boardCard.getByTestId("task-card-launch-status"),
     ).toHaveText("Assigned · manual start");
 
-    const taskHref = `/projects/${fixture.slug}/tasks/${created.number}`;
-
     await page.goto("/work");
-    const workRow = page
-      .getByRole("main")
-      .getByRole("row")
-      .filter({ has: page.locator(`a[href="${taskHref}"]`) });
-
     await expect(workRow).toHaveCount(1);
     await expect(workRow).toBeVisible();
     await expect(workRow).toContainText("DAR-09 direct agent status");
@@ -1779,11 +1766,6 @@ test.describe("Manual task admission through the real browser and controlled pro
     );
 
     await page.goto(taskHref);
-    const detailStatus = page
-      .getByRole("main")
-      .getByTestId("task-detail-launch-status")
-      .filter({ visible: true });
-
     await expect(detailStatus).toHaveText("Assigned · manual start");
 
     // Open launch dialog from Task Detail and verify status badge
@@ -1792,8 +1774,6 @@ test.describe("Manual task admission through the real browser and controlled pro
       .getByRole("button", { name: /^(Launch|Launch Flow)/ })
       .first()
       .click();
-    const dialog = page.getByTestId("task-launch-dialog");
-
     await expect(dialog).toBeVisible();
     await expect(dialog.getByTestId("launch-dialog-status-badge")).toHaveText(
       "Assigned · manual start",
@@ -1827,33 +1807,14 @@ test.describe("Manual task admission through the real browser and controlled pro
     );
 
     expect(unpauseRes.status(), await unpauseRes.text()).toBe(200);
+  });
 
-    // 3. Stale qualification state after accepted qualification + prompt edit
-    const headSha = await git(fixture.repo, "rev-parse", "HEAD");
-    const qual1 = await page.request.post(
-      `/api/projects/${fixture.slug}/tasks/${created.taskId}/qualification`,
-      {
-        headers: { Origin: origin },
-        data: {
-          expectedInputRevision: 1,
-          expectedQualificationRevision: null,
-          requestKey: randomUUID(),
-          qualification: {
-            ...qualificationFixture(),
-            evidenceRefs: [
-              {
-                id: "repo",
-                kind: "repository",
-                reference: `main@${headSha}:README.md`,
-              },
-            ],
-          },
-        },
-      },
-    );
+  test("tracks stale qualification and deduplicates requalification activity after an automatic enqueue", async ({ page, baseURL }) => {
+    const assigned = await seedAssignedTask(page, baseURL!);
+    const { origin, created } = assigned;
+    const { boardCard, workRow, taskHref, detailStatus } = assignedSurfaces(page, created);
 
-    expect([200, 201], await qual1.text()).toContain(qual1.status());
-
+    await qualifyAssignment(page, assigned);
     const editRes = await page.request.patch(
       `/api/projects/${fixture.slug}/tasks/${created.number}`,
       {
@@ -1865,90 +1826,10 @@ test.describe("Manual task admission through the real browser and controlled pro
     );
 
     expect(editRes.status(), await editRes.text()).toBe(200);
-    await page.reload();
+    await page.goto(taskHref);
     await expect(detailStatus).toContainText("Qualification stale");
 
-    // 4. Enable allowAgentAutoLaunch in project settings + link automatic + re-qualify with enqueue=true
-    const settingsRes = await page.request.patch(
-      `/api/projects/${fixture.slug}/settings`,
-      {
-        headers: { Origin: origin },
-        data: {
-          taskQueueSettings: {
-            edgeDrain: false,
-            allowAgentAutoLaunch: true,
-            maxInFlightAuto: 2,
-          },
-        },
-      },
-    );
-
-    expect(settingsRes.status(), await settingsRes.text()).toBe(200);
-
-    const agentsListRes = await page.request.get(
-      `/api/projects/${fixture.slug}/agents`,
-    );
-
-    expect(agentsListRes.status(), await agentsListRes.text()).toBe(200);
-    const agentsList = (await agentsListRes.json()) as {
-      attached: Array<{ linkId: string; review: unknown }>;
-    };
-    const devAttached = agentsList.attached.find(
-      (entry) => entry.linkId === devLinkId,
-    );
-
-    expect(devAttached?.review).toBeTruthy();
-
-    const linkRes = await page.request.patch(
-      `/api/projects/${fixture.slug}/agents/${encodeURIComponent(devAgentId)}`,
-      {
-        headers: { Origin: origin },
-        data: {
-          review: devAttached!.review,
-          taskParticipation: "automatic",
-        },
-      },
-    );
-
-    expect(linkRes.status(), await linkRes.text()).toBe(200);
-    const linkRow = await withE2EDb(
-      async (pool) =>
-        (
-          await pool.query<{ link_revision: number }>(
-            "SELECT link_revision FROM agent_project_links WHERE id=$1",
-            [devLinkId],
-          )
-        ).rows[0],
-    );
-
-    const automaticQualification = {
-      expectedInputRevision: 2,
-      expectedQualificationRevision: null,
-      requestKey: randomUUID(),
-      qualification: {
-        ...qualificationFixture(),
-        evidenceRefs: [
-          {
-            id: "repo",
-            kind: "repository",
-            reference: `main@${headSha}:README.md`,
-          },
-        ],
-      },
-      routing: {
-        targetKind: "agent",
-        attachmentId: devLinkId,
-        expectedLinkRevision: Number(linkRow.link_revision),
-        enqueue: true,
-      },
-    };
-    const submitQualification = () => page.request.post(
-      `/api/projects/${fixture.slug}/tasks/${created.taskId}/qualification`,
-      { headers: { Origin: origin }, data: automaticQualification },
-    );
-    const qual2 = await submitQualification();
-
-    expect([200, 201], await qual2.text()).toContain(qual2.status());
+    const { submitQualification, qual2 } = await armAssignment(page, assigned, 2);
     const replay = await submitQualification();
 
     expect([200, 201], await replay.text()).toContain(replay.status());
@@ -1984,12 +1865,15 @@ test.describe("Manual task admission through the real browser and controlled pro
     );
 
     expect(activity).toEqual({ total: 2, assessments: 2 });
+  });
 
+  test("requires same-origin consent before triage can replace an explicit assignment", async ({ page, baseURL }) => {
+    const { origin, created } = await seedAssignedTask(page, baseURL!);
     // Only an explicit same-origin request may replace the protected target.
     const triageUrl = `/api/projects/${fixture.slug}/tasks/${created.number}/send-to-triage`;
     const consent = {
       allowReassignment: true,
-      expectedInputRevision: 2,
+      expectedInputRevision: 1,
       expectedTargetRevision: 1,
       idempotencyKey: randomUUID(),
     };
@@ -2009,7 +1893,358 @@ test.describe("Manual task admission through the real browser and controlled pro
 
     expect(sameOrigin.status(), await sameOrigin.text()).toBe(200);
   });
+
+  test("shows a real queued launch waiting for an agent slot and binds the same request on release", async ({ page, baseURL }) => {
+    const assigned = await seedAssignedTask(page, baseURL!);
+    const { created, devLinkId, devAgentId } = assigned;
+    const { boardCard, workRow, taskHref, detailStatus, dialog } = assignedSurfaces(page, created);
+
+    await configureAssignment(page, assigned, { maxConcurrentRuns: 1 });
+    await qualifyAssignment(page, assigned);
+    const holdingRunId = randomUUID();
+
+    await withE2EDb(async (pool) => {
+      const client = await pool.connect();
+
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL maister.task_launch_writer = 'v3'");
+        await client.query(
+          `INSERT INTO runs (
+             id, project_id, run_kind, agent_kind, persistent,
+             agent_id, source_agent_id, agent_link_id,
+             agent_activity_snapshot, activity_sort_at, activity_timestamp_provenance,
+             status, flow_version, agent_workspace, trigger_source
+           ) VALUES (
+             $1, $2, 'agent', 'code_delivery', false,
+             $3, $3, $4,
+             $5::jsonb, now(), 'verified_creation',
+             'HumanWorking', 'agent', 'worktree', 'manual'
+           )`,
+          [
+            holdingRunId,
+            fixture.projectId,
+            devAgentId,
+            devLinkId,
+            JSON.stringify({
+              version: 1,
+              agentId: devAgentId,
+              definitionSha256: "c".repeat(64),
+            }),
+          ],
+        );
+        await client.query("COMMIT");
+      } catch (err) {
+        await client.query("ROLLBACK");
+        throw err;
+      } finally {
+        client.release();
+      }
+    });
+
+    let requestId: string;
+
+    try {
+      await page.goto(`/projects/${fixture.slug}`);
+      await openLaunch(page, "DAR-09 direct agent status");
+      const posted = page.waitForResponse((response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === "/api/task-launch-intents",
+      );
+
+      await dialog.getByRole("button", { name: "Launch", exact: true }).click();
+      const response = await posted;
+
+      expect(response.status(), await response.text()).toBe(202);
+      const receipt: TaskLaunchReceipt = await response.json();
+
+      requestId = receipt.intentId;
+      // V1 acceptance acknowledges the reservation. Its Location exposes the
+      // live capacity reason, including when the scheduler filtered it before LIMIT.
+      const location = response.headers().location;
+
+      expect(location).toBe(`/api/task-launch-intents/${requestId}`);
+      const status = await page.request.get(location);
+
+      expect(status.status(), await status.text()).toBe(200);
+      expect(await status.json()).toMatchObject({
+        intentId: requestId, state: "queued", queueReason: "launch_attachment_capacity_wait",
+      });
+      await expect.poll(() => launchRows(created.taskId), { timeout: 30_000 }).toMatchObject([
+        { id: requestId, state: "queued", run_id: null },
+      ]);
+      await page.goto(`/projects/${fixture.slug}`);
+      await expect(
+        boardCard.getByTestId("task-card-launch-status"),
+      ).toHaveText("Waiting for agent concurrency slot");
+
+      await page.goto("/work");
+      await expect(workRow.getByTestId("work-row-launch-status")).toHaveText(
+        "Waiting for agent slot",
+      );
+      await expect(workRow).toContainText("Track launch");
+
+      await page.goto(taskHref);
+      await expect(detailStatus).toHaveText(
+        "Waiting for agent concurrency slot",
+      );
+
+      await page
+        .getByTestId("task-primary-action")
+        .getByRole("button", { name: /^(Launch|Launch Flow)/ })
+        .first()
+        .click();
+      await expect(dialog).toBeVisible();
+      await expect(
+        dialog.getByTestId("task-launch-intent-status"),
+      ).toContainText(
+        "Waiting for a concurrency slot on the assigned project agent. This request will continue automatically.",
+      );
+      await page.keyboard.press("Escape");
+    } finally {
+      await withE2EDb(async (pool) => {
+        await pool.query(
+          "UPDATE runs SET status = 'Done', ended_at = now() WHERE id = $1",
+          [holdingRunId],
+        );
+      });
+    }
+
+    await expect.poll(() => launchRows(created.taskId), { timeout: 45_000 }).toMatchObject([
+      { id: requestId, run_id: expect.any(String) },
+    ]);
+    await page.goto(taskHref);
+    await expect(detailStatus).not.toHaveText("Waiting for agent concurrency slot");
+  });
+
+  for (const initiallyEnabled of [false, true]) {
+    test(`rejects a stale queue limit after another editor turns automatic launch ${initiallyEnabled ? "off" : "on"}`, async ({ page, baseURL }) => {
+      const assigned = await seedAssignedTask(page, baseURL!);
+      const { origin, created } = assigned;
+      const endpoint = `/api/projects/${fixture.slug}/settings`;
+
+      if (initiallyEnabled) await armAssignment(page, assigned, 1);
+      await page.goto(`/projects/${fixture.slug}?tab=settings`);
+      const editor = page.getByRole("region", { name: "Task queue", exact: true });
+      const limit = editor.getByLabel("Max auto runs in flight");
+
+      const save = editor.getByRole("button", { name: "Save", exact: true });
+      const warning = editor.getByRole("alert").filter({ hasText: "The queue settings changed" });
+      const original = initiallyEnabled
+        ? { edgeDrain: false, allowAgentAutoLaunch: true, maxInFlightAuto: 2 }
+        : null;
+
+      await limit.fill("8");
+      await expect(save).toBeEnabled();
+      // Hold the browser's actual save in transit until the other editor
+      // commits. Fresh server props can arrive while that draft is pending.
+      const gate = Promise.withResolvers<void>();
+      const started = page.waitForRequest((request) =>
+        request.method() === "PATCH" && new URL(request.url()).pathname === endpoint,
+      );
+
+      await page.route(endpoint, async (route) => {
+        await gate.promise;
+        await route.continue();
+      }, { times: 1 });
+      await save.click();
+      const attempt = await started;
+
+      try {
+        expect(attempt.postDataJSON()).toEqual({
+          expectedTaskQueueSettings: original, taskQueueSettings: { ...original, maxInFlightAuto: 8 },
+        });
+        if (initiallyEnabled) {
+          const result = await page.request.patch(endpoint, {
+            headers: { Origin: origin }, data: { taskQueueSettings: null },
+          });
+
+          expect(result.status(), await result.text()).toBe(200);
+        } else {
+          await armAssignment(page, assigned, 1);
+        }
+      } finally {
+        gate.resolve();
+      }
+      const stale = await attempt.response();
+
+      expect(stale?.status(), await stale?.text()).toBe(409);
+      expect(await stale?.json()).toMatchObject({ details: { reason: "task_queue_settings_changed" } });
+      await expect(warning).toBeVisible();
+      await expect(limit).toHaveValue("8");
+      await expect(save).toBeDisabled();
+      const state = await withE2EDb(async (pool) => (await pool.query(
+        `SELECT p.task_queue_settings AS settings, t.launch_mode AS mode, t.launch_armed_at IS NOT NULL AS armed
+         FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=$1`, [created.taskId],
+      )).rows[0]);
+
+      expect(state).toEqual({
+        settings: initiallyEnabled ? null : { edgeDrain: false, allowAgentAutoLaunch: true, maxInFlightAuto: 2 },
+        mode: initiallyEnabled ? null : "auto", armed: !initiallyEnabled,
+      });
+      await warning.getByRole("button", { name: "Load latest settings" }).click();
+      await expect(limit).toHaveValue(initiallyEnabled ? "" : "2");
+      await expect(warning).toBeHidden();
+      await limit.fill("5");
+      const saved = page.waitForResponse((response) => response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname === endpoint);
+
+      await save.click();
+      const committed = await saved;
+
+      expect(committed.request().postDataJSON().expectedTaskQueueSettings).toEqual(state.settings);
+      expect(committed.status(), await committed.text()).toBe(200);
+    });
+  }
 });
+
+type AssignedTask = Awaited<ReturnType<typeof seedAssignedTask>>;
+
+function assignedSurfaces(page: Page, created: AssignedTask["created"]) {
+  const boardCard = page
+    .getByRole("region", { name: "Task board", exact: true })
+    .getByText("DAR-09 direct agent status", { exact: true })
+    .locator("xpath=ancestor::article");
+
+  const taskHref = `/projects/${fixture.slug}/tasks/${created.number}`;
+
+  const workRow = page
+    .getByRole("main")
+    .getByRole("row")
+    .filter({ has: page.locator(`a[href="${taskHref}"]`) });
+
+  const detailStatus = page
+    .getByRole("main")
+    .getByTestId("task-detail-launch-status")
+    .filter({ visible: true });
+
+  const dialog = page.getByTestId("task-launch-dialog");
+
+  return { boardCard, workRow, taskHref, detailStatus, dialog };
+}
+
+async function qualifyAssignment(page: Page, { origin, created }: AssignedTask): Promise<void> {
+  const headSha = await git(fixture.repo, "rev-parse", "HEAD");
+  const qual1 = await page.request.post(
+    `/api/projects/${fixture.slug}/tasks/${created.taskId}/qualification`,
+    {
+      headers: { Origin: origin },
+      data: {
+        expectedInputRevision: 1,
+        expectedQualificationRevision: null,
+        requestKey: randomUUID(),
+        qualification: {
+          ...qualificationFixture(),
+          evidenceRefs: [
+            {
+              id: "repo",
+              kind: "repository",
+              reference: `main@${headSha}:README.md`,
+            },
+          ],
+        },
+      },
+    },
+  );
+
+  expect([200, 201], await qual1.text()).toContain(qual1.status());
+}
+
+async function configureAssignment(
+  page: Page,
+  { origin, devLinkId, devAgentId }: AssignedTask,
+  settings: { taskParticipation: "automatic" } | { maxConcurrentRuns: number },
+) {
+  const agentsListRes = await page.request.get(
+    `/api/projects/${fixture.slug}/agents`,
+  );
+
+  expect(agentsListRes.status(), await agentsListRes.text()).toBe(200);
+  const agentsList = (await agentsListRes.json()) as {
+    attached: Array<{ linkId: string; review: unknown }>;
+  };
+  const devAttached = agentsList.attached.find(
+    (entry) => entry.linkId === devLinkId,
+  );
+
+  expect(devAttached?.review).toBeTruthy();
+
+  const linkRes = await page.request.patch(
+    `/api/projects/${fixture.slug}/agents/${encodeURIComponent(devAgentId)}`,
+    {
+      headers: { Origin: origin },
+      data: {
+        review: devAttached!.review,
+        ...settings,
+      },
+    },
+  );
+
+  expect(linkRes.status(), await linkRes.text()).toBe(200);
+  const linkRow = await withE2EDb(
+    async (pool) =>
+      (
+        await pool.query<{ link_revision: number }>(
+          "SELECT link_revision FROM agent_project_links WHERE id=$1",
+          [devLinkId],
+        )
+      ).rows[0],
+  );
+
+  return linkRow;
+}
+
+async function armAssignment(page: Page, assigned: AssignedTask, expectedInputRevision: number) {
+  const { origin, devLinkId, created } = assigned;
+  const settingsRes = await page.request.patch(
+    `/api/projects/${fixture.slug}/settings`,
+    {
+      headers: { Origin: origin },
+      data: {
+        taskQueueSettings: {
+          edgeDrain: false,
+          allowAgentAutoLaunch: true,
+          maxInFlightAuto: 2,
+        },
+      },
+    },
+  );
+
+  expect(settingsRes.status(), await settingsRes.text()).toBe(200);
+
+  const linkRow = await configureAssignment(page, assigned, { taskParticipation: "automatic" });
+  const headSha = await git(fixture.repo, "rev-parse", "HEAD");
+
+  const automaticQualification = {
+    expectedInputRevision,
+    expectedQualificationRevision: null,
+    requestKey: randomUUID(),
+    qualification: {
+      ...qualificationFixture(),
+      evidenceRefs: [
+        {
+          id: "repo",
+          kind: "repository",
+          reference: `main@${headSha}:README.md`,
+        },
+      ],
+    },
+    routing: {
+      targetKind: "agent",
+      attachmentId: devLinkId,
+      expectedLinkRevision: Number(linkRow.link_revision),
+      enqueue: true,
+    },
+  };
+  const submitQualification = () => page.request.post(
+    `/api/projects/${fixture.slug}/tasks/${created.taskId}/qualification`,
+    { headers: { Origin: origin }, data: automaticQualification },
+  );
+  const qual2 = await submitQualification();
+
+  expect([200, 201], await qual2.text()).toContain(qual2.status());
+
+  return { submitQualification, qual2 };
+}
 
 async function seedPendingSupervisor(page: Page) {
   await enableAutomaticPlacement(page);

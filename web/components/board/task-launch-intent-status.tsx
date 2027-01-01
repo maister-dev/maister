@@ -109,7 +109,7 @@ export function TaskLaunchIntentStatus({
     >
       {uncertain ? (
         <p
-          className="rounded-md border border-amber-line bg-amber-soft p-3 text-sm text-amber"
+          className="rounded-md border border-attention/40 bg-attention-soft p-3 text-sm text-attention"
           role="alert"
         >
           {t("admission.uncertain")}
