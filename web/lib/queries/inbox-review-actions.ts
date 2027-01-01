@@ -791,14 +791,13 @@ async function settle(
   credential?: PersonalKnowledgeCredential,
 ): Promise<ReviewReceipt> {
   if (item.kind === "vault") await lockVaultSources(tx);
-  if (credential)
-    await readProposalReviewMetadata(
-      tx,
-      userId,
-      item,
-      credential,
-      "decisions:review",
-    );
+  await readProposalReviewMetadata(
+    tx,
+    userId,
+    item,
+    credential,
+    "decisions:review",
+  );
   const digest = createHash("sha256")
     .update(canonicalCommandJson(item))
     .digest("hex");

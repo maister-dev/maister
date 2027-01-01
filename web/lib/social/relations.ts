@@ -498,7 +498,7 @@ export async function getOpenRelationBlockers(
   }
 
   if (visibleProject && blockers.size > 0) {
-    log.debug({ tasksBlocked: blockers.size }, "[FIX:V12] applied viewer access to blocker references");
+    log.debug({ tasksBlocked: blockers.size }, "applied viewer access to blocker references");
   }
   return blockers;
 }

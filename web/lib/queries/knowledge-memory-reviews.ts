@@ -251,6 +251,7 @@ async function reviewPolicy(
   userId: string,
   view: ReviewView = "pending",
   scopes?: readonly string[],
+  target?: ReviewSelector,
 ) {
   await tx.execute(sql`SET LOCAL jit=off`);
   const principal = { kind: "user", userId } as const;
@@ -295,6 +296,7 @@ async function reviewPolicy(
         OR (bp.status='accepted' AND EXISTS (SELECT 1 FROM agent_memory_promotions promoted WHERE promoted.proposal_id=bp.id))
     FROM brain_proposals bp JOIN projects p ON p.id=bp.project_id AND p.archived_at IS NULL
     WHERE (${reviewState(sql`bp.status`, view)}) AND bp.kind NOT IN ('knowledge_add','knowledge_correct')
+      ${target ? (target.kind === "brain" ? sql`AND bp.id=${target.id}` : sql`AND false`) : sql``}
       AND CASE WHEN bp.status='pending' THEN (${canReviewBrain}) ELSE (${canReadBrain}) END
       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(bp.source_restrictions,'[]'::jsonb)) ref
         WHERE NOT (${knowledgeSourceReadPolicy(actor, sql`ref`)}))
@@ -304,8 +306,9 @@ async function reviewPolicy(
       kp.created_at,kp.project_id,kp.company_id,NULL::text,coalesce(p.name,'Company'),
       kp.knowledge_attribution->>'id',kp.status,kp.status='rejected' OR kp.published_record_id IS NOT NULL
     FROM knowledge_readable_proposals kp LEFT JOIN projects p ON p.id=kp.project_id
-    WHERE kp.status<>'pending' OR kp.inspection_action='review'
-      OR (${view === "detail"} AND kp.inspection_action='propose')`
+    WHERE (kp.status<>'pending' OR kp.inspection_action='review'
+      OR (${view === "detail"} AND kp.inspection_action='propose'))
+      ${target ? (target.kind === "knowledge" ? sql`AND kp.id=${target.id}` : sql`AND false`) : sql``}`
     : sql``;
 
   const vaultProjectAction = sql`CASE WHEN vp.state='pending'
@@ -332,7 +335,9 @@ async function reviewPolicy(
     LEFT JOIN agent_project_links l ON l.project_id=v.project_id AND l.agent_id=v.agent_id
     LEFT JOIN company_specialist_bindings b ON b.company_id=v.company_id AND b.agent_id=v.agent_id AND b.detached_at IS NULL
     LEFT JOIN company_specialist_binding_revisions reviewed ON (reviewed.binding_id,reviewed.revision)=(b.id,b.revision)
-    WHERE (${reviewState(sql`vp.state`, view)}) AND vp.state<>'redacted' AND (
+    WHERE (${reviewState(sql`vp.state`, view)}) AND vp.state<>'redacted'
+      ${target ? (target.kind === "vault" ? sql`AND vp.id=${target.id}` : sql`AND false`) : sql``}
+      AND (
       (p.id IS NOT NULL AND l.project_id IS NOT NULL AND (${vaultProjectAction})
         AND NOT EXISTS (SELECT 1 FROM unnest(vp.source_project_ids) source_id WHERE source_id IS DISTINCT FROM p.id))
       OR (v.company_id IS NOT NULL AND (${actor.user.role === "admin"} OR (vp.state<>'pending' AND (${vaultInstallationReader})))
@@ -345,11 +350,7 @@ async function reviewPolicy(
       AND ${vaultSourcePolicy(actor, ready)}${other}
   )`;
 
-  // Detail and decision paths recheck under their destination's native read lock.
-  if (view === "detail")
-    return sql`${policy}, current_reviews AS (SELECT * FROM review_candidates)`;
-
-  return authorizedReviewPolicy(tx, userId, policy);
+  return authorizedReviewPolicy(tx, userId, policy, target);
 }
 
 /** Filter the same authorized relation before pagination, counts and version digests.
@@ -358,12 +359,16 @@ async function authorizedReviewPolicy(
   tx: Db,
   userId: string,
   policy: SQL,
+  target?: ReviewSelector,
 ): Promise<SQL> {
+  const targetFilter = target
+    ? sql` AND c.kind=${target.kind} AND c.id=${target.id}`
+    : sql``;
   const governed = sql`${policy}, review_origins(kind,id,destination_kind,destination_id) AS (
     SELECT c.kind,c.id,'vault',c.id FROM review_candidates c
     JOIN agent_memory_proposals p ON p.id=c.id
     JOIN agent_memory_operations op ON op.id=p.operation_id
-    WHERE c.kind='vault' AND starts_with(op.principal_key,${reviewedVaultPrincipalPrefix})
+    WHERE c.kind='vault' AND starts_with(op.principal_key,${reviewedVaultPrincipalPrefix})${targetFilter}
     UNION ALL
     SELECT c.kind,c.id,d.kind,d.id FROM review_candidates c
     JOIN (${reviewedVaultPromotionOriginsSql()}) origin ON origin.proposal_id=c.id
@@ -372,7 +377,7 @@ async function authorizedReviewPolicy(
       (CASE WHEN c.kind='knowledge' THEN 'knowledge_add' ELSE 'brain' END,
        CASE WHEN origin.promoted THEN c.id END)
     ) d(kind,id)
-    WHERE c.kind IN ('brain','knowledge') AND d.id IS NOT NULL
+    WHERE c.kind IN ('brain','knowledge') AND d.id IS NOT NULL${targetFilter}
   )`;
   // A single approval may support many promotions. Lock its receipt once and
   // authorize its closure once for this transaction, failing closed on ambiguity.
@@ -415,7 +420,7 @@ async function authorizedReviewPolicy(
   }
 
   return sql`${governed}, current_reviews AS (
-    SELECT c.* FROM review_candidates c WHERE NOT EXISTS (
+    SELECT c.* FROM review_candidates c WHERE ${target ? sql`c.kind=${target.kind} AND c.id=${target.id} AND ` : sql``}NOT EXISTS (
       SELECT 1 FROM review_origins o WHERE o.kind=c.kind AND o.id=c.id
         AND NOT ((o.destination_kind||':'||o.destination_id)=ANY(${sql.param(permitted)}::text[]))
     )
@@ -576,7 +581,7 @@ export async function readProposalReviewMetadata(
       "UNAUTHORIZED",
       "Token scope does not permit this proposal kind",
     );
-  const policy = await reviewPolicy(tx, userId, "detail", scopes);
+  const policy = await reviewPolicy(tx, userId, "detail", scopes, selection);
   const [row] = (
     await tx.execute<ReviewRow>(sql`${policy} SELECT ${columns} FROM current_reviews
     WHERE kind=${selection.kind} AND id=${selection.id}`)

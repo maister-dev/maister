@@ -123,7 +123,7 @@ async function retainEvidenceSources(
   await recordKnowledgeDisclosure(tx, consumer, restrictions);
   log.debug(
     { runId: principal.runId, sourceCount: restrictions.length },
-    "[FIX:P08] agent task evidence sources retained for viewer authorization",
+    "agent task evidence sources retained for viewer authorization",
   );
 }
 
@@ -307,7 +307,7 @@ export async function validateAgentTaskEvidenceReferences(
       if (!isEvidenceUnavailable(error)) throw error;
       log.warn(
         { runId, code: error.code, reason: error.details?.reason },
-        "[FIX:P08] agent_task non-artifact evidence reference refused",
+        "agent_task non-artifact evidence reference refused",
       );
 
       return {

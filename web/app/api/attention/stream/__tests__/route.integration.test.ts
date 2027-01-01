@@ -1862,28 +1862,133 @@ it("IT-DTA-09 wakes authorized open pages on target-only task edits and particip
 
 it("invalidates the legacy Review decision when its task target changes", async () => {
   const controller = new AbortController();
+  const isolatedTask = randomUUID();
+  const isolatedRun = randomUUID();
+
+  await pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
+     VALUES ($1, $2, 998, 'Isolated legacy task', 'p', $3, 'Backlog', 'Backlog')`,
+    [isolatedTask, fx.project, fx.flow],
+  );
+  await pool.query(
+    `INSERT INTO runs (id, task_id, project_id, flow_id, status, flow_version)
+     VALUES ($1, $2, $3, $4, 'Review', 'v1.0.0')`,
+    [isolatedRun, isolatedTask, fx.project, fx.flow],
+  );
+
   const response = await GET(scopedRequest(controller));
   const reader = response.body!.getReader();
 
   try {
-    expect((await readFrame(reader)).data?.decisions).toBe(1);
+    expect((await readFrame(reader)).data?.decisions).toBe(2);
     await pool.query(
       "UPDATE tasks SET flow_id = NULL, target_revision = target_revision + 1, target_source = 'explicit' WHERE id = $1",
-      [fx.task],
+      [isolatedTask],
     );
     const tick = await readFrame(reader);
 
     expect(tick.data).toMatchObject({
-      decisions: 0,
+      decisions: 1,
       changed: expect.arrayContaining(["decisions", "work", "activity"]),
     });
     expect(tick.data).not.toHaveProperty("scope");
   } finally {
     controller.abort();
     await reader.cancel();
-    await pool.query(
-      "UPDATE tasks SET flow_id = $1, target_revision = 0, target_source = 'legacy' WHERE id = $2",
-      [fx.flow, fx.task],
-    );
+    await pool.query("DELETE FROM runs WHERE id = $1", [isolatedRun]);
+    await pool.query("DELETE FROM tasks WHERE id = $1", [isolatedTask]);
   }
 });
+
+it("keeps selectedReviewVersion silent on Attention SSE for a source-revoked conversation export", async () => {
+  const controller = new AbortController();
+  const cutoff = setTimeout(() => controller.abort(), 8000);
+  const agentId = `sse-revoked:${randomUUID().slice(0, 8)}`;
+  const linkId = randomUUID();
+  const vaultId = randomUUID();
+  const opId = randomUUID();
+  const proposalId = randomUUID();
+
+  await pool.query(
+    `INSERT INTO agent_memory_cutover(generation) VALUES (1) ON CONFLICT DO NOTHING`,
+  );
+  await pool.query(
+    `INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled)
+     VALUES ($1,'sse','v1','git','SSE Agent','Fixture','none','session','[]','read_only','/unused/sse.md',true)`,
+    [agentId],
+  );
+  await pool.query(
+    `INSERT INTO agent_project_links(id,project_id,agent_id,enabled,memory_enabled)
+     VALUES ($1,$2,$3,true,true)`,
+    [linkId, fx.project, agentId],
+  );
+  await pool.query(
+    `UPDATE project_members SET role='admin' WHERE project_id=$1 AND user_id=$2`,
+    [fx.project, fx.member],
+  );
+  await pool.query(
+    `INSERT INTO agent_memory_vaults(id,project_id,agent_id)
+     VALUES ($1,$2,$3)`,
+    [vaultId, fx.project, agentId],
+  );
+  await pool.query(
+    `INSERT INTO agent_memory_operations(id,vault_id,principal_key,request_key,command_kind,command_digest,outcome)
+     VALUES ($1,$2,'reviewed-project-vault:'||$3,$1,'create',repeat('a',64),'pending')`,
+    [opId, vaultId, linkId],
+  );
+  await pool.query(
+    `INSERT INTO agent_memory_proposals(id,vault_id,operation_id,state,version,changes,author,source_project_ids,source_restrictions)
+     VALUES ($1,$2,$3,'pending',1,'[{"path":"/memories/revoked.md","kind":"created","beforeRevisionId":null}]'::jsonb,
+       jsonb_build_object('kind','human','userId',$4::text),ARRAY[$5::text],'[]'::jsonb)`,
+    [proposalId, vaultId, opId, fx.member, fx.project],
+  );
+  // No valid conversation receipt exists for this reviewed-conversation proposal,
+  // so authorizedReviewPolicy withholds it as source-revoked.
+  const response = await GET(
+    new NextRequest(
+      `http://localhost/api/attention/stream?reviewProtocol=1&reviewKind=vault&reviewId=${proposalId}`,
+      { signal: controller.signal },
+    ),
+  );
+  const reader = response.body!.getReader();
+
+  try {
+    const initial = await readFrame(reader);
+
+    expect(initial.data?.reviews).toBe(0);
+
+    await pool.query(
+      `UPDATE agent_memory_proposals
+       SET state = 'rejected', version = 2, decided_at = now(), reviewer_id = $2, decision_key = $3
+       WHERE id = $1`,
+      [proposalId, fx.member, randomUUID()],
+    );
+    await pool.query(
+      `SELECT pg_notify('maister_attention_wake', '{"kind":"policy"}')`,
+    );
+
+    const unexpected = readFrame(reader);
+
+    expect(
+      await Promise.race([
+        unexpected,
+        new Promise((resolve) => setTimeout(resolve, 400)),
+      ]),
+    ).toBeUndefined();
+  } finally {
+    clearTimeout(cutoff);
+    controller.abort();
+    await reader.cancel();
+    await pool.query(
+      `UPDATE project_members SET role='member' WHERE project_id=$1 AND user_id=$2`,
+      [fx.project, fx.member],
+    );
+    await pool.query("DELETE FROM agent_memory_proposals WHERE id=$1", [
+      proposalId,
+    ]);
+    await pool.query("DELETE FROM agent_memory_operations WHERE id=$1", [opId]);
+    await pool.query("DELETE FROM agent_memory_vaults WHERE id=$1", [vaultId]);
+    await pool.query("DELETE FROM agent_project_links WHERE id=$1", [linkId]);
+    await pool.query("DELETE FROM agents WHERE id=$1", [agentId]);
+  }
+}, 15_000);

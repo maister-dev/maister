@@ -8,12 +8,14 @@ import { getKnowledgeRecord } from "@/lib/brain/knowledge-records";
 import { getKnowledgeWitness } from "@/lib/brain/knowledge-witnesses";
 import { concludeBrainProposal } from "@/lib/brain/proposals";
 import {
+  decideProposalReview,
   decideProposalReviewBatch,
   getProposalReviewDetail,
 } from "@/lib/queries/inbox-review-actions";
 import {
   listProposalReviews,
   readProposalReviewCounter,
+  readProposalReviewMetadata,
 } from "@/lib/queries/knowledge-memory-reviews";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { seedActiveUser } from "@/test-support/librarian-seed";
@@ -364,6 +366,21 @@ it("IT-PAI-05 distinguishes accepted Brain state from one authorized, published 
       expect(await readProposalReviewCounter(tx, reviewer)).toMatchObject({
         reviews: 0,
       });
+      await expect(
+        readProposalReviewMetadata(tx, reviewer, selection),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "agent_memory_unavailable" },
+      });
+      await expect(
+        getProposalReviewDetail(tx, reviewer, selection, {
+          cursor: "invalid-cursor",
+          outcomeCursor: "invalid-outcome",
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "agent_memory_unavailable" },
+      });
       await tx.execute(sql`ROLLBACK TO SAVEPOINT before_origin_loss`);
     });
     const detail = await getProposalReviewDetail(db, reviewer, selection);
@@ -382,18 +399,52 @@ it("IT-PAI-05 distinguishes accepted Brain state from one authorized, published 
       "PRIVATE",
     ])
       expect(JSON.stringify(detail)).not.toContain(hidden);
+    const brainRequestKey = randomUUID();
     const decision = await decideProposalReviewBatch(db, reviewer, [
       {
         ...selection,
         decision: "accept",
         expectedVersion: detail.version,
-        requestKey: randomUUID(),
+        requestKey: brainRequestKey,
       },
     ]);
 
     expect(decision.results).toMatchObject([
       { status: "applied", replayed: false },
     ]);
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SAVEPOINT before_brain_replay_revoke`);
+      await tx.execute(sql`DELETE FROM runs WHERE id=${origin.turnId}`);
+      await tx.execute(
+        sql`DELETE FROM project_agent_conversations WHERE id=${origin.conversationId}`,
+      );
+      await expect(
+        decideProposalReview(tx, reviewer, {
+          ...selection,
+          decision: "reject",
+          reason: "mismatched replay after revocation",
+          expectedVersion: detail.version,
+          requestKey: brainRequestKey,
+        }),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "agent_memory_unavailable" },
+      });
+      await expect(
+        decideProposalReviewBatch(tx, reviewer, [
+          {
+            ...selection,
+            decision: "reject",
+            reason: "mismatched replay after revocation",
+            expectedVersion: detail.version,
+            requestKey: brainRequestKey,
+          },
+        ]),
+      ).resolves.toEqual({
+        results: [{ status: "unavailable", replayed: false, receiptId: null }],
+      });
+      await tx.execute(sql`ROLLBACK TO SAVEPOINT before_brain_replay_revoke`);
+    });
     expect(await state()).toMatchObject({
       replayed: true,
       receipt: { ...stateProposal, state: "accepted", revision: null },

@@ -141,7 +141,7 @@ function attribution(access: VaultAccess): KnowledgeAttribution {
   return { kind: "user", id: author.userId, runId: null, attemptId: null };
 }
 
-async function authorizePromotionNote(
+export async function authorizePromotionNote(
   tx: Db,
   access: VaultAccess,
   principal: KnowledgePrincipal,

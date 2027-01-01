@@ -40,6 +40,7 @@ import {
   systemCloseActiveAssignmentsForRun,
 } from "@/lib/assignments/service";
 import { requireProjectAction } from "@/lib/authz";
+import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { assignments, hitlRequests, runs } from "@/lib/db/schema";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
@@ -642,6 +643,17 @@ export async function authorizeRespondToHitlRunAccess(
     }
   } else if (actor.projectId !== runRow.projectId) {
     throw new MaisterError("UNAUTHORIZED", "actor project mismatch");
+  }
+
+  if (typeof runRow.companyId !== "string" && runRow.projectId) {
+    const recipient =
+      actor.kind === "user"
+        ? actor.personalTokenId
+          ? ({ kind: "token", tokenId: actor.personalTokenId } as const)
+          : ({ kind: "user", userId: actor.userId } as const)
+        : ({ kind: "token", tokenId: actor.tokenId } as const);
+
+    await assertRunKnowledgeDisclosure(db, recipient, runId);
   }
 }
 

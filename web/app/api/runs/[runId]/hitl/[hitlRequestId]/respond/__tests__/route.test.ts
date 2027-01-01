@@ -46,6 +46,14 @@ vi.mock("@/lib/services/human-hitl-authority", async (importOriginal) => ({
   authorizeReviewFeedback: vi.fn(),
 }));
 
+vi.mock("@/lib/brain/knowledge-run-disclosure", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/brain/knowledge-run-disclosure")
+  >()),
+  assertRunKnowledgeDisclosure: vi.fn(async () => undefined),
+  authorizeRunKnowledgeDisclosure: vi.fn(async () => []),
+}));
+
 vi.mock("@/lib/review-comments/feedback-packet", () => ({
   assertReviewFeedbackPresent: vi.fn(),
   buildReviewFeedbackPreview: vi.fn(async () => ({

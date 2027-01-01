@@ -22,6 +22,14 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { respondToHitl, HitlActor } from "@/lib/services/hitl";
 
+vi.mock("@/lib/brain/knowledge-run-disclosure", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/brain/knowledge-run-disclosure")
+  >()),
+  assertRunKnowledgeDisclosure: vi.fn(async () => undefined),
+  authorizeRunKnowledgeDisclosure: vi.fn(async () => []),
+}));
+
 type Row = Record<string, unknown>;
 type Tables = {
   runs: Row[];

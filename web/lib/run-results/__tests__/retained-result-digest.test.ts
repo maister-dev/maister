@@ -9,16 +9,30 @@ describe("retained report artifact versions", () => {
 
   it("refuses bare IDs for implicit reports, explicit references and mixed sets", () => {
     const other = { ...report, id: "versioned", hash: sha256 };
+    const hashMismatch = {
+      ok: false,
+      reason: "artifact_hash_mismatch",
+      artifactId: report.id,
+    } as const;
 
-    expect(computeBoundResultArtifactSetToken([], [report]).ok).toBe(false);
-    expect(computeBoundResultArtifactSetToken(refs, [report]).ok).toBe(false);
-    expect(computeBoundResultArtifactSetToken([], [other, report]).ok).toBe(
-      false,
+    expect(computeBoundResultArtifactSetToken([], [report])).toEqual(
+      hashMismatch,
+    );
+    expect(computeBoundResultArtifactSetToken(refs, [report])).toEqual(
+      hashMismatch,
+    );
+    expect(computeBoundResultArtifactSetToken([], [other, report])).toEqual(
+      hashMismatch,
     );
   });
 
   it("requires an unambiguous digest that agrees with a pinned reference", () => {
     const row = { ...report, locator: { sha256 } };
+    const hashMismatch = {
+      ok: false,
+      reason: "artifact_hash_mismatch",
+      artifactId: report.id,
+    } as const;
 
     expect(computeBoundResultArtifactSetToken(refs, [row])).toEqual({
       ok: true,
@@ -26,19 +40,18 @@ describe("retained report artifact versions", () => {
       token: `report:${sha256}`,
     });
     expect(
-      computeBoundResultArtifactSetToken(refs, [{ ...report, hash: "invalid" }])
-        .ok,
-    ).toBe(false);
+      computeBoundResultArtifactSetToken(refs, [{ ...report, hash: "invalid" }]),
+    ).toEqual(hashMismatch);
     expect(
       computeBoundResultArtifactSetToken(refs, [
         { ...row, hash: "b".repeat(64) },
-      ]).ok,
-    ).toBe(false);
+      ]),
+    ).toEqual(hashMismatch);
     expect(
       computeBoundResultArtifactSetToken(
         [{ artifactId: report.id, sha256: "b".repeat(64) }],
         [row],
-      ).ok,
-    ).toBe(false);
+      ),
+    ).toEqual(hashMismatch);
   });
 });

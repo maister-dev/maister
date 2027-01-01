@@ -144,7 +144,7 @@ export async function loadRunPublicResult(
   if (resultStatus === "valid" && !includeValue) {
     log.warn(
       { runId, reason: "viewer_lacks_repo_read" },
-      "[FIX:P29] withholding agent_task result payload for viewer lacking readRepoFiles",
+      "withholding agent_task result payload for viewer lacking readRepoFiles",
     );
   }
 

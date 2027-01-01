@@ -410,7 +410,7 @@ async function inspectRunSources(
       recipientKind: recipient.kind,
       sourceChecks,
     },
-    "[FIX:P09] execution source authority checked before derived disclosure",
+    "execution source authority checked before derived disclosure",
   );
 
   return restrictions;

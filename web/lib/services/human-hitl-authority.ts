@@ -42,15 +42,20 @@ export async function authorizePersonalHumanAnswerSource(
   attribution: HumanAnswerAttribution | null,
   runId: string,
 ): Promise<void> {
-  if (attribution?.answeredVia === "personal_token")
-    await authorizeRunKnowledgeDisclosure(
-      tx,
-      {
-        kind: "token",
-        tokenId: attribution.tokenId,
-      },
-      runId,
-    );
+  if (!attribution) return;
+  await authorizeRunKnowledgeDisclosure(
+    tx,
+    attribution.answeredVia === "personal_token"
+      ? {
+          kind: "token",
+          tokenId: attribution.tokenId,
+        }
+      : {
+          kind: "user",
+          userId: attribution.ownerUserId,
+        },
+    runId,
+  );
 }
 
 /** Review packets contain repository excerpts and can be injected into the next attempt. */

@@ -6,7 +6,6 @@ import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 
 import { seedReviewableTurn } from "@/test-support/conversation-changes";
-import { raceBehindLock } from "@/test-support/conversation-concurrency";
 import { readBindingImpact } from "@/lib/agents/binding-review";
 import { detachAgent } from "@/lib/agents/project-links";
 import {
@@ -18,7 +17,10 @@ import {
   seedProject,
   seedProjectRow,
 } from "@/test-support/execution-host-seed";
-import { holdDatabaseWrite } from "@/test-support/fault-barriers";
+import {
+  holdDatabaseWrite,
+  raceBehindLock,
+} from "@/test-support/fault-barriers";
 import { seedActiveUser } from "@/test-support/librarian-seed";
 import {
   startMainAndBrainPostgresTestDb,
