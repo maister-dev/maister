@@ -85,7 +85,10 @@ target branch and its launch-time commit. Review can authorize a newer commit
 on that same target through `reviewedTargetCommit`. It cannot change the
 destination lease, base branch, predecessor or PR identity. If the target moves
 again, refresh Review and confirm the updated target. A missing or unverified
-target blocks a new push.
+target blocks a new push. If the supervisor has already confirmed the PR
+update and Web finalization was interrupted, Retry verification can finish
+the same command after the target disappears. The command, claim, reviewer,
+source and original PR must still match.
 
 The [Git panel](../../web/components/workbench/git-panel-publish.tsx) binds
 confirmation to the displayed Run, candidate head, target head, destination,
@@ -101,6 +104,9 @@ the candidate, review digest, destination lease, linked PR and the separate
 `updateExisting.baseRef` and `baseCommit` immediately before a new effect.
 An older command without the base pair may reconcile an observed push only.
 Local publication reads the live integration branch immediately before push.
+Every branch push excludes tags and recursive submodule pushes. Local
+handoff and publication check nested checkouts even when repository display
+settings hide their changes.
 
 A private checkout or verified archive at a different commit blocks reuse
 of the old publication. The reviewer must preserve and reconcile the change.

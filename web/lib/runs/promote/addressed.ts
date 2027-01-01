@@ -170,6 +170,9 @@ export function previousPayloadMatches(
         "sha256:" + parsed.data.reviewDigest === reviewed.fingerprint) &&
       publication === "push" &&
       input.confirmExistingBranchUpdate !== undefined &&
+      expected.targetRef === `refs/heads/${input.confirmExistingBranchUpdate.remoteBranch}` &&
+      (updateExisting.pullRequest?.number ?? null) ===
+        (input.confirmExistingBranchUpdate.expectedPrNumber ?? null) &&
       updateExisting.predecessorRunId ===
         input.confirmExistingBranchUpdate.predecessorRunId &&
       updateExisting.expectedPriorHead.toLowerCase() ===
@@ -435,15 +438,6 @@ export async function inspectAddressedPromotion(
       { details: { reason: "review_source_required" } },
     );
 
-  if (!branchDelivery && !input.reviewedTargetCommit)
-    throw new MaisterError(
-      "PRECONDITION",
-      "Confirm the target commit from Review",
-      {
-        details: { reason: "reviewed_target_required" },
-      },
-    );
-
   const [previous] = await tx
     .select()
     .from(executionCommands)
@@ -457,6 +451,22 @@ export async function inspectAddressedPromotion(
     )
     .orderBy(desc(sql`(${executionCommands.payload}->>'fence')::bigint`))
     .limit(1);
+
+  // A verified PR update may have lost its integration branch after the
+  // supervisor finished. Only its exact, completed command can skip a new
+  // target review. The replay guard below still checks the owner and payload.
+  const receipt = workspace.branchDelivery?.continuationReceipt;
+  const completedPrUpdate = replay && pullRequest && branchContinuation?.predecessor.pr &&
+    previous?.state === "succeeded" && previous.transportState !== "reconciliation_required" &&
+    receipt?.commandId === previous.id && receipt.promotionAttemptId === workspace.promotionAttemptId &&
+    receipt.expectedNewHead === reviewed.head;
+
+  if (!branchDelivery && !input.reviewedTargetCommit && !completedPrUpdate)
+    throw new MaisterError(
+      "PRECONDITION",
+      "Confirm the target commit from Review",
+      { details: { reason: "reviewed_target_required" } },
+    );
 
   const base: AddressedFlowBase = {
     run: promotionRun,

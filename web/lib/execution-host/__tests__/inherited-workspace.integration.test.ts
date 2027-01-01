@@ -3568,7 +3568,9 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
   });
 }, 60_000);
 
-it.each(["publish_branch", "pull_request"] as const)("confirms and replays an existing branch update on the owning supervisor (%s)", async (strategy) => {
+it.each(["publish_branch", "pull_request", "pull_request_missing_target"] as const)("confirms and replays an existing branch update on the owning supervisor (%s)", async (scenario) => {
+  const missingTarget = scenario === "pull_request_missing_target";
+  const strategy = missingTarget ? "pull_request" : scenario;
   const {
     db,
     base,
@@ -3673,6 +3675,11 @@ printf '%s' '${state(head)}' > ../../pr-state.json
       { params: Promise.resolve({ runId }) },
     );
 
+  if (missingTarget) {
+    expect(await (await send()).json()).toMatchObject({ details: { reason: "reviewed_target_required" } });
+    expect((await listCommandsForRun(db, runId)).filter(({ kind }) => kind === "workspace.publish")).toHaveLength(0);
+  }
+
   // Advance the integration branch after Web has read it, before the host runs Git.
   const readTarget = workspacePreparation.readAddressedWorkspacePublicationTarget;
   const observation = vi.spyOn(workspacePreparation, "readAddressedWorkspacePublicationTarget")
@@ -3734,7 +3741,16 @@ printf '%s' '${state(head)}' > ../../pr-state.json
   expect(await (await refresh()).json()).toMatchObject({
     branchContinuation: { liveRemoteHead: head, hasConflict: false },
   });
-  const response = await send(advanced);
+  if (missingTarget) {
+    await git(repository, "checkout", "--detach", advanced);
+    await git(repository, "update-ref", "-d", witness.target.ref, advanced);
+    expect(await (await refresh()).json()).toMatchObject({
+      targetHead: null,
+      branchContinuation: { liveRemoteHead: head, hasConflict: false, reviewedSource: { head } },
+    });
+  }
+  const beforeReplay = await git(repository, "reflog", "show", "--format=%H", witness.published.ref);
+  const response = await send(missingTarget ? undefined : advanced);
   const result = await response.json();
 
   expect(response.status, JSON.stringify(result)).toBe(200);
@@ -3742,7 +3758,13 @@ printf '%s' '${state(head)}' > ../../pr-state.json
     ? { pullRequestUrl: pr.url, prNumber: pr.number }
     : { commit: head, publication: { remoteBranch: branch } });
   expect(await git(repository, "rev-parse", "refs/heads/" + branch)).toBe(head);
-  expect(await git(repository, "rev-parse", "refs/heads/main")).toBe(advanced);
+  expect(await git(repository, "reflog", "show", "--format=%H", witness.published.ref)).toBe(beforeReplay);
+  if (missingTarget && root) {
+    expect(await git(repository, "branch", "--list", "main")).toBe("");
+    await expect(stat(join(root, "pr-created"))).rejects.toMatchObject({ code: "ENOENT" });
+  } else {
+    expect(await git(repository, "rev-parse", "refs/heads/main")).toBe(advanced);
+  }
   const settled = await readWorkspace();
 
   expect(settled.branchDelivery).toMatchObject({
