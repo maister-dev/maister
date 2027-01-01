@@ -57,7 +57,7 @@ description: Reviews historical work
 kind: code_delivery
 mode: session
 workspace: none
-platform_mcp: false
+platform_mcp: true
 triggers: [manual]
 risk_tier: read_only
 ---
@@ -147,6 +147,9 @@ export async function exerciseConversationJourney(
   expect(result).toMatchObject({ runId, revision: "1" });
   await expect(panel.getByTestId("conversation-review")).toContainText(
     result.handle,
+  );
+  await expect(panel.getByTestId("conversation-profile-comparison")).toContainText(
+    runId.slice(0, 8),
   );
   const [send] = await Promise.all([
     page.waitForResponse(

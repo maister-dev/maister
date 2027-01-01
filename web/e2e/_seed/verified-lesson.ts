@@ -71,7 +71,7 @@ export async function prepareLessonAgents({
       inventory: {
         skills: [],
         agents: [],
-        platformAgents: ["designer", "dev"],
+        platformAgents: ["designer", "developer"],
       },
     };
 
@@ -83,7 +83,7 @@ export async function prepareLessonAgents({
       "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES ($1,$2,'pkg-1',$3)",
       [randomUUID(), bound.project_id, name],
     );
-    for (const stem of ["designer", "dev"]) {
+    for (const stem of manifest.inventory.platformAgents) {
       const source = path.join(installed, "maister-agents", stem + ".md");
 
       await writeFile(
@@ -109,7 +109,7 @@ Write the requested report. Read relevant deployment conventions using memory.
     }
     await client.query(
       "UPDATE agent_project_links SET memory_enabled=true,memory_write_policy='review' WHERE project_id=$1 AND agent_id=$2 RETURNING id",
-      [bound.project_id, name + ":dev"],
+      [bound.project_id, name + ":developer"],
     );
     await client.query(
       "UPDATE agent_project_links SET memory_enabled=true,memory_write_policy='review' WHERE id=$1",

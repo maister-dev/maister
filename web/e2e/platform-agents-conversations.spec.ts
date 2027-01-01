@@ -389,7 +389,23 @@ for (const locale of ["en", "ru"] as const) {
           ]).size,
         ).toBe(5);
 
-        await openThread(taskThread);
+        await page.goto(listUrl);
+        const search = list.getByRole("searchbox");
+        const found = list.locator(`a[href$="/conversations/${taskThread}"]`);
+        const other = list.locator(`a[href$="/conversations/${generalId}"]`);
+
+        await expect(other).toBeVisible();
+        await search.fill("private draft task");
+        await search.press("Enter");
+        await expect(other).toHaveCount(0);
+        await expect(found).toBeVisible();
+        expect([...new URL(page.url()).searchParams.values()]).not.toContain("private draft task");
+        await page.reload();
+        await expect(search).toHaveValue("private draft task");
+        await expect(found).toBeVisible();
+        await expect(other).toHaveCount(0);
+        await found.click();
+        await page.waitForURL((url) => url.pathname.endsWith("/conversations/" + taskThread));
         await page.reload();
         const turn = main.getByTestId("conversation-turn");
         await expect(turn).toHaveCount(1);
