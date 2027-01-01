@@ -12012,13 +12012,16 @@ paths:
         (`assertEvidenceReady(runId, "review")`). For merge and PR delivery:
         `reviewedTargetCommit` MUST equal the live target HEAD unless
         `allowTargetDrift` is set, else `PRECONDITION` (the target advanced
-        since review). A body omitting `reviewedTargetCommit` is refused
-        `PRECONDITION` — never promoted blind.
+        since review). A new effect without `reviewedTargetCommit` is refused
+        with `PRECONDITION`. Verification of an already completed supervisor
+        PR update can use the matching retained command if the target is gone.
 
         Manual branch publication from a supervisor-owned workspace also
         requires `reviewedSource` with the exact HEAD and sealed Review
         fingerprint. An omitted source returns `review_source_required`
         and a mismatched source returns `review_source_changed` at HTTP 409.
+        After `fresh_branch_required`, review the candidate again and submit
+        an unused `freshBranchName` for the same correction Run.
 
         On success all strategies terminate the run at `Done` (no new run
         status); `pull_request` additionally records `pullRequestUrl`/`prNumber`.
@@ -51670,6 +51673,16 @@ components:
             Optional target-branch override. Server-validated against the
             project branch allow-list; for flow runs it may differ from the
             base branch. Defaults to the workspace's stored target branch.
+        freshBranchName:
+          type: string
+          minLength: 1
+          maxLength: 255
+          pattern: '^[A-Za-z0-9_./-]+$'
+          description: |
+            Public branch on origin for a supervisor-owned correction that has
+            no existing publication or continuation. Requires a reviewed source
+            and a valid dedicated Git branch name. Creation uses an empty lease.
+            A retry cannot redirect a claimed command or change a published name.
         reviewedTargetCommit:
           type: string
           minLength: 7
@@ -51681,10 +51694,11 @@ components:
             promotions — compared to the live target HEAD at claim time
             (optimistic concurrency). A mismatch is refused `PRECONDITION`
             ("target advanced since review") unless `allowTargetDrift` is set;
-            a manual flow body omitting it is refused `PRECONDITION`, never
-            promoted blind. For ADR-257 submit the refreshed integration
+            a manual flow body omitting it is refused `PRECONDITION` for a new
+            publication. For ADR-257 submit the refreshed integration
             target HEAD, including for branch-only delivery. The stored target
-            witness can only authorize an unchanged target.
+            witness can only authorize an unchanged target. A completed
+            supervisor PR update may be verified without this field.
         reviewedSource:
           type: object
           additionalProperties: false
