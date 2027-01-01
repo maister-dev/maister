@@ -592,7 +592,12 @@ installed system before claiming [EDGE-PAC-02](system-analytics/project-agent-co
 
 The `nativeSubagentsDenied` field records denial of native delegation tools.
 The [adapter monitor](../supervisor/native/maister-conversation-adapter.cjs)
-also inspects the process tree every 50 ms. A short-lived descendant can
+also inspects the process tree every 50 ms. The pinned v1 adapter may run
+one streaming SDK session and one concurrent `auth status --json` probe.
+Both must be direct children using the pinned executable. The probe may
+prepend only the exact supervisor-issued session settings. A different
+command, duplicate session or duplicate probe terminates the scope.
+A short-lived descendant can
 exit between samples. Treat the monitor as a detection signal and require
 independent installed-host evidence for process confinement before rollout.
 

@@ -15,7 +15,7 @@ The [launch witness](../db/task-launch-domain.md), [Run and sessions](../db/runs
 | Stage | Required transition | If proof fails |
 | --- | --- | --- |
 | Selection | Verify task, stamped primary, original agent and dated closure, even after reopening. Settled work can instead select a proven participant without implying acceptance. | Reject a mismatched parent. A task without attempts offers context only. Never steer a live Run. |
-| Preview | Resolve native access, freeze explicit selection and summarize differences from today's profile. | Label absent historical bytes as a gap while the parent remains readable. |
+| Preview | Resolve native access and freeze the explicit selection. Return `profileComparisons` by task and Run before sending. Compare the retained definition digest, instruction digest, runner and model with the current profile. Bind the comparisons to the proof. | Show `same`, `changed` or `unknown` independently per field. Use `unknown` for missing witnesses. An empty array means there was no Run to compare. Omit raw instructions and digests from the comparison. |
 | Dispatch | Recheck user and execution principal, exact selection and all dependencies. Pass delimited data with local handles. | Require a fresh preview on drift. Refuse overflow before execution. |
 | Settlement | Validate `AnswerV1` and reauthorize every dependency. | Withhold unsupported content as `invalid_answer`. An honest limitation alone can be valid. |
 | Inspection | Resolve a cited handle at its original revision and range under current grants. | Conceal the whole derivative on access loss or unverifiable lineage. Never substitute the latest head. |

@@ -18,7 +18,7 @@ These facts can coexist in a task group. A change to one leaves all other witnes
 
 | Fact | Evidence to add it | When the task changes |
 | --- | --- | --- |
-| Current target | Same-project `tasks.assignedAgentLinkId` and target revision, even if disabled or waiting | Reassignment ends this role. The human assignee is separate. |
+| Current target | Same-project `tasks.assignedAgentLinkId` and target revision, even if disabled or waiting | Reassignment ends this role. Task ownership stays distinct from creator, question recipient and acceptance actors. |
 | Former target | Witnessed change with actor, time and target revisions | For old rows accept only a unique corroborating link or immutable execution witness. Leave ambiguity unattributed. |
 | Primary execution | Task, target, source, `executionRole=primary` and allocated `primaryAttemptNumber` agree | Keep gaps and retries. Highest stamped attempt wins even if a helper finished later. Preserve legacy unnumbered work as such. |
 | Participation | Explicit helper role, qualification, Flow origin or revision-bound specialist input | Keep the actual role even if the helper later becomes primary. |

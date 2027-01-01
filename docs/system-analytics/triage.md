@@ -88,9 +88,13 @@ for target authority and publication rules.
   the polymorphic scheduler clock (budget 1, 60 s cadence) that launches
   eligible triaged tasks targeting either a Flow or an explicitly authorized
   automatic agent attachment. See [scheduler.md](scheduler.md).
-- **Discovery MCP tools** (Implemented) — `flow_list` + `runner_list`, read-only
-  facade tools backed by new ext GETs, gated by token scopes `flows:read` /
-  `runners:read`. See [external-operations.md](external-operations.md).
+- **Discovery MCP tools** (Implemented) — `task_target_list` (backed by
+  `GET /api/v1/ext/projects/{slug}/task-targets`, gated by exact `tasks:triage`
+  plus project authority and active project-bound qualifier run for agent
+  tokens; returns launchable Flows and eligible project agent attachments),
+  `flow_list`, and `runner_list` (read-only facade tools backed by ext GETs,
+  gated by token scopes `flows:read` / `runners:read`). See
+  [external-operations.md](external-operations.md).
 
 ## State machine
 
@@ -327,7 +331,7 @@ flowchart TD
 - **Dedup hit** → `relation_add(duplicate_of)` + `comment_create` + `flagged`,
   NO verdict columns, NO enqueue; the task stays held until a human clears the
   flag.
-- **`triage_only` cannot pick a flow** → `flagged` (no questions in this mode);
+- **`triage_only` cannot pick a launchable Flow or eligible agent target** → `flagged` (no questions in this mode);
   reason in the comment/activity. No `MaisterError`.
 - **`triage_set` with a disabled/untrusted verdict flow** →
   `MaisterError("CONFIG")` (422), no silent stall.
@@ -396,9 +400,11 @@ UpdateAvailable}` ∧ `trustStatus ≠ untrusted`.
   instead carry `routing.enqueue` for Flow or agent admission.
   Under [ADR-255](../decisions/adr-255.md) (Implemented), structured
   qualification submissions may additionally pass `expectedTargetRevision` and
-  a strict `routing` union (`flow` / `agent` with `attachmentId` and
-  `expectedLinkRevision`, forbidding `runnerId`/`model` injection / `none`),
-  mutually exclusive with legacy `flowId`/`runnerId`/`enqueue` fields;
+  a strict `routing` union mutually exclusive with legacy `flowId`/`runnerId`/`enqueue`
+  fields. A `flow` proposal can specify `runnerId`. Omitting it preserves the task
+  runner only for the same [resolved Flow](task-qualification.md#structured-target-routing-and-proposed-vs-applied-views-implemented--adr-255).
+  An `agent` proposal requires `attachmentId` and `expectedLinkRevision` and
+  forbids `runnerId` and `model`. A `none` proposal cannot enqueue.
   `task_get` exposes task/target revisions alongside `qualification.proposedRouting`
   and `qualification.routingStatus` (`applied` / `proposed` / `stale` / `none`).
 

@@ -165,6 +165,12 @@ binds the resolved destination, obligation and settings token to the preview
 digest. A new branch uses current attachment settings. Continuing a verified
 prior publication keeps its destination, PR identity and manual trigger.
 A changed preview requires renewed confirmation.
+For a completed `rebase_merge`, the correction starts from the promoted
+target commit (`runs.promoted_head_sha`). The retained checkout can still
+point to a commit rewritten during integration. Missing or invalid delivery
+evidence blocks the correction with `delivered_commit_unattributable`.
+For a merged PR, the promoted head identifies the source and cannot replace
+the provider's merge commit.
 
 The Launch form preserves a manual promotion hold on immediate and
 scheduled requests. For a Flow using a pull request, the preview warns
@@ -189,6 +195,9 @@ human confirmation. A manual supervisor-owned continuation can carry
 explicit confirmation. A public branch derived from an upstream or template
 must differ from the project main, workspace base and integration target
 before publication, including a squashed PR update.
+Local continuations recheck publication authority and project restrictions
+after reading the remote integration head. Refusal leaves the remote branch
+unchanged and creates no push receipt.
 
 Review sends only `strategy`, `push`, `trigger` and `targetBranch` in a
 `deliveryPolicyOverride`. The server owns the Run's obligation, target
@@ -199,6 +208,15 @@ restrictions. A legacy command without that policy needs a fresh review
 when restrictions apply. A policy refusal releases the matching promotion
 claim only if the command is known to be unsent. An uncertain outcome
 requires [receipt reconciliation](git-integration.md#git-and-terminal-operations-on-the-selected-host-stage-c-implemented).
+
+Generated GitHub issue-closing text follows the latest primary Run's
+ownership of the current task target. An unstamped Flow can own only
+revision zero. A competing ordinary launch intent or pending source request
+suppresses the reference, even before a newer Run exists. Web checks it
+again after local provider lookup or before dispatching a host command.
+A stale confirmation fails with `closing_reference_changed` on Workbench
+and Review. A retry can create the PR without the obsolete reference.
+Reusing an existing PR leaves its body intact.
 
 The [PR scanner](../../web/lib/scheduler/handlers/pr-state-scan.ts) binds a
 provider observation to the recorded repository, PR number and URL, promotion

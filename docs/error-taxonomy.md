@@ -1472,6 +1472,59 @@ and the [external error mapper](../web/lib/tokens/ext-handler.ts) apply the
 | `CONFLICT` | `pr_identity_mismatch`, `pr_not_open`, `pr_base_mismatch` | Check the original pull request, its state and base branch. |
 | `CONFLICT` or `EXECUTOR_UNAVAILABLE` | `pr_verification_unconfirmed` | The branch may already have advanced. Reconcile the original pull request before claiming completion. |
 
+### Additional direct-assignment, qualification, delivery and runtime reasons (Implemented)
+
+The following `details.reason` tokens cover wire-facing refusals across task completion, qualification, triage consent, direct launch/skills, return-for-corrections, assigned questions, writable-resume integrity, cross-Run branch continuation, auto-delivery, and runtime/visibility guards:
+
+| Domain | Code (HTTP) | `details.reason` | Recovery / meaning |
+| --- | --- | --- | --- |
+| Task completion & acceptance | `PRECONDITION` (409) | `code_delivery_required`, `non_code_acceptance_required`, `run_not_done`, `delivery_not_done`, `pull_request_not_merged`, `result_not_complete` | Finish the primary Run with a complete `agent_task` result and either verified Git/PR delivery (for code delivery) or explicit human acceptance (for frozen non-code reports). |
+| Task completion & acceptance | `CONFLICT` (409) | `competing_reservation`, `superseded_by_newer_attempt`, `evidence_changed` | Refresh the task and complete only against the current primary attempt and matching result/delivery evidence without a competing reservation. |
+| Task completion & acceptance | `UNAUTHORIZED` (403) | `human_acceptance_required`, `evidence_inaccessible` | Use an authorized signed-in user with current repository and evidence access to accept a non-code report or complete the task. |
+| Task completion & acceptance | `CONFIG` (422) | `invalid_non_code_acceptance` | Supply valid `nonCodeAcceptance` fields (`resultRevision`, `resultSha256`, optional bounded `artifactVersion` up to 512 chars). |
+| Qualification & qualifier authority | `UNAUTHORIZED` (403) | `qualifier_token_required`, `exact_triage_scope_required`, `qualification_author_revoked` | Authenticate with an active user session or a project-bound qualifier token carrying exact `tasks:triage` and live author authority. |
+| Qualification & qualifier authority | `CONFIG` (400/422) or `PRECONDITION` (409) | `qualification_author_scope`, `qualification_input_limit`, `qualification_routing_unavailable`, `task_terminal` | Submit within the author's permitted qualification scope and input bounds for an open task whose routing target is eligible. |
+| Qualification & qualifier authority | `CONFLICT` (409) | `assignment_link_stale`, `qualification_routing_changed` | Reload the current task target and attachment link revisions before publishing a qualification assessment. |
+| Triage & reassignment consent | `CONFLICT` (409) | `launch_already_reserved`, `reassignment_idempotency_conflict` | Wait for or cancel the competing launch reservation, or replay reassignment consent with its exact original payload and key. |
+| Triage & reassignment consent | `PRECONDITION` (409) | `project_archived` | Unarchive the project before submitting triage or reassignment mutations. |
+| Triage & reassignment consent | `CONFIG` (422) / `UNAUTHORIZED` (403) | `reassignment_consent_idempotency_required`, `reassignment_consent_revision_required`, `reassignment_consent_user_required` | Submit protected reassignment consent from an authenticated user session with `expectedRevision`, `expectedTargetRevision`, and an `Idempotency-Key`. |
+| Direct task launch, contracts & skills | `CONFIG` (400/422) | `agent_task_contract_invalid`, `launch_request_upgrade_required` | Refresh launch options and submit a valid v2 launch request with a supported `agent_task` contract snapshot and `Idempotency-Key`. |
+| Direct task launch, contracts & skills | `UNAUTHORIZED` (403) | `explicit_target_unauthorized` | Use a user-backed credential with exact `tasks:create` or `tasks:update` scope and live project authority for explicit target writes. |
+| Direct task launch, contracts & skills | `PRECONDITION` (409) | `launch_agent_package_changed`, `launch_automation_not_armed`, `package_run_pinned` | Refresh preview after package updates, arm automatic launch with a ready qualification, or settle pinned live Runs before removing package members. |
+| Direct task launch, contracts & skills | `CONFLICT` (409) or `PRECONDITION` (409) | `agent_task_contract_changed`, `launch_state_changed`, `launch_attachment_capacity_wait`, `selected_skill_integrity_failed`, `task_reservation_busy` | Reload task/launch state and retry once capacity, reservation locks, or skill-home integrity checks clear. |
+| Return-for-corrections & seed | `CONFIG` (422) | `return_preview_invalid` | Submit a valid return-for-corrections preview payload within comment and instruction bounds. |
+| Return-for-corrections & seed | `PRECONDITION` (404/409) | `task_not_found`, `target_unassigned`, `return_requires_primary_agent`, `run_status_ineligible` | Return only an existing task's latest primary assigned-agent Run that is in `Review` or `Done` with an eligible target. |
+| Return-for-corrections & seed | `CONFLICT` (409) or `PRECONDITION` (409) | `promotion_in_progress`, `retained_result_changed`, `seed_preservation_unavailable` | Wait for active promotion to settle, refresh the retained result, or preserve a verified workspace seed before returning work. |
+| Assigned-question actions & token auth | `PRECONDITION` (409) | `assigned_question_source_missing`, `new_attempt_disposition_required`, `seed_unavailable` | Ensure the checkpointed prompt source, required `new_attempt` disposition, and preserved seed exist before confirming successor transfer. |
+| Assigned-question actions & token auth | `CONFLICT` (409) | `transfer_precondition_changed` | Refresh the paused question and task state; ownership or launch preconditions changed before transfer committed. |
+| Assigned-question actions & token auth | `PRECONDITION` (409) / `UNAUTHORIZED` (403) / `UNAUTHENTICATED` (401) | `successor_answer_source_invalid`, `successor_answer_unauthorized`, `token_revoked` | Verify the approved successor answer source, original responder authority, and active bearer token before resuming or asking. |
+| Writable-resume checkpoint integrity | `PRECONDITION` (409) | `unsupported_checkout`, `writable_resume_snapshot_race`, `writable_resume_special_file`, `writable_resume_symlink_race` | Stop concurrent checkout mutations and remove unsupported nested `.git` links, symlinks, or special files before capturing or verifying a writable resume checkpoint. |
+| Cross-Run branch continuation & Git/PR | `PRECONDITION` (409) or `CONFLICT` (409) | `branch_continuation_witness_invalid`, `duplicate_pr_forbidden`, `force_push_forbidden`, `pr_head_mismatch`, `prior_head_mismatch`, `ref_separation_violated`, `reviewed_target_required` | Refresh the continuation witness, target commit, and remote branch/PR heads; keep source, remote, base, and target refs distinct and never force-push or open a duplicate PR. |
+| Auto-delivery & promotion | `PRECONDITION` (404/409) / `UNAUTHORIZED` (403) | `project_not_found`, `promote_unauthorized` | Verify the project exists and the durable actor retains `promoteRun` authority before auto-delivery or promotion. |
+| Auto-delivery & promotion | `CONFLICT` (409) | `promotion_hold_active`, `run_not_in_review`, `switched_to_manual` | Clear any promotion hold and inspect the current Run status and delivery mode before retrying automatic delivery. |
+| Budget, execution-host, conversation & visibility | `CONFLICT` (409) or `PRECONDITION` (409) | `budget_export_rejected`, `budget_termination_pending`, `conversation_command_forbidden`, `memory_consultation_conflict`, `operational_revision_stale`, `workspace_preparation_changed` | Reconcile pending budget termination/export, use only allowed private conversation commands, avoid conflicting memory consultation replays, or refresh stale operational/preparation revisions. |
+| Budget, execution-host, conversation & visibility | `EXECUTOR_UNAVAILABLE` (503) or `PRECONDITION` (409) | `capability_enforcement_unproven`, `host_channel_unavailable` | Reconnect the execution host transport or capture fresh capability-enforcement smoke evidence before retrying. |
+| Budget, execution-host, conversation & visibility | `PRECONDITION` (404/409) | `resource_unavailable`, `run_unavailable` | Target Run or media resource is absent, private, or inaccessible under current grants (mapped to generic `404` on concealed routes). |
+
+### Internal / defensive invariant reasons
+
+These `details.reason` tokens represent internal fail-closed invariant guards and worker/projection diagnostics. HTTP routes either map them to generic failure envelopes (`500 CRASH` / `409` / `403`) or reconcile them internally without exposing internal causes to end users:
+
+| `details.reason` | Code | Guard site / invariant |
+| --- | --- | --- |
+| `execution_target_invariant_violation` | `CONFLICT` | Persisted `tasks` row violates mutual exclusion between `flow_id` and `assigned_agent_link_id`. |
+| `launch_queue_wake_failed` | `CRASH` | Post-commit task-launch queue wake or scheduler notification failed unexpectedly. |
+| `unsupported_run_kind` | `PRECONDITION` | Scheduler admission received an unrecognized or unsupported `run_kind`. |
+| `return_actor_missing` | `UNAUTHORIZED` | Return-for-corrections prompt assembly could not resolve the durable initiating actor. |
+| `return_context_missing` | `PRECONDITION` | Return-for-corrections prompt assembly lacked its required persisted handoff context. |
+| `writable_resume_invalid_path` | `PRECONDITION` | Writable checkpoint walker encountered a non-relative, traversal (`..`), backslash, or NUL path. |
+| `writable_resume_root_invalid` | `PRECONDITION` | Writable resume snapshot root failed canonical directory validation before walking. |
+| `missing_durable_actor` | `UNAUTHORIZED` | Automatic delivery could not load the durable actor attribution required to execute promotion. |
+| `project_missing` | `PRECONDITION` | Automatic delivery could not resolve the owning project row under lock. |
+| `budget_checkpoint_owner_changed` | `CONFLICT` | Keep-alive sweeper observed another owner claim or mutate the budget pause checkpoint before commit. |
+| `cost_projection_poisoned` | `CONFLICT` | Cost rollup or task-flow cost query encountered a poisoned cost projection row requiring reconciliation. |
+| `prompt_command_missing` | `PRECONDITION` | Prompt deliverer or evidence loader could not locate the durable `execution_commands` row for an owned prompt. |
+
 ## Project agent conversations and work history (ADR-258)
 
 The [session API](api/web.openapi.yaml) uses a closed reason set for

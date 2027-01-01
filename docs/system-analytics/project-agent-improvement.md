@@ -1,6 +1,6 @@
 # Reviewed project agent improvements
 
-**Status:** Implemented with local controlled evidence. Confirmed changes use [private receipts](../db/project-agent-conversations.md#confirmation-and-delivery-receipts) and the existing native review owners. The [traceability matrix](project-agent-conversations-traceability.md) distinguishes verified checks from open execution scenarios.
+**Status:** Implemented with local controlled evidence. Confirmed changes use [private receipts](../db/project-agent-conversations.md#confirmation-and-delivery-receipts) and the existing native review owners. All nine requirements in this contract are marked Implemented in the [traceability matrix](project-agent-conversations-traceability.md); installed Linux isolation and live-provider conversation admission remain tracked separately under [project-agent-conversations.md](project-agent-conversations.md).
 
 ## Purpose
 
@@ -39,7 +39,7 @@ offer reusable suggestions or serve as a source turn for any change.
 | --- | --- |
 | Create, edit or retire memory | Require the active thread owner, `readRepoFiles`, `editSettings` and native vault rights. Show the exact path, text and provenance. Bind `previewVaultMutation` to the approved diff. Use `applyVaultMutationInTransaction` for reviewed submission and `decideVaultProposalInTransaction` for the later decision. Retirement retains history. |
 | Replace or restore project instructions | Show inherited text, current override and the proposed full replacement or explicit reset. Require independently publishable wording and binding review. An authorized editor's confirmation is approval of that override only. |
-| Promote a sanitized revision | Require an approved revision with reviewed standalone wording, transferable source restrictions, same project, `editSettings` and destination author and reviewer grants at their respective transitions. Refuse `422 source_not_exportable` if the audience cannot enforce those restrictions. Never copy raw private material into an export. |
+| Promote a sanitized revision | Require an approved revision with reviewed standalone wording, transferable source restrictions, same project, `editSettings` and destination author and reviewer grants at their respective transitions. Refuse `422 source_not_exportable` if the audience cannot enforce those restrictions. A discussion opened on the approved memory may cite that same revision. Verify its exact vault, note, revision and digest under native authority. Exclude only its own identity from the upstream restriction comparison. Preserve all other dependencies for both destinations. Never copy raw private material into an export. |
 
 A preview proof binds the owner, action, content, base, sources, destination and expiry. Recheck the complete [conversation](project-agent-conversations.md) dependency set before preview, confirmation, replay and review, including alternate Inbox paths. Never send a thread ID, private citation locator, prompt or message to a reviewer. Sanitization cannot remove an access restriction.
 

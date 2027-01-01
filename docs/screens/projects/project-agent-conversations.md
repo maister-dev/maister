@@ -30,6 +30,10 @@ source permissions on every visit and update.
 The contextual panel keeps its entry point when expanded into the full page.
 Reopen an existing receipt from the exact attempt or a private deep link.
 The thread list offers search, archived discussions and **New conversation**.
+Restore the submitted search and its cursor together for the same viewer,
+project and agent in that browser history entry. Keep both out of the URL
+and forget the search when the viewer changes or access is refused. Fetch
+results again with current permissions.
 
 The originating surface selects the initial scope. Only an explicit send starts work.
 
@@ -58,10 +62,15 @@ citation focus, then the original selection and page.
    Run. A former attachment has a read-only label.
 2. Show the question, selected references, visible limitations
    and applicable restrictions. Preview the question before sending.
+   Compare the definition, instructions, runner and model for each selected
+   Run. Label missing evidence as unknown. After an uncertain send, reopen
+   the same composer to recover the original request or explicitly discard
+   it. Do not show previously previewed evidence during recovery.
    Offer a smaller selection when evidence exceeds the budget.
    **Compare work** shows the time window, included attempts and permitted
    exclusions. The user confirms partial scope explicitly.
-3. Keep the reading position when loading older messages.
+3. Load all turns of the thread (up to the 64-turn cap) in chronological
+   order, keeping the reading position stable across live refreshes.
    Group the validated answer into facts, recorded reasons, interpretation,
    missing evidence and suggestions. Keep sources next to claims. Label
    memory evidence as available, injected, consulted or applied only where

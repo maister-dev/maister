@@ -52,6 +52,14 @@ nextTargetRevision: 5
   payload, time or witness. Keep task and project cascades.
 - Unique `(task_id, nextTargetRevision)` on witnessed rows. For each
   present side index `(project_id, side.agentId, created_at DESC, id DESC)`.
+  Migration [0580](../../web/lib/db/migrations/0580_guard_hardening_and_partial_indexes.sql)
+  adds partial index `task_activity_unwitnessed_target_change_idx` on
+  `(project_id, task_id, created_at DESC NULLS LAST, id DESC) WHERE event_kind = 'execution_target_changed' AND agent_target_witness IS NULL`
+  for legacy unwitnessed lookup, denies direct deletion of unwitnessed
+  `execution_target_changed` rows on live tasks while permitting `projects`
+  cascade deletions even when `task_activity` cascades before `tasks`,
+  requires `assert_agent_work_history_writer()` on any witnessed insert, and
+  locks `tasks FOR SHARE` before `agent_project_links ORDER BY id FOR SHARE`.
   Keep internal witnesses outside public timeline payloads.
 - An upgrade leaves existing unwitnessed activity unchanged. For example,
   a legacy assignment at revision 4 may lack a label. A subsequent clear
@@ -203,6 +211,17 @@ indexes above and adds reverse lookups by promotion proposal and by vault
 and applied operation. Schedule a maintenance window for the transactional
 index builds and trigger replacement. Quiesce writers before migration and
 resume them together on the new version.
+
+[0580](../../web/lib/db/migrations/0580_guard_hardening_and_partial_indexes.sql)
+extends `private_agent_command_owner` and `guard_private_agent_command()` to
+`BEFORE INSERT OR UPDATE OR DELETE ON execution_commands` so pre-`0573`
+writers cannot mutate or delete private commands while preserving retirement
+compaction (`retired_at IS NOT NULL AND create_intent IS NULL`), adds partial
+indexes `task_activity_unwitnessed_target_change_idx` and
+`runs_project_pending_idx`, hardens `guard_agent_target_activity()` and
+`guard_agent_project_link_assignment_writer()`, and enforces monotonic
+`tasks.target_revision` (`tasks_target_revision_monotonic`) in
+`task_qualification_input_guard()`.
 
 - `project_agent_conversation_change_receipts` holds `id` PK,
   `turn_run_id` and `conversation_id` as a composite FK to turns CASCADE,

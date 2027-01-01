@@ -22,14 +22,33 @@ retry with the same per-turn key and payload continues activation. A changed
 payload conflicts. Activation revokes the agent token, so it cannot read or
 replay the receipt afterwards.
 
-For a local checkout, Web fingerprints every indexed submodule and its
-nested contents even when Git reports a clean parent. A submodule can hide
-changes to its own children through its local Git settings.
-For a host-owned checkout, the supervisor's current fingerprint includes
-`nestedDigest` over files and Git state inside nested checkouts. An explicit
-null certifies that the tree has no Git links. A missing field from an
-older supervisor permits recording an answer but cannot authorize Resume.
-Web checks this evidence again before starting the resumed session.
+Web and the owning supervisor fingerprint the raw bytes of dirty tracked
+and untracked files and recursively inspect Git links under a shared size
+and time budget. Git can normalize different line endings to the same tree.
+A submodule can also hide changes to its own children through local settings.
+If a local parent repository cannot list its registered worktrees on Resume,
+Web preserves the answer and checkpoint, re-parks the Run and allows retry
+after the repository becomes available.
+
+For a host-owned checkout, Web first requests `fingerprint=current`. This
+parent Git summary remains usable by Gate Chat and dirty resolution even
+when nested files exceed the writable limits. A host advertising
+`writableFingerprintVersion: 1` supports a separate `fingerprint=writable`
+read. Web binds the returned `restart.writableDigest` to HEAD, tree and
+index and records the branch or detached `HEAD` in `restart.headRef`.
+Web repeats discovery and verification before dispatch. Legacy `nestedDigest` alone
+cannot verify ordinary files. Missing branch identity or exact byte proof
+allows recording an assigned answer only (`representation`), with no
+writable Resume. An upgrade cannot retroactively prove a past checkout.
+Upgrade Web before supervisors during a rolling deployment. Older Web
+clients reject additional fields in the current summary.
+
+Resume requires the original workspace ID, host, ACP session, commit
+and digest. Local worktrees must still match the parked checkout path,
+parent repository and branch. A host-owned worktree must match its
+recorded generation and the handle carried by the resume assignment.
+An unsupported version, unknown limit marker or incomplete checkpoint
+blocks dispatch. Web never fills missing identity from a live checkout.
 
 For a writable checkout, a bounded Git listing that exceeds 16 MiB on Web
 records `git_listing_bytes`. The supervisor's `workspace_diff_too_large`

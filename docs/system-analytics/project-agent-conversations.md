@@ -29,12 +29,28 @@ A signed-in person can discuss a project agent's work without changing it. The s
 | Failure or crash | `Failed` or `Crashed` for conclusive failure. Ambiguous effects require reconciliation. | Adopt only matching receipts. Never park on host pressure or redispatch an uncertain prompt. |
 | Cleanup | Preserve the settled Run outcome | Retire assignment and free the slot once. Keep the turn open until verified disposal or proven non-allocation. Retry creates a new Run. |
 
+## Conversation eligibility
+
+Discovery on Agent, Work, Task, Run and Memory uses the current project pin.
+The definition must support a manual delivery session without a Flow,
+destructive risk or required external MCP servers. A missing, untrusted or
+incompatible pin prevents new discussions. The Conversations tab explains
+the definition requirements. Existing history has separate read authority.
+
+The project-team developer, developer-complex and designer can declare
+`platform_mcp: true` and task skills. These declarations apply to task work.
+A private Run retains the persona and revision with empty platform and package
+MCP targets, empty skill pins, no tools and forbidden native delegation.
+Preview checks the actual runner and host without substitution. A definition
+refusal returns `422` with `unsupported_agent_kind` or `profile_unqualified`.
+Verify the pin and runner before retrying. Host qualification remains mandatory.
+
 ## Process flows
 
 | Operation | Current authority and transaction |
 | --- | --- |
 | Open or replay | Require active session, exact owner, active project, membership, `readRepoFiles` and every native dependency, including retrieved but uncited sources and inherited inputs. Hide the entire thread when any dependency loses authority. No administrator, personal token, MCP or agent bypass. Editing a referenced task’s live title or prompt changes its witness digest. Withhold dependent content on a mismatch, even when the historical Run is unchanged. |
-| Preview and send | Also require `launchRun`, trusted pin, exact enabled attachment, eligible standalone `code_delivery` persona and qualified runner. Intersect human and agent source rights. Revalidate at intake, claim, before provider disclosure, on retrieval completion, at settlement and before every subsequent disclosure. |
+| Preview and send | Also require `launchRun`, trusted pin, exact enabled attachment, eligible standalone `code_delivery` persona and qualified runner. Intersect human and agent source rights. After waiting for host diagnostics, lock the current principal, membership, project and attachment, resolve the effective profile again and recheck all original dependencies including uncited sources. Rebuild the authorized preview before signing. Conceal lost access with `404` even when the profile or selection has also changed. Revalidate at intake, claim, before provider disclosure, on retrieval completion, at settlement and before every subsequent disclosure. |
 | Intake | Serialize the request key, lock project → agent → pins → link and insert the Pending records under the thread lock. Never wait for historical Runs in reverse detach order. Use checked versions or ordered nonblocking source locks. On `55P03` roll back and defer with a bounded retry. No scheduler lock during intake. |
 | Claim and dispatch | C1 takes the scheduler lock and claims a Run with `FOR UPDATE SKIP LOCKED`. Dispatch locks Run → assignment → session/incarnation → thread → turn. Prompt reconstruction takes `FOR NO KEY UPDATE` on the private Run before any thread read, including recovery racing the initial dispatch. Lock Run before host. Keep remote calls outside transactions. Use an empty host-owned workspace and verify live isolation before prompt delivery. |
 | Stop or recover | An owner needs `recoverRun` and the exact active turn. System sweeps stop revoked work without the former owner's session. Reconcile under the original host, command ID, epoch and digest. Advance past failed or locked rows. |
@@ -58,7 +74,7 @@ provider (which remain gated separately under `EDGE-PAC-02` and
 
 Only an explicitly authorized live qualification may set
 `E2E_PAC_DISPOSABLE_LIVE` before running
-`pnpm --filter maister-web test:e2e:execution-ab -- e2e/execution-ab-agent-conversations.spec.ts -g "installed Linux host"`.
+`pnpm --filter maister-web test:e2e:execution-ab e2e/execution-ab-agent-conversations.spec.ts -g "installed Linux host"`.
 Supply the [disposable binding](../../web/e2e/_seed/installed-conversation-journey.ts)
 as a JSON object containing `consent` equal to `single-live-question`,
 numeric loopback `port`, `hostKey`, `bootId`, `storeId`, `runnerId` and
@@ -91,7 +107,7 @@ Each case below requires integration at the named boundary.
 - **EDGE-PAC-04:** Revoke one uncited source after preview, during execution, after answer and during replay with a lagging replica. Conceal GET, search, counts, cursors and derived data with `404 conversation_resource_not_found` or close an open stream before its next frame. No `run_messages` or `run_context_usage` rows. Detached history stays read-only for the original owner only while sources permit.
 - **EDGE-PAC-05:** Disable, detach, replace a link with the same qualified agent, upgrade its package or remove its runner. Stop affected work, require fresh preview on drift (`409`) and give the replacement no earlier threads or prompts. Unqualified, operational, Flow-bound and company personas issue no commands. Never infer code delivery from a null kind.
 - **EDGE-PAC-06:** Upgrade populated PostgreSQL from the pinned preceding tag. Preserve legacy null target witnesses, Flow-only targets, missing labels, detached links, closures, active intents, parked Runs, HITL, private Scratch and pruned evidence. Reject new omissions and stale writer capabilities independently. Accept witnessed writes from current writers. Require zero new hashes on rerun and fresh-schema parity, including later conditional DDL.
-- **EDGE-PAC-07:** Race two connections across first send, append, retry and detach. Verify `resolveKnowledgeRunIdentity` against the new Run and exact frozen link. Split human and agent grants, stale proof or rollback must leave no speculative thread, turn, Pending Run, session or placement. A lost response replays the authorized identical receipt (`202` then `200`) despite version advance or expired proof. Changed content under the same key returns `409 idempotency_payload_mismatch`.
+- **EDGE-PAC-07:** Race two connections across first send, append, retry and detach. Verify `resolveKnowledgeRunIdentity` against the new Run and exact frozen link. Split human and agent grants, stale proof or rollback must leave no speculative thread, turn, Pending Run, session or placement. A lost response replays the authorized identical receipt (`202` then `200`) despite version advance or expired proof. Changed content under the same key returns `409 idempotency_payload_mismatch`. On lost responses and untyped `503`, retain the exact endpoint, body, proof and key across closing and reopening the same composer. Permit reconciliation or deliberate discard. Revocation clears the draft. A typed host refusal permits a new preview.
 
 ## Linked artifacts
 

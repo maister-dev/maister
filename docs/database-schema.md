@@ -5,9 +5,9 @@
 # Database Schema
 
 The [project agent storage design](db/project-agent-conversations.md) documents
-the implemented assignment witness, private Run binding, and immutable
-confirmation receipts (`0572`–`0579`), including checks for legacy rows and
-coordinated removal.
+the implemented assignment witness, private Run binding, immutable
+confirmation receipts, and guard hardening (`0572`–`0580`), including checks
+for legacy rows and coordinated removal.
 
 ## Destructive schema transition (ADR-131 — Implemented)
 
@@ -411,7 +411,7 @@ Apply main-line migrations 0402–0409 before starting the new writers. Historic
 | 0555 | [Attachment concurrency](db/agents-domain.md) adds a nullable per-link cap, immutable `agent_link_id` attribution on Runs and launch intents, and four partial indexes supporting current and legacy debit paths. |
 | 0556 | [Assigned questions](db/hitl-domain.md) add version, turn, request key and digest, requested and chosen dispositions, continuation instruction and two partial unique indexes on `hitl_requests`. |
 | 0557 | [Assigned question resume receipt guard](system-analytics/direct-agent-continuation.md) hardens answer-receipt and continuation-state transitions under `guard_hitl_answer_receipt`. |
-| 0558 | [Agent routing guidance](system-analytics/direct-agent-routing-automation.md) adds bounded untrusted `agent_project_links.route_when_override` (1–2,000 chars). |
+| 0558 | [Agent routing guidance](system-analytics/direct-agent-routing-automation.md) adds bounded untrusted `agent_project_links.route_when_override` and `agents.route_when` (with `agents_route_when_check`, 1–2,000 chars). |
 | 0559 | [Qualification routing and reassignment consent](db/task-qualification-domain.md) adds `tasks.reassignment_consent` and v2 `task_qualifications.routing` integrity triggers. |
 | 0560 | [Automatic agent participation](system-analytics/task-queue.md) widens `agent_project_links.task_participation` to `off, manual, automatic` and adds project opt-in `task_queue_settings.allowAgentAutoLaunch`. |
 | 0561 | [Pool-scoped C2 claim generation](system-analytics/task-queue.md) adds `tasks.queue_claim_generation` to fence delayed C2 claim sweeps. |
@@ -433,6 +433,8 @@ Apply main-line migrations 0402–0409 before starting the new writers. Historic
 | 0577 | [Memory consultations](db/project-agent-conversations.md#confirmation-and-delivery-receipts) record the revisions delivered to a session. |
 | 0578 | [Immutable change receipts](db/project-agent-conversations.md#confirmation-and-delivery-receipts) require an authorized writer on insert and reject updates and direct deletion. Parent cascades remain valid. |
 | 0579 | [Conversation guards and indexes](db/project-agent-conversations.md#confirmation-and-delivery-receipts) fence every private command and refine authority invalidation. Schedule a maintenance window for index replacement. |
+| 0580 | [Guard hardening and partial indexes](db/project-agent-conversations.md#confirmation-and-delivery-receipts) add partial indexes `task_activity_unwitnessed_target_change_idx` and `runs_project_pending_idx`, allow project-cascade deletion in `guard_agent_target_activity` while blocking live unwitnessed `execution_target_changed` deletes and locking `tasks FOR SHARE` ahead of `agent_project_links`, widen `private_agent_command_owner` to `INSERT OR UPDATE OR DELETE`, widen `guard_agent_project_link_assignment_writer` `UPDATE` checks across all 7 direct-assignment and 12 execution-affecting columns, and enforce `tasks_target_revision_monotonic` in `task_qualification_input_guard`. |
+| 0581 | [Host-pressure workspace checkpoint](#agent_turns-implemented) stores a nullable, immutable checkout snapshot on the interrupted primary turn. Existing rows remain NULL. |
 
 Adopting an earlier package revision changes the attachment for future executions. Existing Run inventory, retry snapshots and retained questions keep their captured owners and pins. Deployment rollback must retain these columns and stop new writers before running readers that predate the new question and command kinds.
 
@@ -4083,6 +4085,7 @@ uses the run lock to allocate an ordinal and retain the original input.
 | `parent_turn_id` | **(migration `0180`, ADR-182)** Set exactly for `variant = 'steer'` (`agent_turns_steer_parent_check`): the dispatched turn the message was injected into. Self-FK `ON DELETE CASCADE` (same run). |
 | `execution_assignment_id`, `assignment_epoch`, `run_session_id` | All null while queued; fixed together on claim and checked against the owning run. |
 | `incarnation_id`, `command_id` | Fixed together at prompt admission; the command must match the exact turn, variant, ordinal, assignment and incarnation. |
+| `parked_workspace_snapshot` | Private JSONB proof for writable primary host-pressure parks (migration [0581](../web/lib/db/migrations/0581_host_pressure_workspace_checkpoint.sql)). The owner writes it once on `dispatched` → `applied` for the interrupted `initial` or `resume` prompt. The database checks the failed command, stopped incarnation, execution host and ACP handle. |
 | `created_at`, `updated_at`, `completed_at` | UTC timestamps; terminal turn state requires `completed_at`, which cannot be rewritten. |
 
 Unique `(run_id, logical_key)` makes retrying the same accepted input return its
@@ -4116,8 +4119,15 @@ domain result. Initial turns retain ordinal zero and the launch assignment ID
 before owned session creation. Rework stores its input with the new assignment
 and stales the prior public result in that claim. A `consensus_draft` turn is a
 consensus participant child's own run-scoped input and shares the initial turn's
-ordinal zero and launch-assignment identity. Resume continuation wiring remains Designed;
-see [prompt lifecycle](system-analytics/execution-prompt-lifecycle.md).
+ordinal zero and launch-assignment identity. A host-pressure resume repeats
+the immediately preceding owned input after its assignment releases as
+`parked`. A writable primary requires that turn's recorded checkout proof.
+A transient read failure leaves the owner available for retry. A permanent
+capture limit stores `limitAxis` and parks the Run in `NeedsInputIdle`
+with `resume_requested_at` NULL. Neither a limited checkpoint nor a
+historical turn without proof can authorize a new assignment after edits.
+Human-authorized resumes use their own HITL evidence. See
+[prompt lifecycle](system-analytics/execution-prompt-lifecycle.md).
 
 ## `flow_assistant_actions` (Implemented)
 
@@ -6129,7 +6139,9 @@ Created via Drizzle:
 | `runs`                      | `runs_project_status_idx`                        | `(projectId, status)`                                                                | Portfolio queries                                                                                                                                                                |
 | `runs`                      | `runs_task_idx`                                  | `(taskId)`                                                                           | Latest-attempt lookups                                                                                                                                                           |
 | `runs`                      | `runs_task_primary_attempt_uq`                   | `(taskId, primaryAttemptNumber)` UNIQUE PARTIAL WHERE `execution_role = 'primary' AND task_id IS NOT NULL AND primary_attempt_number IS NOT NULL` | **(ADR-255, migration 0553)** At most one primary Run per allocated attempt number per task                                              |
-| `runs`                      | `runs_task_primary_latest_idx`                   | `(taskId, primaryAttemptNumber DESC NULLS LAST, id DESC)` PARTIAL WHERE `execution_role = 'primary' AND task_id IS NOT NULL` | **(ADR-255, migration 0553)** Latest stamped primary Run lookup                                                                          |
+| `runs`                      | `runs_task_primary_latest_idx`                   | `(taskId, primaryAttemptNumber DESC NULLS LAST, id DESC NULLS LAST)` PARTIAL WHERE `execution_role = 'primary' AND task_id IS NOT NULL` | **(ADR-255, migration 0553)** Latest stamped primary Run lookup                                                                          |
+| `runs`                      | `runs_project_pending_idx`                       | `(run_kind, project_id, launched_at, id)` PARTIAL WHERE `status = 'Pending' AND project_id IS NOT NULL` | **(Migration 0580)** Project-scoped `Pending` run reservation and scheduler scans.                                                      |
+| `task_activity`             | `task_activity_unwitnessed_target_change_idx`    | `(project_id, task_id, created_at DESC NULLS LAST, id DESC NULLS LAST)` PARTIAL WHERE `event_kind = 'execution_target_changed' AND agent_target_witness IS NULL` | **(ADR-258, migration 0580)** Legacy unwitnessed `execution_target_changed` evidence lookup for project-agent work history.              |
 | `runs` | `runs_agent_link_slot_idx` | `(agent_link_id)` PARTIAL WHERE `run_kind = 'agent' AND company_id IS NULL AND status IN ('Running', 'NeedsInput', 'HumanWorking') AND agent_link_id IS NOT NULL` | ADR-255, migrations 0555 and 0567. Per-attachment capacity. |
 | `runs` | `runs_project_source_agent_legacy_slot_idx` | `(project_id, coalesce(source_agent_id, agent_id))` PARTIAL WHERE `run_kind = 'agent' AND company_id IS NULL AND status IN ('Running', 'NeedsInput', 'HumanWorking') AND agent_link_id IS NULL AND project_id IS NOT NULL AND coalesce(source_agent_id, agent_id) IS NOT NULL` | ADR-255, migrations 0555 and 0567. Per-attachment capacity. |
 | `task_launch_intents` | `task_launch_intents_agent_link_slot_idx` | `(agent_link_id)` PARTIAL WHERE `preparation_identity IS NOT NULL AND (state = 'preparing' OR (state = 'run_bound' AND dispatch_committed_at IS NULL)) AND agent_link_id IS NOT NULL` | ADR-255, migration 0555. Per-attachment capacity. |

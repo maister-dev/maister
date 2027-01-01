@@ -1247,3 +1247,7 @@ Migration `0555` stores `agent_link_id` on Runs and launch intents. Migration
 Historical null links use the [legacy capacity indexes](../database-schema.md).
 A reopened primary on the ordinary lane retains the reservation. Auxiliary
 helpers and concurrent-lane attempts cannot acquire it by reopening.
+Migration `0580_guard_hardening_and_partial_indexes` adds partial index
+`runs_project_pending_idx` on `(run_kind, project_id, launched_at, id) WHERE status = 'Pending' AND project_id IS NOT NULL`
+and enforces non-decreasing `tasks.target_revision` (`tasks_target_revision_monotonic`)
+on updates in `task_qualification_input_guard()`.

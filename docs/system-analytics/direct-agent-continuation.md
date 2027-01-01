@@ -78,6 +78,28 @@ sequenceDiagram
 - **Source termination & successor cancellation:** When a source ends (including abandonment after permanent host loss), Web first reconciles any admitted same-Run prompt; an outstanding untransferred continuation becomes `refused` with `session_ended`, while a committed transfer retains its successor even before a Run binds. If the successor is cancelled or fails before binding, the accepted answer stays immutable and its continuation becomes `refused` (`launch_cancelled` or `launch_failed`) with no pending launch shown. A fresh budget restart requires current checkpoint ownership, whereas replay of an existing durable park can finish after terminalization.
 - **Pre-dispatch drift, media & teardown recovery:** A pre-dispatch `resume_blocked` release preserves the original checkpoint, answer, and any existing successor binding while waking waiting peers and requesting promotion from the agent pool. For an unconfirmed `new_attempt` answer, explicit Resume binds the same Run only on prompt acceptance so a transfer remains possible after a pre-dispatch refusal; repeating a committed confirmation with the same authorized principal and request key returns its existing receipt. MCP target drift detected before the claim leaves the Run parked without allocating a new assignment, and drift during prompt assembly before any session command releases the claim and restores the checkpoint — both recording `resumed_link_revoked`. A parked refusal with undelivered media reports `nextAction: open_web` even when `fileDelivery: pending`; a queued retry reports `wait`, and delivery requires proof from the consuming prompt. Restoring the grant allows retrying Resume or confirming an eligible unbound New Attempt after rechecking current authority. A blocked teardown exposes a separate recheck action for the current settlement observation, rejecting a stale observation with `CONFLICT`.
 
+#### Recovery ownership
+
+A delayed question worker must match the pending question, originating
+prompt command, assignment and incarnation at checkpoint issuance and
+again before parking. A stale selection cannot stop a resumed session.
+Failed activations remain historical. They cannot claim an unanswered
+question slot or block a subsequent budget or permission checkpoint.
+
+Host pressure can interrupt a directly assigned writable primary without
+a human question. Before releasing its assignment, the interrupted turn
+records the workspace proof once in `agent_turns.parked_workspace_snapshot`
+(migration `0581`). The resume owner uses the interrupted turn and original
+ACP session to verify that proof. A pressure park grants no human approval.
+Question-driven Resume continues to require the matching answer and
+checkpoint. Never infer a proof for an older parked turn from the current
+checkout. A permanent bound or unsupported representation records the
+limitation once, releases capacity and leaves the Run in `NeedsInputIdle`
+without an automatic wake. A stale wake cannot claim that checkout.
+A missing parent repository during verification is recoverable. A host that cannot
+prove the writable representation supports recording the answer only.
+See the [writable checkpoint contract](hitl.md) for mixed-version hosts.
+
 ### Return-for-corrections preview, seed verification, and settlement (Implemented — ADR-256)
 
 - **Preview digest vs free-form instructions:** `POST /api/runs/{runId}/return-preview` pins `previewDigest` to server-verified state (`runId`, task/target/link revisions, seed, selected comments and content digests, branch continuation witness, config fingerprint, destination, and reopen flag) while excluding free-form `instructions` so editing instructions does not invalidate the preview digest. `instructions` is still accepted on preview for formatting/size checks, validated on submit against the 16 KiB UTF-8 total formatted feedback cap, and hashed into the `Idempotency-Key` submission replay digest (`submissionDigest`).

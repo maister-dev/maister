@@ -119,4 +119,6 @@ A hold carries no target and cannot enqueue.
 `0567_assignment_recovery_guards` binds reassignment consent to the stored
 input and target revisions. `task_qualification_input_guard()` clears unchanged
 consent when either revision advances and rejects newly supplied consent with
-mismatched revisions, including on insert.
+mismatched revisions, including on insert. Migration
+`0580_guard_hardening_and_partial_indexes` also rejects decreasing
+`tasks.target_revision` on `UPDATE` with `tasks_target_revision_monotonic`.

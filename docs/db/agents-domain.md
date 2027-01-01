@@ -92,6 +92,7 @@ erDiagram
         text run_session_id FK
         text incarnation_id FK
         text command_id FK
+        jsonb parked_workspace_snapshot "optional writable host-pressure checkpoint"
         timestamptz created_at
         timestamptz updated_at
         timestamptz completed_at
@@ -185,8 +186,9 @@ adds the `consensus_draft` variant so a consensus participant child owns its
 draft input, create and completion. Migration `0180` adds the `steer` variant
 (ADR-182): a message injected into the running turn, linked to it by
 `parent_turn_id` and excluded from the one-active-turn partial index; a host
-refusal supersedes it with an ordinary successor message. Resume wiring remains
-Designed. Its accepted input,
+refusal supersedes it with an ordinary successor message. Under host outbox
+pressure, the interrupted writable primary turn retains the checkout proof
+for the next generation in the same ACP session. The accepted input,
 binding and state constraints are defined in the
 [schema reference](../database-schema.md#agent_turns-implemented).
 
@@ -447,6 +449,14 @@ admission requires both `automatic` and project opt-in (0560). The nullable
 positive concurrency cap applies to project agent Runs and reserved preparations
 including helpers (0555). See the [index predicates](../database-schema.md)
 for the two legacy attribution paths. The writer guard covers participation,
-limits and attachment settings even when participation is off (0565).
+limits and attachment settings even when participation is off (0565), and
+migration `0580` widens `guard_agent_project_link_assignment_writer()` on
+`UPDATE` to require the direct-assignment writer whenever any of the 7
+direct-assignment columns is non-default on `OLD` or `NEW` or any of the 12
+execution-affecting columns (`enabled`, `runner_override_id`,
+`prompt_override`, `memory_enabled`, `memory_write_policy`, `branch_base`,
+`execution_policy_override`, `config`, `can_read_brain`, `can_write_brain`,
+`cross_project_reach`, `context_repos`) changes while tasks are assigned to
+the link.
 [Direct task assignment](../system-analytics/direct-task-assignment.md)
 defines eligibility, detach and invalidation behavior.

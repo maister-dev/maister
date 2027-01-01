@@ -773,6 +773,7 @@ table agent_turns {
   run_session_id text
   incarnation_id text
   command_id text
+  parked_workspace_snapshot jsonb
   created_at "timestamp with time zone" [not null, default: `now()`]
   updated_at "timestamp with time zone" [not null, default: `now()`]
   completed_at "timestamp with time zone"
@@ -5648,6 +5649,7 @@ table runs {
     (task_id, primary_attempt_number, id) [name: 'runs_task_primary_latest_idx']
     agent_link_id [name: 'runs_agent_link_slot_idx']
     (project_id, source_agent_id, agent_id) [name: 'runs_project_source_agent_legacy_slot_idx']
+    (run_kind, project_id, launched_at, id) [name: 'runs_project_pending_idx']
   }
 }
 
@@ -7270,6 +7272,7 @@ table task_activity {
     (task_id, agent_target_witness) [name: 'task_activity_agent_target_revision_uq', unique]
     (project_id, agent_target_witness, created_at, id) [name: 'task_activity_previous_agent_idx']
     (project_id, agent_target_witness, created_at, id) [name: 'task_activity_next_agent_idx']
+    (project_id, task_id, created_at, id) [name: 'task_activity_unwitnessed_target_change_idx']
     (task_id, payload) [name: 'task_activity_backlog_admission_uq', unique]
     (task_id, payload) [name: 'task_activity_agent_summon_uq', unique]
     (task_id, payload) [name: 'task_activity_delivery_refusal_uq', unique]

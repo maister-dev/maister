@@ -398,14 +398,14 @@ definitions:
       generation: *a1
       base: { $ref: "#/definitions/GitObjectId" }
       checkpointId: { type: string, format: uuid }
-      fingerprint: { enum: [review, restart, current] }
+      fingerprint: { enum: [review, restart, current, writable] }
     not: { required: [base, checkpointId] }
     allOf:
       - if: { required: [fingerprint], properties: { fingerprint: {const: review} } }
         then: { required: [base] }
       - if: { required: [fingerprint], properties: { fingerprint: {const: restart} } }
         then: { required: [checkpointId] }
-      - if: { required: [fingerprint], properties: { fingerprint: {const: current} } }
+      - if: { required: [fingerprint], properties: { fingerprint: {enum: [current, writable]} } }
         then: { not: { anyOf: [{required: [base]}, {required: [checkpointId]}] } }
   WorkspaceChangeSummary:
     type: object
@@ -418,6 +418,9 @@ definitions:
       baseCommit: { $ref: "#/definitions/GitObjectId" }
       checkpointId: { type: string, format: uuid }
       sha256: { $ref: "#/definitions/Digest" }
+      writableFingerprintVersion:
+        const: 1
+        description: Returned by current when the host supports a separate writable read.
       files: { $ref: "#/definitions/WorkspaceGitReview/properties/files" }
       restart:
         type: object
@@ -430,12 +433,14 @@ definitions:
             type: string
             maxLength: 1024
             pattern: '^(?:HEAD|refs/heads/[^\s\x00]+)$'
-            description: Symbolic branch or HEAD for a detached checkout. Older hosts can omit this field. An assigned primary worktree requires the exact branch identity to checkpoint and resume.
+            description: Symbolic branch or HEAD for a detached checkout. Older hosts can omit this field. Missing identity permits recording an assigned answer and blocks writable Resume.
           tree: { $ref: "#/definitions/GitObjectId" }
           indexDigest: { $ref: "#/definitions/Digest" }
           nestedDigest:
             anyOf: [{ $ref: "#/definitions/Digest" }, { type: "null" }]
-            description: Current fingerprint of working content under Git links. Null certifies no Git links. Omission cannot authorize writable Resume.
+            description: Legacy nested-only fingerprint. Insufficient for writable Resume.
+          writableDigest:
+            $ref: "#/definitions/Digest"
   ReviewFingerprintQuery:
     type: object
     additionalProperties: false

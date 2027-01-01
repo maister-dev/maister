@@ -4520,6 +4520,11 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          description: JSON body exceeds the 128 KiB byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
 
@@ -23733,6 +23738,10 @@ components:
               maxLength: 256
             runnerId:
               type: string
+              description: |
+                Omit to keep the task runner for the same resolved Flow. A different
+                Flow uses its normal runner selection when this field is omitted.
+                A runner-only change advances the task revision and preserves the target revision.
               minLength: 1
               maxLength: 256
             enqueue:

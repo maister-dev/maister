@@ -476,6 +476,12 @@ page clamping.
 
 C1 reserves an empty workspace while a private Run is Pending. Recheck host and attachment limits before Running. Filter expired or revoked turns before applying candidate limits. Idle threads consume no capacity. The private owner handles stops without parking in C3 or emitting task events. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-258](../decisions/adr-258.md).
 
+Under [PAC-03](project-agent-conversations.md#expectations), a claim-time refusal
+or locked private Run leaves the next C1 window open to eligible private and
+ordinary peers. Exclude the refused IDs for this promotion only. Probe at most
+three windows outside the scheduler lock and preserve a final ordinary-only
+selection when the private budget is exhausted.
+
 ## Expectations
 
 - **C17:** The Engine Jobs page must report the filtered count and render the corresponding slice from the same snapshot, including jobs past the legacy API cap and the effective last page after a mutation.
@@ -772,6 +778,13 @@ enforced alongside the global `agent` pool cap and execution-host capacity
 under the shared scheduler advisory lock (`web/lib/scheduler/attachment-capacity.ts`).
 Count a standalone Pending Run that already reserves a host slot against
 its attachment limit. Count that owner only once when the Run goes live.
+For [DTA-12](direct-task-assignment.md#expectations), a released C3 resume
+accounts for a higher-priority reserved Pending owner against the global pool
+without debiting the same attachment or host again. Before automatic acceptance,
+preview the fresh C2 task's project placement policy and effective attachment
+runner against current host readiness and available slots. A higher-priority
+task that needs the last compatible host slot takes precedence even when two
+global slots remain. The preview acquires no reservation and starts no work.
 The same limit includes live slot-holding Runs plus `preparing` and
 uncommitted `run_bound` `Pending` preparations attributed to `agent_link_id`
 (plus conservative legacy unstamped attribution by `(project_id, agent_id)`

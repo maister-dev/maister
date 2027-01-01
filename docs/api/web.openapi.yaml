@@ -2959,7 +2959,11 @@ paths:
         "403": *a9
         "404": *a10
         "409": *a11
-        "503": *a12
+        "413":
+          description: JSON body exceeds the 64 KiB byte limit (`CONFIG`, `details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
       requestBody:
         required: true
         content:
@@ -12889,6 +12893,9 @@ paths:
       responses:
         "200":
           description: Authorized bounded return preview.
+          headers: &returnNoStoreHeaders
+            Cache-Control:
+              schema: { type: string, enum: ["private, no-store"] }
           content:
             application/json:
               schema:
@@ -12997,28 +13004,43 @@ paths:
                     nullable: true
                     additionalProperties: true
         "401":
-          $ref: "#/components/responses/Unauthenticated"
+          description: No valid session (`UNAUTHENTICATED`).
+          headers: *returnNoStoreHeaders
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "403":
-          $ref: "#/components/responses/Forbidden"
+          description: |
+            Caller lacks the required role (`UNAUTHORIZED`), the account is inactive
+            (`ACCOUNT_INACTIVE`), or it must change its password first
+            (`PASSWORD_CHANGE_REQUIRED`).
+          headers: *returnNoStoreHeaders
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "404":
           $ref: "#/components/responses/ReturnRunNotFound"
         "409":
           description: Precondition or conflict (e.g. non-latest Run, unverified disclosure).
+          headers: *returnNoStoreHeaders
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "413":
           description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          headers: *returnNoStoreHeaders
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: "Invalid request body. CONFIG with reason feedback_too_large if formatted feedback exceeds 16384 UTF-8 bytes."
+          headers: *returnNoStoreHeaders
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "503":
           description: "Execution host temporarily unavailable while verifying the seed or publication (`EXECUTOR_UNAVAILABLE`)."
+          headers: *returnNoStoreHeaders
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -13086,6 +13108,7 @@ paths:
       responses:
         "200":
           description: Idempotent replay of an identical return submission.
+          headers: *returnNoStoreHeaders
           content:
             application/json:
               schema: &agentTaskReturnResponse
@@ -13099,32 +13122,48 @@ paths:
                   predecessorSettledIntentId: { type: string, format: uuid, nullable: true }
         "201":
           description: Linked successor intent created and handed off atomically.
+          headers: *returnNoStoreHeaders
           content:
             application/json:
               schema: *agentTaskReturnResponse
         "401":
-          $ref: "#/components/responses/Unauthenticated"
+          description: No valid session (`UNAUTHENTICATED`).
+          headers: *returnNoStoreHeaders
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "403":
-          $ref: "#/components/responses/Forbidden"
+          description: |
+            Caller lacks the required role (`UNAUTHORIZED`), the account is inactive
+            (`ACCOUNT_INACTIVE`), or it must change its password first
+            (`PASSWORD_CHANGE_REQUIRED`).
+          headers: *returnNoStoreHeaders
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "404":
           $ref: "#/components/responses/ReturnRunNotFound"
         "409":
           description: Stale preview/revision, unpreserved seed, missing reopen confirmation, or competing reservation.
+          headers: *returnNoStoreHeaders
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "413":
           description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          headers: *returnNoStoreHeaders
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
           description: "Missing Idempotency-Key or invalid request body. CONFIG with reason feedback_too_large if formatted feedback exceeds 16384 UTF-8 bytes."
+          headers: *returnNoStoreHeaders
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "503":
           description: "Execution host temporarily unavailable while verifying the seed or publication (`EXECUTOR_UNAVAILABLE`)."
+          headers: *returnNoStoreHeaders
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -14919,6 +14958,11 @@ paths:
           description: |
             The review gate is not open (`PRECONDITION`), or `{status}` was
             targeted at a reply (`CONFLICT` — resolve is root-only).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: JSON body exceeds the 64 KiB byte limit (`CONFIG`, `details.reason=json_body_too_large`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -39258,7 +39302,13 @@ components:
               intentId: { type: string, minLength: 1, maxLength: 256 }
               successorRunId: { type: string, minLength: 1, maxLength: 256, nullable: true }
               reopenedCompletedTask: { type: boolean }
-        canDiscuss: { type: boolean }
+        canDiscuss:
+          type: boolean
+          description: >-
+            Completed primary discussion entry point. Requires a readable and trusted
+            project pin with a manual delivery session and no required external MCP servers.
+            Task-only platform MCP and skill grants do not transfer to private Runs.
+            Preview independently checks the current runner and host.
     ProjectAgentWorkClosure:
       description: >-
         A task_completed event resolves only the witnessed same-task primary. The activity actor can be
@@ -39284,7 +39334,7 @@ components:
             targetRevision: { type: integer, minimum: 0 }
             resultRevision: { type: integer, minimum: 1 }
             resultSha256: { type: string, pattern: "^[a-f0-9]{64}$" }
-            artifactVersion: { type: string, minLength: 1, maxLength: 256, nullable: true }
+            artifactVersion: { type: string, minLength: 1, maxLength: 512, nullable: true }
           nullable: true
     ProjectAgentConversationRefusalReason:
       type: string
@@ -39613,20 +39663,41 @@ components:
         revision: { type: string, minLength: 1, maxLength: 256, nullable: true }
         recordedAt: { type: string, format: date-time, nullable: true }
         truncated: { type: boolean }
+    ProjectAgentConversationProfileComparison:
+      description: >-
+        Compare a retained Run with the selected agent's current profile after authorizing
+        the exact task and Run. Missing historical or current fields are unknown.
+        Model compares configuration only and does not establish provider execution.
+      type: object
+      additionalProperties: false
+      required: [taskId, runId, definition, persona, runner, model]
+      properties:
+        taskId: { type: string, minLength: 1, maxLength: 256 }
+        runId: { type: string, minLength: 1, maxLength: 256 }
+        definition: { type: string, enum: [same, changed, unknown] }
+        persona: { type: string, enum: [same, changed, unknown] }
+        runner: { type: string, enum: [same, changed, unknown] }
+        model: { type: string, enum: [same, changed, unknown] }
     ProjectAgentConversationPreview:
       description: >-
         Resolve an authorized read-only context with at most six previous completed exchanges, 24 items
         and 48 KiB of serialized untrusted content. At most 128 dependencies and 64 turns per
-        discussion. Return a selection digest for comparisons. Bind it to the proof.
+        discussion. Revalidate the profile, thread and sources after host diagnostics and
+        before issuing a proof. Bind profile comparisons and the selection digest to the proof.
       type: object
       additionalProperties: false
-      required: [proof, digest, expiresAt, profile, sources, limitations, selectionDigest]
+      required: [proof, digest, expiresAt, profile, profileComparisons, sources, limitations, selectionDigest]
       properties:
         taskException: { $ref: "#/components/schemas/ProjectAgentConversationTaskException" }
         proof: { $ref: "#/components/schemas/ProjectAgentConversationProof" }
         digest: { type: string, pattern: "^[a-f0-9]{64}$" }
         expiresAt: { type: string, format: date-time }
         profile: { $ref: "#/components/schemas/ProjectAgentConversationProfile" }
+        profileComparisons:
+          description: One entry per authorized Run in source order. Empty when there is no Run.
+          type: array
+          maxItems: 24
+          items: { $ref: "#/components/schemas/ProjectAgentConversationProfileComparison" }
         sources:
           type: array
           minItems: 0

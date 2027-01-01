@@ -799,10 +799,10 @@ paths:
         - { name: generation, in: query, required: true, schema: { type: integer, minimum: 1 } }
         - { name: base, in: query, schema: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' } }
         - { name: checkpointId, in: query, schema: { type: string, format: uuid }, description: Exclusive of base. }
-        - { name: fingerprint, in: query, schema: { type: string, enum: [review, restart, current] }, description: Review requires an explicit base and fits the 64 KiB evidence limit. Restart requires a checkpointId. Current captures HEAD and index evidence without a range. }
+        - { name: fingerprint, in: query, schema: { type: string, enum: [review, restart, current, writable] }, description: Review requires an explicit base and fits the 64 KiB evidence limit. Restart requires a checkpointId. Current captures parent Git state. Writable also hashes dirty bytes and nested checkouts. Neither current nor writable accepts a range. }
       responses:
         "200":
-          description: Run, workspace, generation, verified base and per-file statistics. Fingerprinted reads include sha256 and checkpoint reads include the checkpoint ID.
+          description: Run, workspace, generation, verified base and per-file statistics. Review includes sha256. Current, restart and writable include restart state. Checkpoint reads include the checkpoint ID.
           content:
             application/json:
               schema:
@@ -816,6 +816,10 @@ paths:
                   baseCommit: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
                   checkpointId: { type: string, format: uuid }
                   sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  writableFingerprintVersion:
+                    type: integer
+                    enum: [1]
+                    description: Returned by current when the host supports a separate writable read.
                   files:
                     type: array
                     items:
@@ -840,14 +844,18 @@ paths:
                         type: string
                         maxLength: 1024
                         pattern: '^(?:HEAD|refs/heads/[^\s\x00]+)$'
-                        description: Symbolic branch or HEAD for a detached checkout. An assigned primary worktree requires this proof on activation and the same branch on resume.
+                        description: Symbolic branch or HEAD for a detached checkout. Missing identity permits recording an assigned answer and blocks writable Resume.
                       tree: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
                       indexDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
                       nestedDigest:
                         type: string
                         pattern: '^[a-f0-9]{64}$'
                         nullable: true
-                        description: Current fingerprint of working content under Git links. Null certifies no Git links. Omission cannot authorize writable Resume.
+                        description: Legacy nested-only fingerprint. Insufficient for writable Resume.
+                      writableDigest:
+                        type: string
+                        pattern: '^[a-f0-9]{64}$'
+                        description: Writable fingerprint of raw dirty tracked and untracked bytes and nested Git checkouts. Omitted when exact evidence is unavailable.
         "400": { description: Invalid handle or query. }
         "404": { description: No retained workspace on this host. }
         "409": { description: "Workspace generation, Git range or size limit check failed." }
