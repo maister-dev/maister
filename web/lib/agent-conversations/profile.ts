@@ -48,9 +48,9 @@ import { requireConversationHostIsolation } from "@/lib/execution-host/conversat
 import { defaultTransport } from "@/lib/execution-host/default-transport";
 import { ensurePrimaryExecutionDataPlane } from "@/lib/execution-host/event-plane";
 import { findActiveLocalHost } from "@/lib/execution-host/hosts";
-import { previewDirectHostIds } from "@/lib/execution-host/project-preference";
+import { previewConversationHostIds } from "@/lib/execution-host/project-preference";
 import { configuredSelectedExecutionEndpoint } from "@/lib/execution-host/selected-endpoint";
-import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
+import { usesConversationWorkspace } from "@/lib/execution-host/workspace-prep-predicates";
 import { resolveConversationIsolation } from "@/lib/execution-isolation/standalone-agent-admission";
 import {
   assertConversationEnforcementEvidence,
@@ -449,7 +449,7 @@ export async function requireConversationReadiness(
     configuredSelectedExecutionEndpoint() !== null &&
     (!host ||
       host.readiness !== "ready" ||
-      !usesHostWorkspacePreparation(host) ||
+      !usesConversationWorkspace(host) ||
       readQualifiedIsolationCapability(host, null)?.capability.driver !==
         "linux_bwrap")
   ) {
@@ -470,11 +470,11 @@ export async function requireConversationReadiness(
   }
   if (
     !host ||
-    !usesHostWorkspacePreparation(host) ||
+    !usesConversationWorkspace(host) ||
     host.readiness !== "ready" ||
     host.transport.kind !== "local_direct" ||
     (resolved.defaultHostId !== null && resolved.defaultHostId !== host.id) ||
-    !(await previewDirectHostIds(db, resolved.projectId)).includes(host.id)
+    !(await previewConversationHostIds(db, resolved.projectId)).includes(host.id)
   )
     throw conversationRefusal("execution_host_unavailable");
   try {

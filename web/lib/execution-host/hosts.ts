@@ -71,6 +71,7 @@ export type HostCapabilities = {
   supervisorVersion: string;
   adapters: string[];
   workspaceProtocol?: [1];
+  conversationWorkspace?: 1;
   workspaceSyncResolver?: 1;
   workspaceGitRecovery?: 1;
   workspaceBranchUpdate?: 1;

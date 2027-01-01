@@ -80,7 +80,7 @@ async function readVerifiedWorkspaceDiff<T>(
   query: Pick<
     WorkspaceDiffQuery,
     "generation" | "base" | "head" | "checkpointId"
-  > & { handle: string },
+  > & { handle: string; fingerprint?: WorkspaceChangeSummaryQuery["fingerprint"] },
   read: (
     workspace: WorkspaceRow,
     git: readonly string[],
@@ -147,6 +147,15 @@ async function readVerifiedWorkspaceDiff<T>(
     )
       throw diffRefusal();
   } catch (error) {
+    if (
+      (query.fingerprint === "current" || query.fingerprint === "writable") &&
+      (error as NodeJS.ErrnoException).code === "ERR_ENCODING_INVALID_ENCODED_DATA"
+    )
+      throw new SupervisorError(
+        "PRECONDITION",
+        "The checkout contains a path that cannot be represented in the checkpoint",
+        { details: { reason: "unsupported_checkout" } },
+      );
     if (
       error instanceof SupervisorError &&
       (error.details?.reason === "workspace_diff_too_large" ||

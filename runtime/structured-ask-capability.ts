@@ -37,6 +37,7 @@ export type ExecutionHostCapabilitiesWire = {
   bootId?: string;
   storeId?: string;
   workspaceProtocol?: [1];
+  conversationWorkspace?: 1;
   workspaceSyncResolver?: 1;
   workspaceGitRecovery?: 1;
   workspaceBranchUpdate?: 1;
@@ -73,6 +74,7 @@ const ALLOWED_CAPABILITY_KEYS = new Set([
   "bootId",
   "storeId",
   "workspaceProtocol",
+  "conversationWorkspace",
   "workspaceSyncResolver",
   "workspaceGitRecovery",
   "workspaceBranchUpdate",
@@ -249,6 +251,7 @@ export function parseExecutionHostCapabilities(
     raw.workspaceBranchUpdate !== undefined ||
     raw.operationalWorkspace !== undefined ||
     raw.isolation !== undefined ||
+    raw.conversationWorkspace !== undefined ||
     raw.workspaceOutputVerification !== undefined ||
     raw.hostKey !== undefined ||
     raw.bootId !== undefined ||
@@ -263,6 +266,8 @@ export function parseExecutionHostCapabilities(
     }
   }
 
+  if (raw.conversationWorkspace !== undefined && raw.conversationWorkspace !== 1)
+    return { ok: false, reason: "capabilities_conversation_workspace_invalid" };
   if (raw.workspaceProtocol !== undefined) {
     if (
       !Array.isArray(raw.workspaceProtocol) ||
@@ -363,6 +368,7 @@ export function parseExecutionHostCapabilities(
     ...(raw.hostKey !== undefined ? { hostKey: raw.hostKey as string } : {}),
     ...(raw.bootId !== undefined ? { bootId: raw.bootId as string } : {}),
     ...(raw.storeId !== undefined ? { storeId: raw.storeId as string } : {}),
+    ...(raw.conversationWorkspace === 1 ? { conversationWorkspace: 1 as const } : {}),
     ...(raw.workspaceProtocol !== undefined
       ? { workspaceProtocol: [1] as [1] }
       : {}),

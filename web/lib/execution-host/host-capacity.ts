@@ -56,7 +56,8 @@ export async function readFullyReservedHosts(db: Pick<Db, "execute">): Promise<s
       ${reservedHostOccupancy(sql`host.id`)} >= CASE
         WHEN host.kind = 'outbound' AND observed.owner_slots IS NOT NULL
           THEN LEAST(observed.owner_slots, enrollment.slot_ceiling)
-        WHEN host.kind = 'local_direct' AND jsonb_typeof(host.capabilities->'workspaceProtocol') = 'array'
+        WHEN host.kind = 'local_direct' AND (jsonb_typeof(host.capabilities->'workspaceProtocol') = 'array'
+          OR host.capabilities->'conversationWorkspace' = '1'::jsonb)
           THEN (${JSON.stringify(directCaps)}::jsonb->>host.host_key)::integer
       END
   `);
@@ -144,7 +145,7 @@ async function hostSlotAvailability(tx: Db, host: ExecutionHost, alreadyReserved
         .from(executionHostPressure).where(eq(executionHostPressure.executionHostId, hostId));
       return pressure ? { reason: HOST_PRESSURED_REASON } : {};
     }
-    if (!Array.isArray(host.capabilities.workspaceProtocol)) return {};
+    if (!Array.isArray(host.capabilities.workspaceProtocol) && host.capabilities.conversationWorkspace !== 1) return {};
     const settings = configuredExecutionEndpointForHost(host.hostKey);
     if (!settings || host.readiness !== "ready") return { reason: "launch_execution_host_unavailable" };
     if (alreadyReserved) return {};
@@ -195,7 +196,7 @@ export async function reserveRunHostCapacity(tx: Db, runId: string): Promise<Hos
     INSERT INTO execution_host_slot_reservations (assignment_id, reserved_at)
     SELECT a.id, clock_timestamp() FROM execution_assignments a JOIN execution_hosts h ON h.id=a.execution_host_id
     WHERE a.id=${assignment.id} AND a.state='active'
-      AND (h.kind = 'outbound' OR (${usesHostCapacityReservations()} AND h.capabilities ? 'workspaceProtocol'))
+      AND (h.kind = 'outbound' OR (${usesHostCapacityReservations()} AND (h.capabilities ? 'workspaceProtocol' OR h.capabilities->'conversationWorkspace' = '1'::jsonb)))
     ON CONFLICT (assignment_id) DO NOTHING RETURNING assignment_id`
   );
   if (inserted.rows.length)

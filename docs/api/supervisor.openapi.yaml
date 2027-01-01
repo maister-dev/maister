@@ -1573,8 +1573,8 @@ paths:
         `x-maister-workspace-git-recovery`, `x-maister-workspace-branch-update`,
         `x-maister-operational-workspace`,
         `x-maister-workspace-output-verification`,
-        `x-maister-execution-host-key`, and
-        `x-maister-execution-isolation`. A 404 is the only bounded legacy signal.
+        `x-maister-execution-host-key`, `x-maister-execution-isolation`, and
+        `x-maister-conversation-workspace`. A 404 is the only bounded legacy signal.
         Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` degrades fail-closed
         (omitting AI file-runner qualification with WARN logging, never HTTP
         500). Malformed or partial documents fail closed and cannot select
@@ -1630,7 +1630,12 @@ paths:
           description: |
             Addressed host key required alongside `x-maister-capability-profile: 2`
             to receive host-scoped `workspaceProtocol`, `workspaceSyncResolver`,
-            `workspaceGitRecovery`, `workspaceBranchUpdate`, `operationalWorkspace`, or `isolation`.
+            `workspaceGitRecovery`, `workspaceBranchUpdate`, `operationalWorkspace`, `conversationWorkspace`, or `isolation`.
+        - name: x-maister-conversation-workspace
+          in: header
+          required: false
+          schema: { type: string, enum: ["1"] }
+          description: Opt in to the private empty-directory lifecycle on a matching addressed profile 2 host.
         - name: x-maister-execution-isolation
           in: header
           required: false
@@ -1645,10 +1650,10 @@ paths:
           headers:
             Vary:
               required: true
-              description: Always `x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-workspace-branch-update, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation`.
+              description: Always `x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-workspace-branch-update, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation, x-maister-conversation-workspace`.
               schema:
                 type: string
-                enum: ["x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-workspace-branch-update, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation"]
+                enum: ["x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-workspace-branch-update, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation, x-maister-conversation-workspace"]
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExecutionHostCapabilities" }
@@ -7952,6 +7957,7 @@ components:
           maxItems: 1
           items: { type: integer, enum: [1] }
           description: Present for an addressed manager request when approved workspace sources are configured.
+        conversationWorkspace: { type: integer, enum: [1], description: "Private empty-directory operations only. Independent of general workspace sources and current launch isolation." }
         workspaceGitRecovery: { type: integer, enum: [1], description: "Supports claim-bound workspace.git.recovery.v1 on the addressed host." }
         workspaceBranchUpdate: { type: integer, enum: [1], description: "Supports verified existing-branch update workspace.retained.branch-update.v1 on the addressed host (ADR-257)." }
         operationalWorkspace:
@@ -8149,6 +8155,7 @@ components:
         - execution_host_unavailable
         - workspace_workload_cancelled
         - workspace_diff_range_invalid
+        - unsupported_checkout
         - workspace_diff_too_large
         - workspace_log_cursor_invalid
         - workspace_log_too_large

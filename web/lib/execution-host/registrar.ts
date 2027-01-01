@@ -300,6 +300,7 @@ async function registerExecutionHost(
       dataPlane.workspaceFileRefV1 !== undefined ||
       dataPlane.workspaceBranchUpdate !== undefined ||
       dataPlane.isolation !== undefined ||
+      dataPlane.conversationWorkspace !== undefined ||
       dataPlane.workspaceOutputVerification !== undefined);
   if (
     dataPlane &&
@@ -395,6 +396,7 @@ async function registerExecutionHost(
             },
           }
         : {}),
+      ...(selected && dataPlane?.conversationWorkspace === 1 ? { conversationWorkspace: 1 } : {}),
       ...(selected && dataPlane?.workspaceProtocol
         ? {
             workspaceProtocol: dataPlane.workspaceProtocol,

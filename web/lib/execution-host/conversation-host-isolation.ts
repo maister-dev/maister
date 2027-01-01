@@ -12,6 +12,7 @@ import { isConversationIsolationPolicy } from "../../../runtime/conversation-ses
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 
 import { readQualifiedIsolationCapability } from "./capability-evidence";
+import { usesConversationWorkspace } from "./workspace-prep-predicates";
 import { isolationCreateUnavailable } from "./session-isolation-predecessor";
 
 export function conversationWorkspacePayload(runId: string) {
@@ -44,6 +45,7 @@ export async function requireConversationHostIsolation(
   if (
     !host ||
     host.kind !== "local_direct" ||
+    !usesConversationWorkspace(host) ||
     host.transport.kind !== "local_direct"
   )
     isolationCreateUnavailable();

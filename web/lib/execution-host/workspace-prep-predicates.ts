@@ -24,6 +24,16 @@ export function usesHostWorkspacePreparation(host: ExecutionHost): boolean {
   );
 }
 
+/** General workspace hosts also support the existing empty-directory protocol. */
+export function usesConversationWorkspace(host: ExecutionHost): boolean {
+  return (
+    host.kind === "local_direct" &&
+    (usesHostWorkspacePreparation(host) ||
+      (host.capabilities.conversationWorkspace === 1 &&
+        configuredExecutionEndpointForHost(host.hostKey) !== null))
+  );
+}
+
 export function workspaceSetupPendingSql(
   assignmentId: SQL,
   revisionId: SQL,

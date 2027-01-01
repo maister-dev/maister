@@ -27,7 +27,8 @@ import {
   workspaceTerminalOutcome,
 } from "../../../runtime/workspace-prepare";
 import { MaisterError } from "@/lib/errors";
-import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
+import { conversationOfRun } from "./conversation-command-authority";
+import { usesConversationWorkspace, usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 
 import {
   commandReceiptFamily,
@@ -411,7 +412,13 @@ export async function resolveWorkspaceReceiptPeer(
   }
   const host = await hostForAssignment(db, assignment, { transport });
 
-  if (host.kind !== "outbound" && !usesHostWorkspacePreparation(host)) {
+  if (
+    host.kind !== "outbound" &&
+    !usesHostWorkspacePreparation(host) &&
+    !(usesConversationWorkspace(host) &&
+      ["workspace.prepare", "workspace.materialize", "workspace.preserve", "workspace.release"].includes(command.kind) &&
+      (await conversationOfRun(db, command.runId)) !== null)
+  ) {
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
       "Assigned host cannot prepare workspaces",

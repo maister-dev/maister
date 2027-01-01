@@ -96,7 +96,9 @@ export async function declareExecutionHostLoss(
       host.id !== registered?.id ||
       host.kind !== registered.kind ||
       host.lastBootId !== observedBootId ||
-      (host.kind !== "outbound" && !Array.isArray(host.capabilities.workspaceProtocol))
+      (host.kind !== "outbound" &&
+        !Array.isArray(host.capabilities.workspaceProtocol) &&
+        host.capabilities.conversationWorkspace !== 1)
     )
       throw new MaisterError(
         "CONFLICT",

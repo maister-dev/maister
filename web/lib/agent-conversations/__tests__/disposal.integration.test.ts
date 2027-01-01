@@ -15,6 +15,7 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
 import { reserveConversationWorkspace } from "@/lib/execution-host/workspace-preparation";
+import { resolveWorkspaceReceiptPeer } from "@/lib/execution-host/workspace-prepare-receipts";
 import * as retained from "@/lib/execution-host/workspace-retained-operation";
 import { claimLifecycleOperation } from "@/lib/workbench-lifecycle/claims";
 import { seedConversationAdmission } from "@/test-support/conversation-admission";
@@ -30,7 +31,7 @@ it("IT-EDGE-PAC-03 retires only a settled private Run’s original empty workspa
   await withSelectedHostCase(
     "conversation_disposal",
     async ({ database, root, resources }) => {
-      const { actor, host } = await seedConversationAdmission(database, root);
+      const { actor, host, fake } = await seedConversationAdmission(database, root);
       const db: Db = database.db;
       const intent = {
         kind: "new" as const,
@@ -145,7 +146,15 @@ it("IT-EDGE-PAC-03 retires only a settled private Run’s original empty workspa
         removedAt: null,
         lifecycleOperationAttemptId: claim,
       });
-      receipts.mockImplementation(completeCommand);
+      // Withdrawing launch isolation must not strand the original private handle.
+      await database.pool.query(
+        "UPDATE execution_hosts SET capabilities=(capabilities - 'workspaceProtocol' - 'isolation') || '{\"conversationWorkspace\":1}' WHERE id=$1",
+        [host.id],
+      );
+      receipts.mockImplementation(async (client, command) => {
+        await resolveWorkspaceReceiptPeer(client, command, fake.transport);
+        return completeCommand(client, command);
+      });
       const settledDisposals = await raceBehindLock(
         database.pool,
         "SELECT id FROM workspaces WHERE id=$1 FOR UPDATE",
@@ -162,6 +171,8 @@ it("IT-EDGE-PAC-03 retires only a settled private Run’s original empty workspa
       });
 
       expect(raced).toContain(true);
+      await database.pool.query("UPDATE execution_hosts SET capabilities=$1 WHERE id=$2", [host.capabilities, host.id]);
+      receipts.mockImplementation(completeCommand);
       expect(await dispose()).toBe(true);
       const commands = await db
         .select()

@@ -21,6 +21,7 @@ import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { resolveEffectiveProjectAgentProfile } from "@/lib/agents/project-instance-profile";
 import { platformAcpRunners } from "@/lib/db/schema";
 import { stopRuntimeEventConsumers } from "@/lib/execution-host/events/consumer";
+import { previewDirectHostIds } from "@/lib/execution-host/project-preference";
 import { seedConversationAdmission } from "@/test-support/conversation-admission";
 import { declareCurrentTestDatabaseWriter } from "@/test-support/pg-container";
 import { seedOfflineAgentProject } from "@/test-support/offline-agent-admission";
@@ -388,12 +389,16 @@ it("refreshes stale direct workspace and isolation evidence once and refuses an 
       capabilities.mockClear();
       await readiness();
       expect(capabilities).not.toHaveBeenCalled();
+      capabilities.mockResolvedValue({
+        ...current, workspaceProtocol: undefined, conversationWorkspace: 1,
+      });
       await database.pool.query(
         "UPDATE execution_hosts SET capabilities = capabilities - 'workspaceProtocol' WHERE id = $1",
         [host.id],
       );
       await expect(readiness()).resolves.toMatchObject({ hostId: host.id });
       expect(capabilities).toHaveBeenCalledTimes(1);
+      expect(await previewDirectHostIds(database.db, profile.projectId)).not.toContain(host.id);
       await database.pool.query(
         "UPDATE execution_hosts SET capabilities = capabilities - 'isolation' WHERE id = $1",
         [host.id],

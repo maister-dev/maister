@@ -53,6 +53,7 @@ import {
 import { removeIsolationStoreSchema } from "./_fixtures/legacy-host-state";
 import { sealInput, addressedRequest, prepareAndRead, waitForWorkspaceReceipt } from "./_fixtures/prepare-workspace";
 import { bootTestHost, createRuntimeRoot } from "./_fixtures/owned-runtime";
+import * as workspaceSource from "../workspace-source";
 
 it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs and executes bounded addressed workloads", async () => {
   const verifyNativeWrites =
@@ -1090,6 +1091,23 @@ it("checks nested worktree content and reports bounded summaries on the owning s
   };
 
   expect((await observe()).writableDigest).toMatch(/^[a-f0-9]{64}$/);
+  // macOS cannot materialize arbitrary Git bytes. Inject a Unix ignored-path
+  // listing at the producing git command and exercise both HTTP probes.
+  const execute = workspaceSource.executeWorkspaceGitBytes;
+  const listing = vi.spyOn(workspaceSource, "executeWorkspaceGitBytes")
+    .mockImplementation((args, options) => args.includes("--ignored")
+      ? Promise.resolve(Buffer.from([0xff, 0])) : execute(args, options));
+  try {
+    for (const probe of [current, writable]) {
+      const response = await probe();
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: "PRECONDITION", details: { reason: "unsupported_checkout" },
+      });
+    }
+  } finally {
+    listing.mockRestore();
+  }
   const nested = "nested-данные";
   git(checkout, "-c", "protocol.file.allow=always", "submodule", "add", repository, nested);
   git(checkout, "commit", "-m", "add nested checkout");

@@ -5,6 +5,7 @@ import {
   CAPABILITY_PROFILE_HEADER,
   EXECUTION_HOST_CAPABILITY_VARY,
   EXECUTION_HOST_KEY_HEADER,
+  CONVERSATION_WORKSPACE_HEADER,
   EXECUTION_ISOLATION_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
   WORKSPACE_BRANCH_UPDATE_HEADER,
@@ -137,16 +138,21 @@ export function registerHealthCapabilitiesRoutes(ctx: HttpApiContext): void {
       Boolean(opts.companyWorkspaceEnabled) ||
       process.env.MAISTER_COMPANY_WORKSPACE_ENABLED === "1" ||
       hostState.countActiveCompanyBindings() > 0;
+    const addressed = req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey;
+    // Empty-directory lifecycle stays available for disposal after withdrawal.
+    // Launch authority still requires current, independently verified isolation.
+    const conversationWorkspace =
+      addressed && profileV2 && req.headers[CONVERSATION_WORKSPACE_HEADER] === "1";
     const canPrepare =
-      req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey &&
-      (isolation !== undefined ||
-        workspaceSources.size > 0 ||
+      addressed &&
+      (workspaceSources.size > 0 ||
         Boolean(process.env.MAISTER_WORKSPACE_DIRECTORIES) ||
         companyWorkspaceEnabled);
 
     reply.status(200).send({
       ...capabilities,
       ...(isolation ? { isolation } : {}),
+      ...(conversationWorkspace ? { conversationWorkspace: 1 } : {}),
       ...(profileV2 && req.headers[WORKSPACE_OUTPUT_VERIFICATION_HEADER] === "1"
         ? { workspaceOutputVerification: 1 }
         : {}),

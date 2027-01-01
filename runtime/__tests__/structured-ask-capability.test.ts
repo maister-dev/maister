@@ -170,6 +170,7 @@ test("parseExecutionHostCapabilities requires full identity tuple for profile-2 
     ["multiWindowUploadV2 without identity", { multiWindowUploadV2: true }],
     ["multiWindowUploadV2=false without identity", { multiWindowUploadV2: false }],
     ["workspaceFileRefV1 without identity", { workspaceFileRefV1: true }],
+    ["conversationWorkspace without identity", { conversationWorkspace: 1 }],
     ["workspaceGitRecovery without identity", { workspaceProtocol: [1], workspaceGitRecovery: 1 }],
     ["workspaceBranchUpdate without identity", { workspaceProtocol: [1], workspaceBranchUpdate: 1 }],
   ];
@@ -180,6 +181,11 @@ test("parseExecutionHostCapabilities requires full identity tuple for profile-2 
       assert.equal(res.reason, "capabilities_identity_incomplete", label);
     }
   }
+
+  assert.deepEqual(
+    parseExecutionHostCapabilities({ ...VALID_BASE, ...identity, conversationWorkspace: 2 }),
+    { ok: false, reason: "capabilities_conversation_workspace_invalid" },
+  );
 
   // workspaceBranchUpdate requires workspaceProtocol: [1] and literal 1.
   assert.deepEqual(

@@ -22,6 +22,7 @@ import {
   checkSupervisorDiagnostics,
   checkSupervisorHealth,
   createSessionEnveloped,
+  getWorkspaceChangeSummary,
   ExecutionHostIdentitySchema,
   listSessions,
   resolveModelSuggestions,
@@ -84,6 +85,40 @@ const validEnvelope = {
     executor: { agent: "claude" as const, model: "claude-sonnet-4-6" },
   },
 };
+
+it("honors the writable fingerprint deadline through direct transport while retaining caller cancellation", async () => {
+  const handle = validEnvelope.payload.executionWorkspaceId;
+  const head = "a".repeat(40);
+  const body = {
+    handle, runId: "run-1", generation: 1, baseCommit: head, files: [],
+    restart: { checkpointHead: head, head, tree: head, indexDigest: "a".repeat(64), writableDigest: "b".repeat(64) },
+  };
+  vi.useFakeTimers();
+  try {
+    const read = async (budget: number) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), budget);
+      fetchSpy.mockImplementationOnce((_url, init) => new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(Response.json(body)), 12_000);
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      }));
+      return getWorkspaceChangeSummary(handle, { generation: 1, fingerprint: "writable" }, controller.signal);
+    };
+    await Promise.all([
+      expect(read(30_000)).resolves.toEqual(body),
+      vi.advanceTimersByTimeAsync(12_000),
+    ]);
+    await Promise.all([
+      expect(read(11_000)).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" }),
+      vi.advanceTimersByTimeAsync(11_000),
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe("createSessionEnveloped", () => {
   it("returns sessionId+pid+acpSessionId on 201", async () => {

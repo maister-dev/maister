@@ -54,7 +54,10 @@ For a writable checkout, a bounded Git listing that exceeds 16 MiB on Web
 records `git_listing_bytes`. The supervisor's `workspace_diff_too_large`
 refusal records `host_summary_bytes`. Either limit activates the question
 for a recorded answer and blocks Resume with `writable_resume_snapshot_limit`.
-A timeout or unavailable execution host leaves activation pending for retry.
+Invalid UTF-8 paths in a host checkpoint return `unsupported_checkout` and
+record a permanent `representation` limit. A timeout or unavailable execution
+host leaves activation pending for retry. The direct writable read observes
+the caller's checkpoint deadline and cancellation throughout the scan.
 
 Idle expiry and Resume serialize on the Run row. Before abandonment the
 sweeper rechecks the selected assignment, exact checkpoint time, elapsed

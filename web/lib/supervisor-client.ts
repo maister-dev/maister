@@ -69,6 +69,7 @@ import {
 } from "../../runtime/command-evidence";
 import {
   CAPABILITY_PROFILE_HEADER,
+  CONVERSATION_WORKSPACE_HEADER,
   EXECUTION_ISOLATION_HEADER,
   WORKSPACE_BRANCH_UPDATE_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
@@ -2309,7 +2310,8 @@ export async function getWorkspaceChangeSummary(
     path: `/v1/workspaces/${encodeURIComponent(handle)}/change-summary?${query}`,
     ctx: "getWorkspaceChangeSummary",
     fallbackCode: "ACP_PROTOCOL",
-    timeoutMs: ADMIN_READ_TIMEOUT_MS,
+    // The writable caller budgets two complete digest passes plus transport.
+    timeoutMs: input.fingerprint === "writable" ? null : ADMIN_READ_TIMEOUT_MS,
     signal,
   });
   const parsed = WorkspaceChangeSummarySchema.safeParse(res.body);
@@ -3122,7 +3124,9 @@ export async function getExecutionHostCapabilities(): Promise<ExecutionHostDataP
       path: "/capabilities",
       headers: {
         [CAPABILITY_PROFILE_HEADER]: "2",
-        ...(supervisorEndpoint() ? { [EXECUTION_ISOLATION_HEADER]: "1" } : {}),
+        ...(supervisorEndpoint()
+          ? { [EXECUTION_ISOLATION_HEADER]: "1", [CONVERSATION_WORKSPACE_HEADER]: "1" }
+          : {}),
         [WORKSPACE_GIT_RECOVERY_HEADER]: "1",
         [WORKSPACE_BRANCH_UPDATE_HEADER]: "1",
         [OPERATIONAL_WORKSPACE_HEADER]: "1",

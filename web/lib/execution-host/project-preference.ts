@@ -13,7 +13,7 @@ import {
   configuredAdditionalExecutionEndpoints,
   selectedEndpointAllowsProject,
 } from "./selected-endpoint";
-import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
+import { usesConversationWorkspace, usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 
 import { executionHosts, projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -53,11 +53,15 @@ export type TaskLaunchHostOptions = Readonly<{
   hosts: readonly Pick<ExecutionHost, "id" | "displayName">[];
 }>;
 
-function eligibleForProject(projectId: string, host: ExecutionHost): boolean {
+function eligibleForProject(
+  projectId: string,
+  host: ExecutionHost,
+  supports = usesHostWorkspacePreparation,
+): boolean {
   return (
     host.retiredAt === null &&
     host.readinessReason !== "identity_changed" &&
-    usesHostWorkspacePreparation(host) &&
+    supports(host) &&
     selectedEndpointAllowsProject(projectId, host.hostKey)
   );
 }
@@ -88,6 +92,7 @@ async function projectDirectHostIds(
   db: Db,
   projectId: string,
   loadHosts: () => PromiseLike<readonly ExecutionHost[]> | null | undefined,
+  supports = usesHostWorkspacePreparation,
 ): Promise<readonly string[]> {
   const [project] = await db
     .select({ sourceKind: projects.sourceKind })
@@ -99,7 +104,7 @@ async function projectDirectHostIds(
   const candidates = (await loadHosts()) ?? [];
 
   return candidates
-    .filter((host) => eligibleForProject(projectId, host))
+    .filter((host) => eligibleForProject(projectId, host, supports))
     .map(({ id }) => id);
 }
 
@@ -107,9 +112,10 @@ async function projectDirectHostIds(
 export function eligibleDirectHostIds(
   db: Db,
   projectId: string,
+  rowLock?: { noWait: true },
 ): Promise<readonly string[]> {
   return projectDirectHostIds(db, projectId, () =>
-    selectedEndpointHosts(db)?.for("share"),
+    selectedEndpointHosts(db)?.for("share", rowLock),
   );
 }
 
@@ -119,6 +125,13 @@ export function previewDirectHostIds(
   projectId: string,
 ): Promise<readonly string[]> {
   return projectDirectHostIds(db, projectId, () => selectedEndpointHosts(db));
+}
+
+export function previewConversationHostIds(
+  db: Db,
+  projectId: string,
+): Promise<readonly string[]> {
+  return projectDirectHostIds(db, projectId, () => selectedEndpointHosts(db), usesConversationWorkspace);
 }
 
 function assertLegacyHostPreference(

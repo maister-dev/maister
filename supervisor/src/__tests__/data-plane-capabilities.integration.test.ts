@@ -468,7 +468,7 @@ describe("Stage B capability discovery", () => {
     const capabilities = async () => {
       const response = await host.app.inject({
         method: "GET", url: "/capabilities",
-        headers: { [profileHeader]: "2", [isolationHeader]: "1", [EXECUTION_HOST_KEY_HEADER]: hostKey },
+        headers: { [profileHeader]: "2", [isolationHeader]: "1", [EXECUTION_HOST_KEY_HEADER]: hostKey, "x-maister-conversation-workspace": "1" },
       });
 
       expect(response.statusCode).toBe(200);
@@ -477,8 +477,17 @@ describe("Stage B capability discovery", () => {
 
     expect(await capabilities()).not.toHaveProperty("workspaceProtocol");
     observation = conversationIsolationCapability(host.hostState, installedRelease.buildId);
-    expect(await capabilities()).toMatchObject({ isolation: observation, workspaceProtocol: [1] });
+    const qualified = await capabilities();
+    expect(qualified).toMatchObject({ isolation: observation, conversationWorkspace: 1 });
+    expect(qualified).not.toHaveProperty("workspaceProtocol");
+    expect(parseExecutionHostCapabilities(qualified)).toMatchObject({
+      ok: true, value: { conversationWorkspace: 1 },
+    });
     const { handle, generation } = await materializeEmptyDirectory(host);
+    observation = null;
+    const withdrawn = await capabilities();
+    expect(withdrawn).toMatchObject({ conversationWorkspace: 1 });
+    expect(withdrawn).not.toHaveProperty("isolation");
     const issuedAt = new Date().toISOString();
     const owner = { kind: "workspaceOperation", hostKey, workspaceHandle: handle, workspaceGeneration: generation, claimId: randomUUID(), fence: 1 };
     const dispositionId = randomUUID();

@@ -4,6 +4,7 @@ export const OPERATIONAL_WORKSPACE_HEADER = "x-maister-operational-workspace";
 export const WORKSPACE_OUTPUT_VERIFICATION_HEADER =
   "x-maister-workspace-output-verification";
 export const CAPABILITY_PROFILE_HEADER = "x-maister-capability-profile";
+export const CONVERSATION_WORKSPACE_HEADER = "x-maister-conversation-workspace";
 export const EXECUTION_ISOLATION_HEADER = "x-maister-execution-isolation";
 export const CAPABILITY_PROFILE_V2 = "capabilities.profile.v2";
 export const EXECUTION_HOST_KEY_HEADER = "x-maister-execution-host-key";
@@ -17,4 +18,5 @@ export const EXECUTION_HOST_CAPABILITY_VARY = [
   WORKSPACE_OUTPUT_VERIFICATION_HEADER,
   EXECUTION_HOST_KEY_HEADER,
   EXECUTION_ISOLATION_HEADER,
+  CONVERSATION_WORKSPACE_HEADER,
 ] as const;

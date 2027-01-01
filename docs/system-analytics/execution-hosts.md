@@ -944,9 +944,11 @@ host header before running its route handler. Same-key reboot refreshes the
 existing host row and leaves receipt recovery on the original store.
 
 The operator configures an endpoint and stable host key. Web resolves the
-saved host ID to that descriptor and verifies the key and
-`workspaceProtocol: [1]` capability through the existing `GET /health` and
-`GET /capabilities` surfaces. Every addressed request after negotiation
+saved host ID to that descriptor and verifies the key and workspace
+capabilities through `GET /health` and `GET /capabilities`. Repository
+preparation requires `workspaceProtocol: [1]`. The primary may separately
+advertise `conversationWorkspace: 1` for [private empty directories](project-agent-conversations.md).
+Every addressed request after negotiation
 carries the expected host key in `X-Maister-Execution-Host-Key`, including
 receipt and object reads. A wrong peer refuses before
 opening a receipt or accepting a command. A reboot with the same key retains

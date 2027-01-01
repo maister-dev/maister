@@ -9,7 +9,7 @@ const {
   findActiveLocalHostMock,
   ensurePrimaryExecutionDataPlaneMock,
   configuredSelectedExecutionEndpointMock,
-  previewDirectHostIdsMock,
+  previewConversationHostIdsMock,
   requireConversationHostIsolationMock,
   diagnosticsMock,
   createDbNotificationClientMock,
@@ -18,7 +18,7 @@ const {
   findActiveLocalHostMock: vi.fn(),
   ensurePrimaryExecutionDataPlaneMock: vi.fn(),
   configuredSelectedExecutionEndpointMock: vi.fn(),
-  previewDirectHostIdsMock: vi.fn(),
+  previewConversationHostIdsMock: vi.fn(),
   requireConversationHostIsolationMock: vi.fn(),
   diagnosticsMock: vi.fn(),
   createDbNotificationClientMock: vi.fn(),
@@ -44,7 +44,7 @@ vi.mock(
   }),
 );
 vi.mock("@/lib/execution-host/project-preference", () => ({
-  previewDirectHostIds: previewDirectHostIdsMock,
+  previewConversationHostIds: previewConversationHostIdsMock,
 }));
 vi.mock("@/lib/execution-host/conversation-host-isolation", () => ({
   requireConversationHostIsolation: requireConversationHostIsolationMock,
@@ -117,7 +117,7 @@ describe("requireConversationReadiness error translation and read-only preview",
     configuredSelectedExecutionEndpointMock.mockReturnValue(
       "http://127.0.0.1:4100",
     );
-    previewDirectHostIdsMock.mockResolvedValue(["host-local-1"]);
+    previewConversationHostIdsMock.mockResolvedValue(["host-local-1"]);
   });
 
   it("never calls ensurePrimaryExecutionDataPlane when allowProvision is false and translates PRECONDITION isolation refusal to 422", async () => {
