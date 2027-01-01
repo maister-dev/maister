@@ -16,6 +16,7 @@ import type {
   ExecutionPolicy,
 } from "@/lib/runs/execution-policy";
 import type { TaskIsolationPreview } from "@/lib/tasks/launch-isolation";
+import type { AgentBaseOverride } from "@/lib/tasks/agent-base-branch";
 import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 import type { TaskLaunchLifecycle } from "@/lib/tasks/launch-v2-receipt";
@@ -38,6 +39,7 @@ export type LaunchAssignedAgentSummary = LaunchTaskAgentOption & {
   deliveryObligation?: "code_delivery" | "non_code_report" | null;
   targetBranchOrigin?: DeliveryTargetOrigin;
   baseBranchFixed?: boolean;
+  baseOverrideOrigin?: AgentBaseOverride["origin"];
   automaticDeliverySupported?: boolean;
   continuationSupport: "supported" | "resume_unsupported";
 };

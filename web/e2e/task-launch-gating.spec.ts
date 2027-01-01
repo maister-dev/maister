@@ -11,6 +11,7 @@ import { drizzle } from "drizzle-orm/node-postgres";
 
 import { attachFixtureFlowMember } from "../test-support/task-agent-flow-facade";
 import { chooseSelectOption } from "./_seed/select-field";
+import { PLATFORM_DEFAULT_RUNNER_ID } from "./_seed/run-session";
 import { withE2EDb } from "./_seed/db";
 import { loadBrowserBase } from "./_seed/fixtures";
 import { readFakeGhState } from "./_seed/fake-gh";
@@ -1500,6 +1501,97 @@ test.describe("Manual task admission through the real browser and controlled pro
     });
   }
 
+  for (const target of ["agent", "flow"] as const) {
+    test(`resolves the draft ${target} target through task save, launch preview and admission`, async ({ page, baseURL }) => {
+      const title = "DAR-09 direct agent status";
+      const toAgent = target === "agent";
+      const { created, devLinkId } = toAgent
+        ? { ...await seedProjectDeveloper(null), created: await createTask(page, baseURL!, title, "Check the selected base") }
+        : await seedAssignedTask(page, baseURL!, "worktree", "develop");
+      const inheritedBase = toAgent ? "develop" : "release";
+      const runner = toAgent ? fixture.runnerId : PLATFORM_DEFAULT_RUNNER_ID;
+      const strategy = toAgent ? "pull_request" : "merge";
+      const nextTarget = toAgent ? `agent:${devLinkId}` : `flow:${fixture.flowId}`;
+
+      for (const branch of ["develop", "release"]) {
+        await git(fixture.repo, "branch", branch, "main");
+        await git(fixture.repo, "push", "-q", "origin", branch);
+      }
+      await withE2EDb(async (pool) => {
+        await pool.query("UPDATE tasks SET base_branch='release' WHERE id=$1", [created.taskId]);
+        await pool.query(
+          "UPDATE agent_project_links SET branch_base=$1, delivery_policy_override=$2::jsonb WHERE id=$3",
+          [toAgent ? "develop" : null, { strategy: "pull_request", trigger: "manual", push: "on_success" }, devLinkId],
+        );
+      });
+      await page.goto(`/projects/${fixture.slug}`);
+      const card = page.getByRole("region", { name: "Task board", exact: true })
+        .getByText(title, { exact: true }).locator("xpath=ancestor::article");
+      await card.getByRole("button", { name: "Edit task", exact: true }).click();
+      const editor = page.locator('section[role="dialog"][aria-modal="true"]');
+      const summary = editor.getByTestId("task-edit-agent-settings");
+      if (!toAgent) {
+        await expect(summary).toContainText("develop");
+        await expect(summary).toContainText("recommended branch");
+        await expect(summary).toContainText("Pull request");
+      }
+      const preview = page.waitForResponse((response) => new URL(response.url()).searchParams.get("editorTarget") === nextTarget);
+
+      await chooseSelectOption(editor, { testId: "task-execution-target" }, { value: nextTarget });
+      const draft = await preview;
+      expect(draft.status(), await draft.text()).toBe(200);
+      expect(await draft.json()).toMatchObject({
+        settingsToken: null, launchability: { launchable: false, reason: "editor_preview" },
+        selectedRunnerId: runner, deliveryPolicyDefault: { strategy },
+        defaultBaseBranch: toAgent ? "develop" : "main",
+      });
+      if (toAgent) {
+        await expect(summary).toContainText("develop");
+        await expect(summary).toContainText("project’s agent settings");
+        await expect(editor.locator('input[value="release"]')).toHaveCount(0);
+      } else {
+        await expect(editor.locator('input[value="release"]')).toBeVisible();
+        await expect(editor).toContainText(`Default: ${runner}`);
+        await expect(editor).toContainText("Default: Merge");
+      }
+      const saving = page.waitForResponse((response) =>
+        response.request().method() === (toAgent ? "PATCH" : "PUT") &&
+        new URL(response.url()).pathname === `/api/projects/${fixture.slug}/tasks/${created.number}`,
+      );
+      await editor.getByRole("button", { name: "Save", exact: true }).click();
+      const saved = await saving;
+      expect(saved.status(), await saved.text()).toBe(200);
+      if (toAgent) expect(saved.request().postDataJSON()).not.toHaveProperty("baseBranch");
+      else expect(saved.request().postDataJSON()).toMatchObject({
+        baseBranch: "release", runnerId: null, promotionMode: null, executionPolicy: null,
+      });
+      await expect(editor).toHaveCount(0);
+      await page.reload();
+      const resolved = page.waitForResponse((response) =>
+        new URL(response.url()).pathname === "/api/runs/launch-options" &&
+        new URL(response.url()).searchParams.get("taskId") === created.taskId,
+      );
+      const dialog = await openLaunch(page, title);
+      expect(await (await resolved).json()).toMatchObject({
+        settingsToken: expect.any(String), defaultBaseBranch: inheritedBase,
+        selectedRunnerId: runner, deliveryPolicyDefault: { strategy },
+      });
+      const accepted = page.waitForResponse((response) =>
+        response.request().method() === "POST" && new URL(response.url()).pathname === "/api/task-launch-intents",
+      );
+      await dialog.getByRole("button", { name: "Launch", exact: true }).click();
+      const response = await accepted;
+      expect(response.status(), await response.text()).toBe(202);
+      const rows = await withE2EDb(async (pool) => (await pool.query<{ settings_snapshot: unknown }>(
+        "SELECT settings_snapshot FROM task_launch_intents WHERE task_id=$1", [created.taskId],
+      )).rows);
+      expect(rows).toHaveLength(1);
+      expect(rows[0].settings_snapshot).toMatchObject({
+        kind: target, baseBranch: inheritedBase, deliveryPolicy: { strategy }, sessions: [{ runnerId: runner }],
+      });
+    });
+  }
+
   for (const target of ["inherited", "explicit"] as const) {
     test(`preserves the ${target} PR target when changing the assigned agent base`, async ({ page, baseURL }) => {
       const { created, devLinkId } = await seedAssignedTask(page, baseURL!);
@@ -2439,7 +2531,7 @@ async function enableAutomaticPlacement(page: Page): Promise<void> {
   expect(placement.status()).toBe(200);
 }
 
-async function seedProjectDeveloper(flow: string | null, workspace: "worktree" | "none" = "worktree") {
+async function seedProjectDeveloper(flow: string | null, workspace: "worktree" | "none" = "worktree", recommendedBase?: string) {
   const risk = workspace === "none" ? "read_only" : "standard";
   const devAgentId = `e2e-dar09-${fixture.slug.slice(-6)}:dev`;
   const devLinkId = randomUUID();
@@ -2467,6 +2559,7 @@ async function seedProjectDeveloper(flow: string | null, workspace: "worktree" |
       `risk_tier: ${risk}`,
       ...(workspace === "none" ? ["platform_mcp: false"] : []),
       "kind: code_delivery",
+      ...(recommendedBase ? [`recommended: { branch_base: ${recommendedBase} }`] : []),
       ...(flow ? [`flow: ${flow}`] : []),
       "---",
       "Implement assigned task cleanly.",
@@ -2510,8 +2603,8 @@ async function seedProjectDeveloper(flow: string | null, workspace: "worktree" |
   return { devLinkId, devAgentId };
 }
 
-async function seedAssignedTask(page: Page, baseURL: string, workspace: "worktree" | "none" = "worktree") {
-  const { devLinkId, devAgentId } = await seedProjectDeveloper(null, workspace);
+async function seedAssignedTask(page: Page, baseURL: string, workspace: "worktree" | "none" = "worktree", recommendedBase?: string) {
+  const { devLinkId, devAgentId } = await seedProjectDeveloper(null, workspace, recommendedBase);
   const origin = new URL(baseURL).origin;
   const createdRes = await page.request.post(
     `/api/projects/${fixture.slug}/tasks`,

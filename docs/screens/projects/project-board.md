@@ -168,9 +168,13 @@ The board is a horizontally scrollable set of columns:
   `PUT /api/projects/{slug}/tasks/{number}` with the displayed task revision.
   For a project agent, the editor hides the Flow runner, delivery mode and
   execution preset controls. Its `PATCH` clears the Flow runner and preserves
-  dormant Flow policy defaults. The editor shows the saved agent's effective
-  settings when available. After changing the target, save and review the new
-  settings in **Launch**. Workspace-free agents have no Git inputs.
+  dormant Flow policy defaults. Selecting a target refreshes inherited values
+  for that draft. A fixed workspace reference, project attachment base or
+  recommended agent branch takes precedence over the task base. The editor
+  shows that branch and its source in place of the task base input. Switching
+  back to a Flow restores the task field and loads that Flow's inherited
+  runner, delivery and execution settings. Workspace-free agents have no Git
+  inputs. Review saved settings in **Launch** before starting a Run.
   **Retry** and **Reload latest** each fetch fresh launch options.
   Changing the target also sends the displayed target revision. When a failed
   or abandoned primary returns an InFlight task to Backlog without an editable

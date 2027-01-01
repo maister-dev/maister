@@ -628,7 +628,7 @@ describe("IT-DAR-04: consistent task_get revisions, proposed vs applied targets,
       },
       db,
     );
-    await attachAgent(
+    const hiddenLink = await attachAgent(
       {
         projectId,
         agentId: "project-team:secret-hidden",
@@ -931,6 +931,11 @@ describe("IT-DAR-04: consistent task_get revisions, proposed vs applied targets,
     };
 
     await expectLaunchStatus("automatic_queued");
+    const hiddenDraft = await launchOptions(new NextRequest(
+      `http://localhost/api/runs/launch-options?taskId=${taskId}&editorTarget=agent:${hiddenLink.linkId}`,
+    ));
+    expect(hiddenDraft.status).toBe(404);
+    expect(await hiddenDraft.text()).not.toContain("Secret Hidden Agent Sentinel");
     await repin(eventOnlyId);
     await expectLaunchStatus("stale_routing");
     expect(await fetchExtTask(taskId)).toMatchObject({

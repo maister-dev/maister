@@ -76,7 +76,6 @@ type LaunchOptions = Pick<
   LaunchOptionsPayload,
   | "assignedAgent"
   | "taskAgents"
-  | "settingsToken"
   | "selectedRunnerId"
   | "defaultBaseBranch"
   | "defaultTargetBranch"
@@ -638,9 +637,13 @@ export function TaskCardEditModal({
     if (!open || options) return;
 
     const controller = new AbortController();
+    const editorTarget = assignedAgentLinkId
+      ? `agent:${assignedAgentLinkId}`
+      : flowId ? `flow:${flowId}` : "unassigned";
+    const params = new URLSearchParams({ taskId: card.taskId, editorTarget });
 
     fetch(
-      `/api/runs/launch-options?taskId=${encodeURIComponent(card.taskId)}`,
+      `/api/runs/launch-options?${params}`,
       {
         signal: controller.signal,
       },
@@ -658,7 +661,7 @@ export function TaskCardEditModal({
       });
 
     return () => controller.abort();
-  }, [card.taskId, open, options, optionsGeneration]);
+  }, [assignedAgentLinkId, card.taskId, flowId, open, options, optionsGeneration]);
 
   useEffect(() => {
     if (
@@ -705,10 +708,10 @@ export function TaskCardEditModal({
   const agentSelected = assignedAgentLinkId !== "";
   const previewAgent =
     agentSelected && options?.assignedAgent?.linkId === assignedAgentLinkId &&
-    options.settingsToken ? options.assignedAgent : null;
+    options.assignedAgent.targetBranchOrigin ? options.assignedAgent : null;
   const editBase = !agentSelected ||
     ((previewAgent?.workspace === "worktree" || previewAgent?.workspace === "repo_read") &&
-      !previewAgent.baseBranchFixed);
+      !previewAgent.baseOverrideOrigin && !previewAgent.baseBranchFixed);
   const editTarget = !agentSelected ||
     (previewAgent?.workspace === "worktree" && options?.deliveryPolicyDefault.strategy !== "publish_branch");
   const targetChanged =
@@ -809,15 +812,11 @@ export function TaskCardEditModal({
   const runnerDefaultOptionLabel = defaultRunnerLabel
     ? tBoard("editDefaultValue", { value: defaultRunnerLabel })
     : tLaunch("runnerDefault");
-  const baseBranchDefaultValue =
-    options?.defaultBaseBranch ??
-    options?.defaultTargetBranch ??
-    options?.branches[0] ??
-    null;
+  const baseBranchDefaultValue = options?.defaultBaseBranch ?? null;
   const baseBranchDefaultLabel = baseBranchDefaultValue
     ? tBoard("editDefaultValue", { value: baseBranchDefaultValue })
     : tBoard("editBaseBranchPlaceholder");
-  const effectiveBaseBranch = baseBranch.trim() || baseBranchDefaultValue;
+  const effectiveBaseBranch = (editBase && baseBranch.trim()) || baseBranchDefaultValue;
   const effectiveTargetBranch =
     previewAgent && previewAgent.targetBranchOrigin !== "base_derived"
       ? options?.defaultTargetBranch
@@ -990,6 +989,7 @@ export function TaskCardEditModal({
                 setFlowId(flow);
                 setAssignedAgentLinkId(agent);
                 if (agent !== "") setRunnerId("");
+                reloadOptions();
               }}
             />
             {agentSelected ? (
@@ -1008,8 +1008,16 @@ export function TaskCardEditModal({
                           ].join(" · ")
                         : tLaunch("nonCodeReport")}
                     </span>
-                    {previewAgent.baseBranchFixed ? (
-                      <span>{tRun("baseBranch")} · {options.defaultBaseBranch}</span>
+                    {previewAgent.baseOverrideOrigin ? (
+                      <span>
+                        {tRun("baseBranch")} · {options.defaultBaseBranch} · {tBoard(
+                          previewAgent.baseOverrideOrigin === "workspace_ref"
+                            ? "editAgentBaseWorkspace"
+                            : previewAgent.baseOverrideOrigin === "link_override"
+                              ? "editAgentBaseLink"
+                              : "editAgentBaseRecommended",
+                        )}
+                      </span>
                     ) : null}
                   </>
                 ) : null}
@@ -1203,7 +1211,7 @@ export function TaskCardEditModal({
               {tCommon("cancel")}
             </Button>
             <Button
-              disabled={disabled || (card.targetOnly && !targetChanged)}
+              disabled={disabled || (targetChanged && (loadingOptions || optionsError)) || (card.targetOnly && !targetChanged)}
               size="sm"
               type="button"
               variant="primary"

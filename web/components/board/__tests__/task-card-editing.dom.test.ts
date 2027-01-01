@@ -10,8 +10,8 @@ import { TaskCardEditModal } from "@/components/board/task-card-editing";
 
 vi.mock("next-intl", () => ({
   useLocale: () => "en",
-  useTranslations: (namespace: string) => (key: string) =>
-    `${namespace}.${key}`,
+  useTranslations: (namespace: string) => (key: string, args?: { value?: string }) =>
+    `${namespace}.${key}${args?.value ? " " + args.value : ""}`,
 }));
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ refresh: vi.fn(), push: vi.fn() }),
@@ -99,7 +99,7 @@ it("UT-UIB-14 opens without a transformed containing block and restores the open
 it("retries and reloads the same assigned task with its effective workspace-free policy", async () => {
   const agent = {
     linkId: "report-link", agentId: "team:report", name: "Reporter",
-    packageName: "team", eligible: true, workspace: "none",
+    packageName: "team", eligible: true, workspace: "none", targetBranchOrigin: "base_derived",
   };
   const fetchOptions = vi.fn()
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
@@ -152,6 +152,72 @@ it("retries and reloads the same assigned task with its effective workspace-free
     expect(init.method).toBe("PATCH");
     expect(JSON.parse(init.body)).toEqual({
       title: task.title, prompt: task.prompt, priority: task.priority, runnerId: null, expectedRevision: 4,
+    });
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(["link_override", "recommended"])("previews the %s base before saving and restores Flow defaults on target change", async (origin) => {
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  const agent = {
+    linkId: "dev", agentId: "team:dev", name: "Developer", packageName: "team",
+    eligible: true, workspace: "worktree", targetBranchOrigin: "base_derived",
+    baseOverrideOrigin: origin,
+  };
+  const saved: unknown[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (init?.method === "PATCH" || init?.method === "PUT") {
+      saved.push(JSON.parse(String(init.body)));
+      return Response.json({ ok: true });
+    }
+    const assigned = new URL(url, "http://localhost").searchParams.get("editorTarget") === "agent:dev";
+    return Response.json({
+      flows: [{ id: "flow-1", name: "Default Flow", enabled: true }],
+      taskAgents: [agent], assignedAgent: assigned ? agent : undefined, runners: [],
+      selectedRunnerId: assigned ? "agent-runner" : "flow-runner",
+      branches: ["main", "develop", "release"], settingsToken: null,
+      defaultBaseBranch: assigned ? "develop" : "main",
+      defaultTargetBranch: assigned ? "develop" : "main",
+      deliveryPolicyDefault: { strategy: assigned ? "pull_request" : "merge", push: "never", trigger: "manual" },
+      executionPolicyDefault: { preset: assigned ? "assisted" : "supervised" },
+    });
+  }));
+  const open = async (card: TaskEditableTarget) => {
+    act(() => root.render(createElement(TaskCardEditModal, { card, slug: "maister", canEdit: true, relationCandidates: [] })));
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="task-card-edit-trigger"]')!.click());
+  };
+  const choose = async (target: string) => {
+    await act(async () => document.querySelector<HTMLButtonElement>('[data-testid="task-execution-target"] button')!.click());
+    await act(async () => document.querySelector<HTMLElement>(`[role="option"][data-key="v:${target}"]`)!.click());
+  };
+  const save = async () => act(async () => [...document.querySelectorAll("button")].find((button) => button.textContent === "common.save")!.click());
+
+  document.body.append(host);
+  try {
+    await open({ ...task, flowId: "flow-1", baseBranch: "release" });
+    await choose("agent:dev");
+    expect(document.querySelector('[data-testid="task-edit-agent-settings"]')?.textContent).toContain("develop");
+    expect(document.body.textContent).toContain(origin === "link_override" ? "board.editAgentBaseLink" : "board.editAgentBaseRecommended");
+    expect(document.querySelector('input[value="release"]')).toBeNull();
+    expect(document.querySelector('input[placeholder="board.editDefaultValue develop"]')).not.toBeNull();
+    await save();
+    expect(saved[0]).not.toHaveProperty("baseBranch");
+    expect(saved[0]).toMatchObject({ executionTarget: { kind: "agent", attachmentId: "dev" }, runnerId: null });
+
+    await open({ ...task, assignedAgentLinkId: "dev", baseBranch: "release" });
+    await choose("flow:flow-1");
+    expect(document.body.textContent).toContain("board.editDefaultValue flow-runner");
+    expect(document.body.textContent).toContain("board.editDefaultValue launch.strategyMerge");
+    expect(document.body.textContent).toContain("board.editDefaultValue launch.execPresetSupervised");
+    expect(document.querySelector('input[value="release"]')).not.toBeNull();
+    await save();
+    expect(saved[1]).toMatchObject({
+      executionTarget: { kind: "flow", flowId: "flow-1" },
+      baseBranch: "release", runnerId: null, promotionMode: null, executionPolicy: null,
     });
   } finally {
     act(() => root.unmount());

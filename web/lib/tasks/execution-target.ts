@@ -17,6 +17,7 @@ import type { TaskLaunchPlacementPolicy } from "./launch-schema";
 import { and, eq } from "drizzle-orm";
 import pino from "pino";
 
+import { agentBaseOverride, type AgentBaseOverride } from "./agent-base-branch";
 import {
   loadTaskAgentAttachmentAdditionalMcpRefs,
   loadTaskAgentAttachmentsAdditionalMcpRefs,
@@ -77,6 +78,7 @@ export type AttachmentTaskEligibility = Readonly<{
   linkRevision: number;
   taskParticipation: AgentTaskParticipation;
   workspace: "none" | "repo_read" | "worktree" | null;
+  baseOverrideOrigin?: AgentBaseOverride["origin"];
   deliveryObligation: DeliveryObligation | null;
   runnerId: string | null;
   runnerOverrideId: string | null;
@@ -445,6 +447,11 @@ async function evaluateOneAttachment(
     linkRevision: link.linkRevision,
     taskParticipation: effectiveParticipation,
     workspace: resolvedWorkspace,
+    baseOverrideOrigin: agentBaseOverride({
+      workspaceRef: resolvedWorkspace === "repo_read" ? effective?.parsed.workspaceRef ?? null : null,
+      branchBase: link.branchBase,
+      recommended: effective?.parsed.recommended?.branch_base,
+    })?.origin,
     deliveryObligation: resolvedObligation,
     runnerId: resolvedRunnerId,
     runnerOverrideId: effectiveRunnerOverride,

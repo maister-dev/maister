@@ -97,7 +97,7 @@ import { getOpenRelationBlockers, visibleRelationProject } from "@/lib/social/re
 import { taskLaunchPreviewState } from "@/lib/tasks/launch-preview";
 import { resolveAgentTaskLaunchSettings, taskLaunchBranchesVisible } from "@/lib/tasks/launch-agent-resolution";
 import { resolveAssignedTaskLaunchSelection } from "@/lib/tasks/launch-target-assignment";
-import { explicitLaunchPlacement } from "@/lib/tasks/launch-placement-policy";
+import { explicitLaunchPlacement, resolvePolicy } from "@/lib/tasks/launch-placement-policy";
 import {
   interactiveRunLaunchPreviewSchema,
   taskLaunchBodySchema,
@@ -146,6 +146,7 @@ const uuidParam = z.string().uuid();
 const querySchema = z
   .object({
     taskId: uuidParam,
+    editorTarget: z.string().regex(/^(?:unassigned|(?:flow|agent):[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127})$/u).optional(),
     flowId: uuidParam.optional(),
     executionHostId: uuidParam.optional(),
     placement: z.literal("anyEligible").optional(),
@@ -154,7 +155,8 @@ const querySchema = z
     relaunchOfRunId: uuidParam.optional(),
     packageVersions: z.string().max(32768).optional(),
   })
-  .strict();
+  .strict()
+  .refine((query) => !query.editorTarget || Object.keys(query).length === 2);
 
 type FlowLaunchIssue =
   | "unconfigured"
@@ -410,6 +412,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
 
 type LaunchSelection = Partial<TaskLaunchRequest> & {
   taskId: string;
+  editorTarget?: string;
   branchCursor?: string;
   placement?: z.infer<typeof taskLaunchPlacementSchema>;
 };
@@ -451,12 +454,14 @@ async function loadLaunchOptions(user: LaunchViewer, selection: LaunchSelection)
   // snapshot, then recheck the project grant and SQL fingerprint inside it.
   const packageDelivery = preparePackageDeliveryCapture();
 
-  await prepareTaskLaunchPreviewPackageDelivery(
-    db,
-    target.projectId,
-    selection,
-    packageDelivery.prepare,
-  );
+  if (!selection.editorTarget) {
+    await prepareTaskLaunchPreviewPackageDelivery(
+      db,
+      target.projectId,
+      selection,
+      packageDelivery.prepare,
+    );
+  }
   const snapshot = await db.transaction(
     (tx) => readLaunchOptions(tx, user, selection, packageDelivery.recheckPreview),
     { isolationLevel: "repeatable read", accessMode: "read only" },
@@ -491,11 +496,25 @@ async function readLaunchOptions(
     .select({ ...getTableColumns(tasks), automaticArmState: automaticArmStateSql() })
     .from(tasks)
     .where(eq(tasks.id, selection.taskId));
-  const task = taskRows[0];
+  const savedTask = taskRows[0];
 
-  if (!task) {
+  if (!savedTask) {
     throw launchRefusal("launch_not_found", "PRECONDITION");
   }
+
+  // The editor owns explicit task values. Resolve what an empty field would
+  // inherit from the draft target, without issuing an admission token for it.
+  const { editorTarget } = selection;
+  const task = editorTarget ? {
+    ...savedTask,
+    flowId: editorTarget.startsWith("flow:") ? editorTarget.slice(5) : null,
+    assignedAgentLinkId: editorTarget.startsWith("agent:") ? editorTarget.slice(6) : null,
+    runnerId: null,
+    baseBranch: null,
+    targetBranch: null,
+    promotionMode: null,
+    executionPolicy: null,
+  } : savedTask;
 
   const projectRows = await db
     .select()
@@ -522,7 +541,7 @@ async function readLaunchOptions(
   const captureEnabled = platformRuntime !== undefined && platformRuntime.isolationAdmissionState !== "prepare";
   const versioned = requiresPlacement || (captureEnabled && direct !== null);
   const placement = versioned ? null : direct;
-  const localCapture = captureEnabled && !versioned;
+  const localCapture = captureEnabled && !versioned && !editorTarget;
   if (selection.branchCursor !== undefined && !placement && !versioned)
     throw new MaisterError("CONFIG", "A branch cursor requires an addressed supervisor");
   const canConfigureRunnerBindings = projectRolesForActions([
@@ -556,6 +575,12 @@ async function readLaunchOptions(
   };
   const attachmentEligibilityMap =
     await evaluateProjectAttachmentsTaskEligibility(project.id, client, placementPreview);
+  if (editorTarget && task.assignedAgentLinkId && task.assignedAgentLinkId !== savedTask.assignedAgentLinkId) {
+    const candidate = attachmentEligibilityMap.get(task.assignedAgentLinkId);
+
+    if (!candidate || candidate.taskParticipation === "off")
+      throw launchRefusal("launch_not_found", "PRECONDITION");
+  }
   const taskAgents = [...attachmentEligibilityMap.values()]
     .filter((entry) => entry.taskParticipation !== "off")
     .map((entry) => ({
@@ -621,6 +646,8 @@ async function readLaunchOptions(
     : [];
   const flow =
     flowRows.find((row: { id: string }) => row.id === selectedFlowId) ?? null;
+  if (editorTarget && selectedFlowId && selectedFlowId !== savedTask.flowId && !flow)
+    throw launchRefusal("launch_not_found", "PRECONDITION");
 
   const refs =
     (await readProjectCapabilityRefs(client, [project.id])).get(project.id) ??
@@ -970,7 +997,7 @@ async function readLaunchOptions(
   // have a newer cut and/or uncut Studio edits — the launch dialog's
   // keep/adopt/cut_and_adopt choices. Empty for projects with no such packages
   // (no git calls), so this is free for the common case.
-  const metadataToken = targetUnavailable ? null : assignedSettings?.resolutionToken ?? await taskLaunchSettingsMetadataToken(
+  const metadataToken = editorTarget || targetUnavailable ? null : assignedSettings?.resolutionToken ?? await taskLaunchSettingsMetadataToken(
     client,
     task.id,
     selection,
@@ -1070,8 +1097,8 @@ async function readLaunchOptions(
       projectSlug: project.slug,
       number: task.number,
       status: task.status ?? "Backlog",
-      flowId: task.flowId,
-      assignedAgentLinkId: task.assignedAgentLinkId ?? null,
+      flowId: savedTask.flowId,
+      assignedAgentLinkId: savedTask.assignedAgentLinkId ?? null,
       targetRevision: task.targetRevision ?? 1,
       revision: task.revision,
     },
@@ -1083,6 +1110,7 @@ async function readLaunchOptions(
               supportsDirectAgentAutomaticDelivery(project.sourceKind),
             targetBranchOrigin: assignedSettings?.deliveryPolicy.targetBranchOrigin,
             baseBranchFixed: Boolean(assignedSettings?.agentSnapshot.workspaceRef),
+            baseOverrideOrigin: assignedSettings ? assignedAgentEval?.baseOverrideOrigin : undefined,
             continuationSupport: assignedAgentContinuationSupport,
           },
         }
@@ -1144,7 +1172,7 @@ async function readLaunchOptions(
                   : null;
               })()
             : null,
-        isTaskDefault: projectFlow.id === task.flowId,
+        isTaskDefault: projectFlow.id === savedTask.flowId,
       };
     }),
     selectedFlowId: flow?.id ?? "",
@@ -1174,7 +1202,7 @@ async function readLaunchOptions(
           latestFlowRun.status,
         ),
       queuePaused: Boolean(task.queuePaused),
-      assignedAgentLinkId: task.assignedAgentLinkId ?? null,
+      assignedAgentLinkId: savedTask.assignedAgentLinkId ?? null,
       launchMode:
         task.launchMode === "auto" || task.launchMode === "manual"
           ? task.launchMode
@@ -1185,7 +1213,7 @@ async function readLaunchOptions(
       allowAgentAutoLaunch: resolveAllowAgentAutoLaunch({
         taskQueueSettings: project.taskQueueSettings ?? null,
       }),
-      linkTaskParticipation: assignedAgent?.taskParticipation ?? null,
+      linkTaskParticipation: attachmentEligibilityMap.get(savedTask.assignedAgentLinkId)?.taskParticipation ?? null,
       qualificationFreshness: launchPreview.qualification?.freshness ?? null,
       activeIntentReason: activeIntent?.blockerReason ?? null,
       activeIntentState: activeIntent?.state ?? null,
@@ -1199,6 +1227,7 @@ async function readLaunchOptions(
 
   return {
     options,
+    editor: editorTarget ? { placement: versioned ? await resolvePolicy(client, project, selection) : null } : null,
     placementFlow: versioned && revision ? flowPlacement(revision.id, [...sessionResolutions,...consensusRunnerSlots.map(slot=>({sessionName:slot.slotKey,runnerId:slot.runnerId}))]) : undefined,
     previewFence,
     placement,
@@ -1240,6 +1269,7 @@ async function finalizeLaunchOptions(
   db: Db,
   {
     options,
+    editor,
     placementFlow,
     previewFence,
     placement,
@@ -1271,6 +1301,25 @@ async function finalizeLaunchOptions(
       enabledFlowRevisionId: options.enabledFlowRevisionId,
     };
   };
+  if (editor) {
+    const hostId = editor.placement
+      ? (await launchSourceHostIds(db, projectId, editor.placement, { directHostIds: previewDirectHostIds }))[0]
+      : placement?.selection.effectiveExecutionHostId;
+    const result = await trackingOnly();
+    const branchPage = await launchBranches(db, {
+      projectId, actorId: viewer.userId, repoPath, hostId, addressed: !!editor.placement,
+    });
+
+    return {
+      ...result,
+      options: {
+        ...result.options,
+        ...branchPage,
+        launchability: { ...options.launchability, launchable: false, reason: "editor_preview" },
+        relaunch: { ...options.relaunch, launchable: false, reason: "editor_preview" },
+      },
+    };
+  }
   if (previewFence.metadataToken === null) return trackingOnly();
   // Files may change between the snapshot and the final placement preview.
   let versionedPreview: Awaited<ReturnType<typeof taskLaunchV2Preview>> | null;

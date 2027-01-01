@@ -1162,6 +1162,12 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
       { flowId: "not-a-uuid" },
       { executionHostId: "host-1" },
       { relaunchOfRunId: "run-1" },
+      { editorTarget: "agent:" },
+      { editorTarget: "flow:\u0000" },
+      { editorTarget: "flow:a b" },
+      { editorTarget: "agent:" + "a".repeat(129) },
+      { editorTarget: "unassigned", flowId: FLOW_1_ID },
+      { editorTarget: "flow:" + FLOW_1_ID, runnerId: "codex-ready" },
     ];
 
     for (const badQuery of badQueries) {
@@ -1169,6 +1175,13 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
 
       expect(badRes.status).toBe(400);
       expect(badRes.headers.get("cache-control")).toBe("private, no-store");
+    }
+
+    for (const editorTarget of ["agent:unavailable", "flow:" + FLOW_2_ID]) {
+      const hidden = await invoke({ editorTarget });
+
+      expect(hidden.status).toBe(404);
+      expect(await hidden.json()).toMatchObject({ details: { reason: "launch_not_found" } });
     }
 
     state.tasks = [];

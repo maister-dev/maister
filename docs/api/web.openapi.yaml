@@ -3881,6 +3881,14 @@ paths:
           in: query
           required: true
           schema: { type: string, format: uuid }
+        - name: editorTarget
+          in: query
+          description: |
+            Resolve inherited defaults for an unsaved target within the task's
+            project. Use only with taskId. The saved task and its launch status
+            stay unchanged. The preview ignores explicit task field values,
+            returns no settings token and cannot launch or relaunch the task.
+          schema: { type: string, pattern: '^(?:unassigned|(?:flow|agent):[A-Za-z0-9][A-Za-z0-9_.:@/-]{0,127})$' }
         - name: flowId
           in: query
           required: false
@@ -49504,7 +49512,7 @@ components:
           pattern: ^[a-f0-9]{64}$
           description: |
             Binds task settings, runner catalog and placement to the displayed preview.
-            Null when the assigned agent is ineligible, its settings cannot be
+            Null for editorTarget or when the assigned agent is ineligible, its settings cannot be
             resolved or its fixed report source is absent from a verified branch
             list. The preview remains editable but cannot authorize a launch.
         taskAgents:
@@ -49525,6 +49533,10 @@ components:
                 baseBranchFixed:
                   type: boolean
                   description: The read-only agent's workspace reference determines the source branch.
+                baseOverrideOrigin:
+                  type: string
+                  enum: [workspace_ref, link_override, recommended]
+                  description: Agent configuration that takes precedence over the saved task base. Only a workspace reference also prevents a one-time launch override.
                 automaticDeliverySupported:
                   type: boolean
                   description: Only a local project with a writable assigned agent supports automatic publication, subject to strategy and project restrictions. Remote projects require manual review.
@@ -49580,6 +49592,7 @@ components:
                   launchable,
                   busy,
                   crashed,
+                  editor_preview,
                   target_ineligible,
                   launch_target_unavailable,
                   delivery_policy_inconsistent,
@@ -49634,6 +49647,7 @@ components:
               enum:
                 [
                   concurrent_primary_agent_forbidden,
+                  editor_preview,
                   launchable,
                   flagged,
                   queue_paused,
