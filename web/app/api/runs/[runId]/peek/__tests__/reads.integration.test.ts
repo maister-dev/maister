@@ -482,6 +482,14 @@ describe("authorized descendant projections", () => {
         "UPDATE runs SET run_kind='scratch',project_id=NULL,local_package_id=$1,created_by_user_id=$2 WHERE id=$3",
         [localPackage, userId, scratch],
       );
+      // A Run owner alone cannot establish visibility without its scratch record.
+      expect((await requestSnapshot(root, scratch)).status).toBe(409);
+      await database.pool.query(
+        `INSERT INTO scratch_runs
+           (run_id,local_package_id,initial_prompt,base_branch,base_commit,dialog_status,created_by_user_id)
+         VALUES ($1,$2,'Inspect package','main','deadbeef','Running',$3)`,
+        [scratch, localPackage, userId],
+      );
       const response = await requestSnapshot(root, scratch);
 
       expect(response.status).toBe(200);
