@@ -1871,7 +1871,14 @@ test.describe("Manual task admission through the real browser and controlled pro
       "Assigned · manual start",
     );
     await expect(dialog.getByRole("button", { name: "Schedule run" })).toHaveCount(0);
-    await selectManualPrWithAutomaticPromotion(dialog);
+    await selectPullRequestStrategy(dialog);
+    await expect(dialog.getByRole("button", { name: /Promotion/u })).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: /Manual Trigger/u })).toBeVisible();
+    await chooseSelectOption(dialog, /Trigger/u, { value: "auto_on_ready" });
+    await expect(dialog).toContainText(
+      "Automatically pushes the source branch when ready, then opens or updates the pull request.",
+    );
+    await chooseSelectOption(dialog, /Trigger/u, { value: "manual" });
     await expect(dialog).toContainText("Creating or updating the pull request manually also pushes the source branch.");
     await page.keyboard.press("Escape");
 
@@ -2649,10 +2656,14 @@ async function openLaunch(page: Page, title: string): Promise<Locator> {
   return dialog;
 }
 
-async function selectManualPrWithAutomaticPromotion(dialog: Locator): Promise<void> {
+async function selectPullRequestStrategy(dialog: Locator): Promise<void> {
   await dialog.getByTestId("launch-advanced-options").locator("> summary").click();
   await chooseSelectOption(dialog, /Strategy|Стратегия/u, { value: "pull_request" });
   await dialog.getByRole("button", { name: /^(Advanced|Подробнее) ▾$/u }).click();
+}
+
+async function selectManualPrWithAutomaticPromotion(dialog: Locator): Promise<void> {
+  await selectPullRequestStrategy(dialog);
   await chooseSelectOption(dialog, /Promotion|Промоушен/u, { value: "auto_on_ready" });
 }
 
