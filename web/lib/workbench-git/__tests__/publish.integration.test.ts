@@ -7,7 +7,7 @@
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 import type { ProjectDeliveryPolicyRestrictions } from "@/lib/runs/delivery-policy";
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -43,6 +43,7 @@ import { loadGitState } from "@/lib/workbench-git/read-model";
 import { operationalContractFixture } from "@/test-support/operational-agent";
 import { expectWebPostReceipt } from "@/test-support/web-api-contract";
 import {
+  addIgnoredNestedCheckout,
   addRunWorktree,
   advanceRemoteBranch,
   commitFile,
@@ -1382,6 +1383,35 @@ describe("publish under a public branch name", () => {
       );
     return { provider, git, promote, runId, workspaceId, prior, candidate, remoteBranch, initialReview, confirmation, path, prUrl };
   }
+
+  it("refuses to push a continuation with ignored nested edits", async () => {
+    const { provider, git, promote, prior, remoteBranch, path } = await preparePrContinuation();
+    const leaf = await addIgnoredNestedCheckout(root, path);
+    const head = await gitIn(path, ["rev-parse", "HEAD"]);
+    const push = vi.spyOn(git, "pushBranch");
+    const pr = {
+      state: "open" as const, baseRef: "refs/heads/main",
+      headRef: `refs/heads/${remoteBranch}`, isCrossRepository: false,
+    };
+    const readPr = vi.spyOn(provider, "readRecordedPullRequest")
+      .mockResolvedValueOnce({ ...pr, headSha: prior })
+      .mockResolvedValue({ ...pr, headSha: head });
+
+    try {
+      await writeFile(join(leaf, "tracked.txt"), "unpreserved");
+      expect(await gitIn(path, ["status", "--porcelain"])).toBe("");
+      await expect(promote("pull_request")).rejects.toMatchObject({ details: { reason: "dirty_worktree" } });
+      expect(push).not.toHaveBeenCalled();
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
+      await gitIn(leaf, ["restore", "tracked.txt"]);
+      await promote("pull_request");
+      expect(push).toHaveBeenCalledOnce();
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(head);
+    } finally {
+      readPr.mockRestore();
+      push.mockRestore();
+    }
+  });
 
   it("pins a continuation to the reviewed repository across PR verification, push and readback", async () => {
     const { provider, git, promote, workspaceId, prior, candidate, remoteBranch } = await preparePrContinuation();

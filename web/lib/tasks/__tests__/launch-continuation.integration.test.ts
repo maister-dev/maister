@@ -1,7 +1,7 @@
 import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { eq, sql } from "drizzle-orm";
@@ -92,7 +92,7 @@ import { resolveWorkspacePublishName, verifyPublishedSource } from "@/lib/workbe
 import { loadGitState } from "@/lib/workbench-git/read-model";
 import { exportWorkbenchBranch } from "@/lib/workbench-lifecycle/git-ops";
 import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
-import { commitFile, gitIn, remoteHead } from "@/test-support/git-remote-fixture";
+import { addIgnoredNestedCheckout, commitFile, gitIn, remoteHead } from "@/test-support/git-remote-fixture";
 import { verifyExistingPrCorrection } from "./existing-pr-correction";
 
 let database: StartedPostgresTestDb;
@@ -2653,13 +2653,12 @@ it("IT-DAC-08: reopens Done once, re-gates dependents and rejects stale or compe
 
 }, 60_000);
 
-async function prepareReviewReturn() {
+async function prepareReviewReturn(prepareCheckout?: (worktree: string) => Promise<void>) {
   const {
     principal, contract, devLinkId, devAgentId, pkgInstallId, pkgName, headSha, AGENT_TASK_CONTRACT_SHA256,
   } = await seedCorrectionAgent();
   const { previewAgentTaskReturn } = await import("@/lib/tasks/return-for-corrections");
   const { POST } = await import("@/app/api/runs/[runId]/return/route");
-  const { writeFile } = await import("node:fs/promises");
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");
   const execFileAsync = promisify(execFile);
@@ -2699,6 +2698,7 @@ async function prepareReviewReturn() {
     ["worktree", "add", "-b", `maister/${reviewRunId}`, reviewWt, headSha],
     { cwd: fixture.repo },
   );
+  await prepareCheckout?.(reviewWt);
   await writeFile(path.join(reviewWt, "step1.txt"), "initial attempt\n");
   await execFileAsync("git", ["add", "step1.txt"], { cwd: reviewWt });
   await execFileAsync(
@@ -2765,6 +2765,24 @@ async function prepareReviewReturn() {
 
   return { statuses, reviewRunId, reviewWt, submit };
 }
+
+it("keeps Return custody until ignored nested edits are preserved", async () => {
+  const { statuses, reviewRunId, reviewWt, submit } = await prepareReviewReturn(async (checkout) => {
+    await addIgnoredNestedCheckout(root, checkout);
+  });
+  const leaf = path.join(reviewWt, "child", "leaf");
+
+  await writeFile(path.join(leaf, "tracked.txt"), "unpreserved");
+  expect(await gitIn(reviewWt, ["status", "--porcelain"])).toBe("");
+  expect(await submit()).toMatchObject({ details: { reason: "return_preview_changed" } });
+  expect(await database.db.select({ status: runs.status }).from(runs)
+    .where(eq(runs.id, reviewRunId))).toEqual([{ status: "Review" }]);
+  expect(await database.db.select().from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.sourceRunId, reviewRunId))).toHaveLength(0);
+  await gitIn(leaf, ["restore", "tracked.txt"]);
+  expect(await submit()).toMatchObject({ kind: "transferred" });
+  expect(statuses).toEqual([409, 201]);
+}, 60_000);
 
 it("refuses Return if the reviewed checkout changes while waiting for runner settings", async () => {
   const { statuses, reviewRunId, reviewWt, submit } = await prepareReviewReturn();

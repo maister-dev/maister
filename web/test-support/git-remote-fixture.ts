@@ -98,6 +98,27 @@ export async function addRunWorktree(
   return worktree;
 }
 
+// An initialized grandchild whose tracked edits are hidden by both parents.
+export async function addIgnoredNestedCheckout(root: string, worktree: string): Promise<string> {
+  const leaf = join(root, `leaf-${randomUUID()}`);
+  const child = join(root, `child-${randomUUID()}`);
+  const local = ["-c", "protocol.file.allow=always", "submodule"];
+
+  await gitIn(root, ["init", "-q", "-b", "main", leaf]);
+  await commitFile(leaf, "tracked.txt", "committed", "leaf");
+  await gitIn(root, ["init", "-q", "-b", "main", child]);
+  await gitIn(child, [...local, "add", leaf, "leaf"]);
+  await gitIn(child, ["commit", "-qm", "child"]);
+  await gitIn(worktree, [...local, "add", child, "child"]);
+  await gitIn(worktree, [...local, "update", "--init", "--recursive"]);
+  await gitIn(join(worktree, "child"), ["config", "submodule.leaf.ignore", "dirty"]);
+  await gitIn(worktree, ["config", "--file", ".gitmodules", "submodule.child.ignore", "dirty"]);
+  await gitIn(worktree, ["add", ".gitmodules"]);
+  await gitIn(worktree, ["commit", "-qm", "nested checkout"]);
+
+  return join(worktree, "child", "leaf");
+}
+
 export async function commitFile(
   cwd: string,
   file: string,
