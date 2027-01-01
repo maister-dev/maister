@@ -32,6 +32,155 @@ function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
 }
 
+export function reviewCommentFeedbackDigest(
+  row: Pick<
+    typeof reviewComments.$inferSelect,
+    "id" | "body" | "status" | "filePath" | "side" | "line" | "createdAt" | "updatedAt"
+  >,
+): { updatedAt: string; contentSha256: string } {
+  const updated = (row.updatedAt ?? row.createdAt).toISOString();
+
+  return {
+    updatedAt: updated,
+    contentSha256: sha256Hex(
+      JSON.stringify({
+        id: row.id,
+        body: row.body,
+        status: row.status,
+        filePath: row.filePath,
+        side: row.side,
+        line: row.line,
+        updatedAt: updated,
+      }),
+    ),
+  };
+}
+
+export function taskCommentFeedbackDigest(
+  row: Pick<
+    typeof taskComments.$inferSelect,
+    "id" | "body" | "actorType" | "createdAt"
+  >,
+): { updatedAt: string; contentSha256: string } {
+  const created = row.createdAt.toISOString();
+
+  return {
+    updatedAt: created,
+    contentSha256: sha256Hex(
+      JSON.stringify({
+        id: row.id,
+        body: row.body,
+        actorType: row.actorType,
+        createdAt: created,
+      }),
+    ),
+  };
+}
+
+/**
+ * Re-lock (`FOR SHARE`, ordered by `id`) and verify the exact content digests of
+ * every selected review/task comment inside the settlement transaction so an
+ * edit or deletion between preview and commit cannot silently alter feedback.
+ */
+export async function verifySelectedFeedbackInTx(
+  tx: Db,
+  runId: string,
+  taskId: string,
+  references: readonly Pick<
+    ReturnFeedbackReference,
+    "id" | "kind" | "contentSha256"
+  >[],
+): Promise<void> {
+  if (references.length === 0) return;
+
+  const reviewRefs = references.filter((r) => r.kind === "review_comment");
+  const taskRefs = references.filter((r) => r.kind === "task_comment");
+
+  if (reviewRefs.length > 0) {
+    const reviewIds = [...new Set(reviewRefs.map((r) => r.id))].sort();
+    const lockedReview = await tx
+      .select({
+        id: reviewComments.id,
+        body: reviewComments.body,
+        status: reviewComments.status,
+        filePath: reviewComments.filePath,
+        side: reviewComments.side,
+        line: reviewComments.line,
+        createdAt: reviewComments.createdAt,
+        updatedAt: reviewComments.updatedAt,
+      })
+      .from(reviewComments)
+      .where(
+        and(
+          eq(reviewComments.runId, runId),
+          inArray(reviewComments.id, reviewIds),
+        ),
+      )
+      .orderBy(asc(reviewComments.id))
+      .for("share");
+    const byId = new Map(lockedReview.map((row) => [row.id, row]));
+
+    for (const ref of reviewRefs) {
+      const current = byId.get(ref.id);
+
+      if (
+        !current ||
+        reviewCommentFeedbackDigest(current).contentSha256 !== ref.contentSha256
+      ) {
+        log.warn(
+          { runId, taskId, commentId: ref.id, kind: ref.kind },
+          "selected return feedback changed during handoff settlement",
+        );
+        throw new MaisterError(
+          "CONFLICT",
+          "Reviewed feedback changed during handoff; reload and confirm again",
+          { details: { reason: "return_preview_changed" } },
+        );
+      }
+    }
+  }
+
+  if (taskRefs.length > 0) {
+    const taskCommentIds = [...new Set(taskRefs.map((r) => r.id))].sort();
+    const lockedTask = await tx
+      .select({
+        id: taskComments.id,
+        body: taskComments.body,
+        actorType: taskComments.actorType,
+        createdAt: taskComments.createdAt,
+      })
+      .from(taskComments)
+      .where(
+        and(
+          eq(taskComments.taskId, taskId),
+          inArray(taskComments.id, taskCommentIds),
+        ),
+      )
+      .orderBy(asc(taskComments.id))
+      .for("share");
+    const byId = new Map(lockedTask.map((row) => [row.id, row]));
+
+    for (const ref of taskRefs) {
+      const current = byId.get(ref.id);
+
+      if (
+        !current ||
+        taskCommentFeedbackDigest(current).contentSha256 !== ref.contentSha256
+      ) {
+        log.warn(
+          { runId, taskId, commentId: ref.id, kind: ref.kind },
+          "selected return feedback changed during handoff settlement",
+        );
+        throw new MaisterError(
+          "CONFLICT",
+          "Reviewed feedback changed during handoff; reload and confirm again",
+          { details: { reason: "return_preview_changed" } },
+        );
+      }
+    }
+  }
+}
+
 export async function previewCorrectionFeedback(
   db: Db,
   runId: string,
@@ -77,29 +226,19 @@ export async function previewCorrectionFeedback(
 
   const availableComments: ReturnFeedbackReference[] = [
     ...runReviewComments.map((row) => {
-      const updated = (row.updatedAt ?? row.createdAt).toISOString();
+      const { updatedAt, contentSha256 } = reviewCommentFeedbackDigest(row);
 
       return {
         id: row.id,
         kind: "review_comment" as const,
-        updatedAt: updated,
-        contentSha256: sha256Hex(
-          JSON.stringify({
-            id: row.id,
-            body: row.body,
-            status: row.status,
-            filePath: row.filePath,
-            side: row.side,
-            line: row.line,
-            updatedAt: updated,
-          }),
-        ),
+        updatedAt,
+        contentSha256,
         excerpt: row.body.slice(0, 200),
         authorLabel: row.authorLabel,
       };
     }),
     ...taskCommentRows.map((row) => {
-      const created = row.createdAt.toISOString();
+      const { updatedAt, contentSha256 } = taskCommentFeedbackDigest(row);
       const name = row.actorType === "user" && row.actorId ? authorNames.get(row.actorId) : null;
       const authorKind = row.actorType === "user" ? "former_user" as const
         : row.actorType === "agent" ? "agent" as const : "system" as const;
@@ -107,15 +246,8 @@ export async function previewCorrectionFeedback(
       return {
         id: row.id,
         kind: "task_comment" as const,
-        updatedAt: created,
-        contentSha256: sha256Hex(
-          JSON.stringify({
-            id: row.id,
-            body: row.body,
-            actorType: row.actorType,
-            createdAt: created,
-          }),
-        ),
+        updatedAt,
+        contentSha256,
         excerpt: row.body.slice(0, 200),
         authorLabel: name ?? authorKind,
         ...(!name && { authorKind }),

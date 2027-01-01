@@ -22,7 +22,7 @@ import { Radio, RadioGroup } from "@heroui/react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useRef, useState, useTransition } from "react";
+import { useId, useRef, useState, useTransition } from "react";
 
 import { ConfirmDialog } from "@/components/feedback/confirm-dialog";
 import { Button } from "@/components/ui/button";
@@ -45,27 +45,31 @@ export function AssignedQuestionDispositionPicker({
   onChange: (next: AssignedQuestionChosenDisposition) => void;
 }>): ReactElement {
   const t = useTranslations("run");
+  const titleId = useId();
 
   return (
-    <fieldset
+    <div
       className="grid gap-2 rounded-lg border border-line bg-ivory/60 p-3"
       data-testid="assigned-question-disposition-picker"
-      disabled={disabled}
     >
-      <legend className="px-1 font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute">
+      <span
+        className="px-1 font-mono text-[10.5px] font-semibold uppercase tracking-[0.06em] text-mute"
+        id={titleId}
+      >
         {t("assignedQuestion.dispositionTitle")}
-      </legend>
-      {view.blockerReason === "writable_adapter_resume_unsupported" ? (
+      </span>
+      {view.blockerReason === "writable_adapter_resume_unsupported" ||
+      view.blockerReason === "writable_resume_snapshot_limit" ? (
         <p
           className="rounded-md border border-attention/40 bg-attention/10 px-2.5 py-1.5 text-xs text-attention"
           data-testid="assigned-question-adapter-notice"
           role="status"
         >
-          {t("assignedQuestion.blockers.writable_adapter_resume_unsupported")}
+          {t(`assignedQuestion.blockers.${view.blockerReason}`)}
         </p>
       ) : null}
       <RadioGroup
-        aria-label={t("assignedQuestion.dispositionTitle")}
+        aria-labelledby={titleId}
         className="grid gap-1.5"
         isDisabled={disabled}
         value={value ?? ""}
@@ -100,7 +104,7 @@ export function AssignedQuestionDispositionPicker({
           );
         })}
       </RadioGroup>
-    </fieldset>
+    </div>
   );
 }
 
@@ -159,7 +163,8 @@ export function AssignedQuestionCheckpointPanel({
   const preservationReason = seedRefusal ?? view.blockerReason;
   const missingWorktree = preservationReason === "resumed_worktree_missing" ||
     preservationReason === "seed_unavailable";
-  const inspectChanges = preservationReason === "resumed_worktree_dirty_bytes_changed" ||
+  const inspectChanges = preservationReason === "writable_resume_snapshot_limit" ||
+    preservationReason === "resumed_worktree_dirty_bytes_changed" ||
     preservationReason === "resumed_worktree_commit_changed" ||
     preservationReason === "unpreserved_workspace_changes" ||
     preservationReason === "seed_preservation_unavailable";

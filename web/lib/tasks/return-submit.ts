@@ -13,13 +13,24 @@ import { retryDigest } from "@/lib/agents/retry-digest";
 import { projects, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH } from "@/lib/review-comments/feedback-packet";
-import { MAX_FEEDBACK_IDS } from "./return-feedback";
+import { MAX_FEEDBACK_IDS, verifySelectedFeedbackInTx } from "./return-feedback";
 import { snapshotDeliveryObligation } from "@/lib/runs/delivery-policy";
+import {
+  assertScratchRunVisibleForActor,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
+import { captureBranchContinuationWitness } from "./launch-continuation";
 import { transferPredecessorTaskLaunchReservation, type TransferPredecessorTaskLaunchResult } from "./launch-handoff";
 import { prepareInteractiveTaskLaunchHandoff } from "./launch-intent";
 import { withHandoffReplay } from "./launch-handoff-replay";
-import { assertCurrentReturnSource, authorizeReturnInTx, continuationDelivery, previewAgentTaskReturn } from "./return-preview";
+import {
+  assertCurrentReturnSource,
+  authorizeReturnInTx,
+  continuationDelivery,
+  observeRemoteBranchContinuationHeads,
+  previewAgentTaskReturn,
+} from "./return-preview";
 import { resolveReturnSeedCustody } from "./return-seed";
 
 const log = pino({
@@ -94,6 +105,7 @@ export async function submitAgentTaskReturn(
   });
   // Check idempotent replay first so retrying an already-committed requestKey
   // succeeds cleanly even after the task transitioned Done -> InFlight!
+  await assertScratchRunVisibleForActor(db, input.runId, principal.userId);
   const [predecessorRow] = await db
     .select({
       projectId: runs.projectId,
@@ -102,8 +114,7 @@ export async function submitAgentTaskReturn(
     .from(runs)
     .where(eq(runs.id, input.runId));
 
-  if (!predecessorRow?.projectId)
-    throw new MaisterError("UNAUTHORIZED", "Run unavailable for corrections");
+  if (!predecessorRow?.projectId) throw unavailableScratchRun();
   const projectId = predecessorRow.projectId;
   const authorize = (tx: Db) => authorizeReturnInTx(tx, principal, projectId, input.runId);
 
@@ -254,24 +265,67 @@ export async function submitAgentTaskReturn(
       handoffCause: "return_for_corrections",
       abandonReason: "returned_for_corrections",
       reopenCompletedTask: preview.reopenRequired,
-      verifySeed: observed && preview.preservedSnapshotRef ? async () => {
+      verifySeed: observed && (preview.preservedSnapshotRef || preview.branchContinuation) ? async () => {
         const [project] = await db.select().from(projects).where(eq(projects.id, projectId));
 
         if (!project) throw new MaisterError("UNAUTHORIZED", "Project unavailable for corrections");
-        const current = await resolveReturnSeedCustody({
-          db,
-          project,
-          run: predecessorRun,
-          workspace: observed.workspace,
-          obligation: snapshotDeliveryObligation(predecessorRun.deliveryPolicySnapshot),
-          hasValidResult: preview.priorResultRevision !== null,
-        });
 
-        if (!current.seedReady || current.verifiedSeedSha !== preview.verifiedSeedSha ||
-          current.preservedSnapshotRef !== preview.preservedSnapshotRef) {
-          throw new MaisterError("CONFLICT", "Correction seed changed during handoff. Review it again.", {
-            details: { reason: "return_preview_changed" },
+        if (preview.preservedSnapshotRef) {
+          const current = await resolveReturnSeedCustody({
+            db,
+            project,
+            run: predecessorRun,
+            workspace: observed.workspace,
+            obligation: snapshotDeliveryObligation(predecessorRun.deliveryPolicySnapshot),
+            hasValidResult: preview.priorResultRevision !== null,
           });
+
+          if (!current.seedReady || current.verifiedSeedSha !== preview.verifiedSeedSha ||
+            current.preservedSnapshotRef !== preview.preservedSnapshotRef) {
+            throw new MaisterError("CONFLICT", "Correction seed changed during handoff. Review it again.", {
+              details: { reason: "return_preview_changed" },
+            });
+          }
+        }
+
+        if (preview.branchContinuation) {
+          const expectedContinuation = preview.branchContinuation;
+          const hostObs = await observeRemoteBranchContinuationHeads(db, {
+            project,
+            workspace: observed.workspace,
+            publishedBranch: expectedContinuation.published.branch,
+            targetBranch: expectedContinuation.target.branch,
+          });
+          let currentContinuation;
+
+          try {
+            currentContinuation = await captureBranchContinuationWitness(db, {
+              projectId: project.id,
+              predecessorRunId: predecessorRun.id,
+              localBranch: `maister/return-preview-${predecessorRun.id.slice(0, 8)}`,
+              localDetached: false,
+              logicalRunId: predecessorRun.id,
+              targetBranch: expectedContinuation.target.branch,
+              ...hostObs,
+            });
+          } catch (cause) {
+            throw new MaisterError(
+              "CONFLICT",
+              "Published branch continuation changed during handoff. Review it again.",
+              { cause, details: { reason: "return_preview_changed" } },
+            );
+          }
+
+          if (
+            currentContinuation.witnessDigest !== expectedContinuation.witnessDigest ||
+            currentContinuation.preparation.commitSha !== preview.verifiedSeedSha
+          ) {
+            throw new MaisterError(
+              "CONFLICT",
+              "Published branch continuation changed during handoff. Review it again.",
+              { details: { reason: "return_preview_changed" } },
+            );
+          }
         }
       } : undefined,
       hooks: {
@@ -280,6 +334,12 @@ export async function submitAgentTaskReturn(
           // An intervening correction can be cancelled before binding. It
           // still supersedes this Run despite no active reservation remaining.
           await assertCurrentReturnSource(tx, preview.taskId, preview.runId);
+          await verifySelectedFeedbackInTx(
+            tx,
+            preview.runId,
+            preview.taskId,
+            preview.feedbackReferences,
+          );
           const [ws] = await tx.select({ promotionState: workspaces.promotionState })
             .from(workspaces).where(eq(workspaces.runId, ctx.predecessor.id));
 

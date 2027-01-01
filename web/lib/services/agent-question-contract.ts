@@ -131,6 +131,7 @@ const taskHumanAskBaseSchema = z
       .string()
       .min(1)
       .max(CONTINUATION_INSTRUCTION_MAX_CHARS)
+      .regex(/\S/)
       .optional()
       .describe(
         "Optional bounded (1..2000 chars) untrusted continuation context frozen at ask creation.",
@@ -141,10 +142,24 @@ const taskHumanAskBaseSchema = z
 /** The Human-ask HTTP body and generated MCP input share this form grammar. */
 export const humanAskBodySchema = taskHumanAskBaseSchema;
 
+const continuationFields = ["continuationVersion", "continuationDisposition", "continuationInstruction"] as const;
+
+// Mirror the reason-specific HTTP checks in both generated task catalogs.
+const taskContinuationConditions = {
+  if: { anyOf: continuationFields.map((field) => ({ required: [field] })) },
+  then: {
+    required: ["requestKey"],
+    properties: {
+      requestKey: { pattern: "\\S" },
+      reTriggerMode: { const: "agent" },
+    },
+  },
+};
+
 export const askHumanToolInputSchema = humanAskBodySchema.extend({
   slug: z.string(),
   taskId: z.string(),
-});
+}).register(z.globalRegistry, taskContinuationConditions);
 
 export const versionedTaskHumanAskBodySchema = humanAskBodySchema.extend({
   schema: z.union([versionedStructuredAskPublicationSchema, legacyHumanAskFormSchema]),
@@ -152,7 +167,7 @@ export const versionedTaskHumanAskBodySchema = humanAskBodySchema.extend({
 export const versionedTaskAskHumanToolSchema = versionedTaskHumanAskBodySchema.extend({
   slug: z.string(),
   taskId: z.string(),
-});
+}).register(z.globalRegistry, taskContinuationConditions);
 
 export type TaskHumanAskValidationFailure = Readonly<{
   ok: false;
@@ -189,10 +204,7 @@ export function validateTaskHumanAskBody(
       };
     }
 
-    const hasContinuationField =
-      obj.continuationVersion !== undefined ||
-      obj.continuationDisposition !== undefined ||
-      obj.continuationInstruction !== undefined;
+    const hasContinuationField = continuationFields.some((field) => obj[field] !== undefined);
 
     if (obj.reTriggerMode === "triage" && hasContinuationField) {
       return {
@@ -217,13 +229,13 @@ export function validateTaskHumanAskBody(
     }
 
     if (
-      obj.continuationVersion === ASSIGNED_QUESTION_CONTINUATION_VERSION &&
+      hasContinuationField &&
       (typeof obj.requestKey !== "string" || obj.requestKey.trim().length === 0)
     ) {
       return {
         ok: false,
         reason: "request_key_required",
-        message: "requestKey is required when continuationVersion is 1",
+        message: "Assigned task continuations require a nonblank requestKey",
       };
     }
   }

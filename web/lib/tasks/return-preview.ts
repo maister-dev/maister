@@ -29,6 +29,10 @@ import { REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH } from "@/lib/review-comments/feedba
 import { MAX_FEEDBACK_IDS, previewCorrectionFeedback, type ReturnFeedbackReference } from "./return-feedback";
 import { computeRetainedResultDigest } from "@/lib/run-results/retained-result-digest";
 import { snapshotDeliveryObligation, type DeliveryObligation, type StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
+import {
+  assertScratchRunVisibleForActor,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
 import { loadTaskAgentAttachmentAdditionalMcpRefs, taskAgentAttachmentDigest } from "./agent-attachment-digest";
 import { evaluateAttachmentTaskEligibility } from "./execution-target";
@@ -118,7 +122,7 @@ export function continuationDelivery(policy: ContinuationPolicy | undefined) {
   return policy ? { targetBranch: policy.targetBranch, deliveryPolicy: policy } : {};
 }
 
-async function observeRemoteBranchContinuationHeads(
+export async function observeRemoteBranchContinuationHeads(
   db: Db,
   args: {
     project: typeof projects.$inferSelect;
@@ -190,8 +194,15 @@ async function observeRemoteBranchContinuationHeads(
         );
 
         observedRemoteHead = remoteObs.commit;
-      } catch {
-        // Leave undefined so captureBranchContinuationWitness refuses cleanly.
+      } catch (error) {
+        log.warn(
+          {
+            projectId: project.id,
+            hostId: host.id,
+            code: isMaisterError(error) ? error.code : "remote_head_unavailable",
+          },
+          "existing-branch published head unavailable",
+        );
       }
     }
 
@@ -271,9 +282,10 @@ export async function previewAgentTaskReturn(
     );
   }
 
+  await assertScratchRunVisibleForActor(db, input.runId, principal.userId);
   const [scope] = await db.select({ projectId: runs.projectId }).from(runs).where(eq(runs.id, input.runId));
 
-  if (!scope?.projectId) throw new MaisterError("UNAUTHORIZED", "Run unavailable for corrections");
+  if (!scope?.projectId) throw unavailableScratchRun();
   const { projectId } = scope;
 
   await db.transaction((tx) => authorizeReturnInTx(tx, principal, projectId, input.runId));
@@ -667,7 +679,6 @@ export async function previewAgentTaskReturn(
       updatedAt: r.updatedAt,
       contentSha256: r.contentSha256,
     })),
-    instructions,
     ...(branchContinuation
       ? { branchContinuationDigest: branchContinuation.witnessDigest }
       : {}),

@@ -66,6 +66,7 @@ export async function assertCapabilityGuardEvidence(args: {
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
       `strict capability enforcement for agent "${args.agent}" cannot launch — supervisor diagnostics unavailable: ${diagnostics.message}`,
+      { details: { reason: "capability_enforcement_unproven" } },
     );
   }
 
@@ -78,6 +79,7 @@ export async function assertCapabilityGuardEvidence(args: {
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
       `strict capability enforcement for agent "${args.agent}" cannot launch — capabilityEnforcement smoke is ${evidence?.status ?? "missing"}: ${evidence?.reason ?? "run the smoke ritual (pnpm -C supervisor smoke:acp --capability-enforcement)"}`,
+      { details: { reason: "capability_enforcement_unproven" } },
     );
   }
 }

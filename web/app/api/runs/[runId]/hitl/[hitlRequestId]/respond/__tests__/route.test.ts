@@ -3,6 +3,9 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { SQL } from "drizzle-orm";
+
+import { PgDialect } from "drizzle-orm/pg-core";
 import { NextRequest } from "next/server";
 import {
   afterEach,
@@ -165,9 +168,22 @@ const updateChain = (table: unknown) => {
 
   return {
     set: (vals: Row) => ({
-      where: () => {
+      where: (predicate: SQL) => {
         dbState.updates.push({ table: name, set: vals });
-        const updated = dbState.tables[name].map((r) => {
+        // Terminal cleanup only closes unanswered, non-continuation questions.
+        // Respect the actual WHERE guards even when a response was just stored.
+        const rows = dbState.tables[name];
+        const condition = name === "hitl_requests" ? new PgDialect().sqlToQuery(predicate) : null;
+        const matches = (row: Row): boolean => {
+          if (!condition) return true;
+          const { sql, params } = condition;
+
+          return (!sql.includes('"run_id" = $1') || row.runId === params[0]) &&
+            (!sql.includes('"responded_at" is null') || row.respondedAt == null) &&
+            (!sql.includes('"flow_node_attempt_id" is null') || row.flowNodeAttemptId == null) &&
+            (!sql.includes('"assigned_question_version" is null') || row.assignedQuestionVersion == null);
+        };
+        const updated = rows.filter(matches).map((r) => {
           Object.assign(r, vals);
 
           return r;

@@ -213,6 +213,7 @@ export async function readTranscriptStructuredAsks(
     // omitted for a large page, but an actionable answer still needs a choice.
     const disposition = active && row.response === null && row.assigned_question_version === 1
       ? projectAssignedQuestionContinuationView({
+          schema: row.schema,
           assignedQuestionVersion: 1,
           requestedDisposition: String(row.requested_disposition),
           chosenDisposition: null,

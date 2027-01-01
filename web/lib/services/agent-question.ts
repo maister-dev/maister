@@ -52,13 +52,14 @@ import { captureAgentPauseSource, releasedQuestionCheckpoint } from "@/lib/execu
 import { markCheckpointed } from "@/lib/runs/state-transitions";
 import { waitForAgentExecutionQuiescence } from "@/lib/agents/execution-quiescence";
 import {
-  captureParkedWritableWorktreeSnapshot,
+  captureAssignedQuestionCheckpoint,
   type ParkedWritableWorktreeSnapshot,
 } from "@/lib/agents/writable-resume-snapshot";
 import { humanWorkOwner } from "@/lib/assignments/company-ownership";
+import { canonicalizeJson } from "@/lib/run-results/retained-result-digest";
 import { assertPendingAssignmentQuestion } from "@/lib/specialist-assignments/question-authority";
 
-const { hitlRequests, runs, taskClarifications, tasks } = schema;
+const { hitlRequests, projectTokens, runs, taskClarifications, tasks } = schema;
 
 type Db = NodePgDatabase<typeof schema>;
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
@@ -95,6 +96,7 @@ export type CreateAgentQuestionInput = {
   taskId: string;
   sourceRunId: string;
   sourceAgentId: string;
+  sourceTokenId?: string;
   question: string;
   schema: HumanAskForm | MediaStructuredAsk;
   reTriggerMode: AgentQuestionReTriggerMode;
@@ -136,16 +138,7 @@ export type PendingQuestion = {
 };
 
 function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, child]) => `${JSON.stringify(key)}:${stableJson(child)}`);
-
-    return `{${entries.join(",")}}`;
-  }
-
-  return JSON.stringify(value);
+  return JSON.stringify(canonicalizeJson(value));
 }
 
 function questionFormSchema(value: unknown): unknown {
@@ -245,7 +238,56 @@ async function persistPendingQuestion(
       throw new MaisterError("PRECONDITION", "bound agent run is not eligible");
     }
 
+    if (input.sourceTokenId) {
+      const [token] = await tx
+        .select({
+          id: projectTokens.id,
+          revokedAt: projectTokens.revoked_at,
+          expiresAt: projectTokens.expires_at,
+        })
+        .from(projectTokens)
+        .where(eq(projectTokens.id, input.sourceTokenId))
+        .for("share");
+
+      if (
+        !token ||
+        token.revokedAt !== null ||
+        (token.expiresAt !== null && token.expiresAt.getTime() <= Date.now())
+      ) {
+        log.warn(
+          {
+            sourceRunId: source.id,
+            taskId: input.taskId,
+            tokenId: input.sourceTokenId,
+            reason: "token_revoked",
+          },
+          "agent human ask refused: issuing token is revoked or expired",
+        );
+        throw new MaisterError(
+          "UNAUTHENTICATED",
+          "Agent token has been revoked or expired",
+          { details: { reason: "token_revoked" } },
+        );
+      }
+    }
+
     const isAssignedPrimary = source.executionRole === "primary";
+    if (!isAssignedPrimary && (
+      input.continuationVersion !== undefined ||
+      input.continuationDisposition !== undefined ||
+      input.continuationInstruction !== undefined
+    )) {
+      const reason = "continuation_requires_assigned_primary";
+      log.warn(
+        { sourceRunId: source.id, taskId: input.taskId, executionRole: source.executionRole, reason },
+        "[FIX:AB21] Refused assigned continuation on a non-primary question",
+      );
+      throw new MaisterError(
+        "CONFIG",
+        "Only assigned primary task runs can request a continuation",
+        { details: { reason } },
+      );
+    }
     let assignedRequestKey: string | null = null;
     let assignedRequestedDisposition: AssignedQuestionDisposition | null = null;
     let assignedContinuationInstruction: string | null = null;
@@ -870,7 +912,11 @@ async function activatePendingQuestion(
         "human ask disappeared before activation",
       );
     }
-    if (question.activationState === "active") return "replayed";
+    if (question.activationState === "active") {
+      if (recordSuccessAudit) await recordSuccessAudit(tx, 200);
+
+      return "replayed";
+    }
     if (
       question.activationState === "failed" ||
       question.supersededAt !== null
@@ -906,7 +952,11 @@ async function activatePendingQuestion(
       source.executionRole === "primary" ||
       source.runKind === "flow"
     ) {
-      if (source.status !== "NeedsInputIdle") return "pending";
+      if (source.status !== "NeedsInputIdle") {
+        if (recordSuccessAudit) await recordSuccessAudit(tx, 202);
+
+        return "pending";
+      }
     } else if (SOURCE_STATUS_FINALIZED_BY_HUMAN_ASK_SET.has(source.status)) {
       await tx
         .update(runs)
@@ -918,6 +968,8 @@ async function activatePendingQuestion(
           ),
         );
     } else if (!TERMINAL_SOURCE_STATUSES.has(source.status)) {
+      if (recordSuccessAudit) await recordSuccessAudit(tx, 202);
+
       return "pending";
     }
     if (source.runKind === "flow") {
@@ -1011,6 +1063,12 @@ export async function activatePersistedAgentQuestion(
   const db = resolveDb(deps.db);
 
   if (pending.activationState === "active") {
+    if (deps.recordSuccessAudit) {
+      await inTransaction(db, async (tx) => {
+        await deps.recordSuccessAudit!(tx, 200);
+      });
+    }
+
     return {
       hitlRequestId: pending.id,
       taskId: pending.taskId,
@@ -1059,6 +1117,12 @@ export async function activatePersistedAgentQuestion(
   });
 
   if (terminate === "pending") {
+    if (deps.recordSuccessAudit) {
+      await inTransaction(db, async (tx) => {
+        await deps.recordSuccessAudit!(tx, 202);
+      });
+    }
+
     return {
       hitlRequestId: pending.id,
       taskId: pending.taskId,
@@ -1068,7 +1132,7 @@ export async function activatePersistedAgentQuestion(
     };
   }
 
-  const parkedWorkspaceSnapshot = await captureParkedWritableWorktreeSnapshot(
+  const parkedWorkspaceSnapshot = await captureAssignedQuestionCheckpoint(
     db,
     pending.runId,
   );
@@ -1298,7 +1362,7 @@ export async function recoverPendingAgentQuestions(args: {
       }
 
       const parkedWorkspaceSnapshot =
-        await captureParkedWritableWorktreeSnapshot(db, row.runId);
+        await captureAssignedQuestionCheckpoint(db, row.runId);
       const result = await activatePendingQuestion(
         pending,
         db,

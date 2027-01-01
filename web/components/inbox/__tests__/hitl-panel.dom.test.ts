@@ -13,7 +13,7 @@
 import type { HitlItem } from "@/lib/queries/hitl";
 import type { Root } from "react-dom/client";
 
-import { act, createElement, useState } from "react";
+import { act, createElement, StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -117,6 +117,22 @@ afterEach(() => {
 });
 
 describe("T-D16 the panel fetches on first expand only", () => {
+  it("restarts the initially expanded Desk read after Strict Mode cancels it", async () => {
+    await act(async () => {
+      root.render(createElement(StrictMode, null, createElement(HitlPanel, {
+        canAct: true,
+        currentUserId: "u1",
+        expanded: true,
+        item: ITEM,
+      })));
+    });
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1].signal.aborted).toBe(false);
+    expect(container.textContent).not.toContain("inbox.contextLoading");
+    expect(container.textContent).not.toContain("inbox.contextError");
+  });
+
   it("issues no request while collapsed", async () => {
     mount(false);
     await act(async () => {});
@@ -132,7 +148,9 @@ describe("T-D16 the panel fetches on first expand only", () => {
     await act(async () => {});
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(fetchMock).toHaveBeenCalledWith("/api/runs/run-7/inbox-context");
+    expect(fetchMock).toHaveBeenCalledWith("/api/runs/run-7/inbox-context", {
+      signal: expect.any(AbortSignal),
+    });
   });
 
   it("does not re-fetch when the parent re-renders it still expanded", async () => {
@@ -195,6 +213,26 @@ describe("T-D16 the panel fetches on first expand only", () => {
     // Retry is the reader's decision — an automatic one would hammer a failing
     // endpoint once per open panel.
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("aborts an in-flight inbox-context request on unmount", async () => {
+    let capturedSignal: AbortSignal | undefined;
+
+    fetchMock.mockImplementation(
+      (_url: unknown, init?: { signal?: AbortSignal }) => {
+        capturedSignal = init?.signal;
+
+        return new Promise(() => {});
+      },
+    );
+
+    mount(true);
+    expect(capturedSignal).toBeDefined();
+    expect(capturedSignal?.aborted).toBe(false);
+
+    act(() => root.unmount());
+    expect(capturedSignal?.aborted).toBe(true);
+    root = createRoot(container);
   });
 });
 

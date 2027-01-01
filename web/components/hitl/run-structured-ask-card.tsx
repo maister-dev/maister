@@ -31,6 +31,27 @@ import { readApiErrorBody } from "@/lib/api-error";
 import { resolveHitlErrorMessage } from "@/lib/ui-error-message";
 import { isStoredAnswerDeliveryReason } from "@/lib/hitl-response-contract";
 
+function defaultChosenDisposition(
+  assignedContinuation:
+    | (AssignedQuestionDisposition & { recoverableCheckpoint?: boolean })
+    | null
+    | undefined,
+): AssignedQuestionChosenDisposition | null {
+  if (!assignedContinuation) return null;
+  if (assignedContinuation.requestedDisposition === "human_choice") {
+    return null;
+  }
+  if (
+    assignedContinuation.feasibleDispositions.includes(
+      assignedContinuation.requestedDisposition,
+    )
+  ) {
+    return assignedContinuation.requestedDisposition;
+  }
+
+  return assignedContinuation.feasibleDispositions[0] ?? null;
+}
+
 export function RunStructuredAskCard({
   userId,
   runId,
@@ -71,22 +92,26 @@ export function RunStructuredAskCard({
     answer: StructuredAskAnswer;
     retryable: boolean;
   } | null>(null);
-  const [chosenDisposition, setChosenDisposition] =
-    useState<AssignedQuestionChosenDisposition | null>(() => {
-      if (!assignedContinuation) return null;
-      if (assignedContinuation.requestedDisposition === "human_choice") {
-        return null;
-      }
-      if (
-        assignedContinuation.feasibleDispositions.includes(
-          assignedContinuation.requestedDisposition,
-        )
-      ) {
-        return assignedContinuation.requestedDisposition;
-      }
-
-      return assignedContinuation.feasibleDispositions[0] ?? null;
-    });
+  const requestKey = `${runId}:${requestId}`;
+  const [chosenDispositionState, setChosenDispositionState] = useState<{
+    requestKey: string;
+    disposition: AssignedQuestionChosenDisposition | null;
+  } | null>(null);
+  const chosenDisposition: AssignedQuestionChosenDisposition | null =
+    !assignedContinuation
+      ? null
+      : chosenDispositionState?.requestKey === requestKey &&
+          chosenDispositionState.disposition !== null &&
+          assignedContinuation.feasibleDispositions.includes(
+            chosenDispositionState.disposition,
+          )
+        ? chosenDispositionState.disposition
+        : defaultChosenDisposition(assignedContinuation);
+  const setChosenDisposition = (
+    next: AssignedQuestionChosenDisposition | null,
+  ): void => {
+    setChosenDispositionState({ requestKey, disposition: next });
+  };
   const [submitting, setSubmitting] = useState(false);
   const [retrying, setRetrying] = useState(false);
   const [retryError, setRetryError] = useState(false);

@@ -205,11 +205,13 @@ it("shows only feasible assigned continuations without enabling a read-only tran
     ],
     { userId: "viewer", runId: "run", canAct: false, refresh: vi.fn() },
   );
-  const picker = host.querySelector<HTMLFieldSetElement>(
+  const picker = host.querySelector<HTMLElement>(
     '[data-testid="assigned-question-disposition-picker"]',
   );
 
-  expect(picker?.disabled).toBe(true);
+  const group = picker?.querySelector('[role="radiogroup"]');
+
+  expect(group?.getAttribute("aria-disabled")).toBe("true");
   expect(
     Array.from(
       host.querySelectorAll<HTMLElement>("[data-disposition]"),

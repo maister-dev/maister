@@ -336,6 +336,7 @@ export type BudgetState = {
     /** A halt owns the human decision. Re-evaluate spend on the next prompt. */
     haltRule?: HookTripHaltRule;
     haltDiagnostics?: NoProgressDiagnostics;
+    haltToolTitle?: string;
     /** A permission expiry owns this stop unless a halt joins before settlement. */
     permissionExpiry?: true;
     /** Older checkpoints require re-reading the meter to recover the decision. */

@@ -1067,6 +1067,10 @@ async function bindCreateAndDispatchTurn(args: {
   dispatchState.operationalSpawnStage = "capability_authority";
   // ADR-255 (P6/DAD-06 + EDGE-DAD-01): enforce native subagent prohibition
   // and sparse tool/MCP allowlist on BOTH initial session creation AND resume!
+  const requiredIsolationSlot =
+    run.isolationCaptureVersion === 1
+      ? run.isolationDecisions?.slots.find((slot) => slot.required)
+      : undefined;
   const projectEnforcementProfile =
     !companyContext?.installation && project && assembled.projectProfile
       ? await resolveAgentSessionGuard({
@@ -1074,11 +1078,13 @@ async function bindCreateAndDispatchTurn(args: {
           agentId: agent.id,
           hostId: execution.client.host.id,
           runner: snapshot,
-          mode:
-            run.isolationCaptureVersion === 1 &&
-            run.isolationDecisions?.slots.some((slot) => slot.required)
-              ? "isolated"
-              : "native",
+          mode: requiredIsolationSlot ? "isolated" : "native",
+          isolationPolicyCeiling: requiredIsolationSlot
+            ? {
+                toolIds: requiredIsolationSlot.policy.toolIds,
+                mcpIds: requiredIsolationSlot.policy.mcpIds,
+              }
+            : null,
           isResume: Boolean(run.acpSessionId),
           nativeSubagentPolicy: assembled.projectProfile.nativeSubagentPolicy ?? "inherited",
           toolAuthorityOverride: assembled.projectProfile.toolAuthorityOverride ?? null,

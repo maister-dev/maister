@@ -75,6 +75,7 @@ import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { reconcileResumeCheckpoint } from "@/lib/runs/agent-pause-checkpoint";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { admitCompletedAgentResume } from "@/lib/agents/resume";
+import { revokeAgentRunTokensForRun } from "@/lib/agents/tokens";
 import { prepareAgentPermissionCheckpoint } from "@/lib/agents/writable-resume-snapshot";
 import { blockDriftedAssignedResume } from "@/lib/agents/writable-resume-verify";
 import {
@@ -1313,10 +1314,8 @@ export async function failResumedRun(
 
     if (rows[0].runKind === "flow")
       await closeFlowNodeQuestions(tx, runId, "run failed during resume");
-    if (rows[0].runKind === "agent") {
-      await settleSourceQuestionContinuations(tx, runId);
-      await supersedeOpenAssignedQuestions(tx, runId, new Date());
-    }
+    if (rows[0].runKind === "agent")
+      await retireAgentSession(tx, runId, new Date());
     await releaseAssignmentForRun(tx, runId, "failed");
 
     await emitWebhookEvent({
@@ -1588,10 +1587,8 @@ export async function abandonRunInTransaction(
     await closeConditionWaitsForRun(tx, runId, "run_abandoned");
     await closeFlowNodeQuestions(tx, runId, "run abandoned");
   }
-  if (rows[0].runKind === "agent") {
-    await settleSourceQuestionContinuations(tx, runId);
-    await supersedeOpenAssignedQuestions(tx, runId, endedAt);
-  }
+  if (rows[0].runKind === "agent")
+    await retireAgentSession(tx, runId, endedAt);
   if (!hostLost) {
     await releaseSyncClaimOnTerminal(tx, runId, "CRASH");
     await releaseAssignmentForRun(
@@ -1727,6 +1724,8 @@ export async function crashResumedRun(
 
     if (rows[0].runKind === "flow")
       await closeFlowNodeQuestions(tx, runId, "resumed run crashed");
+    if (rows[0].runKind === "agent")
+      await retireAgentSession(tx, runId, new Date());
     await releaseSyncClaimOnTerminal(tx, runId, reason ?? "CRASH");
     await releaseAssignmentForRun(tx, runId, "crashed");
 
@@ -1811,6 +1810,13 @@ export type CrashReason =
   // the sub-reason rides `node_attempts.error_code` and the structured log.
   | "owner-poisoned";
 
+/** Retire all authority for this generation before releasing its assignment. */
+async function retireAgentSession(tx: Db, runId: string, closedAt: Date): Promise<void> {
+  await settleSourceQuestionContinuations(tx, runId);
+  await supersedeOpenAssignedQuestions(tx, runId, closedAt);
+  await revokeAgentRunTokensForRun(runId, tx);
+}
+
 export async function crashRunningRun(
   runId: string,
   reason: CrashReason,
@@ -1890,8 +1896,8 @@ export async function crashRunningRun(
           isNull(hitlRequests.assignedQuestionVersion),
         ),
       );
-    await supersedeOpenAssignedQuestions(tx, runId, closedAt);
-
+    if (rows[0].runKind === "agent")
+      await retireAgentSession(tx, runId, closedAt);
     if (rows[0].runKind === "flow")
       await closeFlowNodeQuestions(tx, runId, "run crashed");
     await releaseSyncClaimOnTerminal(tx, runId, reason ?? "CRASH");

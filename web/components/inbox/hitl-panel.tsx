@@ -122,39 +122,64 @@ export function HitlPanel({
   const [error, setError] = useState(false);
   // Gates the AUTO-load, not the render: one request per panel, ever. Retry is
   // the reader's explicit decision below.
-  const [requested, setRequested] = useState(false);
+  const requestedRunIdRef = useRef<string | null>(null);
+  const contextAbortRef = useRef<AbortController | null>(null);
 
-  const fetchContext = useCallback(
-    (): Promise<void> =>
-      fetch(`/api/runs/${item.runId}/inbox-context`)
-        .then(async (res) => {
-          if (!res.ok) throw new Error("inbox-context");
-          setContext((await res.json()) as InboxCardContext);
-        })
-        .catch(() => setError(true))
-        .finally(() => setLoading(false)),
-    [item.runId],
-  );
+  const fetchContext = useCallback((): Promise<void> => {
+    contextAbortRef.current?.abort();
+    const controller = new AbortController();
 
-  const loadContext = (): Promise<void> => {
+    contextAbortRef.current = controller;
     setLoading(true);
     setError(false);
 
-    return fetchContext();
-  };
+    return fetch(`/api/runs/${encodeURIComponent(item.runId)}/inbox-context`, {
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        if (!res.ok) throw new Error("inbox-context");
+        const data = (await res.json()) as InboxCardContext;
+
+        if (!controller.signal.aborted) {
+          setContext(data);
+        }
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) {
+          setError(true);
+        }
+      })
+      .finally(() => {
+        if (contextAbortRef.current === controller) {
+          contextAbortRef.current = null;
+        }
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
+      });
+  }, [item.runId]);
 
   // `REQ-D16`: on FIRST EXPAND, never on mount. The Desk may hold many
   // `WaitingOnHuman` rows, and a mount-time fetch would fire one request per row
   // on page load — invisible in review, obvious in production.
-  if (expanded && !requested) {
-    setRequested(true);
-    setLoading(true);
-    setError(false);
-  }
-
   useEffect(() => {
-    if (requested) void fetchContext();
-  }, [requested]);
+    if (!expanded) return;
+    if (requestedRunIdRef.current === item.runId) return;
+    requestedRunIdRef.current = item.runId;
+    void fetchContext();
+  }, [expanded, item.runId, fetchContext]);
+
+  useEffect(
+    () => () => {
+      // An aborted read didn't finish the first expansion (Strict Mode replays effects).
+      if (contextAbortRef.current) requestedRunIdRef.current = null;
+      contextAbortRef.current?.abort();
+      contextAbortRef.current = null;
+    },
+    [item.runId],
+  );
+
+  const loadContext = (): Promise<void> => fetchContext();
 
   // "Respond" must lead to the answer controls. On an open panel (a Desk row
   // is always open) they are already rendered below the action row; on a

@@ -16,6 +16,7 @@ import { and, eq, inArray } from "drizzle-orm";
 
 import { confirmedBudgetCheckpoint } from "./budget-restart-checkpoint";
 import {
+  closeTerminalHitlRunStateInTx,
   log,
   terminalizeHitlRunFailedInTx,
   type TerminalizedHitlRunRow,
@@ -28,7 +29,6 @@ import { causeReason } from "@/lib/domain-events/taxonomy";
 import { MaisterError } from "@/lib/errors";
 import { releaseAssignmentForRun } from "@/lib/execution-host";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
-import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import { actorForUserId } from "@/lib/social/activity";
 import { addTaskComment } from "@/lib/social/comments";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
@@ -179,6 +179,7 @@ export async function markBudgetParkedRun(args: {
       .set({
         status: "Abandoned",
         currentStepId: null,
+        resumeRequestedAt: null,
         endedAt,
       })
       .where(
@@ -210,8 +211,13 @@ export async function markBudgetParkedRun(args: {
       );
     }
 
-    if (row.runKind === "flow")
-      await closeFlowNodeQuestions(tx, args.runId, "budget breach parked");
+    await closeTerminalHitlRunStateInTx({
+      tx,
+      runId: args.runId,
+      runKind: row.runKind,
+      endedAt,
+      flowQuestionCloseReason: "budget breach parked",
+    });
     await releaseAssignmentForRun(tx, args.runId, "abandoned");
 
     if (row.projectId) {

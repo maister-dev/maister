@@ -167,6 +167,7 @@ const PER_PASS_CONCURRENCY = 4;
 // Only the scan position is worker-local. On restart the first page is
 // revisited, while PostgreSQL retains every unparked obligation.
 const checkpointScanAfter = new WeakMap<HostDb, string>();
+const permissionScanAfter = new WeakMap<HostDb, string>();
 const budgetScanAfter = new WeakMap<HostDb, string>();
 
 // ADR-166: the run's live host session, read through the client bound to its
@@ -196,6 +197,9 @@ type Pass1Candidate = {
 
 async function fetchPass1Candidates(db: Db): Promise<Pass1Candidate[]> {
   const now = new Date();
+  // Expiry owners can outlive their original keepalive deadline, including
+  // having it cleared. Page by immutable Run ID like the checkpointed pass.
+  const after = permissionScanAfter.get(db);
   const rows = await db
     .select({ id: runs.id, runKind: runs.runKind, budgetState: runs.budgetState })
     .from(runs)
@@ -227,8 +231,13 @@ async function fetchPass1Candidates(db: Db): Promise<Pass1Candidate[]> {
         excludeActiveSyncAttempt(db),
       ),
     )
-    .orderBy(asc(runs.keepaliveUntil))
+    .orderBy(sql`${runs.id} <= ${after ?? ""}`, asc(runs.id))
     .limit(PER_TICK_LIMIT);
+
+  if (rows.length === PER_TICK_LIMIT) {
+    permissionScanAfter.set(db, rows[rows.length - 1].id);
+    log.debug({ count: rows.length }, "[FIX:AB15] advanced permission expiry sweep page");
+  } else permissionScanAfter.delete(db);
 
   // M42 (ADR-114): the checkpoint handle comes from the run's ACTIVE session —
   // the host's own session id (ADR-166), written by the create ack.
@@ -254,9 +263,8 @@ async function fetchPass1Candidates(db: Db): Promise<Pass1Candidate[]> {
  * rule could never reach it either.
  *
  * This is its own query with its own LIMIT rather than an `OR` widening Pass 1:
- * Pass 1 orders by `keepalive_until`, so rows with a FUTURE one would sort last
- * and starve behind up to 50 expired candidates — the exact progress question a
- * bounded sweep has to answer.
+ * the two independent cursors reserve a bounded batch for each kind of work,
+ * even when stalled expiry owners fill every slot in Pass 1.
  *
  * The witness is POSITIVE, never an inference from absence:
  * `run_session_incarnations.state='checkpointed'` is written only for
@@ -3122,6 +3130,7 @@ async function runBudgetPass(db: Db, hosts: ExecutionHosts): Promise<number> {
           if (source) await publishHookTrip({
             db, runId: candidate.id, stepId: "agent", runKind: "agent",
             rule: owner.haltRule, diagnostics: owner.haltDiagnostics, supervisorSessionId: source.supervisorSessionId,
+            toolCall: { title: owner.haltToolTitle },
           }, { assignmentId, ...claim });
         } catch (error) {
           if (!(isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") && !isFencedError(error))

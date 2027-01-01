@@ -8,7 +8,7 @@ import { eq, sql } from "drizzle-orm";
 import { after, NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
-import { raceHandoffAtSeedRead } from "@/test-support/handoff-race";
+import { dirtyCheckoutDuringHandoff, raceHandoffAtSeedRead } from "@/test-support/handoff-race";
 import { getDb } from "@/lib/db/client";
 import {
   agents,
@@ -2197,7 +2197,7 @@ it("IT-DAC-07: builds an authorized bounded return preview without mutating stat
   }
 }, 60_000);
 
-async function seedCorrectionAgent() {
+async function seedCorrectionAgent(runnerOverrideId: string | null = fixture.runnerId) {
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");
   const { mkdir, writeFile } = await import("node:fs/promises");
@@ -2269,7 +2269,7 @@ async function seedCorrectionAgent() {
     agentId: devAgentId,
     enabled: true,
     taskParticipation: "manual",
-    runnerOverrideId: fixture.runnerId,
+    runnerOverrideId,
   });
 
   const headSha = (
@@ -2653,7 +2653,7 @@ it("IT-DAC-08: reopens Done once, re-gates dependents and rejects stale or compe
 
 }, 60_000);
 
-it("replays a concurrent Return during seed verification and wakes the same queued launch", async () => {
+async function prepareReviewReturn() {
   const {
     principal, contract, devLinkId, devAgentId, pkgInstallId, pkgName, headSha, AGENT_TASK_CONTRACT_SHA256,
   } = await seedCorrectionAgent();
@@ -2752,8 +2752,7 @@ it("replays a concurrent Return during seed verification and wakes the same queu
     instructions: "Refine step 1 before merging",
   });
   const statuses: number[] = [];
-  const wakesBefore = vi.mocked(after).mock.calls.length;
-  const revTransfer = await raceHandoffAtSeedRead(database.db, reviewWt, async () => {
+  const submit = async () => {
     const response = await POST(new NextRequest(`${origin}/api/runs/${reviewRunId}/return`, {
       method: "POST", body,
       headers: { host, origin, "idempotency-key": reviewKey, "content-type": "application/json" },
@@ -2762,7 +2761,27 @@ it("replays a concurrent Return during seed verification and wakes the same queu
     statuses.push(response.status);
 
     return response.json();
-  });
+  };
+
+  return { statuses, reviewRunId, reviewWt, submit };
+}
+
+it("refuses Return if the reviewed checkout changes while waiting for runner settings", async () => {
+  const { statuses, reviewRunId, reviewWt, submit } = await prepareReviewReturn();
+  const refusal = await dirtyCheckoutDuringHandoff(database.db, reviewWt, "ACP runner", submit);
+
+  expect(statuses).toEqual([409]);
+  expect(refusal).toMatchObject({ details: { reason: "return_preview_changed" } });
+  expect(await database.db.select({ status: runs.status }).from(runs)
+    .where(eq(runs.id, reviewRunId))).toEqual([{ status: "Review" }]);
+  expect(await database.db.select().from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.sourceRunId, reviewRunId))).toHaveLength(0);
+}, 60_000);
+
+it("replays a concurrent Return during seed verification and wakes the same queued launch", async () => {
+  const { statuses, reviewRunId, reviewWt, submit } = await prepareReviewReturn();
+  const wakesBefore = vi.mocked(after).mock.calls.length;
+  const revTransfer = await raceHandoffAtSeedRead(database.db, reviewWt, submit);
 
   expect(statuses).toEqual([201, 200]);
   expect(vi.mocked(after).mock.calls.length - wakesBefore).toBe(2);
@@ -2779,88 +2798,16 @@ it("replays a concurrent Return during seed verification and wakes the same queu
 async function prepareFreshCorrection() {
   const { execFile } = await import("node:child_process");
   const { promisify } = await import("node:util");
-  const { mkdir, readFile, writeFile } = await import("node:fs/promises");
+  const { readFile, writeFile } = await import("node:fs/promises");
   const execFileAsync = promisify(execFile);
-  const {
-    AGENT_TASK_CONTRACT_SHA256,
-    buildAgentTaskContract,
-  } = await import("@/lib/run-results/agent-task-schema");
   const {
     loadApprovedReturnForCorrectionsPromptBlock,
     previewAgentTaskReturn,
     submitAgentTaskReturn,
   } = await import("@/lib/tasks/return-for-corrections");
   const {
-    agentProjectLinks,
-    packageInstalls,
-    projectPackageAttachments,
-  } = await import("@/lib/db/schema");
-
-  const pkgDir = path.join(root, `pkg-dac09-${randomUUID().slice(0, 8)}`);
-  const agentDir = path.join(pkgDir, "maister-agents");
-
-  await mkdir(agentDir, { recursive: true });
-  await writeFile(
-    path.join(pkgDir, "maister-package.yaml"),
-    "schemaVersion: 1\nname: team-dac09\nversion: 1.0.0\n",
-  );
-  await writeFile(
-    path.join(agentDir, "dev.md"),
-    "---\nname: Developer\ndescription: Code dev\nkind: code_delivery\nworkspace: worktree\nmode: session\ntriggers: [manual]\nrisk_tier: standard\nplatform_mcp: false\n---\nDeliver code.\n",
-  );
-
-  const pkgInstallId = randomUUID();
-  const pkgName = `team-dac09-${randomUUID().slice(0, 6)}`;
-  const devAgentId = `${pkgName}:dev`;
-  const devLinkId = randomUUID();
-
-  await database.db.insert(packageInstalls).values({
-    id: pkgInstallId,
-    sourceUrl: `file://${pkgDir}`,
-    name: pkgName,
-    versionLabel: "v1.0.0",
-    resolvedRevision: "c".repeat(40),
-    manifest: { schemaVersion: 1, name: pkgName },
-    manifestDigest: "d".repeat(64),
-    installedPath: pkgDir,
-    packageStatus: "Installed",
-    trustStatus: "trusted",
-  });
-  await database.db.insert(projectPackageAttachments).values({
-    id: randomUUID(),
-    projectId: fixture.projectId,
-    packageInstallId: pkgInstallId,
-    packageName: pkgName,
-  });
-  await database.db.insert(agents).values({
-    id: devAgentId,
-    packageName: pkgName,
-    versionLabel: "v1.0.0",
-    origin: "git",
-    name: "Developer",
-    description: "Code dev",
-    workspace: "worktree",
-    kind: "code_delivery",
-    mode: "session",
-    triggers: ["manual"],
-    riskTier: "standard",
-    sourcePath: path.join(agentDir, "dev.md"),
-    enabled: true,
-  });
-  await database.db.insert(agentProjectLinks).values({
-    id: devLinkId,
-    projectId: fixture.projectId,
-    agentId: devAgentId,
-    enabled: true,
-    taskParticipation: "manual",
-    runnerOverrideId: fixture.runnerId,
-  });
-
-  const headSha = (
-    await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: fixture.repo })
-  ).stdout.trim();
-  const contract = buildAgentTaskContract();
-  const principal = await interactiveTaskLaunchPrincipal();
+    principal, contract, devLinkId, devAgentId, pkgInstallId, pkgName, headSha, AGENT_TASK_CONTRACT_SHA256,
+  } = await seedCorrectionAgent();
 
   // 1. Seed preserved snapshot ref and remove original worktree -> successor still reconstructs fresh isolated worktree from preserved commit!
   const taskId = randomUUID();
@@ -3141,6 +3088,29 @@ it("binds an interrupted correction to its reviewed commit and settles a verifie
 
     expect(collision.branchDelivery?.target).toBeNull();
     expect(collision.branchDelivery?.pendingCreation).toBeUndefined();
+    // Losing the same name after promotion preflight must also release the
+    // pinned destination. The competing writer can even use our exact head.
+    await gitIn(remote, ["update-ref", "-d", `refs/heads/${original}`, preservedSha]);
+    const git = await import("@/lib/worktree");
+    const push = git.pushBranch;
+    const race = vi.spyOn(git, "pushBranch").mockImplementationOnce(async (args) => {
+      await gitIn(fixture.repo, ["push", "origin", `${candidate}:refs/heads/${original}`]);
+      return push(args);
+    });
+
+    try {
+      await expect(promote()).rejects.toMatchObject({ details: { reason: "fresh_branch_required" } });
+      expect(race).toHaveBeenCalledOnce();
+      const [refused] = await database.db.select().from(workspaces).where(eq(workspaces.id, succWorkspace.id));
+
+      expect(refused.publishedBranch).toBeNull();
+      expect(refused.branchDelivery?.target).toBeNull();
+      expect(refused.branchDelivery?.pendingCreation).toBeUndefined();
+      expect(await remoteHead(remote, original)).toBe(candidate);
+      await gitIn(remote, ["update-ref", `refs/heads/${original}`, preservedSha, candidate]);
+    } finally {
+      race.mockRestore();
+    }
     await expect(exportWorkbenchBranch(succRunId, {
       ...publish,
       publicationReview: state.publicationReviews?.[0]?.token,
@@ -3873,11 +3843,13 @@ it("binds a correction sync to the verified publication and retains the new leas
 }, 60_000);
 
 
-it("releases a definitively rejected creation so a fresh name can be published", async () => {
+it.each(["equal", "different"])("releases a definitively rejected creation so a fresh name can be published (%s head)", async (race) => {
   const { defaultWorkbenchLifecycleDeps } = await import("@/lib/workbench-lifecycle/deps");
   const { succRunId, remote, state, candidate, preservedSha } = await prepareFreshCorrection();
   const deps = defaultWorkbenchLifecycleDeps();
   const branchName = "review/contended";
+  const tag = `unrelated-${succRunId}`;
+  const competitor = race === "equal" ? candidate : preservedSha;
   const input = {
     remote: "origin", branchName, snapshotDirty: false, commitMessage: null,
     publicationReview: state.publicationReviews?.[0]?.token,
@@ -3889,13 +3861,15 @@ it("releases a definitively rejected creation so a fresh name can be published",
       deps: {
         ...deps,
         pushBranch: async (args) => {
-          await gitIn(fixture.repo, ["push", "origin", preservedSha + ":refs/heads/" + branchName]);
+          await gitIn(fixture.repo, ["push", "origin", competitor + ":refs/heads/" + branchName]);
+          await gitIn(fixture.repo, ["tag", "-a", tag, "-m", "not reviewed", candidate]);
+          await gitIn(fixture.repo, ["config", "push.followTags", "true"]);
 
           return deps.pushBranch(args);
         },
       },
     })).rejects.toMatchObject({ code: "CONFLICT" });
-    expect(await remoteHead(remote, branchName)).toBe(preservedSha);
+    expect(await remoteHead(remote, branchName)).toBe(competitor);
 
     const refreshed = await loadGitState({
       db: database.db, runId: succRunId, viewerUserId: fixture.userId, origin: "http://localhost",
@@ -3906,7 +3880,10 @@ it("releases a definitively rejected creation so a fresh name can be published",
       ...input, branchName: "review/fresh", publicationReview: refreshed.publicationReviews?.[0]?.token,
     });
     expect(await remoteHead(remote, "review/fresh")).toBe(candidate);
+    expect(await gitIn(remote, ["tag", "--list", tag])).toBe("");
   } finally {
+    await gitIn(fixture.repo, ["config", "--unset", "push.followTags"]);
+    await gitIn(fixture.repo, ["tag", "--delete", tag]);
     await gitIn(fixture.repo, ["remote", "remove", "origin"]);
   }
 }, 60_000);
@@ -3933,3 +3910,267 @@ it("counts clean commits beyond a verified correction without a local tracking r
     await gitIn(fixture.repo, ["remote", "remove", "origin"]);
   }
 }, 60_000);
+
+it("keeps instructions out of previewDigest but refuses a selected comment edited during handoff", async () => {
+  const {
+    principal, contract, devLinkId, devAgentId, pkgInstallId, pkgName, headSha, AGENT_TASK_CONTRACT_SHA256,
+  } = await seedCorrectionAgent(null);
+  const { previewAgentTaskReturn, submitAgentTaskReturn } = await import(
+    "@/lib/tasks/return-for-corrections"
+  );
+  const { taskComments } = await import("@/lib/db/schema");
+  const taskId = randomUUID();
+  const taskNum = ++number;
+
+  await database.pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
+     VALUES ($1, $2, $3, 'Decision A3 task', 'Original prompt', 'Done', 1, $4, 1, 'explicit', 1)`,
+    [taskId, fixture.projectId, taskNum, devLinkId],
+  );
+  const { runId } = await seedPrimaryAgentRunForReturnTest({
+    taskId,
+    taskNumber: taskNum,
+    targetRevision: 1,
+    linkId: devLinkId,
+    agentId: devAgentId,
+    packageInstallId: pkgInstallId,
+    packageName: pkgName,
+    workspace: "worktree",
+    finalStatus: "Done",
+    baseCommit: headSha,
+    mergeCommitSha: headSha,
+    deliveryPolicySnapshot: {
+      strategy: "merge",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "main",
+      resolvesTask: true,
+      deliveryObligation: "code_delivery",
+    },
+    contract: contract as unknown as Record<string, unknown>,
+    contractSha256: AGENT_TASK_CONTRACT_SHA256,
+  });
+  await database.db.insert(workspaces).values({
+    id: randomUUID(),
+    runId,
+    projectId: fixture.projectId,
+    branch: `maister/${runId}`,
+    worktreePath: path.join(root, `wt-gone-${runId.slice(0, 8)}`),
+    parentRepoPath: fixture.repo,
+    baseCommit: headSha,
+    targetBranch: "main",
+    promotionMode: "local_merge",
+    promotionState: "done",
+    removedAt: new Date(),
+    removalKind: "retention_gc",
+  });
+  const commentId = randomUUID();
+
+  await database.db.insert(taskComments).values({
+    id: commentId,
+    taskId,
+    projectId: fixture.projectId,
+    actorType: "user",
+    actorId: fixture.userId,
+    body: "Original review comment",
+  });
+
+  const p1 = await previewAgentTaskReturn(database.db, principal, {
+    runId,
+    feedbackCommentIds: [commentId],
+    instructions: "Draft 1",
+  });
+  const p2 = await previewAgentTaskReturn(database.db, principal, {
+    runId,
+    feedbackCommentIds: [commentId],
+    instructions: "Draft 2 with extra details",
+  });
+
+  // Decision A3: previewDigest excludes free-form instructions.
+  expect(p2.previewDigest).toBe(p1.previewDigest);
+  expect(p2.instructions).toBe("Draft 2 with extra details");
+
+  // Mutate the selected comment AFTER preview/prepare and BEFORE beforeSettlement commits.
+  const launch = await import("@/lib/tasks/launch-intent");
+  const realPrepare = launch.prepareInteractiveTaskLaunchHandoff;
+  const commentSpy = vi
+    .spyOn(launch, "prepareInteractiveTaskLaunchHandoff")
+    .mockImplementationOnce(async (...args) => {
+      const prepared = await realPrepare(...args);
+
+      await database.db
+        .update(taskComments)
+        .set({ body: "Edited mid-handoff" })
+        .where(eq(taskComments.id, commentId));
+
+      return prepared;
+    });
+
+  try {
+    await expect(
+      submitAgentTaskReturn(
+        database.db,
+        principal,
+        {
+          runId,
+          expectedPreviewDigest: p2.previewDigest,
+          expectedTaskRevision: p2.taskRevision,
+          expectedTargetRevision: p2.targetRevision,
+          feedbackCommentIds: [commentId],
+          instructions: "Draft 2 with extra details",
+          reopenCompletedTask: true,
+        },
+        randomUUID(),
+      ),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "return_preview_changed" },
+    });
+    expect(commentSpy).toHaveBeenCalledOnce();
+  } finally {
+    commentSpy.mockRestore();
+  }
+
+}, 90_000);
+
+it("refuses a published-only Return if the remote moves after preview and before handoff", async () => {
+  const {
+    principal, contract, devLinkId, devAgentId, pkgInstallId, pkgName, headSha, AGENT_TASK_CONTRACT_SHA256,
+  } = await seedCorrectionAgent(null);
+  const { previewAgentTaskReturn, submitAgentTaskReturn } = await import(
+    "@/lib/tasks/return-for-corrections"
+  );
+  const launch = await import("@/lib/tasks/launch-intent");
+  const realPrepare = launch.prepareInteractiveTaskLaunchHandoff;
+  const remotePath = path.join(root, `remote-pubonly-${randomUUID().slice(0, 8)}.git`);
+  const pubBranch = `review/pubonly-${randomUUID().slice(0, 6)}`;
+
+  await gitIn(root, ["init", "--bare", "-b", "main", remotePath]);
+  await gitIn(fixture.repo, ["remote", "add", "origin", remotePath]);
+  try {
+    const pubWt = path.join(root, `wt-pubonly-${randomUUID().slice(0, 8)}`);
+
+    await gitIn(fixture.repo, ["worktree", "add", "-b", `maister/pubonly-${randomUUID().slice(0, 6)}`, pubWt, headSha]);
+    const commit1 = await commitFile(pubWt, "pubonly.txt", "v1\n", "Initial published commit");
+
+    await gitIn(fixture.repo, ["push", "origin", `HEAD:refs/heads/main`]);
+    await gitIn(pubWt, ["push", "origin", `${commit1}:refs/heads/${pubBranch}`]);
+    const commit2 = await commitFile(pubWt, "pubonly.txt", "v2\n", "Remote race commit");
+
+    await gitIn(fixture.repo, ["worktree", "remove", "--force", pubWt]);
+
+    const pubTaskId = randomUUID();
+    const pubTaskNum = ++number;
+
+    await database.pool.query(
+      `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
+       VALUES ($1, $2, $3, 'Published-only verifySeed', 'Prompt', 'InFlight', 1, $4, 1, 'explicit', 1)`,
+      [pubTaskId, fixture.projectId, pubTaskNum, devLinkId],
+    );
+    const { runId: pubRunId } = await seedPrimaryAgentRunForReturnTest({
+      taskId: pubTaskId,
+      taskNumber: pubTaskNum,
+      targetRevision: 1,
+      linkId: devLinkId,
+      agentId: devAgentId,
+      packageInstallId: pkgInstallId,
+      packageName: pkgName,
+      workspace: "worktree",
+      finalStatus: "Review",
+      baseCommit: headSha,
+      deliveryPolicySnapshot: {
+        strategy: "publish_branch",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+        resolvesTask: false,
+        deliveryObligation: "code_delivery",
+      },
+      contract: contract as unknown as Record<string, unknown>,
+      contractSha256: AGENT_TASK_CONTRACT_SHA256,
+    });
+    const pubWsId = randomUUID();
+
+    const { normalizePublicationOrigin } = await import(
+      "../../../../runtime/workspace-publication"
+    );
+    const { retryDigest } = await import("@/lib/agents/retry-digest");
+    const canonicalRemote = normalizePublicationOrigin(remotePath)!;
+
+    await database.db.insert(workspaces).values({
+      id: pubWsId,
+      runId: pubRunId,
+      projectId: fixture.projectId,
+      branch: `maister/${pubRunId}`,
+      worktreePath: path.join(root, `wt-removed-${pubRunId.slice(0, 8)}`),
+      parentRepoPath: fixture.repo,
+      baseCommit: headSha,
+      targetBranch: "main",
+      promotionMode: "publish_branch",
+      promotionState: "done",
+      publishedRemote: "origin",
+      publishedBranch: pubBranch,
+      publishedAt: new Date(),
+      removedAt: new Date(),
+      removalKind: "retention_gc",
+      branchDelivery: {
+        target: { remote: "origin", remoteBranch: pubBranch },
+        error: null,
+        publishedSource: {
+          remote: "origin",
+          branch: pubBranch,
+          head: commit1,
+          repositoryDigest: retryDigest(canonicalRemote),
+        },
+      },
+    });
+
+    const pubPreview = await previewAgentTaskReturn(database.db, principal, {
+      runId: pubRunId,
+      continueExistingBranch: true,
+      instructions: "Continue on remote published branch",
+    });
+
+    expect(pubPreview.seedReady).toBe(true);
+    expect(pubPreview.preservedSnapshotRef).toBeNull();
+    expect(pubPreview.verifiedSeedSha).toBe(commit1);
+    expect(pubPreview.branchContinuation).toBeTruthy();
+
+    const remoteSpy = vi
+      .spyOn(launch, "prepareInteractiveTaskLaunchHandoff")
+      .mockImplementationOnce(async (...args) => {
+        const prepared = await realPrepare(...args);
+
+        // Advance remote published branch after preview/prepare, before settlement.
+        await gitIn(fixture.repo, ["push", "origin", `${commit2}:refs/heads/${pubBranch}`]);
+
+        return prepared;
+      });
+
+    try {
+      await expect(
+        submitAgentTaskReturn(
+          database.db,
+          principal,
+          {
+            runId: pubRunId,
+            expectedPreviewDigest: pubPreview.previewDigest,
+            expectedTaskRevision: pubPreview.taskRevision,
+            expectedTargetRevision: pubPreview.targetRevision,
+            continueExistingBranch: true,
+            instructions: "Continue on remote published branch",
+          },
+          randomUUID(),
+        ),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "return_preview_changed" },
+      });
+      expect(remoteSpy).toHaveBeenCalledOnce();
+    } finally {
+      remoteSpy.mockRestore();
+    }
+  } finally {
+    await gitIn(fixture.repo, ["remote", "remove", "origin"]);
+  }
+}, 90_000);

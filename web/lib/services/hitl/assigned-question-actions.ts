@@ -18,6 +18,7 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { assertAssignedSnapshotResumable } from "./assigned-question-state";
 import { agentCheckpointEnvelopeSchema } from "@/lib/execution-host/agent-permission-handoff";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
@@ -35,12 +36,7 @@ import {
 } from "@/lib/tasks/launch-intent";
 import { withHandoffReplay } from "@/lib/tasks/launch-handoff-replay";
 import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
-import {
-  assertBaseCommitReachable,
-  resolveBaseCommit,
-  statusPorcelain,
-} from "@/lib/worktree";
-import { currentBranchName } from "@/lib/worktree/branches";
+import { verifyLocalCommittedWorktreeSeed } from "@/lib/tasks/return-seed";
 
 export {
   assignedQuestionResumeAllowedSql,
@@ -352,6 +348,7 @@ export async function resumePausedAssignedQuestion(
 ): Promise<Readonly<{ runId: string; state: "resume-queued" }>> {
   const result = await db.transaction(async (tx) => {
     const { run, hitl } = await lockPausedQuestion(tx, input, ["answerHitl", "recoverRun"]);
+    assertAssignedSnapshotResumable(hitl.schema);
 
     await tx
       .update(hitlRequests)
@@ -551,21 +548,6 @@ async function verifyCleanCommittedSeedForNewAttempt(
     );
   }
 
-  const dirty = (await statusPorcelain({ worktreePath: ws.worktreePath })).trim();
-
-  if (dirty.length > 0) {
-    throw new MaisterError(
-      "PRECONDITION",
-      "Unpreserved local changes exist in the parked worktree; preserve changes, resume the session, or end the attempt explicitly",
-      { details: { reason: "unpreserved_workspace_changes" } },
-    );
-  }
-
-  const headSha = await resolveBaseCommit({
-    projectRepoPath: ws.worktreePath,
-    baseRef: "HEAD",
-  });
-
   if (!ws.branch) {
     throw new MaisterError(
       "PRECONDITION",
@@ -574,40 +556,12 @@ async function verifyCleanCommittedSeedForNewAttempt(
     );
   }
 
-  // S10: Verify checkout branch-tip custody (not just ancestry) matches ws.branch.
-  const checkedOutBranch = await currentBranchName(ws.worktreePath);
-
-  if (checkedOutBranch !== ws.branch) {
-    throw new MaisterError(
-      "PRECONDITION",
-      "The parked worktree is not checked out on its recorded branch",
-      { details: { reason: "worktree_seed_unavailable" } },
-    );
-  }
-
-  const branchTip = await resolveBaseCommit({
-    projectRepoPath: ws.parentRepoPath,
-    baseRef: `refs/heads/${ws.branch}`,
+  return verifyLocalCommittedWorktreeSeed({
+    worktreePath: ws.worktreePath,
+    parentRepoPath: ws.parentRepoPath,
+    branch: ws.branch,
+    requireReachable: true,
   });
-
-  if (branchTip.toLowerCase() !== headSha.toLowerCase()) {
-    throw new MaisterError(
-      "PRECONDITION",
-      "The parked worktree branch tip diverged from HEAD",
-      { details: { reason: "worktree_seed_unavailable" } },
-    );
-  }
-
-  await assertBaseCommitReachable({
-    projectRepoPath: ws.parentRepoPath,
-    baseRef: ws.branch,
-    baseCommit: headSha,
-  });
-
-  return {
-    headSha: headSha.toLowerCase(),
-    preservedSnapshotRef: `refs/heads/${ws.branch}`,
-  };
 }
 
 /**

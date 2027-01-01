@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, truncate, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
+import { promisify } from "node:util";
 
 import { and, desc, eq, gt, inArray, sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
@@ -16,7 +18,7 @@ import { agentTaskCompletionPrompt } from "@/lib/agents/launch-contract";
 import { lockAgentEventClaim } from "@/lib/agents/event-claims";
 import { consumeAgentSession } from "@/lib/agents/session-consumer";
 import { recordOwnedAgentPermission } from "@/lib/agents/permission";
-import { markCheckpointed } from "@/lib/runs/state-transitions";
+import { crashRunningRun, markCheckpointed } from "@/lib/runs/state-transitions";
 import { tryStartRun } from "@/lib/scheduler";
 import { runSweepTick } from "@/lib/runs/keepalive-sweeper";
 import { escalateHookTrip } from "@/lib/runs/hook-trip";
@@ -27,6 +29,11 @@ import { loadPrimaryContinuationAttention } from "@/lib/run-results/operational-
 import { recheckOperationalContinuationRoute } from "@/lib/runs/operational-route";
 import { parkRecoverableWritableResumeFailure } from "@/lib/agents/writable-resume-park";
 import { verifyAssignedPrimaryResumePreconditions } from "@/lib/agents/writable-resume-verify";
+import {
+  WRITABLE_RESUME_DEFAULT_MAX_ENTRIES,
+  WRITABLE_RESUME_DEFAULT_MAX_FILE_BYTES,
+  WRITABLE_RESUME_DEFAULT_MAX_TOTAL_BYTES,
+} from "@/lib/agents/writable-resume-snapshot";
 import * as resumeVerifier from "@/lib/agents/writable-resume-verify";
 import { agentPreparationResourceId } from "@/lib/agents/preparation-resource";
 import { taskAgentPreparationWorkspace } from "@/lib/tasks/launch-agent-execution";
@@ -46,8 +53,7 @@ import {
   resumePausedAssignedQuestion,
 } from "@/lib/services/hitl/assigned-question-actions";
 import { claimAgentResumeSlot } from "@/lib/services/hitl/resume-slots";
-import { raceHandoffAtSeedRead } from "@/test-support/handoff-race";
-import * as handoff from "@/lib/tasks/launch-handoff";
+import { dirtyCheckoutDuringHandoff, raceHandoffAtSeedRead } from "@/test-support/handoff-race";
 import { addWorktree } from "@/lib/worktree";
 import { issueAgentRunToken } from "@/lib/agents/tokens";
 import { runWorkspaceGcSweep } from "@/lib/gc/workspace-gc";
@@ -98,7 +104,7 @@ import {
 import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { insertDirectPrimaryAgentRun } from "@/test-support/primary-task-launch";
 import { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } from "@/lib/run-results/agent-task-schema";
-import { git } from "@/test-support/git-fixture";
+import { git, initRepo } from "@/test-support/git-fixture";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 let testDatabase: StartedPostgresTestDb;
@@ -318,6 +324,28 @@ async function maxEventId(): Promise<number> {
 }
 
 describe("agent-question lifecycle (ADR-136, integration)", () => {
+  it("refuses assigned-only continuation fields before opening a legacy question or stopping its source", async () => {
+    const seeded = await seed();
+    const executionHosts = await hostsFor(seeded);
+
+    liveSource("supervisor-session-1", seeded);
+    for (const continuation of [
+      { continuationVersion: 1, continuationDisposition: "record_only" },
+      { continuationDisposition: "resume" },
+      { continuationInstruction: "Continue with the answer" },
+    ] as const) {
+      await expect(createOrActivateAgentQuestion(
+        { ...input(seeded), requestKey: "non-assigned", ...continuation },
+        { db, executionHosts },
+      )).rejects.toMatchObject({
+        code: "CONFIG", details: { reason: "continuation_requires_assigned_primary" },
+      });
+    }
+    expect(deletedSessions()).toEqual([]);
+    expect(await db.select().from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.runId, seeded.runId))).toHaveLength(0);
+  });
+
   it("persists intent, terminates the source, then atomically activates one assignment", async () => {
     const seeded = await seed();
     const hosts = await hostsFor(seeded);
@@ -1928,6 +1956,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
   });
 
   type AssignedSessionOptions = {
+    strictTools?: boolean;
     workspace?: "none" | "repo_read" | "worktree";
     dirtyWorktree?: boolean;
     withResumeGrants?: boolean;
@@ -2058,6 +2087,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
           agentId,
           enabled: true,
           taskParticipation: "manual",
+          ...(options.strictTools && { toolAuthorityOverride: { allowedTools: ["Read"], strictEnforcement: true } }),
         });
 
         if (options.withResumeGrants)
@@ -2694,6 +2724,35 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   });
 
+  it("retires a crashed agent credential independently of the replacement attempt", async () => {
+    const ctx = await seedLiveAssignedSession({ workspace: "none" });
+    const { projectId, runId, agentId, taskId } = ctx.seeded;
+    const issue = (owner: string) => issueAgentRunToken({ projectId, runId: owner, agentId, db });
+    try {
+      const old = await issue(runId);
+      expect(await crashRunningRun(runId, "session-crashed", { db })).toEqual({ ok: true });
+      await expect(issue(runId)).rejects.toMatchObject({ details: { reason: "token_run_binding_invalid" } });
+      const [task] = await db.select().from(schema.tasks).where(eq(schema.tasks.id, taskId));
+      const next = await acceptInteractiveTaskLaunch(db, ctx.principal, {
+        taskId, expectedTaskRevision: task.revision, expectedTargetRevision: task.targetRevision,
+        expectedSettingsToken: await taskLaunchSettingsToken(db, taskId),
+      }, randomUUID());
+      const replacement = await prepareTaskLaunchIntent(db, next.intentId);
+      expect(replacement.state).toBe("run_bound");
+      expect(replacement.runId).not.toBe(runId);
+      const fresh = await issue(replacement.runId!);
+      expect((await crashRunningRun(runId, "session-crashed", { db })).ok).toBe(false);
+      const tokens = await db.select().from(schema.projectTokens)
+        .where(inArray(schema.projectTokens.id, [old.tokenId, fresh.tokenId]));
+      expect(tokens).toEqual(expect.arrayContaining([
+        expect.objectContaining({ bound_run_id: runId, revoked_at: expect.any(Date) }),
+        expect.objectContaining({ bound_run_id: replacement.runId, revoked_at: null }),
+      ]));
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
   it("settles an assigned Resume when the new session crashes before prompt acceptance", async () => {
     const ctx = await seedParkedAssignedPrimaryQuestion({ requestedDisposition: "resume" });
     const { runId, projectId } = ctx.seeded;
@@ -2719,6 +2778,106 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       expect(await read()).toMatchObject({
         state: "accepted", continuation: "refused", reason: "session_ended", nextAction: "none",
       });
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it.each(["file_bytes", "total_bytes", "entries"] as const)(
+    "keeps a bounded checkout answerable without granting writable resume (%s)", async (axis) => {
+      const ctx = await seedLiveAssignedSession({});
+      const { runId, projectId } = ctx.seeded;
+      const { userId } = ctx.launchFix;
+      const checkout = ctx.workspace!.worktreePath;
+      const retained = path.join(checkout, "retained.txt");
+
+      try {
+        await writeFile(retained, "keep this work");
+        if (axis === "entries") {
+          const blob = await git(checkout, "hash-object", "-w", retained);
+          const entries = Array.from({ length: WRITABLE_RESUME_DEFAULT_MAX_ENTRIES }, (_, index) =>
+            `100644 ${blob}\tentry-${index}\0`).join("");
+          const update = promisify(execFile)("git", ["-C", checkout, "update-index", "-z", "--index-info"]);
+
+          update.child.stdin!.end(entries);
+          await update;
+        } else {
+          const maxFile = WRITABLE_RESUME_DEFAULT_MAX_FILE_BYTES;
+          const count = axis === "file_bytes" ? 1 : Math.ceil(WRITABLE_RESUME_DEFAULT_MAX_TOTAL_BYTES / maxFile);
+
+          for (let i = 0; i < count; i++) {
+            const file = path.join(checkout, `large-${i}.bin`);
+
+            await writeFile(file, "");
+            await truncate(file, axis === "file_bytes" ? maxFile + 1 : maxFile);
+          }
+        }
+        const { hitlRequestId, activationState } = await createOrActivateAgentQuestion({
+          ...input(ctx.seeded), continuationVersion: 1, requestKey: "bounded",
+          continuationDisposition: "resume",
+        }, { db, executionHosts: ctx.hosts });
+        expect(activationState).toBe("active");
+        await settlePausedPrompt(ctx);
+        const [hitl] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, hitlRequestId));
+        expect(hitl.schema).toMatchObject({ parkedWorkspaceSnapshot: { limitAxis: axis, statusDigest: null } });
+        const viewer = { db, viewerUserId: userId };
+        const reason = "writable_resume_snapshot_limit";
+        expect((await getHitlInbox(projectId, viewer)).items).toMatchObject([{
+          assignedContinuation: { feasibleDispositions: ["record_only"], blockerReason: reason },
+        }]);
+        const answer = (chosenDisposition: "resume" | "record_only") => respondToHitl({
+          runId, hitlRequestId, body: { response: { target: "production" }, chosenDisposition },
+        }, { kind: "user", userId, label: "Admin", preauthorizedProjectId: projectId }, { db, executionHosts: ctx.hosts });
+        const operator = { runId, projectId, hitlRequestId, actorUserId: userId };
+        await expect(answer("resume")).rejects.toMatchObject({ details: { reason } });
+        expect((await answer("record_only")).status).toBe(200);
+        expect((await getHitlInbox(projectId, viewer)).items).toMatchObject([{
+          assignedContinuation: { canResume: false, canEnd: true, blockerReason: reason },
+        }]);
+        await expect(resumePausedAssignedQuestion(db, operator)).rejects.toMatchObject({ details: { reason } });
+        expect(await claimAgentResumeSlot(db, runId, ctx.hosts)).toMatchObject({ outcome: "noop" });
+        expect(await readFile(retained, "utf8")).toBe("keep this work");
+        await endPausedAssignedQuestion(db, operator);
+        expect((await getHitlInbox(projectId, viewer)).count).toBe(0);
+      } finally {
+        await ctx.cleanup();
+      }
+    },
+  );
+
+  it("refuses changed tracked submodule bytes despite the project's submodule ignore setting", async () => {
+    const ctx = await seedLiveAssignedSession({});
+    const { runId, projectId, acpSessionId } = ctx.seeded;
+    const checkout = ctx.workspace!.worktreePath;
+    const file = path.join(checkout, "child", "README.md");
+    try {
+      const repo = await initRepo(path.join(ctx.tmpRoot, "child"));
+      await writeFile(path.join(repo, "README.md"), "base");
+      await git(repo, "add", "README.md");
+      await git(repo, "commit", "-qm", "base");
+      await git(checkout, "-c", "protocol.file.allow=always", "submodule", "add", repo, "child");
+      await git(checkout, "commit", "-qm", "add child");
+      await git(checkout, "config", "submodule.child.ignore", "dirty");
+      await writeFile(file, "in progress");
+      const { hitlRequestId } = await createOrActivateAgentQuestion({
+        ...input(ctx.seeded), continuationVersion: 1, requestKey: "submodule", continuationDisposition: "resume",
+      }, { db, executionHosts: ctx.hosts });
+      await settlePausedPrompt(ctx);
+      await respondToHitl({
+        runId, hitlRequestId, body: { response: { target: "production" }, chosenDisposition: "resume" },
+      }, { kind: "user", userId: ctx.launchFix.userId, label: "Admin", preauthorizedProjectId: projectId },
+      { db, executionHosts: ctx.hosts });
+      const claim = await claimAgentResumeSlot(db, runId, ctx.hosts);
+      if (claim.outcome !== "claimed" || !claim.assignmentId) throw new Error("resume not claimed");
+      const { assignmentId } = claim;
+      const [run] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
+      const verify = () => verifyAssignedPrimaryResumePreconditions(db, {
+        run: { ...run, acpSessionId, runnerSnapshot: testRunnerSnapshot("claude-code", "claude") },
+        assignmentId, addressedWorkspace: undefined,
+      });
+      await expect(verify()).resolves.toMatchObject({ verifiedHeadSha: await git(checkout, "rev-parse", "HEAD") });
+      await writeFile(file, "updated after parking");
+      await expect(verify()).rejects.toMatchObject({ details: { reason: "resumed_worktree_dirty_bytes_changed" } });
     } finally {
       await ctx.cleanup();
     }
@@ -2910,56 +3069,11 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   });
 
-  it.each(["task reservation", "workspace", "task row", "project grant"])("refuses a New attempt when the parked checkout changes during admission (%s)", async (resource) => {
+  it.each(["task reservation", "workspace", "task row", "project grant", "ACP runner"] as const)("refuses a New attempt when the parked checkout changes during admission (%s)", async (resource) => {
     const ctx = await answeredNewAttempt();
     const { runId, taskId } = ctx.seeded;
-    const transfer = handoff.transferPredecessorTaskLaunchReservation;
-    const admission = vi.spyOn(handoff, "transferPredecessorTaskLaunchReservation");
-    let pending: ReturnType<typeof ctx.confirm> | undefined;
-
     try {
-      await db.transaction(async (lock) => {
-        // Acquire only after preparation. An earlier grant lock could stall
-        // the initial permission check, before either seed observation.
-        admission.mockImplementationOnce(async (...args) => {
-          if (resource === "task reservation") {
-            await lock.execute(sql`SELECT pg_advisory_xact_lock(1818326383, hashtext(${taskId}))`);
-          } else if (resource === "workspace") {
-            await lock.select({ id: schema.workspaces.id }).from(schema.workspaces)
-              .where(eq(schema.workspaces.runId, runId)).for("update");
-          } else if (resource === "task row") {
-            await lock.select({ id: schema.tasks.id }).from(schema.tasks)
-              .where(eq(schema.tasks.id, taskId)).for("update");
-          } else {
-            await lock.select({ id: schema.projects.id }).from(schema.projects)
-              .where(eq(schema.projects.id, ctx.seeded.projectId)).for("update");
-          }
-
-          return transfer(...args);
-        });
-        pending = ctx.confirm();
-        let finished = false;
-        const finish = (): void => { finished = true; };
-
-        void pending.then(finish, finish);
-
-        // pg_stat_activity can retain a transaction snapshot from before the
-        // competing pool client connected. Wait for the live blocker without
-        // the scheduler or request-key locks held across the row wait.
-        await expect.poll(async () => {
-          const observed = await lock.execute<{ n: number }>(sql`
-            SELECT count(*)::int AS n FROM pg_locks waiter
-            WHERE NOT waiter.granted AND pg_backend_pid() = ANY(pg_blocking_pids(waiter.pid))
-            AND NOT EXISTS (SELECT 1 FROM pg_locks held WHERE held.pid = waiter.pid
-              AND held.locktype = 'advisory' AND held.granted)`);
-
-          if (finished)
-            throw new Error("Handoff completed before lock contention");
-
-          return observed.rows[0].n;
-        }, { timeout: 5_000 }).toBeGreaterThan(0);
-        await writeFile(path.join(ctx.workspace!.worktreePath!, "late.txt"), "private changes");
-      });
+      const pending = dirtyCheckoutDuringHandoff(db, ctx.workspace!.worktreePath!, resource, ctx.confirm);
 
       await expect(pending).rejects.toMatchObject({
         code: "PRECONDITION", details: { reason: "unpreserved_workspace_changes" },
@@ -2970,26 +3084,19 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       expect(await db.select().from(schema.taskLaunchIntents)
         .where(eq(schema.taskLaunchIntents.sourceRunId, runId))).toHaveLength(0);
     } finally {
-      admission.mockRestore();
-      if (pending) await Promise.allSettled([pending]);
       await ctx.cleanup();
     }
   });
 
   it.each(["abandon-before-confirm", "lost-before-confirm", "cancel-before-bind", "abandon-after-bind", "fail-after-bind"])("settles an undelivered assigned new attempt (%s)", async (stop) => {
-    const ctx = await seedParkedAssignedPrimaryQuestion({ requestedDisposition: "new_attempt" });
-    const { projectId, runId } = ctx.seeded;
+    const ctx = await answeredNewAttempt();
+    const { runId } = ctx.seeded;
     const { hitlRequestId } = ctx.question;
+
     try {
-      await respondToHitl({ runId, hitlRequestId, body: {
-        response: { target: "production" }, chosenDisposition: "new_attempt",
-      } }, { kind: "user", userId: ctx.launchFix.userId, label: "Admin", preauthorizedProjectId: projectId },
-      { db, executionHosts: ctx.hosts });
       const read = await assignedAnswerReader(ctx.launchFix.userId, runId, hitlRequestId);
       const confirm = async () => {
-        const { receipt } = await confirmAssignedQuestionSuccessorTransfer(db, {
-          projectId, runId, hitlRequestId, principal: ctx.principal, requestKey: randomUUID(),
-        });
+        const { receipt } = await ctx.confirm();
 
         expect(receipt.state).toBe("queued");
         expect(await read()).toMatchObject({ state: "accepted", continuation: "queued", nextAction: "wait" });
@@ -3215,12 +3322,14 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     return blocked;
   }
 
-  it("advances past a full page of missing permission checkouts and retains every earlier owner", async () => {
+  it.each(["missing checkout", "unavailable expiry owner"] as const)(
+    "advances past a full page of stalled permission sessions (%s) and retains every earlier owner", async (cause) => {
     const ctx = await seedLiveAssignedSession({});
     const owner = await requestPrimaryPermission(ctx);
 
     try {
-      await owner.checkpoint(ctx.sessionId);
+      if (cause === "missing checkout") await owner.checkpoint(ctx.sessionId);
+      else await db.update(schema.runs).set({ keepaliveUntil: new Date(1) }).where(eq(schema.runs.id, ctx.seeded.runId));
       const blocked = await seedUnmeteredPage(ctx);
 
       await db.transaction(async (tx) => {
@@ -3229,14 +3338,23 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
           await tx.insert(schema.executionAssignments).values({
             id: assignmentId, runId, executionHostId: ctx.hostId, epoch: 1, state: "active", placementReason: "resume",
           });
-          await tx.update(schema.runs).set({ status: "NeedsInput", executionAssignmentId: assignmentId })
+          await tx.update(schema.runs).set({
+            status: "NeedsInput", executionAssignmentId: assignmentId,
+            ...(cause === "unavailable expiry owner" && {
+              keepaliveUntil: new Date(0),
+              budgetState: { pauseCheckpoint: {
+                permissionExpiry: true, promptCommandId: randomUUID(), checkpointCommandId: randomUUID(),
+              } },
+            }),
+          })
             .where(eq(schema.runs.id, runId));
           await tx.insert(schema.runSessions).values({
             id: sessionId, runId, sessionName: "default", executionAssignmentId: assignmentId, hostSessionId, acpSessionId: randomUUID(),
           });
           await tx.insert(schema.runSessionIncarnations).values({
             id: randomUUID(), runSessionId: sessionId, runId, executionAssignmentId: assignmentId,
-            executionHostId: ctx.hostId, assignmentEpoch: 1, hostSessionId, state: "checkpointed", origin: "native",
+            executionHostId: ctx.hostId, assignmentEpoch: 1, hostSessionId,
+            state: cause === "missing checkout" ? "checkpointed" : "active", origin: "native",
           });
           await tx.insert(schema.hitlRequests).values({
             id: randomUUID(), runId, stepId: "agent", kind: "permission", prompt: "Approve?",
@@ -3245,9 +3363,21 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         }
       });
 
-      const sweep = () => runSweepTick({ db, executionHosts: ctx.hosts });
-      expect((await sweep()).idledCount).toBe(0);
-      expect((await sweep()).idledCount).toBe(1);
+      const hosts = ctx.hosts;
+      const forRun = hosts.forRun.bind(hosts);
+      const calls = vi.spyOn(hosts, "forRun").mockImplementation(async (runId) => {
+        if (blocked.some((entry) => entry.runId === runId))
+          throw new MaisterError("EXECUTOR_UNAVAILABLE", "Host offline");
+        return forRun(runId);
+      });
+      const sweep = () => runSweepTick({ db, executionHosts: hosts });
+      try {
+        expect((await sweep()).idledCount).toBe(0);
+        expect((await sweep()).idledCount).toBe(1);
+        expect((await sweep()).idledCount).toBe(0);
+      } finally {
+        calls.mockRestore();
+      }
       const [healthy] = await db.select().from(schema.runs).where(eq(schema.runs.id, ctx.seeded.runId));
       expect(healthy.status).toBe("NeedsInputIdle");
       const retained = await db.select({ id: schema.runs.id }).from(schema.runs)
@@ -3391,6 +3521,7 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         const owner = await requestPrimaryPermission(ctx);
         const halt = () => escalateHookTrip({
           db, runId, stepId: "agent", runKind: "agent", rule: "repetition",
+          toolCall: { title: "Edit\nREADME.md", rawInput: "private tool input" },
           client: owner, supervisorSessionId: ctx.sessionId,
         });
         const sweep = () => runSweepTick({ db, executionHosts: ctx.hosts });
@@ -3428,6 +3559,8 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
         const hook = pauses.find((row) => row.kind === "hook_trip");
 
         expect(hook).toMatchObject({ respondedAt: null, supersededAt: null });
+        expect(hook?.prompt).toContain("(last tool: Edit README.md)");
+        expect(hook?.schema).toHaveProperty("toolCall", { title: "Edit README.md" });
         expect(pauses.find((row) => row.kind === "permission")?.supersededByHitlRequestId).toBe(hook?.id);
       } finally {
         await ctx.cleanup();
@@ -3818,6 +3951,83 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       expect((await retry("http://localhost")).status).toBe(202);
       expect(await read()).toBeUndefined();
       expect((await retry("http://localhost")).status).toBe(409);
+    } finally {
+      await ctx.cleanup();
+    }
+  });
+
+  it("re-parks a strict resume without adapter evidence and delivers the same answer when evidence returns", async () => {
+    const checkedAt = new Date().toISOString();
+    const smoke = { status: "ok" as const, checkedAt, reason: null, protocolVersion: 1 };
+    const evidence = (status: "ok" | "error") => fake.setDiagnostics({
+      kind: "ready",
+      diagnostics: {
+        status: "ready", version: "1", checkedAt, envRefs: [],
+        adapters: (["claude", "codex"] as const).map((id) => ({
+          id, binary: id, source: "path" as const, path: `/usr/bin/${id}`,
+          available: true, version: "0.75.1", error: null,
+          smoke: {
+            ...smoke, readOnlySession: { ...smoke, probeVersion: 1, staleReason: null },
+            capabilityEnforcement: { ...smoke, status },
+          },
+        })),
+      },
+    });
+
+    evidence("ok");
+    const ctx = await seedParkedAssignedPrimaryQuestion({
+      requestedDisposition: "resume", strictTools: true, dirtyWorktree: true,
+    });
+    const { runId, projectId } = ctx.seeded;
+    const { hitlRequestId } = ctx.question;
+    const { userId } = ctx.launchFix;
+    const claim = async () => {
+      const slot = await claimAgentResumeSlot(db, runId, ctx.hosts);
+      if (slot.outcome !== "claimed" || !slot.assignmentId) throw new Error("resume not claimed");
+      const [turn] = await db.select().from(schema.agentTurns)
+        .where(eq(schema.agentTurns.executionAssignmentId, slot.assignmentId));
+
+      return { db, executionHosts: ctx.hosts, assignmentId: slot.assignmentId, agentTurnId: turn.id };
+    };
+    const readQuestion = async () => (await db.select().from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.id, hitlRequestId)))[0];
+    const controller = new AbortController();
+    try {
+      await respondToHitl({
+        runId, hitlRequestId, body: { response: { target: "production" }, chosenDisposition: "resume" },
+      }, { kind: "user", userId, label: "Admin", preauthorizedProjectId: projectId }, { db, executionHosts: ctx.hosts });
+      const first = await claim();
+      evidence("error");
+      await startAgentSession(runId, first);
+      const [parked] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
+
+      expect(parked.status).toBe("NeedsInputIdle");
+      expect(await readQuestion()).toMatchObject({
+        continuationOutcome: "refused", continuationReason: "resumed_capability_evidence_unavailable",
+        response: { target: "production" },
+      });
+      expect(await db.select().from(schema.executionCommands).where(and(
+        eq(schema.executionCommands.executionAssignmentId, first.assignmentId),
+        inArray(schema.executionCommands.kind, ["session.create", "session.prompt"]),
+      ))).toEqual([]);
+      evidence("ok");
+      await resumePausedAssignedQuestion(db, { runId, hitlRequestId, projectId, actorUserId: userId });
+      const retry = await claim();
+      expect(retry.assignmentId).not.toBe(first.assignmentId);
+      fake.setStreamEvents(null);
+      fake.setPromptBehavior(() => new Promise(() => {}));
+      const driving = startAgentSession(runId, { ...retry, signal: controller.signal });
+
+      try {
+        await expect.poll(async () => (await readQuestion()).continuationOutcome, { timeout: 12_000 }).toBe("continued");
+        const [turn] = await db.select().from(schema.agentTurns).where(eq(schema.agentTurns.id, retry.agentTurnId));
+        expect(turn.prompt).toContain("production");
+        expect(turn.prompt).toContain(hitlRequestId);
+        expect(await readFile(path.join(ctx.workspace!.worktreePath, "uncommitted.txt"), "utf8")).toBe("dirty-work");
+      } finally {
+        controller.abort();
+        await driving;
+      }
     } finally {
       await ctx.cleanup();
     }

@@ -69,6 +69,8 @@ export const HITL_RESPOND_REASONS = [
   "launch_request_key_conflict",
   "transfer_precondition_changed",
   "resumed_worktree_missing",
+  "writable_resume_snapshot_limit",
+  "resumed_capability_evidence_unavailable",
   "resumed_worktree_commit_changed",
   "resumed_worktree_dirty_bytes_changed",
   "writable_adapter_resume_unsupported",

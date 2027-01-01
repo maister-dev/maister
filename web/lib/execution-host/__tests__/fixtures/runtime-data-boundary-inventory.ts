@@ -520,19 +520,38 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
     ...classified(
       "lib/agents/writable-resume-snapshot.ts",
       "repository-worktree",
-      "Compute parked writable worktree state digests for assigned primary agent sessions",
+      "Compute bounded parked writable worktree state digests (including nested git repos) for assigned primary agent sessions",
       [
-        ["computeLocalWorktreeStateDigest", "node:fs/promises.lstat", "stat"],
         [
           "computeLocalWorktreeStateDigest",
-          "node:fs/promises.readlink",
-          "read",
+          "node:fs/promises.lstat",
+          "stat",
         ],
         [
           "computeLocalWorktreeStateDigest",
-          "node:fs/promises.readFile",
-          "read",
+          "node:fs/promises.realpath",
+          "stat",
         ],
+        [
+          "computeLocalWorktreeStateDigest",
+          "node:fs.constants.O_NOFOLLOW",
+          "unresolved",
+        ],
+        [
+          "computeLocalWorktreeStateDigest",
+          "node:fs.constants.O_NONBLOCK",
+          "unresolved",
+        ],
+        [
+          "computeLocalWorktreeStateDigest",
+          "node:fs.constants.O_RDONLY",
+          "unresolved",
+        ],
+        ["hashEntry", "node:fs/promises.lstat", "stat"],
+        ["hashEntry", "node:fs/promises.readlink", "read"],
+        ["hashEntry", "node:fs/promises.open", "open"],
+        ["hashEntry", "node:fs/promises.realpath", "stat"],
+        ["hashEntry", "node:fs/promises.readdir", "list"],
       ],
     ),
     ...classified(
@@ -4042,6 +4061,7 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["resolveAgentSelectedSkills", false],
   ]),
   ...wrappers("lib/agents/writable-resume-snapshot.ts", "repository-worktree", [
+    ["captureAssignedQuestionCheckpoint", false],
     ["captureParkedWritableWorktreeSnapshot", false],
     ["computeLocalWorktreeStateDigest", false],
     ["prepareAgentPermissionCheckpoint", false],

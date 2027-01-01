@@ -60,6 +60,8 @@ const REASON_CODES: Record<HitlRespondReason, string> = {
   launch_request_key_conflict: "CONFLICT",
   transfer_precondition_changed: "CONFLICT",
   resumed_worktree_missing: "PRECONDITION",
+  writable_resume_snapshot_limit: "PRECONDITION",
+  resumed_capability_evidence_unavailable: "PRECONDITION",
   resumed_worktree_commit_changed: "PRECONDITION",
   resumed_worktree_dirty_bytes_changed: "PRECONDITION",
   writable_adapter_resume_unsupported: "PRECONDITION",

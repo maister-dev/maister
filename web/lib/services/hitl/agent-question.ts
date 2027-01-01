@@ -57,6 +57,7 @@ import {
 } from "@/lib/db/schema";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { assertAssignedSnapshotResumable } from "./assigned-question-state";
 import { releaseAssignmentForRun } from "@/lib/execution-host";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
@@ -236,6 +237,7 @@ async function finalizeAgentQuestionAnswerInTx(params: {
   const isAssignedPrimary = lockedHitl.assignedQuestionVersion !== null;
 
   assertPersonalHumanAnswerAllowed(answerAttribution);
+  if (chosenDisposition === "resume") assertAssignedSnapshotResumable(lockedHitl.schema);
   if (answerAttribution)
     await authorizeRunStructuredAskSelections(
       tx,

@@ -7,10 +7,14 @@ import pino from "pino";
 
 import { isRetainedArchiveRef } from "../../../runtime/workspace-prepare";
 import type { projects, workspaces } from "@/lib/db/schema";
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import type { DeliveryObligation } from "@/lib/runs/delivery-policy";
-import { resolveBaseCommit, statusPorcelain } from "@/lib/worktree";
+import {
+  assertBaseCommitReachable,
+  resolveBaseCommit,
+  statusPorcelain,
+} from "@/lib/worktree";
 import { currentBranchName } from "@/lib/worktree/branches";
 import { verifyHostOwnedAttemptSeed } from "./host-owned-attempt-seed";
 
@@ -145,6 +149,70 @@ export async function resolveReturnSeedCustody(args: {
   return resolveLocalReturnSeed(run.id, workspace, repoPath);
 }
 
+/**
+ * Verify that a local worktree has zero unpreserved changes, is checked out on
+ * its recorded Run branch, and that the branch tip matches HEAD.
+ */
+export async function verifyLocalCommittedWorktreeSeed(args: {
+  worktreePath: string;
+  parentRepoPath: string;
+  branch: string;
+  requireReachable?: boolean;
+}): Promise<{ headSha: string; preservedSnapshotRef: string }> {
+  const dirty = (
+    await statusPorcelain({ worktreePath: args.worktreePath })
+  ).trim();
+
+  if (dirty.length > 0) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Unpreserved local changes exist in the parked worktree; preserve changes, resume the session, or end the attempt explicitly",
+      { details: { reason: "unpreserved_workspace_changes" } },
+    );
+  }
+
+  const headSha = await resolveBaseCommit({
+    projectRepoPath: args.worktreePath,
+    baseRef: "HEAD",
+  });
+  const checkedOutBranch = await currentBranchName(args.worktreePath);
+
+  if (checkedOutBranch !== args.branch) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "The parked worktree is not checked out on its recorded branch",
+      { details: { reason: "worktree_seed_unavailable" } },
+    );
+  }
+
+  const preservedSnapshotRef = `refs/heads/${args.branch}`;
+  const branchTip = await resolveBaseCommit({
+    projectRepoPath: args.parentRepoPath,
+    baseRef: preservedSnapshotRef,
+  });
+
+  if (branchTip.toLowerCase() !== headSha.toLowerCase()) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "The parked worktree branch tip diverged from HEAD",
+      { details: { reason: "worktree_seed_unavailable" } },
+    );
+  }
+
+  if (args.requireReachable) {
+    await assertBaseCommitReachable({
+      projectRepoPath: args.parentRepoPath,
+      baseRef: args.branch,
+      baseCommit: headSha,
+    });
+  }
+
+  return {
+    headSha: headSha.toLowerCase(),
+    preservedSnapshotRef,
+  };
+}
+
 async function resolveLocalReturnSeed(
   runId: string,
   workspace: typeof workspaces.$inferSelect | null,
@@ -209,30 +277,24 @@ async function resolveLocalReturnSeed(
 
     try {
       if (!workspace.worktreePath || !workspace.branch) return unavailable;
-      if ((await statusPorcelain({ worktreePath: workspace.worktreePath })).trim())
-        return { ...unavailable, hasDirtyWorktree: true };
-      const preservedSnapshotRef = `refs/heads/${workspace.branch}`;
-      const headSha = await resolveBaseCommit({
-        projectRepoPath: workspace.worktreePath,
-        baseRef: "HEAD",
-      });
-      const checkedOutBranch = await currentBranchName(workspace.worktreePath);
+      const { headSha, preservedSnapshotRef } =
+        await verifyLocalCommittedWorktreeSeed({
+          worktreePath: workspace.worktreePath,
+          parentRepoPath: repoPath ?? workspace.worktreePath,
+          branch: workspace.branch,
+        });
 
-      if (checkedOutBranch !== workspace.branch) return unavailable;
-      const branchTip = await resolveBaseCommit({
-        projectRepoPath: repoPath ?? workspace.worktreePath,
-        baseRef: preservedSnapshotRef,
-      });
-
-      if (branchTip.toLowerCase() !== headSha.toLowerCase()) return unavailable;
-
-      if (workspace.archivedBranch && repoPath && workspace.archivedCommit?.toLowerCase() === headSha.toLowerCase()) {
+      if (
+        workspace.archivedBranch &&
+        repoPath &&
+        workspace.archivedCommit?.toLowerCase() === headSha
+      ) {
         const archived = await resolveBaseCommit({
           projectRepoPath: repoPath,
           baseRef: workspace.archivedBranch,
         });
 
-        if (archived.toLowerCase() !== headSha.toLowerCase()) return unavailable;
+        if (archived.toLowerCase() !== headSha) return unavailable;
         return {
           seedKind: "preserved_snapshot",
           seedReady: true,
@@ -246,7 +308,7 @@ async function resolveLocalReturnSeed(
       return {
         seedKind: "verified_head",
         seedReady: true,
-        verifiedSeedSha: headSha.toLowerCase(),
+        verifiedSeedSha: headSha,
         preservedSnapshotRef,
         blockers: [],
         hasDirtyWorktree: false,

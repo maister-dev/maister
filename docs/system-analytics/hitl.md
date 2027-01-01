@@ -86,9 +86,13 @@ run history and previously recorded HITL evidence remain readable.
     budget page advances the scan by Run ID and wraps around, so even a
     page of unmetered Runs cannot indefinitely delay a retained checkpoint.
     Permission expiry, budget and guardrail pauses for one agent prompt
-    share a checkpoint owner under the Run lock. A halting guardrail saves
-    its rule and bounded diagnostics for deferred delivery and takes
-    precedence even if another sweep issued the command. Recovery reconciles
+    share a checkpoint owner under the Run lock. A halting guardrail takes
+    precedence even if another sweep issued the command. It retains its rule
+    and bounded `no_progress` diagnostics. For a tool halt, `haltToolTitle`
+    stores only the single-line display title, capped at 160 Unicode code
+    points. Immediate and recovered prompts and cards use the same title.
+    Neither the checkpoint owner nor the card stores raw tool arguments.
+    Recovery reconciles
     the original command on the original assignment. It distinguishes a
     definitive refusal from an unknown transport outcome. An expired host
     inventory entry alone cannot prove a successful stop.

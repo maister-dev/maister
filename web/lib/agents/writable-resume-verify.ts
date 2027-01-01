@@ -10,7 +10,7 @@ import { lstat } from "node:fs/promises";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
+import { getAdapterSupportById, supportsAssignedSessionResume } from "@/lib/acp-runners/adapter-support";
 import {
   assertAgentResumeAuthority,
   assertRetainedAgentSkillPins,
@@ -44,6 +44,8 @@ const log = pino({
 });
 
 export const RECOVERABLE_WRITABLE_RESUME_REASONS = new Set<string>([
+  "writable_resume_snapshot_limit",
+  "resumed_capability_evidence_unavailable",
   "resumed_worktree_missing",
   "resumed_worktree_commit_changed",
   "resumed_worktree_dirty_bytes_changed",
@@ -56,6 +58,8 @@ export const RECOVERABLE_WRITABLE_RESUME_REASONS = new Set<string>([
 ]);
 
 export type RecoverableWritableResumeReason =
+  | "writable_resume_snapshot_limit"
+  | "resumed_capability_evidence_unavailable"
   | "resumed_worktree_missing"
   | "resumed_worktree_commit_changed"
   | "resumed_worktree_dirty_bytes_changed"
@@ -74,14 +78,12 @@ export type RecoverableWritableResumeReason =
 export function assertWritableAgentAdapterResumeSupported(
   adapter: string,
 ): void {
-  const support = getAdapterSupportById(adapter);
-
-  if (support?.resumeStrategy === "session_resume") return;
+  if (supportsAssignedSessionResume(adapter)) return;
 
   log.warn(
     {
       adapter,
-      resumeStrategy: support?.resumeStrategy ?? "unknown",
+      resumeStrategy: getAdapterSupportById(adapter)?.resumeStrategy ?? "unknown",
       reason: "writable_adapter_resume_unsupported",
     },
     "writable primary resume refused: adapter lacks verified session_resume support",
@@ -103,6 +105,9 @@ export function isRecoverableWritableResumeRefusal(
 ): RecoverableWritableResumeReason | null {
   if (!isMaisterError(error)) return null;
   const reason = error.details?.reason;
+
+  if (reason === "capability_enforcement_unproven" || reason === "native_subagent_prohibition_unproven")
+    return "resumed_capability_evidence_unavailable";
 
   // Both skill providers and MCP bindings can still change after preflight,
   // before prompt assembly. Initial launches have no checkpoint to reclaim.
@@ -174,6 +179,8 @@ function resumeRefusal(
 export function assertWritableCheckpoint(
   snapshot: ParkedWritableWorktreeSnapshot | null,
 ): asserts snapshot is ParkedWritableWorktreeSnapshot & { headSha: string; statusDigest: string } {
+  if (snapshot?.limitAxis)
+    throw resumeRefusal("writable_resume_snapshot_limit", "Cannot resume an unverified bounded checkout");
   if (!snapshot || !snapshot.headSha || !snapshot.statusDigest) {
     throw resumeRefusal(
       "resumed_worktree_missing",

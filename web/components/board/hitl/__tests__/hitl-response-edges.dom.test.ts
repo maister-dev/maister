@@ -12,6 +12,11 @@ import {
   RunHitlResponse,
   type RunHitlResponseProps,
 } from "@/components/board/run-hitl-response";
+import { RunStructuredAskCard } from "@/components/hitl/run-structured-ask-card";
+
+vi.mock("@/components/runs/run-stream-provider", () => ({
+  useRunPageStream: () => ({ eventCount: 0 }),
+}));
 
 const { refresh } = vi.hoisted(() => ({ refresh: vi.fn() }));
 
@@ -286,5 +291,170 @@ describe("RunHitlResponse edge cases", () => {
       'flowNodeQuestionInstructions:{"agent":"planner"}',
     );
     expect(labels.planDecisionSubmit).toBe("submitting");
+  });
+
+  it("reconciles stale chosenDisposition when hitlRequestId or feasibleDispositions change", async () => {
+    const fetcher = vi.fn(async () => Response.json({ ok: true }));
+
+    vi.stubGlobal("fetch", fetcher);
+
+    const baseProps: RunHitlResponseProps = {
+      runId: "run-disp",
+      hitlRequestId: "req-1",
+      kind: "agent_question",
+      options: [],
+      answerState: "open",
+      storedResponse: null,
+      schema: {
+        schemaVersion: 1,
+        fields: [{ name: "region", type: "string", required: true }],
+      },
+      assignedContinuation: {
+        version: 1,
+        requestedDisposition: "resume",
+        feasibleDispositions: ["resume", "record_only"],
+        chosenDisposition: null,
+        continuationOutcome: null,
+        continuationReason: null,
+        successorRunId: null,
+        blockerReason: null,
+        canResume: true,
+        canStartNewAttempt: false,
+        canEnd: true,
+        recoverableCheckpoint: false,
+      },
+      canAct: true,
+    };
+
+    const { host, root } = mount(createElement(RunHitlResponse, baseProps));
+
+    // Initial selection derives "resume" from requestedDisposition.
+    expect(
+      host.querySelector<HTMLInputElement>('input[value="resume"]')?.checked,
+    ).toBe(true);
+
+    // Live refresh removes "resume" from feasibleDispositions -> must reconcile to "record_only".
+    act(() =>
+      root.render(
+        createElement(RunHitlResponse, {
+          ...baseProps,
+          assignedContinuation: {
+            ...baseProps.assignedContinuation!,
+            feasibleDispositions: ["record_only"],
+          },
+        }),
+      ),
+    );
+    expect(
+      host.querySelector<HTMLInputElement>('input[value="record_only"]')
+        ?.checked,
+    ).toBe(true);
+
+    // Switching to a new human_choice request must clear the previous selection.
+    act(() =>
+      root.render(
+        createElement(RunHitlResponse, {
+          ...baseProps,
+          hitlRequestId: "req-2",
+          assignedContinuation: {
+            ...baseProps.assignedContinuation!,
+            requestedDisposition: "human_choice",
+            feasibleDispositions: ["resume", "record_only"],
+          },
+        }),
+      ),
+    );
+    expect(
+      host.querySelector<HTMLInputElement>('input[type="radio"]:checked'),
+    ).toBeNull();
+  });
+
+  it("reconciles stale chosenDisposition in RunStructuredAskCard across requestId and feasibility changes", () => {
+    const schema = {
+      kind: "structured_ask" as const,
+      version: 1 as const,
+      sections: [
+        {
+          title: "Deploy",
+          questions: [
+            {
+              id: "window",
+              type: "text" as const,
+              label: "Window",
+              required: true,
+            },
+          ],
+        },
+      ],
+    };
+
+    const { host, root } = mount(
+      createElement(RunStructuredAskCard, {
+        userId: "user-1",
+        runId: "run-ask",
+        requestId: "ask-1",
+        schema,
+        canAct: true,
+        assignedContinuation: {
+          requestedDisposition: "resume",
+          feasibleDispositions: ["resume", "record_only"],
+          blockerReason: null,
+          recoverableCheckpoint: false,
+        },
+      }),
+    );
+
+    expect(
+      host.querySelector<HTMLInputElement>('input[value="resume"]')?.checked,
+    ).toBe(true);
+
+    // Feasibility narrows to record_only -> must reconcile off stale "resume".
+    for (const blockerReason of ["writable_adapter_resume_unsupported", "writable_resume_snapshot_limit"] as const) {
+      act(() =>
+        root.render(
+          createElement(RunStructuredAskCard, {
+            userId: "user-1",
+            runId: "run-ask",
+            requestId: "ask-1",
+            schema,
+            canAct: true,
+            assignedContinuation: {
+              requestedDisposition: "resume",
+              feasibleDispositions: ["record_only"],
+              blockerReason,
+              recoverableCheckpoint: false,
+            },
+          }),
+        ),
+      );
+      expect(
+        host.querySelector<HTMLInputElement>('input[value="record_only"]')
+          ?.checked,
+      ).toBe(true);
+      expect(host.textContent).toContain(`run.assignedQuestion.blockers.${blockerReason}`);
+      expect(host.querySelector('input[value="resume"]')).toBeNull();
+    }
+
+    // Switching requestId resets selection for human_choice.
+    act(() =>
+      root.render(
+        createElement(RunStructuredAskCard, {
+          userId: "user-1",
+          runId: "run-ask",
+          requestId: "ask-2",
+          schema,
+          canAct: true,
+          assignedContinuation: {
+            requestedDisposition: "human_choice",
+            feasibleDispositions: ["resume", "record_only"],
+            blockerReason: null,
+            recoverableCheckpoint: false,
+          },
+        }),
+      ),
+    );
+    expect(
+      host.querySelector<HTMLInputElement>('input[type="radio"]:checked'),
+    ).toBeNull();
   });
 });

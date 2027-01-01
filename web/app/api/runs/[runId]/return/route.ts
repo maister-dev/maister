@@ -3,11 +3,17 @@ import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
+import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
+
 import { taskMutationStatus } from "@/lib/api/task-mutation-status";
-import { requireActiveSession } from "@/lib/authz";
+import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { wakeAcceptedTaskLaunch } from "@/lib/tasks/launch-wake";
@@ -46,8 +52,23 @@ export async function POST(
   const { runId } = await params;
 
   try {
-    await requireActiveSession();
+    const user = await requireActiveSession();
     assertInteractiveLaunchOrigin(req);
+    const db = getDb();
+    const authorized = await authorizeProjectScratchRun(
+      db,
+      runId,
+      user.id,
+      "editTask",
+      { allowMissingScratchRowForNonScratch: true, authMode: "session" },
+    );
+
+    if (!authorized.projectId) {
+      throw unavailableScratchRun();
+    }
+    await requireProjectAction(authorized.projectId, "launchRun");
+    await requireProjectAction(authorized.projectId, "readRepoFiles");
+
     const principal = await interactiveTaskLaunchPrincipal();
     const requestKey = req.headers.get("idempotency-key")?.trim() ?? "";
 
@@ -74,7 +95,6 @@ export async function POST(
       );
     }
 
-    const db = getDb();
     const result = await submitAgentTaskReturn(
       db,
       principal,
@@ -98,6 +118,9 @@ export async function POST(
       headers: { "Cache-Control": "private, no-store" },
     });
   } catch (err) {
+    const unavailable = runUnavailableTo404(err);
+
+    if (unavailable) return unavailable;
     if (isMaisterError(err)) {
       const details = safeReturnErrorDetails(err.details);
 

@@ -29,6 +29,7 @@ import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence"
 import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import { takeSchedulerLock, tryTakeSchedulerLock } from "@/lib/scheduler/lock";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
+import { lockTaskLaunchIsolationSettings } from "./launch-isolation";
 import { emitTaskLaunchChanged } from "./launch-events";
 import {
   acquireTaskLaunchKeyLock,
@@ -276,7 +277,7 @@ export async function transferPredecessorTaskLaunchReservation(
 
     if (typeof attempt !== "function") return attempt;
     if (pass === maxObservations) break;
-    log.debug({ runId: input.predecessorRunId, pass }, "[FIX:AA08] handoff waiting before rechecking seed");
+    log.debug({ runId: input.predecessorRunId, pass }, "[FIX:AB01] handoff waiting before rechecking seed");
     await db.transaction(attempt);
   }
   throw launchRefusal("launch_state_changed");
@@ -393,7 +394,27 @@ async function claimHandoff(
       waitForRows = lockTask;
       await lockTask(tx, rowLock);
     }
-    await input.hooks?.beforeSettlement?.(tx, handoffContext);
+    if (input.hooks?.beforeSettlement) {
+      const beforeSettlement = input.hooks.beforeSettlement;
+
+      if (guarded) {
+        waitForRows = async (waitTx) => {
+          const waitCtx = await lockHandoffRows(waitTx, input, prepared);
+          await lockTask(waitTx);
+          await beforeSettlement(waitTx, waitCtx);
+        };
+      }
+      await beforeSettlement(tx, handoffContext);
+    }
+    // Admission reads the runner catalog FOR SHARE. Contention must release
+    // the scheduler and invalidate the checkout observation before settlement.
+    // Keep the short timeout through the commit for later FK and writer locks.
+    if (guarded) {
+      waitForRows = async (owner) => {
+        await lockTaskLaunchIsolationSettings(owner, projectId);
+      };
+      await waitForRows(tx);
+    }
     await declareStageDPlacementWriter(tx);
 
     const settledIntentId =

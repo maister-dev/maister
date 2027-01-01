@@ -189,22 +189,35 @@ export function useHitlResponseController({
 
   const [json, setJson] = useState("{}");
   const [formValues, setFormValues] = useState<Record<string, string>>({});
-  const [chosenDisposition, setChosenDisposition] =
-    useState<AssignedQuestionChosenDisposition | null>(() => {
-      if (!assignedContinuation) return null;
-      if (assignedContinuation.requestedDisposition === "human_choice") {
-        return null;
-      }
-      if (
-        assignedContinuation.feasibleDispositions.includes(
-          assignedContinuation.requestedDisposition,
-        )
-      ) {
-        return assignedContinuation.requestedDisposition;
-      }
-
-      return assignedContinuation.feasibleDispositions[0] ?? null;
-    });
+  const [chosenDispositionState, setChosenDispositionState] = useState<{
+    requestKey: string;
+    disposition: AssignedQuestionChosenDisposition | null;
+  } | null>(null);
+  const defaultChosenDisposition: AssignedQuestionChosenDisposition | null =
+    !assignedContinuation
+      ? null
+      : assignedContinuation.requestedDisposition === "human_choice"
+        ? null
+        : assignedContinuation.feasibleDispositions.includes(
+              assignedContinuation.requestedDisposition,
+            )
+          ? assignedContinuation.requestedDisposition
+          : (assignedContinuation.feasibleDispositions[0] ?? null);
+  const chosenDisposition: AssignedQuestionChosenDisposition | null =
+    !assignedContinuation
+      ? null
+      : chosenDispositionState?.requestKey === requestKey &&
+          chosenDispositionState.disposition !== null &&
+          assignedContinuation.feasibleDispositions.includes(
+            chosenDispositionState.disposition,
+          )
+        ? chosenDispositionState.disposition
+        : defaultChosenDisposition;
+  const setChosenDisposition = (
+    next: AssignedQuestionChosenDisposition | null,
+  ): void => {
+    setChosenDispositionState({ requestKey, disposition: next });
+  };
   const [comments, setComments] = useState("");
   const [pendingReviewRework, setPendingReviewRework] =
     useState<PendingReviewRework | null>(null);
@@ -726,6 +739,7 @@ export function useHitlResponseController({
     kind,
     busy,
     nodeQuestionAgent,
+    assignedDisposition: assignedContinuation ? chosenDisposition : undefined,
   });
 
   const specialized =

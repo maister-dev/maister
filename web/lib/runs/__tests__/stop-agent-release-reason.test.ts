@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockGetDb = vi.hoisted(() => vi.fn());
 const mockRequireActiveUserById = vi.hoisted(() => vi.fn());
+const mockRevokeAgentRunTokens = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const mockReleaseAssignmentForRun = vi.hoisted(() => vi.fn());
 const mockReleaseSyncClaimOnTerminal = vi.hoisted(() => vi.fn());
 const mockEmitWebhookEvent = vi.hoisted(() => vi.fn());
@@ -24,6 +25,9 @@ vi.mock("@/lib/authz", () => ({
   requireActiveUserById: mockRequireActiveUserById,
   requireActiveSession: vi.fn(),
   requireProjectAction: vi.fn(),
+}));
+vi.mock("@/lib/agents/tokens", () => ({
+  revokeAgentRunTokensForRun: mockRevokeAgentRunTokens,
 }));
 vi.mock("@/lib/execution-host/assignments", () => ({
   releaseAssignmentForRun: mockReleaseAssignmentForRun,
@@ -206,6 +210,8 @@ describe("host-owned code_delivery agent Stop assignment release reason", () => 
     });
 
     await abandonRunInTransaction(db as never, "run-1");
+    expect(mockRevokeAgentRunTokens).toHaveBeenCalledWith("run-1", db);
+    expect(mockRevokeAgentRunTokens).toHaveBeenCalledBefore(mockReleaseAssignmentForRun);
     expect(mockReleaseAssignmentForRun).toHaveBeenLastCalledWith(
       db,
       "run-1",
@@ -216,6 +222,7 @@ describe("host-owned code_delivery agent Stop assignment release reason", () => 
       db: db as never,
       assignmentReleaseReason: "stopped",
     });
+    expect(mockRevokeAgentRunTokens).toHaveBeenCalledTimes(2);
     expect(mockReleaseAssignmentForRun).toHaveBeenLastCalledWith(
       db,
       "run-1",

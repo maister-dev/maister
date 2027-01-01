@@ -195,8 +195,7 @@ async function inspectRunSources(
         ${runHasPrivateMemorySql(sql`runs.id`)} AS has_vault,
         source_scratch.ambient_sources AS scratch_sources,
         source_scratch.run_id AS scratch_id,
-        (source.is_source AND
-          ${scratchRunVisibleSql(scratchSourceViewerSql(recipient), { scratchRuns: "source_scratch" })} IS NOT TRUE) AS scratch_source_refused
+        (${scratchRunVisibleSql(scratchSourceViewerSql(recipient), { scratchRuns: "source_scratch" })} IS NOT TRUE) AS scratch_source_refused
         FROM classified_sources source LEFT JOIN runs ON runs.id=source.id
         LEFT JOIN scratch_runs source_scratch ON source_scratch.run_id=source.id`,
     )
@@ -260,7 +259,7 @@ async function inspectRunSources(
     locked = classifications.map((row) => ({ ...row, ...byId.get(row.id) }));
     if (
       locked.some(
-        (row) => row.scratch_id && row.is_source && row.visible !== true,
+        (row) => row.scratch_id && row.visible !== true,
       )
     )
       throw unavailableKnowledgeReference();

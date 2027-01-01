@@ -67,8 +67,17 @@ type HookCheckpoint = { assignmentId: string; promptCommandId: string; checkpoin
 
 export type EscalateHookTripResult = { escalated: boolean };
 
-function hookTripPrompt(rule: HookTripHaltRule, toolCall: unknown): string {
-  const title = (toolCall as { title?: string } | null)?.title;
+/** Only this display string may cross the durable checkpoint and card boundary. */
+function haltToolTitle(toolCall: unknown): string | undefined {
+  if (!toolCall || typeof toolCall !== "object" || !("title" in toolCall) || typeof toolCall.title !== "string")
+    return undefined;
+
+  const title = toolCall.title.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+
+  return Array.from(title).slice(0, 160).join("").trimEnd() || undefined;
+}
+
+function hookTripPrompt(rule: HookTripHaltRule, title: string | undefined): string {
   const which =
     rule === "repetition"
       ? "repeated the same tool call too many times"
@@ -83,14 +92,14 @@ function hookTripPrompt(rule: HookTripHaltRule, toolCall: unknown): string {
 
 function hookTripSchema(
   rule: HookTripHaltRule,
-  toolCall: unknown,
+  title: string | undefined,
   diagnostics: NoProgressDiagnostics | undefined,
 ): Record<string, unknown> {
   return {
     kind: "hook_trip",
     rule,
     decisions: ["resume", "abort"],
-    ...(toolCall ? { toolCall } : {}),
+    ...(title ? { toolCall: { title } } : {}),
     ...(diagnostics ? { diagnostics } : {}),
   };
 }
@@ -143,10 +152,11 @@ async function fetchActiveAttempt(
  * admission. If the watchdog already issued one, recovery delivers that
  * exact command. A halt must never be converted into a budget decision. */
 async function claimHookCheckpoint(
-  tx: Db, client: BoundClient, { runId, supervisorSessionId, rule, diagnostics }: HookTrip,
+  tx: Db, client: BoundClient, { runId, supervisorSessionId, rule, diagnostics, toolCall }: HookTrip,
 ): Promise<{ owner: HookCheckpoint; deliver: () => Promise<void> } | "deferred" | null> {
   const halt = {
     haltRule: rule,
+    haltToolTitle: haltToolTitle(toolCall),
     ...(rule === "no_progress" && diagnostics ? { haltDiagnostics: diagnostics } : {}),
   };
   const assignmentId = client.assignment.id;
@@ -254,8 +264,9 @@ export async function publishHookTrip(
     }
   }
   const assign = onStuck !== "notify_only";
-  const schema = hookTripSchema(rule, toolCall, args.diagnostics);
-  const prompt = hookTripPrompt(rule, toolCall);
+  const title = haltToolTitle(toolCall);
+  const schema = hookTripSchema(rule, title, args.diagnostics);
+  const prompt = hookTripPrompt(rule, title);
   const hitlRequestId = randomUUID();
 
   // 2. needs-input.json pre-tx (unlink on tx failure) — mirrors actBudgetEscalate.

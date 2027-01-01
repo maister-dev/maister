@@ -1,4 +1,4 @@
-import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
+import { supportsAssignedSessionResume } from "@/lib/acp-runners/adapter-support";
 
 export type AssignedQuestionRequestedDisposition =
   | "resume"
@@ -20,6 +20,8 @@ export type AssignedQuestionContinuationOutcome =
   | "terminal";
 
 export const ASSIGNED_QUESTION_BLOCKER_REASONS = [
+  "writable_resume_snapshot_limit",
+  "resumed_capability_evidence_unavailable",
   "resumed_worktree_missing",
   "resumed_worktree_commit_changed",
   "resumed_worktree_dirty_bytes_changed",
@@ -67,6 +69,7 @@ export type AssignedQuestionDisposition = Pick<
 >;
 
 export type AssignedQuestionProjectionInput = Readonly<{
+  schema?: unknown;
   assignedQuestionVersion: number | null | undefined;
   requestedDisposition: string | null | undefined;
   chosenDisposition: string | null | undefined;
@@ -78,13 +81,11 @@ export type AssignedQuestionProjectionInput = Readonly<{
   adapter: string | null | undefined;
 }>;
 
-function adapterSupportsWritableResume(
-  adapter: string | null | undefined,
-): boolean {
-  if (!adapter) return true;
-  const support = getAdapterSupportById(adapter);
+export function hasAssignedSnapshotLimit(schema: unknown): boolean {
+  if (!schema || typeof schema !== "object" || !("parkedWorkspaceSnapshot" in schema)) return false;
+  const snapshot = schema.parkedWorkspaceSnapshot;
 
-  return support?.resumeStrategy === "session_resume";
+  return Boolean(snapshot && typeof snapshot === "object" && "limitAxis" in snapshot);
 }
 
 function normalizeRequestedDisposition(
@@ -145,7 +146,8 @@ export function projectAssignedQuestionContinuationView(
   const continuationOutcome = normalizeOutcome(input.continuationOutcome);
   const continuationReason = input.continuationReason ?? null;
   const successorRunId = input.successorRunId ?? null;
-  const resumableAdapter = adapterSupportsWritableResume(input.adapter);
+  const limited = hasAssignedSnapshotLimit(input.schema);
+  const resumableAdapter = !limited && supportsAssignedSessionResume(input.adapter);
 
   const feasibleDispositions: AssignedQuestionChosenDisposition[] = (() => {
     if (requestedDisposition === "record_only") return ["record_only"];
@@ -171,7 +173,9 @@ export function projectAssignedQuestionContinuationView(
 
   let blockerReason: AssignedQuestionBlockerReason | null = null;
 
-  if (!answered) {
+  if (limited && (!answered || recoverableCheckpoint)) {
+    blockerReason = "writable_resume_snapshot_limit";
+  } else if (!answered) {
     if (
       !resumableAdapter &&
       (requestedDisposition === "resume" ||

@@ -14,7 +14,10 @@ import { hitlRequests, runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { publicHitlRespondError } from "@/lib/hitl-response-error";
 import { readBoundedJson } from "@/lib/http/bounded-json";
-import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
+import {
+  authorizeProjectScratchRun,
+  unavailableScratchRun,
+} from "@/lib/scratch-runs/visibility";
 import {
   confirmAssignedQuestionSuccessorTransfer,
   endPausedAssignedQuestion,
@@ -32,7 +35,7 @@ const log = pino({
 const bodySchema = z
   .object({
     action: z.enum(["resume", "end", "new_attempt"]),
-    requestKey: z.string().min(1).max(128).optional(),
+    requestKey: z.string().trim().min(1).max(128).optional(),
   })
   .strict();
 
@@ -70,6 +73,21 @@ export async function POST(
     const sessionUser = await requireActiveSession();
     assertInteractiveLaunchOrigin(req);
 
+    const db = getDb();
+    // R06: Resolve run ownership, private scratch visibility, and project
+    // membership BEFORE parsing the body or disclosing hitlRequestId state.
+    const authorized = await authorizeProjectScratchRun(
+      db,
+      runId,
+      sessionUser.id,
+      "readBoard",
+      { allowMissingScratchRowForNonScratch: true, authMode: "session" },
+    );
+
+    if (!authorized.projectId) {
+      throw unavailableScratchRun();
+    }
+
     let body: z.infer<typeof bodySchema>;
 
     try {
@@ -85,10 +103,16 @@ export async function POST(
       );
     }
 
-    const db = getDb();
-    // R06: Resolve run ownership and enforce project authorization BEFORE
-    // disclosing whether hitlRequestId exists or is an assigned checkpoint
-    // (eliminates cross-project 403 vs 409 existence oracle).
+    if (body.action === "resume") {
+      await requireProjectAction(authorized.projectId, "answerHitl");
+      await requireProjectAction(authorized.projectId, "recoverRun");
+    } else if (body.action === "end") {
+      await requireProjectAction(authorized.projectId, "recoverRun");
+    } else {
+      await requireProjectAction(authorized.projectId, "answerHitl");
+      await requireProjectAction(authorized.projectId, "launchRun");
+    }
+
     const [runRow] = await db
       .select({
         projectId: runs.projectId,
@@ -100,16 +124,6 @@ export async function POST(
 
     if (!runRow?.projectId) {
       throw unavailableScratchRun();
-    }
-
-    if (body.action === "resume") {
-      await requireProjectAction(runRow.projectId, "answerHitl");
-      await requireProjectAction(runRow.projectId, "recoverRun");
-    } else if (body.action === "end") {
-      await requireProjectAction(runRow.projectId, "recoverRun");
-    } else {
-      await requireProjectAction(runRow.projectId, "answerHitl");
-      await requireProjectAction(runRow.projectId, "launchRun");
     }
 
     const [owner] = await db

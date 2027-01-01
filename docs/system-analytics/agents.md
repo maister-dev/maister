@@ -72,7 +72,7 @@ Operational agent semantics are **Implemented** in the [operational lifecycle](o
 They preserve this domain's existing code-delivery behavior.
 
 **Effective project-attachment profile and capability controls (Implemented — ADR-255 P6, migration `0562`).**
-`resolveEffectiveProjectAgentProfile` (`web/lib/agents/project-instance-profile.ts`) provides one typed preview/save/preflight/accept projection separating `linkRevision` from `schedulesRevision` (v1 profile reads keep `schedulesRevision`) and hashing execution-relevant settings, `selected_skill_pins`, `tool_authority_override`, and `native_subagent_policy` into `taskAgentAttachmentDigest`. Sparse skill selection resolves against trusted catalog-enabled `project_ready_capability_imports`, surfaces upgrade drift without silent substitution, and prevents foreign `agents/` or `hooks/` assets from entering materialized homes. Strict tool/MCP allowlists and `native_subagent_policy = 'forbidden'` propagate into `SessionEnforcementProfile` across session creation and resume only when fresh host/adapter smoke evidence is verified. See [direct-agent-config-delivery.md](direct-agent-config-delivery.md).
+`resolveEffectiveProjectAgentProfile` (`web/lib/agents/project-instance-profile.ts`) provides one typed preview/save/preflight/accept projection separating `linkRevision` from `schedulesRevision` (v1 profile reads keep `schedulesRevision`) and hashing execution-relevant settings, `selected_skill_pins`, `tool_authority_override`, and `native_subagent_policy` into `taskAgentAttachmentDigest`. Sparse skill selection resolves against trusted catalog-enabled `project_ready_capability_imports`, surfaces upgrade drift without silent substitution, and prevents foreign `agents/` or `hooks/` assets from entering materialized homes. Strict tool/MCP allowlists and `native_subagent_policy = 'forbidden'` propagate into `SessionEnforcementProfile` across session creation and resume only when fresh host/adapter smoke evidence is verified; the fail-closed refusal gate and `guardrail-hooks` enforcement seam are **Implemented**, while the live `adapter-smoke` producer for `nativeSubagentProhibition` is **Designed** (so `forbidden` fails closed until that producer ships). See [direct-agent-config-delivery.md](direct-agent-config-delivery.md).
 
 ## Domain entities
 
@@ -198,11 +198,15 @@ They preserve this domain's existing code-delivery behavior.
   `0124`). Both are written at the run INSERT and READ — never re-derived — by
   the reach, terminal, and recovery paths.
 - **Agent tokens** (Implemented) — `project_tokens` rows with `token_kind='agent'`
-  + `agent_id`, issued per launch with the fixed scope set `tasks:read,
-  tasks:update, tasks:triage, comments:read, comments:create, relations:read,
-  relations:create, relations:delete, flows:read, runners:read`, revoked at
-  terminal / link detach / link disable / GC. Token
-  actor = `{ type: 'agent', id: agent_id }`.
+  and `agent_id`. Regular project agents receive the
+  [`AGENT_TOKEN_SCOPES` grants](../../web/types/token-scopes.ts) with any
+  [appointed stand scopes](../../web/lib/agents/tokens.ts) for that Run.
+  Terminal transitions, including a crash, revoke the Run's tokens in
+  the same transaction that settles its questions and releases its assignment.
+  A replacement attempt receives its own credential. Repeated reconciliation
+  of the crashed Run cannot retire the replacement's credential. Link detach,
+  link disable and GC also revoke tokens. The actor is
+  `{ type: 'agent', id: agent_id }`.
   **(Implemented — ADR-156)** `tasks:create` joins `AGENT_TOKEN_SCOPES` — a
   SAME-project privilege expansion as much as a cross-project one, since every
   agent in every project gains task creation the moment the grant lands
@@ -948,9 +952,10 @@ identity. The request body contains no run, agent, or project identifiers.
 `core:triager` and maps to its existing `task.triage_requeued` helper.
 An [assigned primary question](direct-agent-continuation.md#process-flows)
 uses a per-turn `requestKey`. The service confirms checkpoint and retirement
-on the owning host, verifies the parked workspace and revokes the issuing
-token before activating the question in `NeedsInputIdle`. The saved answer
-can resume this Run, support a confirmed new attempt or remain on record.
+on the owning host, records the workspace evidence and revokes the issuing
+token before activating the question in `NeedsInputIdle`. Only verified
+checkouts can resume a writable session. A permanent snapshot limit still
+allows the owner to record the answer or pursue an eligible new attempt.
 The continuation owner suppresses duplicate `task.clarification_answered` launches.
 Operational agents checkpoint and resume the same run under the
 [operational continuation contract](operational-agent-lifecycle.md#operational-business-question-continuation).

@@ -478,6 +478,7 @@ export function mapRowsToHitlItems(
         : undefined;
 
     const assignedContinuation = projectAssignedQuestionContinuationView({
+      schema: row.rawSchema,
       assignedQuestionVersion: row.assignedQuestionVersion,
       requestedDisposition: row.requestedDisposition,
       chosenDisposition: row.chosenDisposition,

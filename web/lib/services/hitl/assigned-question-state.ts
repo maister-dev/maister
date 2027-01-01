@@ -8,6 +8,17 @@ import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { agentTurns, executionCommands, hitlRequests, runs, taskClarifications } from "@/lib/db/schema";
+import { MaisterError } from "@/lib/errors";
+import { hasAssignedSnapshotLimit } from "@/lib/hitl-assigned-question-view";
+
+export function assertAssignedSnapshotResumable(schema: unknown): void {
+  if (hasAssignedSnapshotLimit(schema)) {
+    throw new MaisterError("PRECONDITION",
+      "The checkout exceeded snapshot limits. Preserve the work and use a non-resuming disposition.",
+      { details: { reason: "writable_resume_snapshot_limit" } },
+    );
+  }
+}
 
 const log = pino({
   name: "assigned-question-state",
@@ -25,6 +36,7 @@ export type AssignedQuestionResumableRow = Pick<
   | "runId"
 > & {
   response?: unknown;
+  schema?: unknown;
   continuationReason?: HitlRequest["continuationReason"];
 };
 
@@ -45,6 +57,7 @@ export function isAssignedQuestionResumeGrantEligible(
   hitl: AssignedQuestionResumableRow,
 ): boolean {
   if (hitl.assignedQuestionVersion === null) return true;
+  if (hasAssignedSnapshotLimit(hitl.schema)) return false;
   if (!hitl.respondedAt || hitl.supersededAt) return false;
   if (
     hitl.continuationOutcome === "refused" ||
@@ -110,6 +123,7 @@ export function assignedQuestionResumeAllowedSql(
       AND aq.response->'_agentResume' IS NULL
       AND (
         aq.responded_at IS NOT NULL
+        AND aq.schema->'parkedWorkspaceSnapshot'->'limitAxis' IS NULL
         AND aq.continuation_outcome IS DISTINCT FROM 'refused'
         AND aq.continuation_outcome IS DISTINCT FROM 'terminal'
         AND (
