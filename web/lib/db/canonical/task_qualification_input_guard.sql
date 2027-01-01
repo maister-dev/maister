@@ -22,6 +22,9 @@ BEGIN
   IF NEW.qualification_revision_counter < OLD.qualification_revision_counter THEN
     RAISE EXCEPTION 'qualification revision counter cannot decrease' USING ERRCODE='23514',CONSTRAINT='tasks_qualification_counter_monotonic';
   END IF;
+  IF NEW.target_revision < OLD.target_revision THEN
+    RAISE EXCEPTION 'task target revision cannot decrease' USING ERRCODE='23514',CONSTRAINT='tasks_target_revision_monotonic';
+  END IF;
   semantic_change := ROW(NEW.title,NEW.prompt,NEW.statement_revision,NEW.qualification_source_version,coalesce(NEW.base_branch,project_base),coalesce(NEW.target_branch,project_base)) IS DISTINCT FROM ROW(OLD.title,OLD.prompt,OLD.statement_revision,OLD.qualification_source_version,coalesce(OLD.base_branch,project_base),coalesce(OLD.target_branch,project_base));
   IF semantic_change OR NEW.qualification_input_revision > OLD.qualification_input_revision THEN
     NEW.qualification_input_revision:=OLD.qualification_input_revision+1;

@@ -18,8 +18,10 @@ import { acceptAgentMessage } from "@/lib/agents/turns";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import { issueCommand, issueOwnedPrompt } from "@/lib/execution-host/ledger";
 import { seedLocalHost } from "@/test-support/execution-host-seed";
+import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import {
-  startMainPostgresTestDb,
+  declareCurrentTestDatabaseWriter,
+  startMainPostgresTestDbUpTo,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
@@ -30,11 +32,25 @@ import {
 let database: StartedPostgresTestDb;
 let db: Db;
 let host: ExecutionHost;
+const legacyTurnId = randomUUID();
 
 beforeAll(async () => {
-  database = await startMainPostgresTestDb({
+  const baseline = "0580_guard_hardening_and_partial_indexes";
+
+  database = await startMainPostgresTestDbUpTo({
     databaseName: "agent_turn_steering_migration",
-  });
+  }, baseline);
+  await declareCurrentTestDatabaseWriter(database);
+  await database.pool.query(
+    `WITH prior AS (
+       INSERT INTO runs (id,run_kind,flow_version,flow_revision,status)
+       VALUES ($1,'agent','agent','manual','Running') RETURNING id
+     )
+     INSERT INTO agent_turns(id,run_id,ordinal,variant,logical_key,prompt)
+     SELECT $2,id,0,'initial','initial','Retained prompt' FROM prior`,
+    [randomUUID(), legacyTurnId],
+  );
+  await upgradeMainTestDb(database, baseline);
   db = database.db as unknown as Db;
   const hostId = (await seedLocalHost(database.db)).id;
 
@@ -46,6 +62,19 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await database?.stop();
+});
+
+it("0581 preserves existing turn input without manufacturing a host-pressure checkpoint", async () => {
+  const { rows } = await database.pool.query(
+    "SELECT prompt, state, parked_workspace_snapshot FROM agent_turns WHERE id = $1",
+    [legacyTurnId],
+  );
+
+  expect(rows).toEqual([{ prompt: "Retained prompt", state: "queued", parked_workspace_snapshot: null }]);
+  await expect(database.pool.query(
+    `UPDATE agent_turns SET parked_workspace_snapshot = '{"version": 1}' WHERE id = $1`,
+    [legacyTurnId],
+  )).rejects.toMatchObject({ code: "23514", constraint: "agent_turns_parked_workspace_owner" });
 });
 
 type Parent = {

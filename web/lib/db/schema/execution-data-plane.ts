@@ -1,5 +1,6 @@
 import type { StoredIsolationIntent } from "../isolation-storage-types";
 import type { RunnerResolutionWarning } from "@/lib/acp-runners/resolve";
+import type { ParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-snapshot";
 import type { CommandReceipt } from "@/lib/execution-host/contracts";
 import type { SessionCreateIntent } from "@/lib/execution-host/create-intent";
 import type { CoordinatorChildLaunchContext } from "@/lib/orchestrator/child-launch-context";
@@ -627,6 +628,9 @@ export const agentTurns = pgTable(
     commandId: text("command_id").references(() => executionCommands.id, {
       onDelete: "restrict",
     }),
+    // ADR-183: a writable host-pressure park has no HITL grant. The
+    // interrupted prompt owns the checkpoint for its repeated generation.
+    parkedWorkspaceSnapshot: jsonb("parked_workspace_snapshot").$type<ParkedWritableWorktreeSnapshot>(),
     createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
       .notNull()
       .defaultNow(),

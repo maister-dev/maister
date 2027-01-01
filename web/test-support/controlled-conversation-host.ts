@@ -165,17 +165,19 @@ export function scriptConversationHost(fake: FakeExecutionHost) {
   };
 }
 
-export async function controlledConversationCapabilities(
-  fake: FakeExecutionHost,
-  storeId: string,
-) {
-  const { hostKey, bootId } = fake.identity;
-  const isolation = parseIsolationCapability({
+/** Build the canonical fixture Linux bwrap isolation capability for private conversations. */
+export function conversationIsolationCapabilityFixture(input: Readonly<{
+  hostKey: string;
+  storeId: string;
+  bootId: string;
+  build?: string;
+}>) {
+  return parseIsolationCapability({
     version: 1,
-    hostKey,
-    storeId,
-    bootId,
-    build: "fixture",
+    hostKey: input.hostKey,
+    storeId: input.storeId,
+    bootId: input.bootId,
+    build: input.build ?? "fixture",
     os: "linux",
     osVersion: "6",
     arch: "x64",
@@ -189,6 +191,18 @@ export async function controlledConversationCapabilities(
         hardLimits: [],
       },
     ],
+  });
+}
+
+export async function controlledConversationCapabilities(
+  fake: FakeExecutionHost,
+  storeId: string,
+) {
+  const { hostKey, bootId } = fake.identity;
+  const isolation = conversationIsolationCapabilityFixture({
+    hostKey,
+    storeId,
+    bootId,
   });
   const capabilities = await fake.transport.capabilities();
 

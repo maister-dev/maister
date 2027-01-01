@@ -11,6 +11,7 @@ import { captureProjectAgentProfile } from "@/lib/agents/project-instance-profil
 import * as schema from "@/lib/db/schema";
 import { declareWriterCapability } from "@/lib/db/writer-capability";
 import { mintAssignment } from "@/lib/execution-host/assignments";
+import { insertAssignedTaskInTransaction } from "@/test-support/assigned-task";
 import {
   seedLocalHost,
   seedProjectRow,
@@ -22,8 +23,8 @@ import {
   conversationFixture,
   writePair,
 } from "@/test-support/project-agent-conversation";
-import { verifyConversationRetirement } from "@/test-support/project-agent-conversation-retirement";
-import { verifyProjectAgentConversationUpgrade } from "@/test-support/project-agent-conversation-upgrade";
+import { verifyConversationRetirement } from "./project-agent-conversation-retirement";
+import { verifyProjectAgentConversationUpgrade } from "./project-agent-conversation-upgrade";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
 const cutoff = "0571_recover_retained_primary_flow";
@@ -107,6 +108,244 @@ it("upgrades a populated 0578 private turn and fences non-create commands withou
           "(vault_id, applied_operation_id) WHERE (applied_operation_id IS NOT NULL)",
         ),
       });
+    },
+    (options) => startMainPostgresTestDbUpTo(options, baseline),
+  );
+}, 120_000);
+
+it("upgrades a populated 0579 database to 0580, allows pg_restore-order project cascades, fences private command UPDATE/DELETE, and blocks unwitnessed target-change deletes", async () => {
+  const baseline = "0579_private_agent_conversation_guards";
+
+  await withSelectedHostCase(
+    "guard_hardening_0580_upgrade",
+    async ({ database, root }) => {
+      const fixture = await conversationFixture(database, root);
+      const { runId, sessionId } = fixture;
+      const { db, pool } = database;
+      const host = await seedLocalHost(db);
+      const commandId = randomUUID();
+      const liveTaskId = randomUUID();
+      const unwitnessedActivityId = randomUUID();
+      const commentActivityId = randomUUID();
+      const cascadeProjectId = randomUUID();
+      const cascadeLinkId = randomUUID();
+      const cascadeTaskId = randomUUID();
+      const cascadeUnwitnessedActivityId = randomUUID();
+
+      await commitConversationWrite(database, (client) =>
+        writePair(client, fixture),
+      );
+      const assignment = await db.transaction((tx) =>
+        mintAssignment(tx, { runId, hostId: host.id, reason: "launch" }),
+      );
+      await commitConversationWrite(database, (client) =>
+        client.query(
+          `INSERT INTO execution_commands
+            (id,run_id,execution_assignment_id,execution_host_id,assignment_epoch,kind,target_session_id,max_attempts)
+          VALUES ($1,$2,$3,$4,$5,'session.delete',$6,3)`,
+          [
+            commandId,
+            runId,
+            assignment.id,
+            host.id,
+            assignment.epoch,
+            sessionId,
+          ],
+        ),
+      );
+      await commitConversationWrite(database, async (client) => {
+        await client.query(
+          `INSERT INTO tasks (id, project_id, number, title, prompt, target_revision, target_source)
+           VALUES ($1, $2, 10, 'Live Task', 'Retain unwitnessed target evidence', 1, 'explicit')`,
+          [liveTaskId, fixture.projectId],
+        );
+        await client.query(
+          `INSERT INTO task_activity (id, project_id, task_id, actor_type, event_kind, payload)
+           VALUES
+             ($1, $2, $3, 'system', 'execution_target_changed',
+              '{"previousTarget":{"kind":"unassigned"},"nextTarget":{"kind":"unassigned"},"previousTargetRevision":0,"nextTargetRevision":1}'::jsonb),
+             ($4, $2, $3, 'system', 'comment_added', '{}'::jsonb)`,
+          [unwitnessedActivityId, fixture.projectId, liveTaskId, commentActivityId],
+        );
+      });
+      await seedProjectRow(db, { id: cascadeProjectId, taskKey: "CASC" });
+      await db.transaction(async (tx) => {
+        await tx.insert(schema.agentProjectLinks).values({
+          id: cascadeLinkId,
+          projectId: cascadeProjectId,
+          agentId: fixture.agentId,
+          enabled: true,
+          taskParticipation: "manual",
+        });
+        await insertAssignedTaskInTransaction(tx, {
+          id: cascadeTaskId,
+          projectId: cascadeProjectId,
+          number: 1,
+          title: "Cascade Task",
+          prompt: "Delete via project cascade",
+          assignedAgentLinkId: cascadeLinkId,
+          targetRevision: 1,
+          targetSource: "explicit",
+        });
+        await tx.insert(schema.taskActivity).values({
+          id: cascadeUnwitnessedActivityId,
+          projectId: cascadeProjectId,
+          taskId: cascadeTaskId,
+          actorType: "system",
+          actorId: null,
+          eventKind: "execution_target_changed",
+          payload: {
+            previousTarget: { kind: "unassigned" },
+            nextTarget: { kind: "unassigned" },
+            previousTargetRevision: 0,
+            nextTargetRevision: 1,
+          },
+          agentTargetWitness: null,
+        });
+      });
+
+      await upgradeMainTestDb(database, baseline);
+
+      // 1. Verify 0580 partial indexes exist with expected key order and predicates.
+      const indexes = await pool.query<{ indexname: string; indexdef: string }>(
+        `SELECT indexname, indexdef FROM pg_indexes WHERE schemaname='public'
+         AND indexname IN ('task_activity_unwitnessed_target_change_idx', 'runs_project_pending_idx')`,
+      );
+      expect(
+        Object.fromEntries(
+          indexes.rows.map((row) => [row.indexname, row.indexdef]),
+        ),
+      ).toEqual({
+        task_activity_unwitnessed_target_change_idx: expect.stringContaining(
+          "(project_id, task_id, created_at DESC NULLS LAST, id DESC NULLS LAST) WHERE ((event_kind = 'execution_target_changed'::text) AND (agent_target_witness IS NULL))",
+        ),
+        runs_project_pending_idx: expect.stringContaining(
+          "(run_kind, project_id, launched_at, id) WHERE ((status = 'Pending'::text) AND (project_id IS NOT NULL))",
+        ),
+      });
+
+      // 2. Pre-0573 writers cannot UPDATE or DELETE private execution_commands.
+      await expect(
+        commitConversationWrite(database, async (client) => {
+          await client.query(
+            "SET LOCAL maister.project_agent_conversation_writer='v0'",
+          );
+          await client.query(
+            `UPDATE execution_commands SET state='failed', completed_at=now(), updated_at=now() WHERE id=$1`,
+            [commandId],
+          );
+        }),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "project_agent_conversation_writer_capability",
+      });
+      await expect(
+        commitConversationWrite(database, async (client) => {
+          await client.query(
+            "SET LOCAL maister.project_agent_conversation_writer='v0'",
+          );
+          await client.query(`DELETE FROM execution_commands WHERE id=$1`, [
+            commandId,
+          ]);
+        }),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "project_agent_conversation_writer_capability",
+      });
+      // Positive control: current writer can update and delete the non-create private command.
+      await commitConversationWrite(database, async (client) => {
+        const updated = await client.query(
+          `UPDATE execution_commands SET state='failed', completed_at=now(), updated_at=now() WHERE id=$1`,
+          [commandId],
+        );
+        expect(updated.rowCount).toBe(1);
+        const deleted = await client.query(
+          `DELETE FROM execution_commands WHERE id=$1`,
+          [commandId],
+        );
+        expect(deleted.rowCount).toBe(1);
+      });
+
+      // 3. Unwitnessed execution_target_changed rows cannot be deleted on a live task,
+      //    while unrelated unwitnessed activity rows remain deletable.
+      await expect(
+        commitConversationWrite(database, (client) =>
+          client.query(`DELETE FROM task_activity WHERE id=$1`, [
+            unwitnessedActivityId,
+          ]),
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "task_agent_target_witness_immutable",
+      });
+      await commitConversationWrite(database, async (client) => {
+        const deleted = await client.query(
+          `DELETE FROM task_activity WHERE id=$1`,
+          [commentActivityId],
+        );
+        expect(deleted.rowCount).toBe(1);
+      });
+
+      // 4. Stale writers cannot insert any row carrying agent_target_witness, even non-agent.
+      await expect(
+        commitConversationWrite(database, async (client) => {
+          await client.query(
+            "SET LOCAL maister.project_agent_work_history_writer=''",
+          );
+          await client.query(
+            `INSERT INTO task_activity (id, project_id, task_id, actor_type, event_kind, payload, agent_target_witness)
+             VALUES ($1, $2, $3, 'system', 'comment_added', '{}'::jsonb, '{"version":1}'::jsonb)`,
+            [randomUUID(), fixture.projectId, liveTaskId],
+          );
+        }),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "project_agent_work_history_writer_capability",
+      });
+
+      // 5. Reproduce pg_restore alphabetical FK creation order so task_activity's
+      //    ON DELETE CASCADE from projects fires BEFORE tasks' cascade, and prove
+      //    DELETE FROM projects succeeds with both witnessed and unwitnessed rows.
+      await pool.query(`
+        ALTER TABLE public.task_activity
+          DROP CONSTRAINT task_activity_project_id_projects_id_fk,
+          ADD CONSTRAINT task_activity_project_id_projects_id_fk
+            FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+        ALTER TABLE public.tasks
+          DROP CONSTRAINT tasks_project_id_projects_id_fk,
+          ADD CONSTRAINT tasks_project_id_projects_id_fk
+            FOREIGN KEY (project_id) REFERENCES public.projects(id) ON DELETE CASCADE;
+      `);
+      const cascadeOrder = await pool.query<{
+        table_name: string;
+        tgname: string;
+      }>(`
+        SELECT c.conrelid::regclass::text AS table_name, t.tgname
+        FROM pg_trigger t
+        JOIN pg_constraint c ON c.oid = t.tgconstraint
+        WHERE t.tgrelid = 'public.projects'::regclass
+          AND c.conname IN ('task_activity_project_id_projects_id_fk', 'tasks_project_id_projects_id_fk')
+          AND (t.tgtype & 8) <> 0
+        ORDER BY t.tgname ASC
+      `);
+      expect(cascadeOrder.rows.map((row) => row.table_name)).toEqual([
+        "task_activity",
+        "tasks",
+      ]);
+
+      await commitConversationWrite(database, (client) =>
+        client.query(`DELETE FROM projects WHERE id=$1`, [cascadeProjectId]),
+      );
+      expect(
+        (
+          await pool.query(
+            `SELECT id FROM projects WHERE id=$1
+             UNION ALL SELECT id FROM tasks WHERE project_id=$1
+             UNION ALL SELECT id FROM task_activity WHERE project_id=$1`,
+            [cascadeProjectId],
+          )
+        ).rows,
+      ).toEqual([]);
     },
     (options) => startMainPostgresTestDbUpTo(options, baseline),
   );

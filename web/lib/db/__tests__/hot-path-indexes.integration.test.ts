@@ -14,18 +14,24 @@ import { Client, type Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
+  agentProjectLinks,
+  agents,
   domainEvents,
   executionAssignments,
   librarianMessages,
   librarianTurns,
+  projectAgentConversations,
   projects,
   runs,
+  taskActivity,
   tasks,
   webhookDeliveries,
   webhookEvents,
   webhookSubscriptions,
   workspaces,
 } from "@/lib/db/schema";
+import { searchConversations } from "@/lib/agent-conversations/thread-store";
+import { readWorkAssignmentPage } from "@/lib/agents/work-outcome-events";
 import { countAttachmentSlotUsage } from "@/lib/scheduler/attachment-capacity";
 import { getLatestPrimaryRun } from "@/lib/tasks/primary-execution";
 import { MaisterError } from "@/lib/errors";
@@ -63,6 +69,9 @@ let adminUserId: string;
 let projectIds: string[] = [];
 let targetRunId: string;
 let segmentId: string;
+let hotPathAgentId: string;
+let hotPathLinkId: string;
+let hotPathTaskId: string;
 
 vi.mock("@/lib/db/client", async (importActual) => ({
   ...(await importActual<typeof import("@/lib/db/client")>()),
@@ -91,6 +100,55 @@ vi.mock("@/lib/authz", async (importActual) => ({
     return { id: row.id, role: row.role };
   }),
 }));
+
+function collectPlanNodeTypes(node: unknown, out: Set<string>): void {
+  if (node === null || typeof node !== "object") return;
+  if (Array.isArray(node)) {
+    for (const item of node) collectPlanNodeTypes(item, out);
+
+    return;
+  }
+  const record = node as Record<string, unknown>;
+
+  if (typeof record["Node Type"] === "string") {
+    out.add(record["Node Type"]);
+  }
+  if ("Plan" in record) collectPlanNodeTypes(record["Plan"], out);
+  if (Array.isArray(record["Plans"])) {
+    for (const child of record["Plans"]) collectPlanNodeTypes(child, out);
+  }
+}
+
+async function explainNodeTypes(
+  statements: readonly CapturedQuery[],
+): Promise<ReadonlySet<string>> {
+  const nodeTypes = new Set<string>();
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+    await client.query("SET LOCAL enable_seqscan = off");
+    await client.query("SET LOCAL enable_sort = off");
+
+    for (const stmt of statements) {
+      const res = await client.query<{ "QUERY PLAN": unknown }>(
+        `EXPLAIN (FORMAT JSON) ${stmt.text}`,
+        [...stmt.values],
+      );
+
+      collectPlanNodeTypes(res.rows[0]?.["QUERY PLAN"] ?? null, nodeTypes);
+    }
+
+    await client.query("ROLLBACK");
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  return nodeTypes;
+}
 
 /** Resolves `seen` once a captured statement's text matches `marker`. */
 function firstCaptureOf(marker: RegExp): {
@@ -394,6 +452,109 @@ beforeAll(async () => {
     })
     .where(sql`${librarianTurns.id} = ${turnId}`);
 
+  // Seed agent, attachment, unwitnessed task_activity, private conversations,
+  // and a project-scoped Pending agent run for 0580 hot-path plan checks.
+  hotPathAgentId = "idx-pkg:dev";
+  hotPathLinkId = randomUUID();
+  hotPathTaskId = randomUUID();
+  await db.insert(agents).values({
+    id: hotPathAgentId,
+    packageName: "idx-pkg",
+    versionLabel: "1.0.0",
+    origin: "git",
+    name: "Index Dev",
+    description: "Hot-path index fixture agent",
+    kind: "code_delivery",
+    workspace: "worktree",
+    mode: "session",
+    riskTier: "standard",
+    triggers: ["manual"],
+    sourcePath: "/tmp/idx-pkg/dev.md",
+    enabled: true,
+  });
+  await db.insert(agentProjectLinks).values({
+    id: hotPathLinkId,
+    projectId: projectIds[0]!,
+    agentId: hotPathAgentId,
+    enabled: true,
+    taskParticipation: "manual",
+  });
+  await db.insert(tasks).values({
+    id: hotPathTaskId,
+    projectId: projectIds[0]!,
+    number: 500,
+    title: "Hot-path Task",
+    prompt: "Check unwitnessed activity and primary run plans",
+    status: "InFlight",
+  });
+  await db.insert(taskActivity).values({
+    id: randomUUID(),
+    taskId: hotPathTaskId,
+    projectId: projectIds[0]!,
+    actorType: "system",
+    actorId: null,
+    eventKind: "execution_target_changed",
+    payload: {
+      previousTarget: { kind: "unassigned" },
+      nextTarget: { kind: "unassigned" },
+      previousTargetRevision: 0,
+      nextTargetRevision: 1,
+    },
+    agentTargetWitness: null,
+  });
+  // Seed unrelated task_activity rows so the partial index beats task_created_idx.
+  await pool.query(
+    `INSERT INTO task_activity (id, task_id, project_id, actor_type, actor_id, event_kind, payload)
+     SELECT gen_random_uuid()::text, $1, $2, 'system', NULL, 'comment_added', '{}'::jsonb
+     FROM generate_series(1, 200)`,
+    [hotPathTaskId, projectIds[0]],
+  );
+  // Seed private conversations for agent_conversation_list_idx (DESC NULLS LAST).
+  for (let c = 0; c < 5; c += 1) {
+    await db.insert(projectAgentConversations).values({
+      id: randomUUID(),
+      projectId: projectIds[0]!,
+      ownerUserId: adminUserId,
+      sourceAgentId: hotPathAgentId,
+      agentLinkId: hotPathLinkId,
+      creationKey: `idx-conv-key-${c}-0000`,
+      creationDigest: "a".repeat(64),
+      updatedAt: new Date(Date.now() - c * 10_000),
+    });
+  }
+  // Seed a project-scoped Pending agent run with an active host reservation.
+  const pendingAgentRunId = randomUUID();
+  const pendingAssignmentId = randomUUID();
+  const launchedAt = new Date();
+
+  await db.insert(runs).values({
+    id: pendingAgentRunId,
+    projectId: projectIds[0]!,
+    runKind: "agent",
+    agentId: hotPathAgentId,
+    sourceAgentId: hotPathAgentId,
+    agentLinkId: hotPathLinkId,
+    agentKind: "code_delivery",
+    agentWorkspace: "none",
+    flowVersion: "agent",
+    status: "Pending",
+    launchedAt,
+    activitySortAt: launchedAt,
+    activityTimestampProvenance: "launch",
+  });
+  await db.insert(executionAssignments).values({
+    id: pendingAssignmentId,
+    runId: pendingAgentRunId,
+    executionHostId: hostId,
+    epoch: 1,
+    state: "active",
+    placementReason: "launch",
+  });
+  await db
+    .update(runs)
+    .set({ executionAssignmentId: pendingAssignmentId })
+    .where(sql`${runs.id} = ${pendingAgentRunId}`);
+
   await pool.query("ANALYZE");
 }, 60_000);
 
@@ -640,16 +801,29 @@ describe("hot-path Postgres indexes (migration 0410, IDX-01…IDX-11)", () => {
     );
   });
 
-  it("DTA-11 getLatestPrimaryRun and assigned-task link lookup use runs_task_primary_latest_idx and tasks_project_assigned_agent_link_idx", async () => {
+  it("DTA-11 getLatestPrimaryRun and assigned-task link lookup use runs_task_primary_latest_idx (no incremental sort) and tasks_project_assigned_agent_link_idx", async () => {
+    const capturedPrimary: CapturedQuery[] = [];
     const primaryCapture = await capturePlans(
       pool,
-      () => getLatestPrimaryRun(randomUUID(), db as never),
-      { tables: ["runs"] },
+      () => getLatestPrimaryRun(hotPathTaskId, db as never),
+      {
+        tables: ["runs"],
+        onCapture: (query) => {
+          if (query.text.includes("primary_attempt_number")) {
+            capturedPrimary.push(query);
+          }
+        },
+      },
     );
 
     expect([...primaryCapture.indexNames]).toContain(
       "runs_task_primary_latest_idx",
     );
+    expect(capturedPrimary.length).toBeGreaterThan(0);
+    const primaryNodes = await explainNodeTypes(capturedPrimary);
+
+    expect([...primaryNodes]).not.toContain("Sort");
+    expect([...primaryNodes]).not.toContain("Incremental Sort");
 
     const assignedLinkCapture = await capturePlans(
       pool,
@@ -666,5 +840,90 @@ describe("hot-path Postgres indexes (migration 0410, IDX-01…IDX-11)", () => {
     expect([...assignedLinkCapture.indexNames]).toContain(
       "tasks_project_assigned_agent_link_idx",
     );
+  });
+
+  it("0580 readers use task_activity_unwitnessed_target_change_idx, runs_project_pending_idx, and agent_conversation_list_idx without sort", async () => {
+    const unwitnessedCapture = await capturePlans(
+      pool,
+      () =>
+        readWorkAssignmentPage(db as never, {
+          projectId: projectIds[0]!,
+          agentId: hotPathAgentId,
+          userId: adminUserId,
+          taskId: hotPathTaskId,
+          allowedRunIds: [],
+          highWater: new Date(Date.now() + 60_000).toISOString(),
+          limit: 25,
+          identity: {
+            kind: "user",
+            actor: {
+              kind: "user",
+              id: adminUserId,
+              runId: null,
+              attemptId: null,
+            },
+            user: {
+              id: adminUserId,
+              role: "admin",
+              accountStatus: "active",
+              mustChangePassword: false,
+            },
+            boundProjectId: null,
+          },
+        }),
+      { tables: ["task_activity"] },
+    );
+
+    expect([...unwitnessedCapture.indexNames]).toContain(
+      "task_activity_unwitnessed_target_change_idx",
+    );
+
+    const pendingCapture = await capturePlans(
+      pool,
+      () =>
+        db
+          .select({ id: runs.id })
+          .from(runs)
+          .where(
+            sql`${runs.status} = 'Pending' AND ${runs.runKind} = 'agent' AND ${runs.projectId} = ${projectIds[0]!}`,
+          )
+          .orderBy(runs.launchedAt, runs.id)
+          .limit(10),
+      { tables: ["runs"] },
+    );
+
+    expect([...pendingCapture.indexNames]).toContain("runs_project_pending_idx");
+
+    const capturedConversations: CapturedQuery[] = [];
+    const conversationCapture = await capturePlans(
+      pool,
+      () =>
+        searchConversations(
+          db as never,
+          {
+            userId: adminUserId,
+            projectId: projectIds[0]!,
+            agentId: hotPathAgentId,
+          },
+          { limit: 25, archive: "open" },
+        ),
+      {
+        tables: ["project_agent_conversations"],
+        onCapture: (query) => {
+          if (query.text.includes("project_agent_conversations")) {
+            capturedConversations.push(query);
+          }
+        },
+      },
+    );
+
+    expect([...conversationCapture.indexNames]).toContain(
+      "agent_conversation_list_idx",
+    );
+    expect(capturedConversations.length).toBeGreaterThan(0);
+    const conversationNodes = await explainNodeTypes(capturedConversations);
+
+    expect([...conversationNodes]).not.toContain("Sort");
+    expect([...conversationNodes]).not.toContain("Incremental Sort");
   });
 });

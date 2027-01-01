@@ -506,6 +506,248 @@ describe("direct task assignment upgrade from populated master (0552 -> current)
 
       expect(afterUserDelete[0]?.author_user_id).toBeNull();
       await client.query("COMMIT");
+
+      // 0580: guard_agent_project_link_assignment_writer UPDATE gate covers all
+      // 7 direct-assignment columns (non-default on OLD or NEW) and all 12
+      // execution-affecting columns when tasks are assigned, plus
+      // tasks_target_revision_monotonic rejects target_revision regression.
+      const gateAgentId = "team-pkg:gate-agent";
+      const gateLinkId = randomUUID();
+      const gateRunnerId = randomUUID();
+      const gateTaskId = randomUUID();
+      const monotonicTaskId = randomUUID();
+
+      await client.query("BEGIN");
+      await client.query(`SET LOCAL maister.direct_task_assignment_writer = 'v1'`);
+      await client.query(`SET LOCAL maister.project_agent_work_history_writer = 'v1'`);
+      await client.query(
+        `INSERT INTO agents (id, package_name, version_label, origin, name, description, kind, workspace, mode, risk_tier, triggers, source_path, enabled)
+         VALUES ($1, 'team-pkg', '1.0.0', 'git', 'Gate Agent', 'Gate checks', 'code_delivery', 'worktree', 'session', 'standard', '["manual"]'::jsonb, '/tmp/team-pkg/maister-agents/gate.md', true)`,
+        [gateAgentId],
+      );
+      await client.query(
+        `INSERT INTO platform_acp_runners (id, adapter, capability_agent, model, provider, permission_policy)
+         VALUES ($1, 'claude', 'claude', 'claude-sonnet-4-5', '{"kind":"anthropic"}'::jsonb, 'default')`,
+        [gateRunnerId],
+      );
+      await client.query(
+        `INSERT INTO agent_project_links (id, project_id, agent_id, enabled)
+         VALUES ($1, $2, $3, true)`,
+        [gateLinkId, projectId, gateAgentId],
+      );
+      await client.query(
+        `INSERT INTO tasks (id, project_id, number, title, prompt, target_revision, target_source)
+         VALUES ($1, $2, 102, 'Monotonic Task', 'Target revision must not regress', 2, 'explicit')`,
+        [monotonicTaskId, projectId],
+      );
+      await client.query("COMMIT");
+
+      const legacyWriter = await database.pool.connect();
+
+      try {
+        await legacyWriter.query("SET maister.task_launch_writer = 'v3'");
+        await legacyWriter.query("SET maister.direct_task_assignment_writer = ''");
+
+        // Positive control: all 7 direct-assignment columns at defaults and no assigned tasks.
+        await legacyWriter.query(
+          `UPDATE agent_project_links SET enabled = false WHERE id = $1`,
+          [gateLinkId],
+        );
+        await legacyWriter.query(
+          `UPDATE agent_project_links SET enabled = true WHERE id = $1`,
+          [gateLinkId],
+        );
+
+        // 7 direct-assignment columns: non-default OLD blocks even an unrelated column edit.
+        const directAssignmentColumns: Array<{
+          label: string;
+          setNonDefault: string;
+          resetDefault: string;
+        }> = [
+          {
+            label: "task_participation",
+            setNonDefault: "task_participation = 'manual'",
+            resetDefault: "task_participation = 'off'",
+          },
+          {
+            label: "max_concurrent_runs",
+            setNonDefault: "max_concurrent_runs = 2",
+            resetDefault: "max_concurrent_runs = NULL",
+          },
+          {
+            label: "route_when_override",
+            setNonDefault: "route_when_override = 'Database migrations'",
+            resetDefault: "route_when_override = NULL",
+          },
+          {
+            label: "selected_skill_pins",
+            setNonDefault: "selected_skill_pins = '[]'::jsonb",
+            resetDefault: "selected_skill_pins = NULL",
+          },
+          {
+            label: "tool_authority_override",
+            setNonDefault: "tool_authority_override = '{}'::jsonb",
+            resetDefault: "tool_authority_override = NULL",
+          },
+          {
+            label: "native_subagent_policy",
+            setNonDefault: "native_subagent_policy = 'forbidden'",
+            resetDefault: "native_subagent_policy = 'inherited'",
+          },
+          {
+            label: "delivery_policy_override",
+            setNonDefault: "delivery_policy_override = '{}'::jsonb",
+            resetDefault: "delivery_policy_override = NULL",
+          },
+        ];
+
+        for (const col of directAssignmentColumns) {
+          await database.pool.query(
+            `UPDATE agent_project_links SET ${col.setNonDefault} WHERE id = $1`,
+            [gateLinkId],
+          );
+          await expect(
+            legacyWriter.query(
+              `UPDATE agent_project_links SET enabled = NOT enabled WHERE id = $1`,
+              [gateLinkId],
+            ),
+            `legacy writer must be blocked when OLD.${col.label} is non-default`,
+          ).rejects.toMatchObject({
+            code: "23514",
+            constraint: "direct_task_assignment_writer_required",
+          });
+          await database.pool.query(
+            `UPDATE agent_project_links SET ${col.resetDefault} WHERE id = $1`,
+            [gateLinkId],
+          );
+        }
+
+        // Assign a task while keeping all 7 direct-assignment columns at their defaults.
+        await database.db.transaction(async (tx) => {
+          await insertAssignedTaskInTransaction(tx, {
+            id: gateTaskId,
+            projectId,
+            number: 101,
+            title: "Assigned Gate Task",
+            prompt: "Keep link fenced",
+            assignedAgentLinkId: gateLinkId,
+            targetRevision: 1,
+            targetSource: "explicit",
+          });
+        });
+
+        // All 12 execution-affecting columns (including the 7 added in 0580) must be gated.
+        const executionAffectingUpdates: Array<{
+          label: string;
+          sql: string;
+          params: unknown[];
+        }> = [
+          {
+            label: "enabled",
+            sql: "UPDATE agent_project_links SET enabled = false WHERE id = $1",
+            params: [gateLinkId],
+          },
+          {
+            label: "runner_override_id",
+            sql: "UPDATE agent_project_links SET runner_override_id = $2 WHERE id = $1",
+            params: [gateLinkId, gateRunnerId],
+          },
+          {
+            label: "prompt_override",
+            sql: "UPDATE agent_project_links SET prompt_override = 'Custom prompt' WHERE id = $1",
+            params: [gateLinkId],
+          },
+          {
+            label: "memory_enabled",
+            sql: "UPDATE agent_project_links SET memory_enabled = true WHERE id = $1",
+            params: [gateLinkId],
+          },
+          {
+            label: "memory_write_policy",
+            sql: "UPDATE agent_project_links SET memory_write_policy = 'review' WHERE id = $1",
+            params: [gateLinkId],
+          },
+          {
+            label: "branch_base",
+            sql: "UPDATE agent_project_links SET branch_base = 'develop' WHERE id = $1",
+            params: [gateLinkId],
+          },
+          {
+            label: "execution_policy_override",
+            sql: "UPDATE agent_project_links SET execution_policy_override = '{\"autoApply\":false}'::jsonb WHERE id = $1",
+            params: [gateLinkId],
+          },
+          {
+            label: "config",
+            sql: "UPDATE agent_project_links SET config = '{\"mode\":\"strict\"}'::jsonb WHERE id = $1",
+            params: [gateLinkId],
+          },
+          {
+            label: "can_read_brain",
+            sql: "UPDATE agent_project_links SET can_read_brain = true WHERE id = $1",
+            params: [gateLinkId],
+          },
+          {
+            label: "can_write_brain",
+            sql: "UPDATE agent_project_links SET can_write_brain = true WHERE id = $1",
+            params: [gateLinkId],
+          },
+          {
+            label: "cross_project_reach",
+            sql: "UPDATE agent_project_links SET cross_project_reach = true WHERE id = $1",
+            params: [gateLinkId],
+          },
+          {
+            label: "context_repos",
+            sql: "UPDATE agent_project_links SET context_repos = '[]'::jsonb WHERE id = $1",
+            params: [gateLinkId],
+          },
+        ];
+
+        for (const update of executionAffectingUpdates) {
+          await expect(
+            legacyWriter.query(update.sql, update.params),
+            `legacy writer must be blocked from updating ${update.label} on an assigned link`,
+          ).rejects.toMatchObject({
+            code: "23514",
+            constraint: "direct_task_assignment_writer_required",
+          });
+        }
+
+        // Preserve trigger precedence: non-decreasing target edit by legacy writer
+        // still raises direct_task_assignment_writer_required.
+        await expect(
+          legacyWriter.query(
+            `UPDATE tasks SET assigned_agent_link_id = NULL WHERE id = $1`,
+            [gateTaskId],
+          ),
+        ).rejects.toMatchObject({
+          code: "23514",
+          constraint: "direct_task_assignment_writer_required",
+        });
+      } finally {
+        legacyWriter.release();
+      }
+
+      // tasks_target_revision_monotonic rejects decreasing target_revision even for current writers.
+      await expect(
+        database.pool.query(
+          `UPDATE tasks SET target_revision = 1 WHERE id = $1`,
+          [monotonicTaskId],
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "tasks_target_revision_monotonic",
+      });
+      await expect(
+        database.pool.query(
+          `UPDATE tasks SET target_revision = 0 WHERE id = $1`,
+          [monotonicTaskId],
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "tasks_target_revision_monotonic",
+      });
     } finally {
       client.release();
     }

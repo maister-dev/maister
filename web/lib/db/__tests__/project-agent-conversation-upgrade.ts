@@ -1,5 +1,5 @@
 import type { Pool, PoolClient } from "pg";
-import type { StartedPostgresTestDb } from "./pg-container";
+import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 
 import { drizzle } from "drizzle-orm/node-postgres";
 import { migrate } from "drizzle-orm/node-postgres/migrator";
@@ -17,17 +17,16 @@ import { buildClient } from "@/lib/db/client";
 import { configureMigrationSession } from "@/lib/db/migration-session";
 import { closePostgresPool } from "@/lib/db/pool-lifecycle";
 import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
-
-import { seedProjectRow, seedRun } from "./execution-host-seed";
-import { addProjectMember, seedActiveUser } from "./librarian-seed";
-import { upgradeMainTestDb } from "./migration-upgrade";
-import { startMainPostgresTestDbUpTo } from "./pg-container";
+import { seedProjectRow, seedRun } from "@/test-support/execution-host-seed";
+import { addProjectMember, seedActiveUser } from "@/test-support/librarian-seed";
+import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
+import { startMainPostgresTestDbUpTo } from "@/test-support/pg-container";
 import {
   commitConversationWrite,
   conversationFixture,
   writePair,
-} from "./project-agent-conversation";
-import { withSelectedHostCase } from "./selected-host-case";
+} from "@/test-support/project-agent-conversation";
+import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
 const log = pino({
   name: "project-agent-upgrade",

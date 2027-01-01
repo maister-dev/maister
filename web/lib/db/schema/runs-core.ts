@@ -1351,6 +1351,9 @@ export const runs = pgTable(
       .where(
         sql`${t.runKind} = 'agent' AND ${t.companyId} IS NULL AND ${t.agentLinkId} IS NULL AND ${t.projectId} IS NOT NULL AND coalesce(${t.sourceAgentId}, ${t.agentId}) IS NOT NULL AND ${t.status} IN ('Running', 'NeedsInput', 'HumanWorking')`,
       ),
+    idxProjectPending: index("runs_project_pending_idx")
+      .on(t.runKind, t.projectId, t.launchedAt, t.id)
+      .where(sql`${t.status} = 'Pending' AND ${t.projectId} IS NOT NULL`),
   }),
 );
 

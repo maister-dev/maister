@@ -7,6 +7,27 @@ BEGIN
     RAISE EXCEPTION USING ERRCODE = '23514', CONSTRAINT = 'agent_turns_agent_run',
       MESSAGE = 'agent turn requires its agent run';
   END IF;
+  -- A pressure park has no HITL row. Only settlement of its exact
+  -- interrupted, writable generation may record this checkpoint once.
+  IF NEW.parked_workspace_snapshot IS DISTINCT FROM OLD.parked_workspace_snapshot AND (
+    TG_OP <> 'UPDATE' OR OLD.parked_workspace_snapshot IS NOT NULL
+    OR OLD.state <> 'dispatched' OR NEW.state <> 'applied'
+    OR NEW.variant NOT IN ('initial','resume')
+    OR NOT EXISTS (
+      SELECT 1 FROM runs r JOIN run_session_incarnations i ON i.run_id = r.id
+      JOIN execution_commands c ON c.id = NEW.command_id
+      WHERE r.id = NEW.run_id AND r.execution_role = 'primary' AND r.agent_workspace = 'worktree'
+        AND r.status = 'Running' AND r.execution_assignment_id = NEW.execution_assignment_id
+        AND c.state = 'failed' AND i.id = NEW.incarnation_id
+        AND i.state NOT IN ('created','active')
+        AND NEW.parked_workspace_snapshot->'version' = '1'::jsonb
+        AND NEW.parked_workspace_snapshot->>'acpSessionId' = i.acp_session_id
+        AND NEW.parked_workspace_snapshot->>'executionHostId' = i.execution_host_id
+    )
+  ) THEN
+    RAISE EXCEPTION USING ERRCODE = '23514', CONSTRAINT = 'agent_turns_parked_workspace_owner',
+      MESSAGE = 'only an interrupted primary turn can retain its immutable workspace checkpoint';
+  END IF;
   IF TG_OP = 'UPDATE' THEN
     IF ROW(NEW.id, NEW.run_id, NEW.ordinal, NEW.variant, NEW.logical_key, NEW.prompt, NEW.created_at, NEW.parent_turn_id)
       IS DISTINCT FROM ROW(OLD.id, OLD.run_id, OLD.ordinal, OLD.variant, OLD.logical_key, OLD.prompt, OLD.created_at, OLD.parent_turn_id)

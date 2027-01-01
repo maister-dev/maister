@@ -1241,6 +1241,11 @@ export const taskActivity = pgTable(
     nextAgentTarget: index("task_activity_next_agent_idx")
       .on(t.projectId, sql`(${t.agentTargetWitness}#>>'{next,agentId}')`, t.createdAt.desc(), t.id.desc())
       .where(sql`${t.agentTargetWitness}#>>'{next,agentId}' IS NOT NULL`),
+    unwitnessedTargetChange: index("task_activity_unwitnessed_target_change_idx")
+      .on(t.projectId, t.taskId, t.createdAt.desc(), t.id.desc())
+      .where(
+        sql`${t.eventKind} = 'execution_target_changed' AND ${t.agentTargetWitness} IS NULL`,
+      ),
     uniqBacklogAdmission: uniqueIndex("task_activity_backlog_admission_uq")
       .on(t.taskId, sql`(${t.payload}->>'inputRevision')`)
       .where(sql`${t.eventKind} = 'backlog_admitted'`),

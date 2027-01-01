@@ -1,5 +1,5 @@
-import type { StartedPostgresTestDb } from "./pg-container";
-import type { ConversationFixture } from "./project-agent-conversation";
+import type { StartedPostgresTestDb } from "@/test-support/pg-container";
+import type { ConversationFixture } from "@/test-support/project-agent-conversation";
 import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
@@ -37,43 +37,25 @@ import {
   asCommandId,
   asExecutionWorkspaceId,
 } from "@/lib/execution-host/types";
-
-import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
-import { conversationEnforcementProfile } from "../../runtime/conversation-session";
-import {
-  isolationCapabilityDigest,
-  parseIsolationCapability,
-} from "../../runtime/execution-isolation";
-
+import { conversationIsolationCapabilityFixture } from "@/test-support/controlled-conversation-host";
+import { seedLocalHost } from "@/test-support/execution-host-seed";
 import {
   commitConversationWrite,
   writePair,
-} from "./project-agent-conversation";
-import { seedLocalHost } from "./execution-host-seed";
+} from "@/test-support/project-agent-conversation";
+
+import { workspaceEvidenceDigest } from "../../../../runtime/workspace-prepare";
+import { conversationEnforcementProfile } from "../../../../runtime/conversation-session";
+import { isolationCapabilityDigest } from "../../../../runtime/execution-isolation";
 
 async function protectedHost(database: StartedPostgresTestDb) {
   const bootId = randomUUID();
   const storeId = randomUUID();
   const { id, hostKey } = await seedLocalHost(database.db, { bootId });
-  const isolation = parseIsolationCapability({
-    version: 1,
+  const isolation = conversationIsolationCapabilityFixture({
     hostKey,
     storeId,
     bootId,
-    build: "fixture",
-    os: "linux",
-    osVersion: "6",
-    arch: "x64",
-    driver: "linux_bwrap",
-    driverVersion: "1",
-    profiles: [
-      {
-        workloadClass: "acp_session",
-        workspace: "none",
-        network: "allowlist",
-        hardLimits: [],
-      },
-    ],
   });
 
   await database.db
@@ -262,11 +244,13 @@ async function reserveCreate(db: Db, fixture: ConversationFixture, host: Host) {
       })
       .returning();
     const { intent } = readCreateIntent(command, host.hostKey);
+
     expect(intent).toMatchObject({
       owner: { variant: "project_agent_conversation", conversationId, turnRunId: runId },
       operationKey: `project-agent-conversation-create:${runId}:0`,
     });
     const foreign = randomUUID();
+
     for (const replacement of [
       { ...intent, operationKey: `agent-create:${runId}:0` },
       {
