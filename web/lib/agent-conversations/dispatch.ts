@@ -17,7 +17,7 @@ import {
   runnerExecutorInput,
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
-import { admitInitialAgentPrompt } from "@/lib/agents/prompt-owner";
+import { admitInitialAgentPrompt } from "@/lib/agents/initial-prompt-admission";
 import { executionCommands, runSessionIncarnations } from "@/lib/db/schema";
 import { getActiveAssignment } from "@/lib/execution-host/assignments";
 import { createExecutionHosts } from "@/lib/execution-host/client";

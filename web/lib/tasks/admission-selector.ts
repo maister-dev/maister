@@ -34,6 +34,7 @@ export type AdmissionCandidate = {
   ref: {
     runId?: string;
     attachmentId?: string | null;
+    ownsAttachmentDebit?: boolean;
     slotHostId?: string | null;
     taskId?: string;
     parentRunId?: string | null;

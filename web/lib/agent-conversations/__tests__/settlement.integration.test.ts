@@ -11,7 +11,7 @@ import {
 } from "../settlement";
 
 import { seedConversationAdmission } from "@/test-support/conversation-admission";
-import { raceBehindLock } from "@/test-support/conversation-concurrency";
+import { raceBehindLock } from "@/test-support/fault-barriers";
 import {
   holdPrivatePreparation,
   privateReply,
@@ -31,6 +31,7 @@ import { eq, sql } from "drizzle-orm";
 import { MaisterError } from "@/lib/errors";
 import * as authority from "../prompt-authority";
 import { turnReceipt } from "../receipts";
+import * as promotionDispatch from "@/lib/scheduler/promotion-dispatch";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
 it("IT-EDGE-PAC-03 serializes competing cancels, stale versions and retries before any private host effect", async () => {
@@ -280,6 +281,75 @@ it("IT-EDGE-PAC-03 keeps a single outcome across cancellation, completion, revoc
         expect(await stop()).toEqual({ pending: false, receipt: result });
       await apply();
       expect(await turnReceipt(db, turnId)).toEqual(result);
+    }
+  });
+}, 120_000);
+
+it("wakes promoteNextPending(agent) immediately after queued cancel, running cancel, and prompt settlement", async () => {
+  await withSelectedHostCase("private_wake_promote", async ({ database, root }) => {
+    const db: Db = database.db;
+    const { actor, fake } = await seedConversationAdmission(database, root);
+    scriptConversationHost(fake);
+    const promoteSpy = vi
+      .spyOn(promotionDispatch, "promoteNextPending")
+      .mockResolvedValue({ promotedRunId: null });
+
+    try {
+      const admit = async () => {
+        const intent = {
+          kind: "new" as const,
+          scope: { kind: "general" as const },
+          question: "Explain this invariant.",
+          references: [],
+        };
+        const preview = await previewConversation(db, actor, intent);
+        const { receipt } = await sendConversation(db, actor, randomUUID(), {
+          intent,
+          proof: preview.proof,
+        });
+
+        return {
+          ...actor,
+          conversationId: receipt.conversationId,
+          turnId: receipt.turnId,
+        };
+      };
+
+      // 1. Queued in-tx cancel via cancelConversationTurn -> immediate agent pool wake.
+      const queuedOwner = await admit();
+
+      promoteSpy.mockClear();
+      await cancelConversationTurn(db, queuedOwner, "1");
+      expect(promoteSpy).toHaveBeenCalledTimes(1);
+      expect(promoteSpy).toHaveBeenCalledWith({ db, pool: "agent" });
+
+      // 2. Running turn cancel via settleConversationFailure -> completeStop -> immediate agent pool wake.
+      const runningOwner = await admit();
+
+      scriptAgentTurn(fake, { text: JSON.stringify(privateReply) });
+      await runPrivateQuestion(database, runningOwner.turnId);
+      promoteSpy.mockClear();
+      await settleConversationFailure(db, runningOwner.turnId, "cancelled");
+      expect(promoteSpy).toHaveBeenCalledTimes(1);
+      expect(promoteSpy).toHaveBeenCalledWith({ db, pool: "agent" });
+
+      // 3. Prompt settlement via applyPromptOwner (prepareConversationPrompt.afterCommit) -> immediate agent pool wake.
+      const settledOwner = await admit();
+
+      scriptAgentTurn(fake, { text: JSON.stringify(privateReply) });
+      const command = await runPrivateQuestion(database, settledOwner.turnId);
+
+      promoteSpy.mockClear();
+      await applyPromptOwner({
+        db,
+        owners: agentPromptOwners,
+        commandId: command.id,
+        signal: new AbortController().signal,
+      });
+      expect(promoteSpy).toHaveBeenCalledTimes(1);
+      expect(promoteSpy).toHaveBeenCalledWith({ db, pool: "agent" });
+    } finally {
+      promoteSpy.mockRestore();
     }
   });
 }, 120_000);

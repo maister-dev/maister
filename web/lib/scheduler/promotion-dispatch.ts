@@ -7,6 +7,7 @@ import type { SchedulerPool } from "@/lib/scheduler/capacity";
 
 import pino from "pino";
 
+import { startConversationTurn } from "@/lib/agent-conversations/dispatch";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { createExecutionHosts } from "@/lib/execution-host/client";
@@ -321,12 +322,7 @@ export async function promoteNextPending(
   if (decision.kind === "conversation") {
     log.info({ pool, cls: "C1" }, "Private turn claimed");
     dispatch(
-      opts.startConversationTurn ??
-        (async (id) => {
-          const { startConversationTurn } =
-            await import("@/lib/agent-conversations/dispatch");
-          await startConversationTurn(db, id);
-        }),
+      opts.startConversationTurn ?? ((id) => startConversationTurn(db, id)),
       decision.id,
       "Private turn dispatch failed",
     );

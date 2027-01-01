@@ -528,6 +528,8 @@ export default defineConfig([
       "lib/tasks/agent-attachment-digest.ts",
       "lib/tasks/host-owned-attempt-seed.ts",
       "lib/scheduler/attachment-capacity.ts",
+      "lib/scheduler/attachment-capacity-sql.ts",
+      "lib/scheduler/attachment-capacity-resolve.ts",
       "lib/workbench-git/branch-continuation.ts",
     ],
 
@@ -628,6 +630,8 @@ export default defineConfig([
       "lib/scratch-runs/question-facade.ts",
       "lib/runs/promote.ts",
       "lib/runs/promote/addressed.ts",
+      "lib/runs/promote/branch-continuation-pr.ts",
+      "lib/runs/promote/branch-continuation-resolve.ts",
       "lib/runs/promote/merge-delivery.ts",
       "lib/runs/promote/pull-request.ts",
       "lib/runs/promote/queries.ts",

@@ -17,8 +17,10 @@ import {
   sql,
 } from "drizzle-orm";
 
+import { resolveAgentLaunchRuntime } from "@/lib/agents/launch-runtime";
 import { projectRolesForActions } from "@/lib/authz";
 import {
+  agentProjectLinks,
   projects,
   runs,
   taskLaunchHostReservations,
@@ -33,7 +35,10 @@ import {
   previewRetainedHostSlot,
   reserveRunHostCapacity,
 } from "@/lib/execution-host/host-capacity";
-import { previewFreshTaskLaunchHost } from "@/lib/execution-host/project-placement";
+import {
+  previewAutomaticAgentTaskHost,
+  previewFreshTaskLaunchHost,
+} from "@/lib/execution-host/project-placement";
 import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-preparation";
 import { resolveNodeRecoverInfo } from "@/lib/flows/graph/current-node-kind";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
@@ -44,6 +49,7 @@ import {
 } from "@/lib/runs/run-status-sets";
 import {
   intentAttachmentCapacityAvailableSql,
+  ownsPendingAttachmentDebitSql,
   runAttachmentCapacityAvailableSql,
 } from "@/lib/scheduler/attachment-capacity";
 import { automaticProjectFootprintSql, loadC2CandidateRows } from "@/lib/scheduler/c2-eligibility";
@@ -62,6 +68,7 @@ import {
 } from "@/lib/tasks/admission-selector";
 import { weightOf, type TaskPriority } from "@/lib/tasks/criticality";
 import { automaticTaskLaunchDrainSql, boundAgentDispatchEligibleSql } from "@/lib/tasks/launch-capacity";
+import { resolvePolicy } from "@/lib/tasks/launch-placement-policy";
 import {
   resolveAutoReserve,
   resolveEdgeDrain,
@@ -437,9 +444,14 @@ export function resumeOwnerEnabledSql(): SQL<boolean> {
   return sql<boolean>`(
     ${runs.projectId} IS NULL OR (
       EXISTS (SELECT 1 FROM projects p WHERE p.id = ${runs.projectId} AND p.archived_at IS NULL)
-      AND (${runs.runKind} <> 'agent' OR ${runs.companyId} IS NOT NULL OR NOT EXISTS (
-        SELECT 1 FROM agent_project_links l WHERE l.project_id = ${runs.projectId}
-          AND l.enabled IS FALSE AND (
+      AND (${runs.runKind} <> 'agent' OR ${runs.companyId} IS NOT NULL OR EXISTS (
+        SELECT 1 FROM agent_project_links l
+        JOIN agents a ON a.id = l.agent_id
+        WHERE l.project_id = ${runs.projectId}
+          AND l.enabled IS TRUE
+          AND a.enabled IS TRUE
+          AND a.quarantined_at IS NULL
+          AND (
             (l.id = ${runs.agentLinkId}) OR
             (${runs.agentLinkId} IS NULL AND l.agent_id = coalesce(${runs.sourceAgentId}, ${runs.agentId}))
           )
@@ -455,8 +467,36 @@ export async function freshTaskCandidates(tx: HostDb, pool: "flow" | "agent"): P
     cls: "C2",
     priority: candidate.priority,
     fifoMs: candidate.createdAt.getTime(),
-    ref: { taskId: candidate.taskId, attachmentId: candidate.assignedAgentLinkId, candidate },
+    ref: {
+      taskId: candidate.taskId, projectId: candidate.projectId,
+      attachmentId: candidate.assignedAgentLinkId, candidate,
+    },
   }));
+}
+
+/** Preview the pinned agent's runner and placement without launching or reserving. */
+async function previewFreshAgentHost(
+  tx: HostDb, projectId: string, linkId: string,
+): Promise<HostSlot | undefined> {
+  const [target] = await tx.select({ project: projects, agentId: agentProjectLinks.agentId })
+    .from(projects)
+    .innerJoin(agentProjectLinks, eq(projects.id, agentProjectLinks.projectId))
+    .where(and(eq(projects.id, projectId), eq(agentProjectLinks.id, linkId)));
+  if (!target) return undefined;
+  try {
+    const placement = await resolvePolicy(tx, target.project, {});
+    const runtime = await resolveAgentLaunchRuntime({
+      db: tx, agentId: target.agentId, projectId, placement, trigger: { source: "manual" },
+    });
+    if (runtime.link.id !== linkId) return undefined;
+    return await previewAutomaticAgentTaskHost(tx, placement, {
+      projectId, agentId: target.agentId, runnerId: runtime.resolution.runnerId,
+      workspace: runtime.effective.parsed.workspace,
+    });
+  } catch (error) {
+    if (!isMaisterError(error)) throw error;
+    return undefined;
+  }
 }
 
 type PrivateTurnFilter =
@@ -503,6 +543,7 @@ export function createPromotionCandidateReaders(args: {
       .select({
         id: runs.id,
         attachmentId: runLinkId,
+        ownsAttachmentDebit: ownsPendingAttachmentDebitSql(),
         slotHostId,
         runKind: runs.runKind,
         privateTurn: isNotNull(runs.agentConversationId).mapWith(Boolean),
@@ -577,6 +618,7 @@ export function createPromotionCandidateReaders(args: {
         ref: {
           runId: r.id,
           attachmentId: r.attachmentId,
+          ownsAttachmentDebit: r.ownsAttachmentDebit,
           slotHostId: r.slotHostId,
           runKind: r.runKind,
           privateTurn: r.privateTurn,
@@ -691,6 +733,7 @@ export function createPromotionCandidateReaders(args: {
     }));
 
   const hostSlots = new Map<string, HostSlot | undefined>();
+  const freshAgentHosts = new Map<string, HostSlot | undefined>();
 
   async function previewHost(hostId: string): Promise<HostSlot | undefined> {
     if (!hostSlots.has(hostId))
@@ -738,6 +781,12 @@ export function createPromotionCandidateReaders(args: {
   }
 
   async function previewCandidateHost(candidate: AdmissionCandidate): Promise<HostSlot | undefined> {
+    const { taskId, attachmentId, projectId } = candidate.ref;
+    if (taskId && attachmentId && projectId) {
+      if (!freshAgentHosts.has(attachmentId))
+        freshAgentHosts.set(attachmentId, await previewFreshAgentHost(tx, projectId, attachmentId));
+      return freshAgentHosts.get(attachmentId);
+    }
     if (typeof candidate.ref.intentId !== "string") return previewRetention(candidate);
     const [intent] = await tx.select().from(taskLaunchIntents)
       .where(eq(taskLaunchIntents.id, candidate.ref.intentId));

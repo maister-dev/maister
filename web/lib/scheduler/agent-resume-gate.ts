@@ -211,10 +211,20 @@ export async function checkReleasedAgentResumeGate(
     if (contender.ref.taskId && (await evaluateC2Candidate(
       tx, contender.ref.candidate as C2CandidateRow, Date.now(),
     )).kind !== "eligible") continue;
-    demand.push({
-      linkId: contender.ref.attachmentId ?? null,
-      host: await readers.previewCandidateHost(contender),
-    });
+    // Reserved standalone C1 owners have already debited the attachment
+    // and host. They still need a global slot when they become live.
+    const host = await readers.previewCandidateHost(contender);
+    const linkId = contender.ref.ownsAttachmentDebit ? null : contender.ref.attachmentId ?? null;
+    demand.push({ linkId, host });
+    log.debug(
+      {
+        cls: contender.cls,
+        freshTask: Boolean(contender.ref.taskId),
+        reservedAttachment: Boolean(contender.ref.ownsAttachmentDebit),
+        needsHostSlot: Boolean(host),
+      },
+      "[FIX:agent-resume] evaluated higher-priority demand",
+    );
   }
   if (demand.length === 0) return { allowed: true };
 
@@ -253,7 +263,7 @@ export async function checkReleasedAgentResumeGate(
         sameAttachmentWaiting: contention.sameAttachmentWaiting,
         effectiveGlobalWaiting: contention.effectiveGlobalWaiting,
       },
-      "[FIX:AB18] released agent resume deferred by admission order",
+      "released agent resume deferred by admission order",
     );
 
     return { allowed: false, reason: "higher_priority_waiting" };

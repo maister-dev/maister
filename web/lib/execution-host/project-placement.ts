@@ -36,7 +36,9 @@ import {
 import {
   assertPinnedHostInProjectScope,
   assertProjectExecutionHost,
+  eligibleDirectHostIds,
   isPinnedHostInProjectScope,
+  previewDirectHostIds,
 } from "./project-preference";
 import { usesHostWorkspacePreparation, workspacePreparationReadySql } from "@/lib/execution-host/workspace-prep-predicates";
 
@@ -124,11 +126,13 @@ async function enrolledRunnerScope(
   db: Db,
   host: ExecutionHost,
   demand: PlacementDemand,
+  directHostIds = eligibleDirectHostIds,
 ) {
   const lease = await readActiveDeliveryLease(db, host.id);
   if (!lease) return { reason: "launch_execution_host_unavailable" } as const;
   const sourceOpts = {
     requiresRepositorySource: demand.requiresRepositorySource,
+    directHostIds,
   };
   const refusal = runnerTransportRefusal(lease.effectiveOperations, sourceOpts);
   if (refusal) return { reason: refusal } as const;
@@ -168,7 +172,7 @@ async function enrolledRunnerScope(
       db,
       siblingProjectId,
       host.id,
-      { requiresRepositorySource: true },
+      { requiresRepositorySource: true, directHostIds },
     ).catch((error: unknown) => {
       if (
         isMaisterError(error) &&
@@ -193,8 +197,9 @@ async function enrolledPlacementEvidence(
   db: Db,
   host: ExecutionHost,
   demand: PlacementDemand,
+  directHostIds = eligibleDirectHostIds,
 ): Promise<EnrolledEvidence> {
-  const scope = await enrolledRunnerScope(db, host, demand);
+  const scope = await enrolledRunnerScope(db, host, demand, directHostIds);
   if (!scope.lease) return scope;
   const { lease, source, total, operationDemand } = scope;
   const readiness = await assessRunnerEvidence(
@@ -458,8 +463,11 @@ function ineligibleHostError(): MaisterError {
   });
 }
 
-async function eligibleCandidate(db: Db, demand: PlacementDemand, host: ExecutionHost | undefined, firstEffect?: Reservation): Promise<Selection> {
-  if (!host || host.retiredAt || !(await isPinnedHostInProjectScope(db, demand.projectId, host.id))) {
+async function eligibleCandidate(
+  db: Db, demand: PlacementDemand, host: ExecutionHost | undefined, firstEffect?: Reservation,
+  directHostIds = eligibleDirectHostIds,
+): Promise<Selection> {
+  if (!host || host.retiredAt || !(await isPinnedHostInProjectScope(db, demand.projectId, host.id, directHostIds))) {
     return { reason: demand.policyKind === "pinned" ? "host_ineligible" : "launch_execution_host_unavailable" };
   }
   const hostId = host.id;
@@ -469,7 +477,7 @@ async function eligibleCandidate(db: Db, demand: PlacementDemand, host: Executio
   try {
     let offered: Omit<Candidate, "hostId" | "occupied" | "lastAssigned">;
     if (host.kind === "outbound") {
-      const evidence = await enrolledPlacementEvidence(db, host, demand);
+      const evidence = await enrolledPlacementEvidence(db, host, demand, directHostIds);
       if (evidence.total === undefined) return { reason: evidence.reason };
       offered = { total: evidence.total, witness: evidence.witness };
     } else {
@@ -488,10 +496,12 @@ async function eligibleCandidate(db: Db, demand: PlacementDemand, host: Executio
         return { reason: "launch_runner_readiness_required" };
       await readLaunchSourceHost(db, demand.projectId, hostId, {
         requiresRepositorySource: demand.requiresRepositorySource,
+        directHostIds,
       });
       for (const siblingProjectId of decision.contextRepositoryIds) {
         await readLaunchSourceHost(db, siblingProjectId, hostId, {
           requiresRepositorySource: true,
+          directHostIds,
         });
       }
       offered = { total: direct.maxConcurrentRuns, witness: {
@@ -844,7 +854,9 @@ async function assertEnrolledPlacementGrant(db: Db, projectId: string, hostId: s
   await assertPinnedHostInProjectScope(db, projectId, hostId);
 }
 
-async function placementTargets(db: Db, intent: Intent, request: Request): Promise<readonly string[]> {
+async function placementTargets(
+  db: Db, intent: Intent, request: Request, directHostIds = eligibleDirectHostIds,
+): Promise<readonly string[]> {
   const policy = taskLaunchPlacementSchema.parse(request.policyKind === "pinned"
     ? { kind: "pinned", executionHostId: request.policyHostId } : { kind: request.policyKind });
   const affinity = intent.settingsSnapshot.kind === "agent" && intent.settingsSnapshot.version === 2
@@ -856,7 +868,31 @@ async function placementTargets(db: Db, intent: Intent, request: Request): Promi
   const retained = effectiveTaskLaunchHostId(intent) ?? affinity;
   return retained ? [retained] : launchSourceHostIds(db, intent.projectId, policy, {
     requiresRepositorySource: launchRequiresRepositorySource(intent.settingsSnapshot.workspace, intent.basis.kind),
+    directHostIds,
   });
+}
+
+async function previewCandidateFor(db: Db, demand: PlacementDemand, id: string): Promise<Selection> {
+  const [host] = await db.select().from(executionHosts).where(eq(executionHosts.id, id));
+  return eligibleCandidate(db, demand, host, undefined, previewDirectHostIds);
+}
+
+/** A fresh automatic task has no launch request or reservation yet. */
+export async function previewAutomaticAgentTaskHost(
+  db: Db, policy: TaskLaunchPlacementPolicy,
+  input: Readonly<{
+    projectId: string; agentId: string; runnerId: string; workspace: "none" | "repo_read" | "worktree";
+  }>,
+): Promise<Candidate | undefined> {
+  const requiresRepositorySource = launchRequiresRepositorySource(input.workspace, "automatic");
+  const ids = await launchSourceHostIds(db, input.projectId, policy, {
+    requiresRepositorySource, directHostIds: previewDirectHostIds,
+  });
+  const selection = await selectPlacement(db, {
+    projectId: input.projectId, agentId: input.agentId, runnerIds: [input.runnerId],
+    readOnlyCheckout: input.workspace === "repo_read", requiresRepositorySource, policyKind: policy.kind,
+  }, ids, previewCandidateFor);
+  return selection.candidate;
 }
 
 /** Compare eligible pool heads without taking host locks ahead of the task claim. */
@@ -865,11 +901,8 @@ export async function previewFreshTaskLaunchHost(db: Db, intent: Intent, request
   const [project] = await db.select({ revision: projects.executionHostSourceRevision })
     .from(projects).where(eq(projects.id, intent.projectId));
   if (!project || project.revision.toString() !== request.requestWitness?.sourceRevision) return undefined;
-  const selection = await selectPlacement(db, taskDemand(intent, request.policyKind), await placementTargets(db, intent, request),
-    async (tx, demand, id) => {
-      const [host] = await tx.select().from(executionHosts).where(eq(executionHosts.id, id));
-      return eligibleCandidate(tx, demand, host);
-    });
+  const selection = await selectPlacement(db, taskDemand(intent, request.policyKind),
+    await placementTargets(db, intent, request, previewDirectHostIds), previewCandidateFor);
   return selection.candidate;
 }
 

@@ -23,6 +23,7 @@ import {
   pruneExpiredOidcLogoutRows,
   type PruneExpiredOidcLogoutResult,
 } from "@/lib/auth/revocation";
+import { recoverScheduledConversations } from "@/lib/agent-conversations/recovery";
 import { runAgentRetryAdmissionSweep } from "@/lib/agents/retry";
 import { reconcileAgentTriggerAttempts } from "@/lib/agents/trigger-attempts";
 import { runEventStreamHealthSweep } from "@/lib/execution-host/events/stream-health";
@@ -648,8 +649,6 @@ export async function runSystemSweep(
   }
 
   try {
-    const { recoverScheduledConversations } =
-      await import("@/lib/agent-conversations/recovery");
     await recoverScheduledConversations(getDb());
   } catch {
     const message = "Private agent turn sweep failed";

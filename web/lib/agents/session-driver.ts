@@ -39,6 +39,7 @@ import {
   runnerExecutorInput,
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
+import { startConversationTurn } from "@/lib/agent-conversations/dispatch";
 import { loadCompanyAgentSessionContext } from "@/lib/agents/company-session-context";
 import {
   assertAgentCreateNotRefused,
@@ -287,9 +288,12 @@ export async function startAgentSession(
       : opts.assignmentId;
 
   if (source?.conversationId) {
-    if (source.status !== "Running" || expectedAssignmentId !== source.assignmentId) return;
-    const { startConversationTurn } = await import("@/lib/agent-conversations/dispatch");
-    return startConversationTurn(db,runId);
+    if (
+      source.status !== "Running" ||
+      expectedAssignmentId !== source.assignmentId
+    )
+      return;
+    return startConversationTurn(db, runId);
   }
 
   if (
@@ -718,7 +722,7 @@ async function resolveDispatchDomainContext(args: {
     })) {
       log.debug(
         { runId, assignmentId, reason, cause: operationalFailureCauseReason(err) },
-        "[FIX:W16] Retained package refused before agent preparation",
+        "Retained package refused before agent preparation",
       );
 
       return null;

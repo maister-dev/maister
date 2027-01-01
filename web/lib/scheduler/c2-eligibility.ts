@@ -35,7 +35,11 @@ import { taskAttachmentCapacityAvailableSql } from "@/lib/scheduler/attachment-c
 import { priorityWeightSql } from "@/lib/tasks/admission-selector";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
 import { type TaskPriority } from "@/lib/tasks/criticality";
-import { primaryExecutionRunSql } from "@/lib/tasks/primary-execution";
+import {
+  primaryAttemptOrderSql,
+  primaryExecutionFilterSql,
+  primaryExecutionRunSql,
+} from "@/lib/tasks/primary-execution";
 import { resolveEdgeDrain } from "@/lib/tasks/queue-settings";
 import {
   automaticAgentTargetEligibilityPredicate,
@@ -177,13 +181,8 @@ export async function loadC2CandidateRows(
               SELECT latest_primary.ended_at
               FROM runs latest_primary
               WHERE latest_primary.task_id = ${tasks.id}
-                AND ((latest_primary.execution_role = 'primary' AND latest_primary.primary_attempt_number IS NOT NULL)
-                  OR (latest_primary.execution_role IS NULL AND latest_primary.run_kind = 'flow'))
-              ORDER BY
-                CASE WHEN latest_primary.execution_role = 'primary' AND latest_primary.primary_attempt_number IS NOT NULL THEN 0 ELSE 1 END,
-                latest_primary.primary_attempt_number DESC NULLS LAST,
-                latest_primary.started_at DESC,
-                latest_primary.id DESC
+                AND ${primaryExecutionFilterSql("latest_primary")}
+              ORDER BY ${primaryAttemptOrderSql("latest_primary")}
               LIMIT 1
             ) AS latest_ended_at
         ) backoff

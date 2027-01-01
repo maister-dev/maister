@@ -52,11 +52,27 @@ import {
 import { isTurnLostError } from "@/lib/reconcile-evidence";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { agentMessageText } from "@/lib/run-transcript/agent-text";
+import { promoteNextPending } from "@/lib/scheduler/promotion-dispatch";
 
 const log = pino({
   name: "private-agent-settlement",
   level: process.env.LOG_LEVEL ?? "info",
 });
+
+async function wakeAgentPool(db: Db): Promise<void> {
+  try {
+    await promoteNextPending({ db, pool: "agent" });
+  } catch (error) {
+    log.warn(
+      {
+        pool: "agent",
+        code: isMaisterError(error) ? error.code : "UNKNOWN",
+        errorType: error instanceof Error ? error.name : typeof error,
+      },
+      "Deferred agent pool promotion after private turn settlement",
+    );
+  }
+}
 
 type Failure =
   "failed" | "crashed" | "cancelled" | "queue_expired" | "exec_expired";
@@ -275,14 +291,14 @@ async function requestStop(
   tx: Db,
   locked: Locked,
   reason: Failure,
-): Promise<void> {
+): Promise<boolean> {
   const { turn, generation, runId, conversationId, expired } = locked;
 
-  if (turn.settledAt || turn.stopRequestedAt) return;
+  if (turn.settledAt || turn.stopRequestedAt) return false;
   if (reason === "queue_expired" && (!expired || turn.disposition !== "queued"))
-    return;
+    return false;
   if (reason === "exec_expired" && (!expired || turn.disposition === "queued"))
-    return;
+    return false;
   const queued = turn.disposition === "queued";
   const stopReason = expired
     ? queued
@@ -302,7 +318,8 @@ async function requestStop(
   const prepInFlight = generation
     ? await hasInFlightConversationPreparation(tx, generation)
     : false;
-  if (queued && !prepInFlight) {
+  const settledInTx = queued && !prepInFlight;
+  if (settledInTx) {
     await finish(tx, locked, { disposition: stopReason });
   } else {
     await advanceConversation(tx, conversationId);
@@ -311,6 +328,7 @@ async function requestStop(
     { stopReason, queued, prepInFlight },
     "Requested private agent stop",
   );
+  return settledInTx;
 }
 
 async function completeStop(db: Db, runId: string): Promise<void> {
@@ -340,9 +358,9 @@ async function completeStop(db: Db, runId: string): Promise<void> {
           executionAssignmentId: current.executionAssignmentId,
         })
       : true;
-    await db.transaction(async (tx) => {
+    const settled = await db.transaction(async (tx) => {
       const locked = await lockTurn(tx, runId, { allowLostAssignment: true });
-      if (locked.turn.settledAt || !locked.turn.stopRequestedAt) return;
+      if (locked.turn.settledAt || !locked.turn.stopRequestedAt) return false;
       if (!proven) {
         if (locked.turn.disposition === "running") {
           await tx
@@ -351,13 +369,17 @@ async function completeStop(db: Db, runId: string): Promise<void> {
             .where(eq(turns.runId, runId));
           await advanceConversation(tx, locked.conversationId);
         }
-        return;
+        return false;
       }
       await finish(tx, locked, {
         disposition: stoppedAs(locked.turn.stopReason),
       });
+      return true;
     });
     runEventWakeBus.wakeProjection();
+    if (settled) {
+      await wakeAgentPool(db);
+    }
   }
   await releaseSettledConversation(db, runId);
 }
@@ -368,13 +390,17 @@ export async function settleConversationFailure(
   runId: string,
   disposition: Failure,
 ): Promise<void> {
-  await db.transaction(async (tx) =>
+  const settledInTx = await db.transaction(async (tx) =>
     requestStop(
       tx,
       await lockTurn(tx, runId, { allowLostAssignment: true }),
       disposition,
     ),
   );
+  if (settledInTx) {
+    runEventWakeBus.wakeProjection();
+    await wakeAgentPool(db);
+  }
   await completeStop(db, runId);
 }
 
@@ -425,12 +451,19 @@ export async function cancelConversationTurn(
       if (locked.turn.stopRequestedAt) return "none";
       if (receipt.version !== expectedVersion)
         throw conversationRefusal("version_conflict");
-      await requestStop(tx, locked, "cancelled");
-      return "stop";
+      const settledInTx = await requestStop(tx, locked, "cancelled");
+      return settledInTx ? "settled" : "stop";
     }),
   );
-  if (action === "stop") await completeStop(db, owner.turnId);
-  if (action === "release") await releaseSettledConversation(db, owner.turnId);
+  if (action === "settled") {
+    runEventWakeBus.wakeProjection();
+    await wakeAgentPool(db);
+    await releaseSettledConversation(db, owner.turnId);
+  } else if (action === "stop") {
+    await completeStop(db, owner.turnId);
+  } else if (action === "release") {
+    await releaseSettledConversation(db, owner.turnId);
+  }
   const receipt = await readReceipt();
 
   return {
@@ -522,6 +555,8 @@ export async function prepareConversationPrompt(
   if (!current?.settledAt && !(await quiesceConversation(db, generation)))
     throw new PromptOwnerDeferred("conversation_quiescence_pending");
   signal.throwIfAborted();
+  let settled = false;
+
   return {
     apply: async (tx) => {
       const locked = await lockTurn(tx, command.runId);
@@ -545,9 +580,11 @@ export async function prepareConversationPrompt(
               authorizeAnswer(child, locked, context, raw),
             );
       await finish(tx, locked, result);
+      settled = true;
       return "applied";
     },
     afterCommit: async () => {
+      if (settled) await wakeAgentPool(db);
       await releaseSettledConversation(db, command.runId);
     },
   };

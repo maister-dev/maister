@@ -29,6 +29,7 @@ import { startAgentSession } from "./launch";
 import { GENERATION_TURN_VARIANTS, OWNED_TURN_VARIANTS } from "./turn-variants";
 import { AgentPromptContinuationPending } from "./prompt-owner";
 
+import { recoverConversationTurns } from "@/lib/agent-conversations/recovery";
 import { runWorkerLoop } from "@/lib/workers/loop";
 import {
   agentTurns,
@@ -231,7 +232,6 @@ export function startAgentContinuationWorker(input: {
       try {
         tick += 1;
         if (privateCursor !== null || Date.now() >= checkPrivateAt) {
-          const { recoverConversationTurns } = await import("@/lib/agent-conversations/recovery");
           privateCursor = await recoverConversationTurns(input.db, privateCursor);
           if (privateCursor === null) checkPrivateAt = Date.now() + 5_000;
         }
