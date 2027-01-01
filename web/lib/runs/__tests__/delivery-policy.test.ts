@@ -158,7 +158,8 @@ describe("mandatory delivery policy restrictions (F02)", () => {
   });
 
   it("rejects manual local_merge override and restricted publish_branch snapshots in resolvePromotionPolicy", () => {
-    const project = {
+    type PolicyInput = Parameters<typeof resolvePromotionPolicy>[0];
+    const project: PolicyInput["project"] = {
       mainBranch: "main",
       promotionMode: "pull_request",
       deliveryPolicyDefault: {
@@ -171,12 +172,13 @@ describe("mandatory delivery policy restrictions (F02)", () => {
         allowedStrategies: ["pull_request"],
         allowAutoPush: false,
       },
-    } as any;
-    const workspace = {
+    };
+    const workspace: PolicyInput["workspace"] = {
+      ownershipKind: "legacy_path",
       targetBranch: "main",
       promotionMode: "pull_request",
       branchDelivery: null,
-    } as any;
+    };
 
     // Manual local_merge override on PR-only restricted project MUST fail.
     expect(() =>
@@ -189,7 +191,7 @@ describe("mandatory delivery policy restrictions (F02)", () => {
             trigger: "manual",
             targetBranch: "main",
           },
-        } as any,
+        },
         workspace,
         project,
       }),
@@ -206,7 +208,7 @@ describe("mandatory delivery policy restrictions (F02)", () => {
             trigger: "auto_on_ready",
             targetBranch: "main",
           },
-        } as any,
+        },
         workspace,
         project,
       }),

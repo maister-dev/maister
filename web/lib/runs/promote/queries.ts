@@ -400,9 +400,9 @@ export async function recordPrArtifact(args: {
 
 export function resolvePromotionPolicy(args: {
   input: PromoteRunInput;
-  run: PromotionRun;
-  workspace: Workspace;
-  project: Project | null;
+  run: Pick<PromotionRun, "deliveryPolicySnapshot">;
+  workspace: Pick<Workspace, "targetBranch" | "branchDelivery" | "ownershipKind" | "promotionMode">;
+  project: Pick<Project, "mainBranch" | "promotionMode" | "deliveryPolicyDefault" | "deliveryPolicyRestrictions"> | null;
 }): DeliveryPolicy {
   const projectMainBranch =
     args.project?.mainBranch ??

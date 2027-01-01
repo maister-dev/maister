@@ -818,7 +818,7 @@ describe("reopenRun — refusals", () => {
     const racingDb = new Proxy(db, {
       get(target, prop, receiver) {
         if (prop === "transaction") {
-          return async (fn: unknown) => {
+          return async (...args: Parameters<typeof target.transaction>) => {
             await pool.query(
               `update workspaces
                   set pr_state = 'merged', pr_has_conflicts = false
@@ -826,7 +826,7 @@ describe("reopenRun — refusals", () => {
               [workspaceId],
             );
 
-            return (target as any).transaction(fn);
+            return target.transaction(...args);
           };
         }
 
@@ -1491,7 +1491,7 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
     const racingDb = new Proxy(db, {
       get(target, prop, receiver) {
         if (prop === "transaction") {
-          return async (fn: unknown) => {
+          return async (...args: Parameters<typeof target.transaction>) => {
             const { createHash } = await import("node:crypto");
             const { AGENT_TASK_CONTRACT_SHA256 } = await import(
               "@/lib/run-results/agent-task-schema"
@@ -1580,7 +1580,7 @@ describe("T09 — primary execution selection, recovery guards and reopen races"
               });
             });
 
-            return (target as any).transaction(fn);
+            return target.transaction(...args);
           };
         }
 

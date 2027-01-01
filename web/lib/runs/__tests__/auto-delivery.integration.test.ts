@@ -456,20 +456,13 @@ describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-ED
         targetBranch: "main",
       },
     });
-    const promoteSpy = vi.fn(
-      async (
-        _id: string,
-        _opts: unknown,
-        ctx: { authorize?: () => Promise<void> },
-      ) => {
-        // Real effect-time authorize callback must run cleanly for authorized member.
-        await ctx.authorize?.();
+    const promoteSpy = vi.fn<typeof promoteRun>(async (_id, _opts, ctx) => {
+      await ctx.authorize(projectId);
 
-        return {} as Awaited<ReturnType<typeof promoteRun>>;
-      },
-    );
+      return { ok: true, mode: "publish_branch", pullRequestUrl: null };
+    });
 
-    await deliverRunIfAutoReady(publishRunId, db, promoteSpy as any);
+    await deliverRunIfAutoReady(publishRunId, db, promoteSpy);
     expect(promoteSpy).toHaveBeenCalledTimes(1);
 
     // 2. Direct-agent auto-merge (merge / rebase_merge / unattended auto_on_ready) is NEVER executed automatically.
