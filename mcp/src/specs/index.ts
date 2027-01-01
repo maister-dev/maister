@@ -150,6 +150,17 @@ export function toolNamesForToolset(
   return Object.keys(TOOL_SPECS).filter((name) => allowed.has(name));
 }
 
+const publicOperationKeyTools = new Set([
+  "task_create", "task_update", "triage_set", "comment_create",
+  "relation_add", "relation_remove", "run_operator_message", "gate_report",
+]);
+export const PUBLIC_OPERATION_KEY = /^[A-Za-z0-9._:-]{8,128}$/;
+
+export function usesPublicOperationKey(name: string, toolset?: string): boolean {
+  return (toolset === "personal-assistant" || toolset === "project-integration") &&
+    publicOperationKeyTools.has(name);
+}
+
 export function toolSpecForToolset(
   name: string,
   toolset: string | undefined,
@@ -161,6 +172,21 @@ export function toolSpecForToolset(
   const internalList = internalListForToolset(name, toolset);
 
   if (internalList) return internalList.spec;
+  if (usesPublicOperationKey(name, toolset)) {
+    return {
+      ...standard,
+      inputSchema: {
+        ...standard.inputSchema,
+        properties: {
+          ...standard.inputSchema.properties,
+          operationKey: {
+            type: "string", minLength: 8, maxLength: 128, pattern: PUBLIC_OPERATION_KEY.source,
+            description: "Reuse this idempotency key when retrying the same effect.",
+          },
+        },
+      },
+    };
+  }
   const origin = questionOrigin(toolset, askHumanOrigin);
 
   if (name === "assignment_question_ask" && nativeAskOwner === "specialist")

@@ -894,6 +894,11 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
         "503":
@@ -1209,6 +1214,11 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
 
@@ -5375,7 +5385,8 @@ paths:
           description: |
             `CONFIG` with `details.reason` set to `human_ask_body_invalid`,
             `request_key_required`, `unsupported_continuation_version`,
-            `contradictory_triage_mode` or `continuation_instruction_invalid`.
+            `contradictory_triage_mode`, `continuation_instruction_invalid`
+            or `continuation_requires_assigned_primary`.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExtErrorBody" }
@@ -5732,9 +5743,9 @@ paths:
     post:
       x-required-scope: tasks:triage
       tags: [tasks]
-      summary: (ADR-187 — Designed) Send a task to triage with an explicit launch intent
+      summary: (ADR-187 — Implemented) Send a task to triage with an explicit launch intent
       description: |
-        (Designed — ADR-187 D8, `LOP-05`, `LOP-06`.) Scope `tasks:triage`. Wraps
+        (Implemented — ADR-187 D8, `LOP-05`, `LOP-06`.) Scope `tasks:triage`. Wraps
         `sendTaskToTriage` — qualification-only flags clear; explicit, dispatch-failure and unknown holds remain until an authorized human resolves them. Emits the
         `task.triage_requeued` domain event and the `triage_requeued` activity
         entry — and records `tasks.launch_intent` in the SAME transaction.
@@ -5744,7 +5755,8 @@ paths:
         `launch_mode='auto'`, whatever its `enqueue` says. Under
         `triage_then_launch` the verdict's `enqueue` may arm it, and C2 then
         launches through the standard preconditions. A human Launch click
-        ignores the intent. Returns the requeued task.
+        ignores the intent. Returns the requeue receipt (`ok`, `taskId`,
+        `launchIntent`, `triageStatus`).
 
         The project comes from `slug`; `taskId` is re-validated against it.
         User-owned and librarian tokens authorize the owner's live `editTask`
@@ -5779,7 +5791,19 @@ paths:
           description: Task re-queued for triage with its recorded `launchIntent`.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/TaskDTO" }
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok, taskId, launchIntent, triageStatus]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  taskId: { type: string, format: uuid }
+                  launchIntent:
+                    type: string
+                    enum: [triage_only, triage_then_launch]
+                  triageStatus:
+                    type: string
+                    nullable: true
         "401":
           $ref: "#/components/responses/TokenUnauthorized"
         "403":
@@ -16360,6 +16384,17 @@ components:
     AssistantAgentToolAuthorityOverride:
       type: object
       additionalProperties: false
+      description: Explicit tool or MCP allowlists imply strict enforcement. An empty MCP list denies every external MCP.
+      not:
+        type: object
+        required: [strictEnforcement]
+        anyOf:
+          - properties: { strictEnforcement: { type: boolean, enum: [false] } }
+            anyOf: &authorityLists
+              - required: [allowedTools]
+              - required: [allowedMcpServers]
+          - properties: { strictEnforcement: { type: boolean, enum: [true] } }
+            not: { anyOf: *authorityLists }
       properties:
         withheldOptionalMcps:
           type: array
@@ -23084,6 +23119,8 @@ components:
           launch_request_key_conflict,
           transfer_precondition_changed,
           resumed_worktree_missing,
+          writable_resume_snapshot_limit,
+          resumed_capability_evidence_unavailable,
           resumed_worktree_commit_changed,
           resumed_worktree_dirty_bytes_changed,
           writable_adapter_resume_unsupported,
@@ -26258,6 +26295,19 @@ components:
       type: object
       required: [question, schema]
       additionalProperties: false
+      description: |
+        Only assigned primary Runs accept continuation fields. Other sources
+        receive CONFIG with details.reason `continuation_requires_assigned_primary`.
+      anyOf:
+        - not:
+            anyOf:
+              - required: [continuationVersion]
+              - required: [continuationDisposition]
+              - required: [continuationInstruction]
+        - required: [requestKey]
+          properties:
+            requestKey: { type: string, pattern: '\S' }
+            reTriggerMode: { type: string, enum: [agent] }
       properties:
         question: { type: string, minLength: 1, maxLength: 10000 }
         schema:
@@ -26288,6 +26338,7 @@ components:
           type: string
           minLength: 1
           maxLength: 2000
+          pattern: '\S'
           description: "Optional bounded (1..2000 chars) untrusted continuation context frozen at ask creation."
     ExtHumanAskResponse:
       type: object

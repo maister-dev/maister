@@ -20,7 +20,9 @@ import {
   compiledInputValidator,
   installationPageInputs,
   isInstallationPageTool,
+  PUBLIC_OPERATION_KEY,
   toolSpecForToolset,
+  usesPublicOperationKey,
 } from "../specs";
 import { agentMemoryInput } from "../specs/memory-specs";
 import { operationSelector } from "../specs/stand-and-ops-specs";
@@ -76,6 +78,7 @@ function taskInputs(toolset?: "librarian") {
     task_create: compile("task_create"),
     task_creation_preview: compile("task_creation_preview"),
     task_update: compile("task_update"),
+    triage_set: compile("triage_set"),
   };
 }
 const publicTaskInputs = taskInputs();
@@ -94,20 +97,10 @@ export function validateDispatchArguments(opts: {
   if (internalList && !internalList.validator.safeParse(args).success)
     return configError(`Invalid ${name} arguments. ${internalList.spec.description}`);
   if (
-    (toolset === "personal-assistant" || toolset === "project-integration") &&
-    [
-      "task_create",
-      "task_update",
-      "triage_set",
-      "comment_create",
-      "relation_add",
-      "relation_remove",
-      "run_operator_message",
-      "gate_report",
-    ].includes(name) &&
+    usesPublicOperationKey(name, toolset) &&
     Object.hasOwn(args, "operationKey") &&
     (typeof args.operationKey !== "string" ||
-      !/^[A-Za-z0-9._:-]{8,128}$/.test(args.operationKey))
+      !PUBLIC_OPERATION_KEY.test(args.operationKey))
   )
     return configError("Invalid public operationKey");
 
@@ -299,7 +292,7 @@ export function validateDispatchArguments(opts: {
   )
     return configError("Unexpected task selection");
 
-  if (name === "task_create" || name === "task_creation_preview" || name === "task_update") {
+  if (name === "task_create" || name === "task_creation_preview" || name === "task_update" || name === "triage_set") {
     const validate = (librarian ? librarianTaskInputs : publicTaskInputs)[name];
 
     if (!validate(args).valid)

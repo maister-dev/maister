@@ -1776,7 +1776,8 @@
       "description": "Optional bounded (1..2000 chars) untrusted continuation context frozen at ask creation.",
       "type": "string",
       "minLength": 1,
-      "maxLength": 2000
+      "maxLength": 2000,
+      "pattern": "\\S"
     },
     "slug": {
       "type": "string"
@@ -1792,6 +1793,38 @@
     "taskId"
   ],
   "additionalProperties": false,
+  "if": {
+    "anyOf": [
+      {
+        "required": [
+          "continuationVersion"
+        ]
+      },
+      {
+        "required": [
+          "continuationDisposition"
+        ]
+      },
+      {
+        "required": [
+          "continuationInstruction"
+        ]
+      }
+    ]
+  },
+  "then": {
+    "required": [
+      "requestKey"
+    ],
+    "properties": {
+      "requestKey": {
+        "pattern": "\\S"
+      },
+      "reTriggerMode": {
+        "const": "agent"
+      }
+    }
+  },
   "definitions": {
     "__schema0": {
       "type": "object",

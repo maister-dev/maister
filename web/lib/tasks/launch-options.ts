@@ -15,7 +15,10 @@ import type { TaskLaunchLifecycle } from "./launch-v2-receipt";
 
 import { and, eq } from "drizzle-orm";
 
-import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
+import { supportsAssignedSessionResume } from "@/lib/acp-runners/adapter-support";
+import { requireLocalProjectPath } from "@/lib/project-source";
+import { listVisibleProjectBranches } from "@/lib/scratch-runs/project-git-visibility";
+import { taskLaunchBranchesVisible } from "./launch-agent-resolution";
 import { createAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
 import { loadAgentContext } from "@/lib/agents/launch-runtime";
 import { launchRefusal } from "./launch-refusal";
@@ -266,6 +269,21 @@ export async function taskLaunchOptionsSnapshot(
 
     return { settings, settingsToken: "expectedSettingsToken" in request ? request.expectedSettingsToken : null };
   })();
+  // Addressed sources belong to the selected supervisor. A local fixed source
+  // can be checked against visible refs without resolving or pinning HEAD.
+  if (
+    !placement && !useVersionedPlacement && row.project.sourceKind !== "remote" &&
+    settings.kind === "agent" && settings.workspace === "repo_read" &&
+    settings.agentSnapshot.workspaceRef
+  ) {
+    const branches = await listVisibleProjectBranches({
+      db, projectId, viewerUserId: null,
+      repoPath: requireLocalProjectPath(row.project.repoPath, "tasks/launch-options"),
+    });
+
+    if (!taskLaunchBranchesVisible(branches, settings.baseBranch))
+      throw launchRefusal("launch_target_unavailable", "PRECONDITION");
+  }
   const state = await taskLaunchPreviewState(db, row.task.id, purpose);
   const runners = await loadProjectRunnerCatalog(db, row.project, {
     executionHostId: effectiveSelection.executionHostId,
@@ -381,9 +399,7 @@ export async function taskLaunchOptionsSnapshot(
       ...(targetResolution.isAssignedPrimaryAgent
         ? (() => {
             const primaryAdapter = settings.sessions[0]?.runnerSnapshot.adapter;
-            const writableResumeSupported =
-              getAdapterSupportById(primaryAdapter ?? "")?.resumeStrategy ===
-              "session_resume";
+            const writableResumeSupported = supportsAssignedSessionResume(primaryAdapter);
 
             return {
               continuationSupport: {
@@ -391,7 +407,7 @@ export async function taskLaunchOptionsSnapshot(
                 writableResumeSupported,
                 notice: writableResumeSupported
                   ? null
-                  : "This adapter does not support verified session_resume for writable task sessions; human answers will be saved for a clean new attempt or explicit end.",
+                  : "This adapter cannot resume the same session after a question. The answer can be recorded without resuming.",
               },
             };
           })()

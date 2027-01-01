@@ -93,11 +93,7 @@ describe("MCP tool spec composition and argument normalization", () => {
       enum: ["resume", "record_only"],
     });
 
-    for (const chosenDisposition of [
-      "resume",
-      "new_attempt",
-      "record_only",
-    ] as const) {
+    for (const chosenDisposition of ["resume", "record_only"] as const) {
       const routed = resolveHitlRoute("hitl_respond", {
         runId: "run-1",
         hitlRequestId: "hitl-1",

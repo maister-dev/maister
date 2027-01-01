@@ -1,6 +1,12 @@
 import type { ResolvedRoute } from "./types";
 
+import { z } from "zod";
+
 import { encodePathSegment } from "../path-segment";
+
+const hitlRespondChosenDispositionSchema = z
+  .enum(["resume", "record_only"])
+  .optional();
 
 export function resolveHitlRoute(
   name: string,
@@ -107,7 +113,7 @@ export function resolveHitlRoute(
         response,
         confidence,
         additionalNote,
-        chosenDisposition,
+        chosenDisposition: rawChosenDisposition,
         reviewSourceFingerprint,
         reviewFeedbackFingerprint,
       } = args as {
@@ -117,10 +123,12 @@ export function resolveHitlRoute(
         response?: unknown;
         confidence?: number;
         additionalNote?: string;
-        chosenDisposition?: "resume" | "new_attempt" | "record_only";
+        chosenDisposition?: unknown;
         reviewSourceFingerprint?: string;
         reviewFeedbackFingerprint?: string;
       };
+      const chosenDisposition: "resume" | "record_only" | undefined =
+        hitlRespondChosenDispositionSchema.parse(rawChosenDisposition);
       const body: Record<string, unknown> = {};
 
       if (optionId !== undefined) body.optionId = optionId;

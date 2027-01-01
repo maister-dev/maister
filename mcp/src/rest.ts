@@ -133,7 +133,8 @@ export async function restResponseToToolError(res: Response,name?:string): Promi
     }
     const reviewUrl = body.details.reviewUrl;
     if (name === "task_complete" && res.status === 409 &&
-      details.reason === "non_code_acceptance_requires_session" &&
+      (details.reason === "non_code_acceptance_requires_session" ||
+        details.reason === "non_code_acceptance_required") &&
       typeof reviewUrl === "string" &&
       /^\/projects\/[A-Za-z0-9_-]{1,128}\/tasks\/[1-9][0-9]{0,9}$/.test(reviewUrl)) {
       details.reviewUrl = reviewUrl;

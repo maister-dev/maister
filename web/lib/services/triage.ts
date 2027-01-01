@@ -584,6 +584,7 @@ export async function sendTaskToTriageInTransaction(
       qualificationInputRevision: tasks.qualificationInputRevision,
       targetRevision: tasks.targetRevision,
       reassignmentConsent: tasks.reassignmentConsent,
+      launchIntent: tasks.launchIntent,
     })
     .from(tasks)
     .where(
@@ -658,6 +659,24 @@ export async function sendTaskToTriageInTransaction(
       );
     }
 
+    const requestedLaunchIntent = input.launchIntent ?? null;
+    const [recordedActivity] = await tx
+      .select({
+        actorId: taskActivity.actorId,
+        payload: taskActivity.payload,
+      })
+      .from(taskActivity)
+      .where(
+        and(
+          eq(taskActivity.taskId, input.taskId),
+          eq(taskActivity.projectId, input.projectId),
+          eq(taskActivity.eventKind, "triage_requeued"),
+          eq(taskActivity.actorId, input.actor.id),
+          sql`${taskActivity.payload}->>'idempotencyKey' = ${idempotencyKey}`,
+        ),
+      )
+      .limit(1);
+
     const existingConsent = current.reassignmentConsent as {
       actorUserId?: string;
       targetRevision?: number;
@@ -666,16 +685,27 @@ export async function sendTaskToTriageInTransaction(
       idempotencyKey?: string | null;
     } | null;
 
-    if (existingConsent?.idempotencyKey === idempotencyKey) {
-      const sameActor = existingConsent.actorUserId === input.actor.id;
+    if (
+      existingConsent?.idempotencyKey === idempotencyKey &&
+      existingConsent.actorUserId === input.actor.id
+    ) {
       const sameTargetRev =
         existingConsent.targetRevision === input.expectedTargetRevision;
       const sameInputRev =
         existingConsent.sourceInputRevision != null
           ? existingConsent.sourceInputRevision === input.expectedInputRevision
           : existingConsent.inputRevision === input.expectedInputRevision + 1;
+      const recordedPayload = (recordedActivity?.payload ?? null) as Record<
+        string,
+        unknown
+      > | null;
+      const sameLaunchIntent =
+        recordedPayload && "launchIntent" in recordedPayload
+          ? (recordedPayload.launchIntent ?? null) === requestedLaunchIntent
+          : input.launchIntent === undefined ||
+            current.launchIntent === input.launchIntent;
 
-      if (sameActor && sameTargetRev && sameInputRev) {
+      if (sameTargetRev && sameInputRev && sameLaunchIntent) {
         log.info(
           {
             taskId: input.taskId,
@@ -694,34 +724,22 @@ export async function sendTaskToTriageInTransaction(
       );
     }
 
-    const [recordedActivity] = await tx
-      .select({
-        actorId: taskActivity.actorId,
-        payload: taskActivity.payload,
-      })
-      .from(taskActivity)
-      .where(
-        and(
-          eq(taskActivity.taskId, input.taskId),
-          eq(taskActivity.projectId, input.projectId),
-          eq(taskActivity.eventKind, "triage_requeued"),
-          sql`${taskActivity.payload}->>'idempotencyKey' = ${idempotencyKey}`,
-        ),
-      )
-      .limit(1);
-
     if (recordedActivity) {
       const payload = (recordedActivity.payload ?? {}) as Record<
         string,
         unknown
       >;
-      const sameActor = recordedActivity.actorId === input.actor.id;
       const sameTargetRev =
         payload.targetRevision === input.expectedTargetRevision;
       const sameInputRev =
         payload.sourceInputRevision === input.expectedInputRevision;
+      const sameLaunchIntent =
+        "launchIntent" in payload
+          ? (payload.launchIntent ?? null) === requestedLaunchIntent
+          : input.launchIntent === undefined ||
+            current.launchIntent === input.launchIntent;
 
-      if (sameActor && sameTargetRev && sameInputRev) {
+      if (sameTargetRev && sameInputRev && sameLaunchIntent) {
         log.info(
           {
             taskId: input.taskId,
@@ -841,6 +859,7 @@ export async function sendTaskToTriageInTransaction(
           targetRevision: reassignmentConsent.targetRevision,
           sourceInputRevision: reassignmentConsent.sourceInputRevision,
           idempotencyKey: reassignmentConsent.idempotencyKey,
+          launchIntent: input.launchIntent ?? null,
         }
       : {},
   });

@@ -4056,7 +4056,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
-          description: Invalid runner/policy target, stale settings row, project mismatch, stale execution isolation settings revision (`isolation_settings_revision_changed`), or unavailable required isolation (`isolation_settings_unavailable`).
+          description: Invalid runner/policy target, stale settings row, stale task queue overrides (`task_queue_settings_changed`), project mismatch, stale execution isolation settings revision (`isolation_settings_revision_changed`), or unavailable required isolation (`isolation_settings_unavailable`).
           content:
             application/json:
               schema:
@@ -5873,6 +5873,12 @@ paths:
                   maxItems: 16
                   items: { $ref: "#/components/schemas/AgentScheduleBody" }
             example:
+              review:
+                installRevision: "01J8V9K2M3N4P5Q6R7S8T9U0VW"
+                linkId: "01J8V9K2M3N4P5Q6R7S8T9U0VX"
+                expectedRevision: 1
+                schedulesRevision: 1
+                impactDigest: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
               enabled: true
               branchBase: develop
               executionPolicyOverride:
@@ -6150,6 +6156,20 @@ paths:
               oneOf:
                 - type: object
                   additionalProperties: false
+                  description: |
+                    Direct launches use placement to choose a standalone agent host.
+                    Taskless Flow agents use project placement. Task helpers with a preview
+                    may supply a delivery policy and either executionHostId or placement.
+                  oneOf:
+                    - not:
+                        anyOf:
+                          - required: [expectedTaskRevision]
+                          - required: [expectedSettingsToken]
+                          - required: [deliveryPolicy]
+                          - required: [executionHostId]
+                          - required: [replacement]
+                    - required: [taskId, expectedTaskRevision, expectedSettingsToken]
+                      not: { required: [executionHostId, placement] }
                   properties:
                     taskId: { type: string, format: uuid }
                     runnerId: { type: string, minLength: 1, maxLength: 128 }
@@ -6181,10 +6201,7 @@ paths:
               schema: { type: string }
           content:
             application/json:
-              schema:
-                oneOf:
-                  - $ref: "#/components/schemas/AgentLaunchResult"
-                  - $ref: "#/components/schemas/TaskLaunchReceipt"
+              schema: { $ref: "#/components/schemas/ProjectAgentLaunchReceipt" }
             application/vnd.maister.task-launch.v2+json:
               schema: { $ref: "#/components/schemas/TaskLaunchReceiptV2" }
         "400":
@@ -6196,6 +6213,11 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "409":
           description: Launch precondition failed (`PRECONDITION`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: Launch body exceeds 64 KiB (`details.reason` is `json_body_too_large`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -12093,7 +12115,7 @@ paths:
             `allow_target_drift_forbidden`, `target_ref_changed`,
             `target_ref_missing`, `pr_not_open`, `pr_identity_mismatch`,
             `repository_identity_mismatch`, `protected_branch_forbidden`, and
-            `retained_branch_update_unsupported`. A protected dedicated branch
+            `workspace_branch_update_unsupported`. A protected dedicated branch
             returns `protected_publication_target`.
           content:
             application/json:
@@ -12300,17 +12322,24 @@ paths:
       tags: [runs]
       summary: (ADR-255 — Implemented) Preview authorized feedback and verified seed for Return for corrections
       description: |
-        Session-only (`requireActiveSession`). Requires project `editTask`,
-        `launchRun`, `readRepoFiles`, and current predecessor knowledge
-        disclosure (`authorizeRunKnowledgeDisclosure`). Builds a bounded
-        return-for-corrections preview for the latest primary project-agent Run
-        (in `Done` or `Review`), binding selected authorized feedback comments,
-        instructions, responsible attachment link, verified seed commit/snapshot
-        custody, destination, config fingerprint, and SHA-256 `previewDigest`
-        without mutating state. The optional JSON body is limited to 128 KiB.
-        Available feedback includes up to 50 recent review comments and 50 recent
-        task comments, plus explicitly selected authorized comments. An unavailable
-        selection fails with `409 CONFLICT` and `feedback_source_unavailable`.
+        Same-origin session-only (`requireActiveSession` + `assertInteractiveLaunchOrigin`).
+        Requires project `editTask`, `launchRun`, `readRepoFiles`, and current
+        predecessor knowledge disclosure (`authorizeRunKnowledgeDisclosure`);
+        unknown or hidden private scratch runs return `404` (`RunOrResourceNotFound`).
+        Builds a bounded return-for-corrections preview for the latest primary
+        project-agent Run (in `Done` or `Review`), binding task/target/link
+        revisions, selected authorized feedback comments, responsible attachment
+        link, verified seed commit/snapshot custody, branch continuation,
+        destination, config fingerprint, and reopen flag into SHA-256
+        `previewDigest` without mutating state. Free-form `instructions` is
+        accepted for formatting and 16 KiB UTF-8 size validation, but is
+        excluded from `previewDigest` so editing instructions does not
+        invalidate the preview digest (validated on submit and bound into the
+        `Idempotency-Key` replay digest). The optional JSON body is limited to
+        128 KiB. Available feedback includes up to 50 recent review comments and
+        50 recent task comments, plus explicitly selected authorized comments.
+        An unavailable selection fails with `409 CONFLICT` and
+        `feedback_source_unavailable`.
       operationId: previewAgentTaskReturn
       parameters:
         - name: runId
@@ -12482,14 +12511,19 @@ paths:
       description: |
         Requires a same-origin session, a JSON body of at most 128 KiB and `Idempotency-Key`
         header (`1..256` chars), fresh `editTask` + `launchRun` + `readRepoFiles`,
-        current knowledge disclosure, matching `expectedPreviewDigest`,
-        `expectedTaskRevision`, `expectedTargetRevision`, and explicit
-        `reopenCompletedTask: true` when returning a `Done` task. Atomically
-        transfers the single task reservation into one linked ordinary successor
-        intent (reopening `Done -> InFlight` with dependent re-gating, or
-        superseding a `Review` predecessor as `Abandoned` after verified
-        preservation while leaving prior `Done` rows and receipts immutable).
-        Helper/external agent comments cannot trigger this route.
+        current knowledge disclosure (unknown or hidden private scratch runs
+        return `404`), matching `expectedPreviewDigest` (pinning server state,
+        selected comments, seed, and branch continuation while excluding
+        free-form `instructions`), `expectedTaskRevision`,
+        `expectedTargetRevision`, and explicit `reopenCompletedTask: true` when
+        returning a `Done` task. `instructions` is validated on submit against
+        the 16 KiB UTF-8 total formatted feedback cap and bound into the
+        `Idempotency-Key` submission replay digest. Atomically transfers the
+        single task reservation into one linked ordinary successor intent
+        (reopening `Done -> InFlight` with dependent re-gating, or superseding a
+        `Review` predecessor as `Abandoned` after verified preservation while
+        leaving prior `Done` rows and receipts immutable). Helper/external agent
+        comments cannot trigger this route.
       operationId: submitAgentTaskReturn
       parameters:
         - name: runId
@@ -16364,6 +16398,11 @@ paths:
         "403": { $ref: "#/components/responses/Forbidden" }
         "404":
           description: "(ADR-181 — Implemented) Unknown run (`details.reason: run_not_found`) or a `private` project-scoped scratch run addressed by a non-author including global admins (`details.reason: run_unavailable`)."
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/MaisterErrorBody" }
+        "413":
+          description: Export body exceeds 16 KiB (`details.reason` is `json_body_too_large`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -47031,6 +47070,10 @@ components:
         triggerAttemptId: { type: string, minLength: 1, maxLength: 256 }
         requestAtLaunch:
           { type: string, nullable: true, minLength: 1, maxLength: 8000 }
+    ProjectAgentLaunchReceipt:
+      oneOf:
+        - $ref: "#/components/schemas/AgentLaunchResult"
+        - $ref: "#/components/schemas/TaskLaunchReceipt"
     AgentLaunchResult:
       type: object
       description: (M34 — Implemented) Result of an agent-run launch.
@@ -47044,12 +47087,10 @@ components:
           description: Present when queued over the agent budget.
         queueReason:
           type: string
-          enum: [host_pressured]
+          enum: [host_pressured, launch_execution_host_capacity, launch_execution_host_draining, launch_execution_host_unavailable, launch_attachment_capacity_wait]
           description: |
-            (Implemented — ADR-183) Present iff the run was queued because the
-            execution host reports outbox pressure (the manager's pressure
-            record is set); absent when it was queued by the budget alone. The
-            run starts when the host recovers.
+            Host pressure, host admission limits or a saturated project agent
+            attachment can queue the Run. Absent for a pool budget wait alone.
     ExecutionTarget:
       description: |
         (Implemented — ADR-255) Mutually exclusive task execution target selector.
@@ -47524,6 +47565,16 @@ components:
       type: object
       nullable: true
       additionalProperties: false
+      not:
+        type: object
+        required: [strictEnforcement]
+        anyOf:
+          - properties: { strictEnforcement: { type: boolean, enum: [false] } }
+            anyOf: &authorityLists
+              - required: [allowedTools]
+              - required: [allowedMcpServers]
+          - properties: { strictEnforcement: { type: boolean, enum: [true] } }
+            not: { anyOf: *authorityLists }
       description: |
         Null restores inherited grants. An object replaces the complete override.
         Required package MCPs cannot be withheld or excluded from the allowlist.
@@ -47850,6 +47901,12 @@ components:
             promotion-mode compatibility mapping.
         deliveryPolicyRestrictions:
           $ref: "#/components/schemas/ProjectDeliveryPolicyRestrictions"
+        expectedTaskQueueSettings:
+          description: |
+            With taskQueueSettings, compare the saved overrides before applying any
+            changes. Null expects no override. A mismatch returns 409 and leaves task
+            arms intact. Older clients omitting this field replace unconditionally.
+          allOf: [{ $ref: "#/components/schemas/TaskQueueSettings" }]
         taskQueueSettings:
           $ref: "#/components/schemas/TaskQueueSettings"
         brainEnabled:
@@ -49435,8 +49492,9 @@ components:
           pattern: ^[a-f0-9]{64}$
           description: |
             Binds task settings, runner catalog and placement to the displayed preview.
-            Null when the assigned agent is ineligible. The preview remains editable
-            but cannot authorize a launch.
+            Null when the assigned agent is ineligible, its settings cannot be
+            resolved or its fixed report source is absent from a verified branch
+            list. The preview remains editable but cannot authorize a launch.
         taskAgents:
           type: array
           items: { $ref: "#/components/schemas/TaskRunAgentOption" }
@@ -49456,7 +49514,10 @@ components:
                   type: boolean
                   description: The read-only agent's workspace reference determines the source branch.
                 deliveryObligation: { type: string, nullable: true, enum: [code_delivery, non_code_report, null] }
-                continuationSupport: { type: string, enum: [supported, resume_unsupported] }
+                continuationSupport:
+                  type: string
+                  enum: [supported, resume_unsupported]
+                  description: Verified same-session resume support on the selected adapter, including read-only and workspace-free agents.
         launchStatus:
           type: string
           nullable: true
@@ -49505,6 +49566,7 @@ components:
                   busy,
                   crashed,
                   target_ineligible,
+                  launch_target_unavailable,
                   delivery_policy_inconsistent,
                   target_terminal,
                   flagged,
@@ -53702,6 +53764,8 @@ components:
         - launch_request_key_conflict
         - transfer_precondition_changed
         - resumed_worktree_missing
+        - writable_resume_snapshot_limit
+        - resumed_capability_evidence_unavailable
         - resumed_worktree_commit_changed
         - resumed_worktree_dirty_bytes_changed
         - writable_adapter_resume_unsupported

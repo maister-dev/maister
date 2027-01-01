@@ -2045,20 +2045,16 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
     });
   });
 
-  it("triage_set leaves a non-numeric confidence string untouched (genuine bad input surfaces at the route, is not silently zeroed)", async () => {
-    mockOnce({ ok: true }, 200);
-
-    await dispatchTool({
+  it("triage_set rejects non-numeric confidence before projecting the verdict", async () => {
+    const refusal = await dispatchTool({
       name: "triage_set",
       args: { slug: "demo", taskId: "task-1", confidence: "high" },
       ctx: httpCtx,
       baseUrl: BASE_URL,
     });
 
-    // "high" is not a finite number → forwarded verbatim so the ext route
-    // returns a clear invalid_type error, rather than the seam turning it into
-    // NaN/0 and hiding the mistake.
-    expect(parsedBody(lastRequest().init)).toEqual({ confidence: "high" });
+    expect(refusal).toMatchObject({ isError: true, status: 422, code: "CONFIG" });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("relation_add coerces a stringified integer toNumber (the numeric normalization spans integer fields, not just confidence)", async () => {

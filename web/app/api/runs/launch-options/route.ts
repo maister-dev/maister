@@ -24,7 +24,7 @@ import {
   declaredFlowRunnerUnavailable,
   readFlowRunnerBinding,
 } from "@/lib/acp-runners/declared-flow-runner";
-import { getAdapterSupportById } from "@/lib/acp-runners/adapter-support";
+import { supportsAssignedSessionResume } from "@/lib/acp-runners/adapter-support";
 import {
   missingFlowCapability,
   readProjectCapabilityRefs,
@@ -94,7 +94,7 @@ import {
 import { detectAvailablePackageVersions } from "@/lib/local-packages/versions";
 import { getOpenRelationBlockers, visibleRelationProject } from "@/lib/social/relations";
 import { taskLaunchPreviewState } from "@/lib/tasks/launch-preview";
-import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
+import { resolveAgentTaskLaunchSettings, taskLaunchBranchesVisible } from "@/lib/tasks/launch-agent-resolution";
 import { resolveAssignedTaskLaunchSelection } from "@/lib/tasks/launch-target-assignment";
 import { explicitLaunchPlacement } from "@/lib/tasks/launch-placement-policy";
 import {
@@ -1014,20 +1014,10 @@ async function readLaunchOptions(
       : [{ slotKey: "default", runner: runnerCatalog.find(({ id }) => id === defaultResolution.runnerId) ?? null, workspace: assignedSettings?.workspace ?? "worktree" }],
     placement: placement ? { kind: "pinned", executionHostId: placement.selection.effectiveExecutionHostId } : null,
   }) : undefined;
-  const assignedAgentEffectiveRunner = assignedAgent
-    ? (runnerRows.find(
-        (runner: typeof platformAcpRunners.$inferSelect) =>
-          runner.id ===
-          (assignedAgent.runnerId ?? defaultResolution.runnerId),
-      ) ?? null)
-    : null;
   const assignedAgentContinuationSupport: "supported" | "resume_unsupported" =
-    assignedAgent?.workspace === "worktree" &&
-    assignedAgentEffectiveRunner &&
-    getAdapterSupportById(assignedAgentEffectiveRunner.adapter)
-      ?.resumeStrategy !== "session_resume"
-      ? "resume_unsupported"
-      : "supported";
+    supportsAssignedSessionResume(assignedSettings?.sessions[0]?.runnerSnapshot.adapter)
+      ? "supported"
+      : "resume_unsupported";
   const options = {
     ...launchPreview,
     ...(executionHostOptions ? { executionHostOptions } : {}),
@@ -1330,11 +1320,29 @@ async function finalizeLaunchOptions(
       ? captureTaskLaunchFlowAssetsFromRevision(previewFence.revision)
       : null,
   ]);
+  // An unavailable host can still accept deferred source verification. A
+  // complete listing that excludes the immutable source cannot be launched.
+  const missingFixedSource =
+    options.assignedAgent?.workspace === "repo_read" &&
+    options.assignedAgent.baseBranchFixed &&
+    !branchPage.branchesUnavailable &&
+    !taskLaunchBranchesVisible(branchPage.branches, options.defaultBaseBranch);
+
+  if (missingFixedSource) {
+    log.warn(
+      { taskId: viewer.taskId, projectId, hostId: branchHostId, reason: "launch_target_unavailable" },
+      "[FIX:AB27] fixed report source absent from visible branches",
+    );
+  }
+
   return {
     options: {
       ...options,
       ...await readLaunchTracking(db, projectId, viewer),
-      settingsToken:
+      launchability: missingFixedSource && options.launchability.launchable
+        ? { ...options.launchability, launchable: false, reason: "launch_target_unavailable" }
+        : options.launchability,
+      settingsToken: missingFixedSource ? null :
         versionedPreview?.settingsToken ??
         localPreview?.metadataToken ??
         bindTaskLaunchPlacementToken(

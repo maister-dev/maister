@@ -72,7 +72,10 @@ const upstream = createServer((req, res) => {
   }
   if (
     req.url === "/api/v1/ext/projects/demo/task-targets" ||
-    req.url === "/api/v1/ext/projects/demo/tasks/task-1/triage"
+    req.url === "/api/v1/ext/projects/demo/tasks/task-1/triage" ||
+    req.url === "/api/v1/ext/runs/assigned-run/hitl/assigned-ask/respond" ||
+    req.url === "/api/v1/ext/projects/demo/agents/team%3Adev/binding/preview" ||
+    req.url === "/api/v1/ext/projects/demo/agents/team%3Adev/binding"
   ) {
     let buffer = "";
     req.setEncoding("utf8");
@@ -84,7 +87,20 @@ const upstream = createServer((req, res) => {
         body: buffer.length ? JSON.parse(buffer) : undefined,
       });
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ ok: true }));
+      if (req.url === "/api/v1/ext/projects/demo/agents/team%3Adev/binding" && req.method === "PATCH") {
+        res.end(JSON.stringify({
+          operationId: "op-http-1",
+          status: "stored",
+          nativeKind: "agent_binding",
+          nativeId: "link-1",
+        }));
+      } else if (req.url === "/api/v1/ext/projects/demo/agents/team%3Adev/binding/preview") {
+        res.end(JSON.stringify({ impactDigest: "d".repeat(64), blockers: [], allowed: true }));
+      } else if (req.url === "/api/v1/ext/runs/assigned-run/hitl/assigned-ask/respond") {
+        res.end(JSON.stringify({ answerState: "delivered", answeredVia: "personal_token" }));
+      } else {
+        res.end(JSON.stringify({ ok: true }));
+      }
     });
     return;
   }
@@ -262,6 +278,187 @@ it("exposes task_target_list and forwards structured routing and legacy triage_s
     route: "/api/v1/ext/projects/demo/tasks/task-1/triage",
     body: { flowId: "bugfix", enqueue: false },
   });
+});
+
+it("forwards hitl_respond chosenDisposition and P6/P7 agent binding fields over Streamable HTTP while rejecting new_attempt locally", async () => {
+  for (const [idx, chosenDisposition] of (["resume", "record_only"] as const).entries()) {
+    const res = await post({
+      jsonrpc: "2.0",
+      id: 60 + idx,
+      method: "tools/call",
+      params: {
+        name: "hitl_respond",
+        arguments: {
+          runId: "assigned-run",
+          hitlRequestId: "assigned-ask",
+          response: { answers: { next: chosenDisposition } },
+          chosenDisposition,
+        },
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).not.toContain('"isError":true');
+    expect(capturedCalls.at(-1)).toEqual({
+      method: "POST",
+      route: "/api/v1/ext/runs/assigned-run/hitl/assigned-ask/respond",
+      body: {
+        response: { answers: { next: chosenDisposition } },
+        chosenDisposition,
+      },
+    });
+  }
+
+  const beforeInvalid = capturedCalls.length;
+  const rejected = await post({
+    jsonrpc: "2.0",
+    id: 62,
+    method: "tools/call",
+    params: {
+      name: "hitl_respond",
+      arguments: {
+        runId: "assigned-run",
+        hitlRequestId: "assigned-ask",
+        response: { answers: { next: "restart" } },
+        chosenDisposition: "new_attempt",
+      },
+    },
+  });
+
+  expect(rejected.status).toBe(200);
+  expect(await rejected.text()).toContain('"isError":true');
+  expect(capturedCalls).toHaveLength(beforeInvalid);
+
+  const p6p7Fields = {
+    selectedSkillPins: [
+      {
+        packageName: "team",
+        attachmentId: "att-1",
+        packageInstallId: "inst-1",
+        resolvedRevision: "rev-1",
+        bundleId: "bundle-1",
+        slug: "review-code",
+        treeDigest: "a".repeat(64),
+      },
+    ],
+    toolAuthorityOverride: {
+      allowedTools: ["Read", "Grep"],
+      strictEnforcement: true,
+    },
+    nativeSubagentPolicy: "forbidden",
+    deliveryPolicyOverride: {
+      strategy: "pull_request",
+      trigger: "manual",
+      targetBranch: "main",
+    },
+  };
+
+  // Agent binding tools are exposed on the personal-assistant Streamable HTTP profile.
+  const reservation = createServer();
+  const profilePort = await listen(reservation);
+
+  await new Promise<void>((resolve, reject) =>
+    reservation.close((error) => (error ? reject(error) : resolve())),
+  );
+  const apiPort = (upstream.address() as { port: number }).port;
+  const personalHttp = spawn(
+    process.execPath,
+    [fileURLToPath(new URL("../../dist/main.js", import.meta.url))],
+    {
+      env: {
+        NODE_ENV: "production",
+        MCP_HOST: "127.0.0.1",
+        MCP_PORT: String(profilePort),
+        MAISTER_MCP_TOOLSET: "personal-assistant",
+        MAISTER_API_BASE_URL: `http://127.0.0.1:${apiPort}`,
+      },
+    },
+  );
+
+  personalHttp.stdout?.resume();
+  personalHttp.stderr?.resume();
+
+  try {
+    await vi.waitFor(
+      async () => {
+        if (personalHttp.exitCode !== null)
+          throw new Error("personal-assistant MCP HTTP exited early");
+        expect((await fetch(`http://127.0.0.1:${profilePort}/health`)).status).toBe(
+          200,
+        );
+      },
+      { timeout: 5000 },
+    );
+
+    const postPersonal = (payload: object) =>
+      fetch(`http://127.0.0.1:${profilePort}/mcp`, {
+        method: "POST",
+        headers: { ...headers, authorization: "Bearer personal-agent-http" },
+        body: JSON.stringify(payload),
+      });
+
+    const previewRes = await postPersonal({
+      jsonrpc: "2.0",
+      id: 63,
+      method: "tools/call",
+      params: {
+        name: "agent_binding_preview",
+        arguments: {
+          slug: "demo",
+          agentId: "team:dev",
+          action: "update",
+          installRevision: "inst-1",
+          linkId: "link-1",
+          expectedRevision: 2,
+          schedulesRevision: 1,
+          ...p6p7Fields,
+        },
+      },
+    });
+
+    expect(previewRes.status).toBe(200);
+    expect(await previewRes.text()).not.toContain('"isError":true');
+    expect(capturedCalls.at(-1)).toMatchObject({
+      method: "POST",
+      route: "/api/v1/ext/projects/demo/agents/team%3Adev/binding/preview",
+      body: expect.objectContaining(p6p7Fields),
+    });
+
+    const updateRes = await postPersonal({
+      jsonrpc: "2.0",
+      id: 64,
+      method: "tools/call",
+      params: {
+        name: "agent_update",
+        arguments: {
+          slug: "demo",
+          agentId: "team:dev",
+          installRevision: "inst-1",
+          impactDigest: "d".repeat(64),
+          operationKey: "agent-update-http-p6-01",
+          linkId: "link-1",
+          expectedRevision: 2,
+          schedulesRevision: 1,
+          ...p6p7Fields,
+        },
+      },
+    });
+
+    expect(updateRes.status).toBe(200);
+    expect(await updateRes.text()).not.toContain('"isError":true');
+    expect(capturedCalls.at(-1)).toMatchObject({
+      method: "PATCH",
+      route: "/api/v1/ext/projects/demo/agents/team%3Adev/binding",
+      body: expect.objectContaining(p6p7Fields),
+    });
+  } finally {
+    if (personalHttp.exitCode === null) {
+      const closed = once(personalHttp, "close");
+
+      personalHttp.kill();
+      await closed;
+    }
+  }
 });
 
 it("preserves snapshot pagination for the legacy HTTP catalog", async () => {

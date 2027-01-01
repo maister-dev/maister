@@ -105,6 +105,8 @@ export async function launchAgentDrivenFlowRun(
     );
 
   if (!taskId) {
+    if (input.placement)
+      throw new MaisterError("CONFIG", "Taskless Flow agents use the project host placement policy");
     if (input.trigger.source === "manual" && !input.parentRunId) {
       const placement = await interactiveProjectPlacementPolicy(
         db,

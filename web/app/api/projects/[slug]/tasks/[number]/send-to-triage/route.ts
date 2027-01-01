@@ -75,6 +75,13 @@ export async function POST(
     const parsedBody = parsed.data;
 
     const headerIdempotencyKey = req.headers.get("idempotency-key")?.trim();
+
+    if (headerIdempotencyKey && headerIdempotencyKey.length > 128) {
+      return NextResponse.json(
+        { code: "CONFIG", message: "Invalid idempotency-key header" },
+        { status: 422 },
+      );
+    }
     const idempotencyKey =
       parsedBody.idempotencyKey ??
       (headerIdempotencyKey && headerIdempotencyKey.length > 0

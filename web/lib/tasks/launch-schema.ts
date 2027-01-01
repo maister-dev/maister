@@ -134,7 +134,7 @@ const placementField = { placement: taskLaunchPlacementSchema.optional() };
 const externalTaskLaunchV2Fields = taskLaunchFieldsSchema.extend(placementField);
 const taskLaunchV2Fields = interactiveFields.extend(placementField);
 type PlacementFields = z.infer<typeof externalTaskLaunchV2Fields>;
-function validateV2Placement(value: Pick<PlacementFields, "placement" | "executionHostId">, ctx: z.RefinementCtx): void {
+export function validateV2Placement(value: Pick<PlacementFields, "placement" | "executionHostId">, ctx: z.RefinementCtx): void {
   if (value.placement && value.executionHostId)
     ctx.addIssue({ code: "custom", path: ["placement"], message: "Specify one host placement policy" });
 }

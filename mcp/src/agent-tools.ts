@@ -2,6 +2,7 @@ import type { ToolSpec } from "./specs/types";
 
 import { z } from "zod";
 
+import { agentAuthorityInputError } from "../../runtime/agent-tool-authority";
 import { encodePathSegment } from "./path-segment";
 import { eventWebhookPath } from "./rest";
 
@@ -22,11 +23,16 @@ const skillPin=z.strictObject({
 });
 const capabilityRef=z.string().min(1).max(128).regex(/^(?!\.$)(?!.*\.\.)[A-Za-z0-9._-]+$/);
 const uniqueEntries=(entries:string[]):boolean=>new Set(entries).size===entries.length;
+const authorityLists = { anyOf: [{ required: ["allowedTools"] }, { required: ["allowedMcpServers"] }] };
 const toolAuthorityOverride=z.strictObject({
-  withheldOptionalMcps:z.array(capabilityRef).max(64).refine(uniqueEntries).optional(),
-  allowedTools:z.array(z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:/-]+$/)).max(128).refine(uniqueEntries).optional(),
-  allowedMcpServers:z.array(capabilityRef).max(64).refine(uniqueEntries).optional(),
+  withheldOptionalMcps:z.array(capabilityRef).max(64).refine(uniqueEntries).meta({ uniqueItems: true }).optional(),
+  allowedTools:z.array(z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:/-]+$/)).min(1).max(128).refine(uniqueEntries).meta({ uniqueItems: true }).optional(),
+  allowedMcpServers:z.array(capabilityRef).max(64).refine(uniqueEntries).meta({ uniqueItems: true }).optional(),
   strictEnforcement:z.boolean().optional(),
+}).refine((value) => !agentAuthorityInputError(value)).meta({
+  if: authorityLists,
+  then: { properties: { strictEnforcement: { const: true } } },
+  else: { properties: { strictEnforcement: { const: false } } },
 });
 const deliveryPolicyOverride=z.strictObject({
   strategy:z.enum(["merge","rebase_merge","pull_request","ai_rebase_merge","publish_branch"]).optional(),

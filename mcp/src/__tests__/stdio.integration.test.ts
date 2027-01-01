@@ -394,6 +394,7 @@ describe("MCP stdio wire contract", () => {
       toolset?: string;
       askHumanOrigin?: string;
       askHumanVersion?: string;
+      nativeAskOwner?: "task";
       installationScopes?: readonly string[];
     }>,
   ): Promise<Client> {
@@ -468,6 +469,28 @@ describe("MCP stdio wire contract", () => {
       if (req.url === "/api/v1/ext/runs/flow/operator-message") {
         res.writeHead(202).end(JSON.stringify({ runId: "flow", outcome: "refused_requires_rework" }));
         return;
+      }
+      if (req.headers.authorization === "Bearer mai_assigned_wire") {
+        if (req.url === "/api/v1/ext/runs/run-assigned/hitl/ask-assigned/respond") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(r1Answer));
+          return;
+        }
+        if (req.url === "/api/v1/ext/projects/demo/agents/team%3Adev/binding/preview") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ impactDigest: "d".repeat(64), blockers: [], allowed: true }));
+          return;
+        }
+        if (req.url === "/api/v1/ext/projects/demo/agents/team%3Adev/binding" && req.method === "PATCH") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({
+            operationId: "op-agent-1",
+            status: "stored",
+            nativeKind: "agent_binding",
+            nativeId: "link-1",
+          }));
+          return;
+        }
       }
       if (req.headers.authorization === "Bearer mai_r1_wire") {
         const question = {
@@ -1480,6 +1503,33 @@ describe("MCP stdio wire contract", () => {
       const mixed = { ...clear, flowId: "core:dev" };
       expect(validateUpdate(mixed).valid).toBe(false);
       expect((await peer.callTool({ name: "task_update", arguments: mixed })).isError).toBe(true);
+      const conflicting = { slug: task.slug, taskId: "task", flowId: "core:dev", executionTarget: clear.executionTarget };
+      expect(validateInput("triage_set")(conflicting).valid).toBe(false);
+      expect((await peer.callTool({ name: "triage_set", arguments: conflicting })).isError).toBe(true);
+      for (const [name, fields] of [["task_create", task], ["task_update", clear]] as const) {
+        const validate = validateInput(name);
+        for (const operationKey of ["short", "invalid key", "x".repeat(129)]) {
+          const args = { ...fields, operationKey };
+
+          expect(validate(args).valid).toBe(false);
+          expect((await peer.callTool({ name, arguments: args })).isError).toBe(true);
+        }
+        expect(validate({ ...fields, operationKey: "stable:1" }).valid).toBe(true);
+      }
+      const attach = {
+        slug: task.slug, agentId: "team:dev", installRevision: "install", enabled: true,
+        impactDigest: "a".repeat(64), expectedAbsent: true, operationKey: "attach:1",
+      };
+      const validateAttach = validateInput("agent_attach");
+      for (const toolAuthorityOverride of [
+        { allowedTools: [] }, { allowedTools: ["Read"], strictEnforcement: false },
+        { allowedMcpServers: [], strictEnforcement: false }, { strictEnforcement: true },
+      ]) {
+        const args = { ...attach, toolAuthorityOverride };
+
+        expect(validateAttach(args).valid).toBe(false);
+        expect((await peer.callTool({ name: "agent_attach", arguments: args })).isError).toBe(true);
+      }
       expect(requests).toHaveLength(before);
       await peer.callTool({ name: "task_update", arguments: clear });
       expect(requests).toHaveLength(before + 1);
@@ -1487,6 +1537,12 @@ describe("MCP stdio wire contract", () => {
         method: "PATCH", url: "/api/v1/ext/projects/demo/tasks/task",
         body: { title: clear.title, expectedTargetRevision: 0, executionTarget: clear.executionTarget },
       });
+      const toolAuthorityOverride = { allowedMcpServers: [], strictEnforcement: true };
+      const args = { ...attach, toolAuthorityOverride };
+
+      expect(validateAttach(args).valid).toBe(true);
+      await peer.callTool({ name: "agent_attach", arguments: args });
+      expect(requests.at(-1)).toMatchObject({ method: "POST", body: { toolAuthorityOverride } });
     } finally {
       await closeClient(peer);
     }
@@ -1642,6 +1698,36 @@ describe("MCP stdio wire contract", () => {
         }),
       },
     ]);
+  });
+
+  it.each([undefined, "task"] as const)("publishes assigned continuation constraints for task asks with media owner %s", async (nativeAskOwner) => {
+    const peer = await connectClient({ token: "mai_wire_test", nativeAskOwner });
+
+    try {
+      const { tools } = await peer.listTools();
+      const ask = tools.find((tool) => tool.name === "ask_human");
+
+      if (!ask) throw new Error("Missing task ask_human tool");
+      const validate = new AjvJsonSchemaValidator().getValidator(ask.inputSchema);
+      const base = {
+        slug: "demo", taskId: "task-1", question: "Which target?",
+        schema: { schemaVersion: 1, fields: [{ name: "target", type: "string", required: true }] },
+      };
+      const assigned = { ...base, continuationVersion: 1, requestKey: "turn-1" };
+
+      expect(validate({ ...base, reTriggerMode: "triage" }).valid).toBe(true);
+      expect(validate({ ...assigned, continuationDisposition: "record_only" }).valid).toBe(true);
+      for (const invalid of [
+        { ...base, continuationVersion: 1 }, { ...assigned, requestKey: "  " },
+        { ...base, continuationDisposition: "resume" },
+        { ...assigned, reTriggerMode: "triage" },
+        { ...base, requestKey: "turn", reTriggerMode: "triage", continuationDisposition: "resume" },
+        { ...base, requestKey: "turn", reTriggerMode: "triage", continuationInstruction: "Continue" },
+        { ...assigned, continuationInstruction: " \t " },
+      ]) expect(validate(invalid).valid).toBe(false);
+    } finally {
+      await closeClient(peer);
+    }
   });
 
   it("routes Scratch questions exclusively through the scoped endpoint", async () => {
@@ -2069,5 +2155,153 @@ describe("MCP stdio wire contract", () => {
 
     expect(refused.isError).toBe(true);
     expect(requests).toHaveLength(count);
+  });
+
+  it("forwards hitl_respond chosenDisposition and P6/P7 agent binding fields over compiled stdio while rejecting new_attempt locally", async () => {
+    const peer = await connectClient({
+      token: "mai_assigned_wire",
+      toolset: "personal-assistant",
+    });
+
+    try {
+      const listed = await peer.listTools();
+      const hitlRespondTool = listed.tools.find(
+        (tool) => tool.name === "hitl_respond",
+      );
+      const validateHitlRespond = new AjvJsonSchemaValidator().getValidator(
+        hitlRespondTool!.inputSchema,
+      );
+
+      expect(
+        validateHitlRespond({
+          runId: "run-assigned",
+          hitlRequestId: "ask-assigned",
+          chosenDisposition: "resume",
+        }).valid,
+      ).toBe(true);
+      expect(
+        validateHitlRespond({
+          runId: "run-assigned",
+          hitlRequestId: "ask-assigned",
+          chosenDisposition: "record_only",
+        }).valid,
+      ).toBe(true);
+      expect(
+        validateHitlRespond({
+          runId: "run-assigned",
+          hitlRequestId: "ask-assigned",
+          chosenDisposition: "new_attempt",
+        }).valid,
+      ).toBe(false);
+
+      for (const chosenDisposition of ["resume", "record_only"] as const) {
+        const reply = await peer.callTool({
+          name: "hitl_respond",
+          arguments: {
+            runId: "run-assigned",
+            hitlRequestId: "ask-assigned",
+            response: { answers: { next: chosenDisposition } },
+            chosenDisposition,
+          },
+        });
+
+        expect(reply.isError).not.toBe(true);
+        expect(requests.at(-1)).toMatchObject({
+          method: "POST",
+          url: "/api/v1/ext/runs/run-assigned/hitl/ask-assigned/respond",
+          authorization: "Bearer mai_assigned_wire",
+          body: {
+            response: { answers: { next: chosenDisposition } },
+            chosenDisposition,
+          },
+        });
+      }
+
+      const beforeInvalid = requests.length;
+      const rejected = await peer.callTool({
+        name: "hitl_respond",
+        arguments: {
+          runId: "run-assigned",
+          hitlRequestId: "ask-assigned",
+          response: { answers: { next: "restart" } },
+          chosenDisposition: "new_attempt",
+        },
+      });
+
+      expect(rejected.isError).toBe(true);
+      expect(requests).toHaveLength(beforeInvalid);
+
+      const p6p7Fields = {
+        selectedSkillPins: [
+          {
+            packageName: "team",
+            attachmentId: "att-1",
+            packageInstallId: "inst-1",
+            resolvedRevision: "rev-1",
+            bundleId: "bundle-1",
+            slug: "review-code",
+            treeDigest: "a".repeat(64),
+          },
+        ],
+        toolAuthorityOverride: {
+          allowedTools: ["Read", "Grep"],
+          strictEnforcement: true,
+        },
+        nativeSubagentPolicy: "forbidden",
+        deliveryPolicyOverride: {
+          strategy: "pull_request",
+          trigger: "manual",
+          targetBranch: "main",
+        },
+      };
+
+      const preview = await peer.callTool({
+        name: "agent_binding_preview",
+        arguments: {
+          slug: "demo",
+          agentId: "team:dev",
+          action: "update",
+          installRevision: "inst-1",
+          linkId: "link-1",
+          expectedRevision: 2,
+          schedulesRevision: 1,
+          ...p6p7Fields,
+        },
+      });
+
+      expect(preview.isError).not.toBe(true);
+      expect(requests.at(-1)).toMatchObject({
+        method: "POST",
+        url: "/api/v1/ext/projects/demo/agents/team%3Adev/binding/preview",
+        authorization: "Bearer mai_assigned_wire",
+        body: expect.objectContaining(p6p7Fields),
+      });
+
+      const updated = await peer.callTool({
+        name: "agent_update",
+        arguments: {
+          slug: "demo",
+          agentId: "team:dev",
+          installRevision: "inst-1",
+          impactDigest: "d".repeat(64),
+          operationKey: "agent-update-p6-p7-01",
+          linkId: "link-1",
+          expectedRevision: 2,
+          schedulesRevision: 1,
+          ...p6p7Fields,
+        },
+      });
+
+      expect(updated.isError).not.toBe(true);
+      expect(requests.at(-1)).toMatchObject({
+        method: "PATCH",
+        url: "/api/v1/ext/projects/demo/agents/team%3Adev/binding",
+        authorization: "Bearer mai_assigned_wire",
+        operationKey: "agent-update-p6-p7-01",
+        body: expect.objectContaining(p6p7Fields),
+      });
+    } finally {
+      await closeClient(peer);
+    }
   });
 });

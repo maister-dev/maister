@@ -7,7 +7,7 @@ import type {
   TaskLaunchInputV2Snapshot,
 } from "./launch-types";
 
-import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 
 import { hitlRequests, projects, taskClarifications, tasks } from "@/lib/db/schema";
 import {
@@ -118,6 +118,126 @@ export async function loadTaskQualificationMaterial(
       })),
     },
   };
+}
+
+/** Batched reader for qualification inputs across multiple tasks (eliminates N+1 loops). */
+export async function loadTaskQualificationMaterials(
+  db: Db,
+  taskIds: readonly string[],
+): Promise<
+  Map<
+    string,
+    {
+      task: typeof tasks.$inferSelect;
+      snapshot: TaskLaunchInputV1Snapshot;
+    }
+  >
+> {
+  const materials = new Map<
+    string,
+    {
+      task: typeof tasks.$inferSelect;
+      snapshot: TaskLaunchInputV1Snapshot;
+    }
+  >();
+
+  if (taskIds.length === 0) return materials;
+  const uniqueIds = [...new Set(taskIds)];
+  const ownerRows = await db
+    .select({
+      task: tasks,
+      defaultTarget: projects.mainBranch,
+      repoPath: projects.repoPath,
+      executionHostSourceRevision: projects.executionHostSourceRevision,
+    })
+    .from(tasks)
+    .innerJoin(projects, eq(projects.id, tasks.projectId))
+    .where(inArray(tasks.id, uniqueIds));
+
+  if (ownerRows.length === 0) return materials;
+
+  const clarificationRows = await db
+    .select({
+      taskId: taskClarifications.taskId,
+      id: taskClarifications.id,
+      question: taskClarifications.question,
+      status: taskClarifications.status,
+      answer: taskClarifications.answer,
+      answeredAt: taskClarifications.answeredAt,
+      supersededAt: taskClarifications.supersededAt,
+    })
+    .from(taskClarifications)
+    .where(
+      and(
+        inArray(
+          taskClarifications.taskId,
+          ownerRows.map((row) => row.task.id),
+        ),
+        eq(taskClarifications.blocking, true),
+      ),
+    )
+    .orderBy(asc(taskClarifications.taskId), asc(taskClarifications.seq));
+
+  const clarificationsByTask = new Map<
+    string,
+    Array<Omit<(typeof clarificationRows)[number], "taskId">>
+  >();
+
+  for (const row of clarificationRows) {
+    const list = clarificationsByTask.get(row.taskId) ?? [];
+
+    if (list.length < 1001) {
+      const { taskId: _taskId, ...item } = row;
+
+      list.push(item);
+      clarificationsByTask.set(row.taskId, list);
+    }
+  }
+
+  for (const row of ownerRows) {
+    const clarifications = clarificationsByTask.get(row.task.id) ?? [];
+
+    if (clarifications.length > 1000) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Task input exceeds the supported clarification bound",
+        {
+          details: {
+            reason: "qualification_input_limit",
+            projectId: row.task.projectId,
+            taskId: row.task.id,
+            maximum: 1000,
+          },
+        },
+      );
+    }
+
+    materials.set(row.task.id, {
+      task: row.task,
+      snapshot: {
+        version: 1,
+        projectId: row.task.projectId,
+        taskId: row.task.id,
+        number: row.task.number,
+        title: row.task.title,
+        prompt: row.task.prompt,
+        statementRevision: row.task.statementRevision,
+        sourceVersion: row.task.qualificationSourceVersion,
+        ...(row.repoPath === null
+          ? { repositoryRevision: row.executionHostSourceRevision.toString() }
+          : {}),
+        target: row.task.baseBranch ?? row.defaultTarget,
+        deliveryTarget: row.task.targetBranch ?? row.defaultTarget,
+        clarifications: clarifications.map((item) => ({
+          ...item,
+          answeredAt: item.answeredAt?.toISOString() ?? null,
+          supersededAt: item.supersededAt?.toISOString() ?? null,
+        })),
+      },
+    });
+  }
+
+  return materials;
 }
 
 /** Capture exactly the answered context projected into execution, including nonblocking answers. */

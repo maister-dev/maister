@@ -10,6 +10,10 @@ import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { projects } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import {
+  isJsonBodyTooLargeError,
+  readOptionalBoundedJson,
+} from "@/lib/http/bounded-json";
 import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
 import { decodeRouteParam } from "@/lib/route-params";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
@@ -28,30 +32,33 @@ import {
 } from "@/lib/tasks/launch-http";
 import { isIsolationLaunchReason } from "@/lib/tasks/launch-reason";
 import { wakeAcceptedTaskLaunch } from "@/lib/tasks/launch-wake";
-import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
+import { taskLaunchPlacementSchema, validateV2Placement } from "@/lib/tasks/launch-schema";
 import { privateJson } from "@/lib/api/private-json";
 import { projectRoutedManualAssignmentRequestSchema } from "@/lib/specialist-assignments/intake-types";
 import { submitProjectRoutedManualAssignment } from "@/lib/specialist-assignments/project-routed-manual-intake";
 
-const legacyBodySchema = z
-  .object({
-    taskId: z.string().guid().optional(),
-    runnerId: z.string().min(1).max(128).optional(),
-    workspace: z.enum(["none", "repo_read", "worktree"]).optional(),
-    deliveryPolicy: storedDeliveryPolicySchema.optional(),
-    executionHostId: z.string().min(1).max(128).optional(),
-    placement: taskLaunchPlacementSchema.optional(),
-    expectedTaskRevision: z.number().int().nonnegative().optional(),
-    expectedSettingsToken: z.string().min(1).max(256).optional(),
-    replacement: z.strictObject({
-      requestId: z.string().guid(),
-      expectedStateVersion: z.number().int().positive(),
-    }).optional(),
-  })
-  .strict();
+const directBodySchema = z.strictObject({
+  taskId: z.string().guid().optional(),
+  runnerId: z.string().min(1).max(128).optional(),
+  workspace: z.enum(["none", "repo_read", "worktree"]).optional(),
+  placement: taskLaunchPlacementSchema.optional(),
+});
+
+const reviewedHelperBodySchema = directBodySchema.extend({
+  taskId: z.string().guid(),
+  deliveryPolicy: storedDeliveryPolicySchema.optional(),
+  executionHostId: z.string().min(1).max(128).optional(),
+  expectedTaskRevision: z.number().int().nonnegative(),
+  expectedSettingsToken: z.string().min(1).max(256),
+  replacement: z.strictObject({
+    requestId: z.string().guid(),
+    expectedStateVersion: z.number().int().positive(),
+  }).optional(),
+}).superRefine(validateV2Placement);
 
 const bodySchema = z.union([
-  legacyBodySchema,
+  directBodySchema,
+  reviewedHelperBodySchema,
   projectRoutedManualAssignmentRequestSchema,
 ]);
 
@@ -78,27 +85,28 @@ export async function POST(
       .where(eq(projects.slug, slug));
     const project = projectRows[0];
 
-    if (!project || project.archivedAt) {
+    if (!project) {
       throw new MaisterError("PRECONDITION", `project not found: ${slug}`);
     }
 
     await requireProjectAction(project.id, "launchRun");
 
-    let body: z.infer<typeof bodySchema> = {};
-
-    const raw = await req.text();
-
-    if (raw.trim() !== "") {
-      const parsed = bodySchema.safeParse(JSON.parse(raw));
-
-      if (!parsed.success) {
-        throw new MaisterError(
-          "CONFIG",
-          `invalid POST body: ${parsed.error.message}`,
-        );
-      }
-      body = parsed.data;
+    if (project.archivedAt) {
+      throw new MaisterError("PRECONDITION", `project not found: ${slug}`);
     }
+
+    const rawBody = await readOptionalBoundedJson(req, 64 * 1024, {
+      requireContentType: false,
+    });
+    const parsed = bodySchema.safeParse(rawBody);
+
+    if (!parsed.success) {
+      throw new MaisterError(
+        "CONFIG",
+        `invalid POST body: ${parsed.error.message}`,
+      );
+    }
+    const body: z.infer<typeof bodySchema> = parsed.data;
 
     if ("schemaVersion" in body) {
       const receipt = await submitProjectRoutedManualAssignment(
@@ -127,12 +135,10 @@ export async function POST(
       trigger: { source: "manual" as const },
     };
 
-    if (body.replacement && !body.taskId)
-      throw new MaisterError("CONFIG", "A helper replacement requires the original task");
     if (body.taskId) {
       // Preview-backed submissions can be retries after the attachment changed.
       // Admission verifies live agent eligibility only for a new decision.
-      if (body.expectedTaskRevision !== undefined && body.expectedSettingsToken) {
+      if ("expectedSettingsToken" in body) {
         await assertAgentTaskProject(db, project.id, body.taskId);
         const principal = await interactiveTaskLaunchPrincipal();
         const metadata = {
@@ -202,8 +208,6 @@ export async function POST(
           "Read the task launch preview before launching this agent",
           { details: { reason: "launch_request_upgrade_required" } },
         );
-      if (body.replacement)
-        throw new MaisterError("CONFIG", "Only task launch requests can be replaced");
     }
     const result = await launchAgentRun(input);
 
@@ -234,6 +238,16 @@ export async function POST(
       { status: 202 },
     );
   } catch (err) {
+    if (err instanceof MaisterError && isJsonBodyTooLargeError(err)) {
+      return NextResponse.json(
+        {
+          code: err.code,
+          message: err.message,
+          details: { reason: "json_body_too_large" },
+        },
+        { status: 413 },
+      );
+    }
     if (err instanceof SyntaxError) {
       return agentsErrorResponse(
         new MaisterError("CONFIG", `invalid JSON body: ${err.message}`),

@@ -1040,7 +1040,9 @@ REST and MCP `ask_human` require a per-turn `requestKey` of 1–128 characters.
 The versioned contract accepts `continuationVersion: 1`,
 `continuationDisposition: resume | new_attempt | record_only | human_choice`
 (default `resume`) and an optional untrusted `continuationInstruction` of
-1–2,000 characters. A versioned ask also requires a key. Assigned asks reject
+1–2,000 characters. A versioned ask also requires a key. An agent outside
+the assigned primary role receives 422 `continuation_requires_assigned_primary`
+if it supplies continuation fields. Assigned asks reject
 `reTriggerMode: triage`. Scoped forms exclude task continuation fields.
 
 An active question returns 201 on creation or 200 on an authorized replay.

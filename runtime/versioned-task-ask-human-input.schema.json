@@ -93,6 +93,38 @@
     "taskId"
   ],
   "additionalProperties": false,
+  "if": {
+    "anyOf": [
+      {
+        "required": [
+          "continuationVersion"
+        ]
+      },
+      {
+        "required": [
+          "continuationDisposition"
+        ]
+      },
+      {
+        "required": [
+          "continuationInstruction"
+        ]
+      }
+    ]
+  },
+  "then": {
+    "required": [
+      "requestKey"
+    ],
+    "properties": {
+      "requestKey": {
+        "pattern": "\\S"
+      },
+      "reTriggerMode": {
+        "const": "agent"
+      }
+    }
+  },
   "definitions": {
     "__schema0": {
       "type": "object",
@@ -2361,7 +2393,8 @@
     "__schema102": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 2000
+      "maxLength": 2000,
+      "pattern": "\\S"
     }
   }
 }

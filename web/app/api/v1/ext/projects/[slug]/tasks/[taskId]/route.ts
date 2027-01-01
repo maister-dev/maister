@@ -22,19 +22,39 @@ import { actorUserIdForToken, socialActorForToken } from "@/lib/tokens/verify";
 const ENDPOINT_TASK_GET = "GET /api/v1/ext/projects/[slug]/tasks/[taskId]";
 const ENDPOINT_TASK_PATCH = "PATCH /api/v1/ext/projects/[slug]/tasks/[taskId]";
 
-const patchBodySchema = z
-  .object({
-    title: z.string().min(1).optional(),
-    prompt: z.string().min(1).optional(),
-    executionTarget: executionTargetSchema.optional(),
-    expectedRevision: z.number().int().nonnegative().optional(),
-    expectedTargetRevision: z.number().int().nonnegative().optional(),
-  })
-  .strict();
+const patchBodyFields = {
+  title: z.string().min(1).optional(),
+  prompt: z.string().min(1).optional(),
+  executionTarget: executionTargetSchema.optional(),
+  expectedRevision: z.number().int().nonnegative().optional(),
+  expectedTargetRevision: z.number().int().nonnegative().optional(),
+};
 
-const nativeBodySchema = patchBodySchema.extend({
-  selection: updateSelection.optional(),
-});
+const patchBodySchema = z
+  .object(patchBodyFields)
+  .strict()
+  .refine(
+    (body) =>
+      body.title !== undefined ||
+      body.prompt !== undefined ||
+      body.executionTarget !== undefined,
+    "at least one of title, prompt, or executionTarget is required",
+  );
+
+const nativeBodySchema = z
+  .object({
+    ...patchBodyFields,
+    selection: updateSelection.optional(),
+  })
+  .strict()
+  .refine(
+    (body) =>
+      body.title !== undefined ||
+      body.prompt !== undefined ||
+      body.executionTarget !== undefined ||
+      body.selection !== undefined,
+    "at least one of title, prompt, executionTarget, or selection is required",
+  );
 
 type RouteParams = { params: Promise<{ slug: string; taskId: string }> };
 

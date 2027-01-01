@@ -11,6 +11,7 @@ import Ajv from "ajv";
 import addFormats from "ajv-formats";
 
 import { HITL_RESPOND_REASONS } from "../web/lib/hitl-response-contract.ts";
+import { agentAuthorityInputError } from "../runtime/agent-tool-authority.ts";
 
 import {
   validateAsyncApi,
@@ -411,6 +412,46 @@ test("note edits attach exact sources and repository selections pin an indexed s
   assert.equal(valid({ kind: "run_result", id: "run" }), false);
   assert.equal(valid({ kind: "run", id: "run", revision: 2 }), false);
   assert.equal(valid({ kind: "personal", id: "private", revision: 1 }), false);
+});
+
+test("web and external attachment grants agree with the agent authority rules", () => {
+  for (const [file, name] of [
+    ["web", "AgentToolAuthorityOverride"],
+    ["external/operations", "AssistantAgentToolAuthorityOverride"],
+  ]) {
+    const valid = schemaValidator(readContract(`../docs/api/${file}.openapi.yaml`), file, name);
+    for (const allowedTools of [undefined, [], ["Read"]]) {
+      for (const allowedMcpServers of [undefined, [], ["design"]]) {
+        for (const strictEnforcement of [undefined, false, true]) {
+          const grant = { allowedTools, allowedMcpServers, strictEnforcement };
+
+          assert.equal(valid(grant), agentAuthorityInputError(grant) === null, JSON.stringify({ file, grant }));
+        }
+      }
+    }
+  }
+});
+
+test("external questions keep legacy triage separate from assigned continuations", () => {
+  const external = readContract("../docs/api/external/operations.openapi.yaml");
+  const validate = schemaValidator(draft7Schema(external), "task-ask", "ExtHumanAskBody");
+  const base = {
+    question: "Which target?",
+    schema: { schemaVersion: 1, fields: [{ name: "target", type: "string" }] },
+  };
+  const assigned = { ...base, continuationVersion: 1, requestKey: "turn-1" };
+
+  assertValidExample(validate, { ...base, reTriggerMode: "triage" });
+  assertValidExample(validate, { ...assigned, continuationDisposition: "record_only" });
+  for (const invalid of [
+    { ...base, continuationVersion: 1 },
+    { ...base, continuationDisposition: "resume" },
+    { ...assigned, requestKey: " " },
+    { ...assigned, continuationInstruction: " \n " },
+    { ...assigned, reTriggerMode: "triage" },
+    { ...base, requestKey: "turn", reTriggerMode: "triage", continuationDisposition: "resume" },
+    { ...base, requestKey: "turn", reTriggerMode: "triage", continuationInstruction: "Continue" },
+  ]) assert.equal(validate(invalid), false, JSON.stringify(invalid));
 });
 
 test("interactive runner drafts remain exclusive to the browser contract", () => {

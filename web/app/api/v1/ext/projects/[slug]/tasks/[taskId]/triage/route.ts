@@ -31,7 +31,7 @@ import {
   validateVerdictRefs,
 } from "@/lib/services/triage";
 import { projectWrite, taskDestination } from "@/lib/tokens/project-write";
-import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
+import { handleExt, httpStatusForExtError } from "@/lib/tokens/ext-handler";
 import { socialActorForToken } from "@/lib/tokens/verify";
 
 const { tasks } = schemaModule;
@@ -306,7 +306,7 @@ export async function POST(
                   ? { details: { reason: error.details.reason } }
                   : {}),
               },
-              { status: httpStatusForExtCode(error.code) },
+              { status: httpStatusForExtError(error) },
             );
           throw error;
         }
@@ -398,7 +398,7 @@ export async function POST(
         if (isMaisterError(err)) {
           return NextResponse.json(
             { code: err.code, message: err.message },
-            { status: httpStatusForExtCode(err.code) },
+            { status: httpStatusForExtError(err) },
           );
         }
         throw err;

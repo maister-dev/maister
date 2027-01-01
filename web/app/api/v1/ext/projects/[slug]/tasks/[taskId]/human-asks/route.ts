@@ -11,7 +11,6 @@ import { readBoundedJson } from "@/lib/http/bounded-json";
 import { createOrActivateAgentQuestion } from "@/lib/services/agent-question";
 import {
   SCOPED_HUMAN_ASK_MAX_BYTES,
-  STRUCTURED_ASK_VERSION_UNAVAILABLE,
   validateTaskHumanAskBody,
 } from "@/lib/services/agent-question-contract";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
@@ -153,6 +152,7 @@ export async function POST(
             taskId,
             sourceRunId: ctx.actor.boundRunId,
             sourceAgentId: ctx.actor.agentId,
+            sourceTokenId: ctx.actor.tokenId,
             question: body.question,
             schema: body.schema,
             reTriggerMode: body.reTriggerMode,
@@ -208,9 +208,7 @@ export async function POST(
             message: error.message,
             ...(typeof error.details?.reason === "string"
               ? { details: { reason: error.details.reason } }
-              : error.details?.reason === STRUCTURED_ASK_VERSION_UNAVAILABLE
-                ? { details: { reason: STRUCTURED_ASK_VERSION_UNAVAILABLE } }
-                : {}),
+              : {}),
           },
           { status },
         );

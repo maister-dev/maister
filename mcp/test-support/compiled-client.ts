@@ -41,6 +41,7 @@ export async function connectCompiledMcp(input: {
   toolset?: string;
   askHumanOrigin?: string;
   askHumanVersion?: string;
+  nativeAskOwner?: "task";
   installationScopes?: readonly string[];
 }): Promise<{ client: Client; close: () => Promise<void> }> {
   const mcpRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -66,6 +67,7 @@ export async function connectCompiledMcp(input: {
       ...(input.askHumanVersion === undefined
         ? {}
         : { MAISTER_SCOPED_ASK_VERSION: input.askHumanVersion }),
+      ...(input.nativeAskOwner && { MAISTER_NATIVE_MEDIA_ASK_OWNER: input.nativeAskOwner }),
       ...(input.installationScopes === undefined
         ? {}
         : { MAISTER_INSTALLATION_SCOPES: input.installationScopes.join(",") }),

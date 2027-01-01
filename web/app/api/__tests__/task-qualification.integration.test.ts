@@ -794,6 +794,19 @@ it("binds queue edits to a structured triage request key without requiring an HT
     expect.soft(validate(invalid), JSON.stringify(invalid)).toBe(false);
   }
   extContract("ExtTriageBody", request);
+  await database.pool.query("UPDATE agent_project_links SET enabled=false WHERE id=$1", [fx.manualLink.linkId]);
+  const disabled = await submit({
+    ...request, requestKey: randomUUID(),
+    routing: { ...request.routing, attachmentId: fx.manualLink.linkId },
+  });
+
+  expect(disabled.status).toBe(422);
+  expect(await disabled.json()).toMatchObject({ code: "PRECONDITION", details: { reason: "target_ineligible" } });
+  const stale = await submit({ ...request, requestKey: randomUUID(), expectedTargetRevision: 100 });
+
+  expect(stale.status).toBe(409);
+  expect(await stale.json()).toMatchObject({ code: "CONFLICT", details: { reason: "qualification_routing_changed" } });
+  expect((await queueState()).activities).toBe(0);
   const first = await submit(request);
 
   expect(first.status).toBe(200);
