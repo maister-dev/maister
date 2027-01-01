@@ -26,7 +26,7 @@ import {
 
 import { createTask } from "@/lib/services/tasks";
 import { retryDigest } from "@/lib/agents/retry-digest";
-import { pushBranch } from "@/lib/worktree/remotes";
+import { publicationRepositoryDigest, pushBranch } from "@/lib/worktree/remotes";
 import { MaisterError } from "@/lib/errors";
 import {
   artifactInstances,
@@ -322,6 +322,33 @@ async function seedBranchDelivery() {
 
 describe("publish branch delivery", () => {
   const branch = "feature/ABC-12-fix-login-redirect";
+
+  it("changes only the reviewed remote ref on creation, update and rejected lease", async () => {
+    const run = await seeded({ status: "Review" });
+    const refs = () => gitIn(repo.remote, ["for-each-ref", "--format=%(refname) %(objectname)"]);
+    const initial = await refs();
+    const head = await gitIn(run.worktree, ["rev-parse", "HEAD"]);
+    const request = {
+      projectRepoPath: repo.parent, remote: "origin", branch: run.branch, remoteBranch: "assignment",
+      repositoryDigest: await publicationRepositoryDigest(repo.parent, "origin"),
+    };
+    const expected = (commit: string) => `refs/heads/assignment ${commit}\n${initial}`;
+
+    expect(request.repositoryDigest).toBeTruthy();
+    await gitIn(repo.parent, ["config", "push.followTags", "true"]);
+    await gitIn(repo.parent, ["config", "push.recurseSubmodules", "on-demand"]);
+    await gitIn(repo.parent, ["tag", "-a", "unrelated", "-m", "not reviewed", head]);
+    await pushBranch({ ...request, sourceCommit: head, force: true, leaseSha: null });
+    expect(await refs()).toBe(expected(head));
+
+    const next = await commitFile(run.worktree, "fix.txt", "next", "correction");
+
+    await expect(pushBranch({ ...request, sourceCommit: next, requireExistingLeaseSha: repo.baseSha }))
+      .rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await refs()).toBe(expected(head));
+    await pushBranch({ ...request, sourceCommit: next, requireExistingLeaseSha: head });
+    expect(await refs()).toBe(expected(next));
+  });
 
   it.each(["with suffix", "without suffix"])(
     "pins local Git publication %s across an origin change to another bare repository",

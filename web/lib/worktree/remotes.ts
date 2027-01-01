@@ -242,7 +242,10 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       repo,
       "push",
       ...leaseArgs,
-      ...(requireCreation ? ["--porcelain", "--no-follow-tags", "--recurse-submodules=no"] : []),
+      // Only the requested ref may change, even if Git rejects its lease.
+      "--no-follow-tags",
+      "--recurse-submodules=no",
+      ...(requireCreation ? ["--porcelain"] : []),
       ...(setUpstream ? ["--set-upstream"] : []),
       "--end-of-options",
       destination.name,
