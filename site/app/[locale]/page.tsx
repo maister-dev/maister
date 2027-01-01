@@ -191,7 +191,7 @@ export default async function LandingPage({
             <Logo />
           </Link>
 
-          <nav aria-label="Primary" className="primary-nav">
+          <nav aria-label={content.nav.primaryLabel} className="primary-nav">
             <a href="#why">{content.nav.why}</a>
             <a href="#product">{content.nav.product}</a>
             <a href="#workflow">{content.nav.workflow}</a>
@@ -316,7 +316,7 @@ export default async function LandingPage({
               <article key={item.after} className="change-card">
                 <div className="change-state-row">
                   <span className="card-index">0{index + 1}</span>
-                  <span className="change-state is-before">{item.before}</span>
+                  <span className="change-state">{item.before}</span>
                   <span aria-hidden="true" className="change-arrow">
                     →
                   </span>

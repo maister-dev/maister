@@ -36,6 +36,7 @@ type LandingContent = {
     description: string;
   };
   nav: {
+    primaryLabel: string;
     why: string;
     product: string;
     workflow: string;
@@ -249,6 +250,7 @@ const CONTENT = {
         "Self-hosted workspace for team delivery flows, platform and project AI agents with persistent memory, multi-project Spaces, and distributed multi-host supervisors.",
     },
     nav: {
+      primaryLabel: "Primary",
       why: "Why MAIster",
       product: "Product",
       workflow: "How it works",
@@ -390,7 +392,7 @@ const CONTENT = {
           id: "portfolio",
           label: "Portfolio",
           title: "All projects and active workspaces at a glance.",
-          body: "See connected repositories, active branches, readiness across all five ACP harnesses, and pending decisions on one screen without opening a terminal.",
+          body: "See connected repositories, active branches, readiness across all six ACP harnesses, and pending decisions on one screen without opening a terminal.",
           alt: "MAIster portfolio showing project cards with active workspaces, runner readiness, and the launch button",
         },
         {
@@ -843,6 +845,7 @@ const CONTENT = {
         "Платформа на ваших серверах для процессов разработки (Flow), платформенных и проектных ИИ-агентов с накопительной памятью, мультипроектных Пространств и распределённого запуска на нескольких супервизорах.",
     },
     nav: {
+      primaryLabel: "Основная навигация",
       why: "Зачем MAIster",
       product: "Обзор",
       workflow: "Как работает",
@@ -984,7 +987,7 @@ const CONTENT = {
           id: "portfolio",
           label: "Портфель",
           title: "Все проекты и активные рабочие копии сразу на виду.",
-          body: "Подключённые репозитории, активные ветки, готовность всех пяти харнессов ACP и счётчик решений, ждущих вашего ответа, собраны на одном экране без терминала.",
+          body: "Подключённые репозитории, активные ветки, готовность всех шести харнессов ACP и счётчик решений, ждущих вашего ответа, собраны на одном экране без терминала.",
           alt: "Портфель MAIster: карточки проектов с активными рабочими копиями, готовностью агентов и кнопкой запуска",
         },
         {
