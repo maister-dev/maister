@@ -1918,7 +1918,7 @@ Produce a bounded spec.`);
       "string",
     );
     // A decision about revision 1 must not follow a later retained result.
-    await insertAgentRunResultRow({
+    await completion.insertAgentRunResultRow({
       runId: reportRunId, revision: 2, contract, schemaSha256: AGENT_TASK_CONTRACT_SHA256,
       producerRef: reportAgentId, value: { ...reportValue, summary: "Revised specification" },
     });

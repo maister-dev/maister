@@ -14,6 +14,7 @@ import {
 } from "@/lib/run-results/agent-task-schema";
 import { previewAgentTaskReturn } from "@/lib/tasks/return-for-corrections";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -137,7 +138,7 @@ async function seedDeliveredAgentRun(): Promise<{
     deliveryObligation: "code_delivery",
   };
 
-  await db.insert(schema.tasks).values({
+  await insertAssignedTask(db, {
     id: taskId,
     projectId: fx.projectId,
     number: num,
@@ -478,11 +479,14 @@ describe("POST /api/runs/[runId]/return", () => {
     }
   });
 
-  it("hides unknown runs and hidden private scratch runs with 404 BEFORE Idempotency-Key and body validation", async () => {
+  it("hides missing, private and inaccessible runs with 404 BEFORE Idempotency-Key and body validation", async () => {
+    const { runId: deliveredRunId } = await seedDeliveredAgentRun();
+
     for (const [runId, userId] of [
       [randomUUID(), fx.memberAId],
       [fx.privateScratchRunId, fx.memberBId],
       [fx.privateScratchRunId, fx.outsiderId],
+      [deliveredRunId, fx.outsiderId],
     ] as const) {
       const res = await callReturnSubmit({
         runId,
@@ -492,27 +496,26 @@ describe("POST /api/runs/[runId]/return", () => {
       });
 
       expect(res.status).toBe(404);
-      expect(res.body).toMatchObject({
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      expect(res.body).toEqual({
         code: "PRECONDITION",
-        details: { reason: "run_unavailable" },
+        message: "Run not found",
       });
     }
   });
 
-  it("enforces project authorization (403) for viewers and outsiders BEFORE Idempotency-Key and body checks", async () => {
+  it("enforces project authorization (403) for viewers BEFORE Idempotency-Key and body checks", async () => {
     const { runId } = await seedDeliveredAgentRun();
 
-    for (const userId of [fx.viewerId, fx.outsiderId]) {
-      const res = await callReturnSubmit({
-        runId,
-        userId,
-        idempotencyKey: null,
-        rawBody: "{",
-      });
+    const res = await callReturnSubmit({
+      runId,
+      userId: fx.viewerId,
+      idempotencyKey: null,
+      rawBody: "{",
+    });
 
-      expect(res.status).toBe(403);
-      expect(res.body).toMatchObject({ code: "UNAUTHORIZED" });
-    }
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({ code: "UNAUTHORIZED" });
   });
 
   it("validates Idempotency-Key (422), bounded body size (413), and strict body schema (422)", async () => {

@@ -24,6 +24,7 @@ import {
   testPlatformRunnerRow,
   testRunnerSnapshot,
 } from "@/lib/__tests__/runner-fixtures";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
@@ -119,7 +120,7 @@ async function seedPrimaryAgentRun(opts: {
     runnerOverrideId: runnerId,
     taskParticipation: "manual",
   });
-  await db.insert(schema.tasks).values({
+  await insertAssignedTask(db, {
     id: taskId,
     projectId,
     number: 1,

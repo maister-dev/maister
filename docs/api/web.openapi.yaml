@@ -12839,11 +12839,11 @@ paths:
       tags: [runs]
       summary: (ADR-255 — Implemented) Preview authorized feedback and verified seed for Return for corrections
       description: |
-        Missing and private conversation Runs both return 404 PRECONDITION with message "Run not found".
+        Missing, private and inaccessible Runs return the same `404` before input validation.
+        A project viewer without correction permissions receives `403`.
         Same-origin session-only (`requireActiveSession` + `assertInteractiveLaunchOrigin`).
         Requires project `editTask`, `launchRun`, `readRepoFiles`, and current
-        predecessor knowledge disclosure (`authorizeRunKnowledgeDisclosure`);
-        unknown or hidden private scratch runs return `404` (`RunOrResourceNotFound`).
+        predecessor knowledge disclosure (`authorizeRunKnowledgeDisclosure`).
         Builds a bounded return-for-corrections preview for the latest primary
         project-agent Run (in `Done` or `Review`), binding task/target/link
         revisions, selected authorized feedback comments, responsible attachment
@@ -13001,7 +13001,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/RunOrResourceNotFound"
+          $ref: "#/components/responses/ReturnRunNotFound"
         "409":
           description: Precondition or conflict (e.g. non-latest Run, unverified disclosure).
           content:
@@ -13027,11 +13027,11 @@ paths:
       tags: [runs]
       summary: (ADR-255 — Implemented) Submit Return for corrections and create one linked successor attempt
       description: |
-        Missing and private conversation Runs both return 404 PRECONDITION with message "Run not found".
+        Missing, private and inaccessible Runs return the same `404` before input validation.
+        A project viewer without correction permissions receives `403`.
         Requires a same-origin session, a JSON body of at most 128 KiB and `Idempotency-Key`
         header (`1..256` chars), fresh `editTask` + `launchRun` + `readRepoFiles`,
-        current knowledge disclosure (unknown or hidden private scratch runs
-        return `404`), matching `expectedPreviewDigest` (pinning server state,
+        current knowledge disclosure, matching `expectedPreviewDigest` (pinning server state,
         selected comments, seed, and branch continuation while excluding
         free-form `instructions`), `expectedTaskRevision`,
         `expectedTargetRevision`, and explicit `reopenCompletedTask: true` when
@@ -13107,7 +13107,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          $ref: "#/components/responses/RunOrResourceNotFound"
+          $ref: "#/components/responses/ReturnRunNotFound"
         "409":
           description: Stale preview/revision, unpreserved seed, missing reopen confirmation, or competing reservation.
           content:
@@ -38821,6 +38821,20 @@ components:
             code: PRECONDITION
             message: Run is unavailable
             details: { reason: run_unavailable }
+    ReturnRunNotFound:
+      description: Missing Run, private conversation, hidden scratch Run or project inaccessible to the caller.
+      headers:
+        Cache-Control:
+          schema: { type: string, enum: ["private, no-store"] }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code, message]
+            properties:
+              code: { type: string, enum: [PRECONDITION] }
+              message: { type: string, enum: ["Run not found"] }
     RunOrResourceNotFound:
       description: |
         (Implemented — ADR-236) Resource not found (`NotFoundBody`) OR a `private`

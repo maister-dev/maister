@@ -1548,10 +1548,21 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     expect(task.launchMode).toBe("auto");
     const principal = await interactiveTaskLaunchPrincipal();
     const expectedSettingsToken = await taskLaunchSettingsToken(client, taskId);
-    const launch = () => acceptInteractiveTaskLaunch(client, principal, {
-      taskId, expectedSettingsToken,
-      expectedTaskRevision: task.revision, expectedTargetRevision: task.targetRevision,
-    }, randomUUID());
+    await using cleanup = new AsyncDisposableStack();
+    const launch = async () => {
+      const receipt = await acceptInteractiveTaskLaunch(client, principal, {
+        taskId, expectedSettingsToken,
+        expectedTaskRevision: task.revision, expectedTargetRevision: task.targetRevision,
+      }, randomUUID());
+
+      // Project opt-out leaves manual work queued. Deferral can advance its version.
+      cleanup.defer(async () => {
+        const { stateVersion } = await readIntent(receipt.intentId);
+        await cancelInteractiveTaskLaunch(client, principal, receipt.intentId,
+          { expectedStateVersion: stateVersion }, randomUUID());
+      });
+      return receipt;
+    };
     const queued = first === "defer" || second === "defer" ? await launch() : null;
     const writers = {
       async settings() {

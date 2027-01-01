@@ -1641,13 +1641,15 @@ it("IT-DTA-09 wakes authorized open pages on target-only task edits and particip
     [linkId, agentId, fx.project, foreignLinkId, fx.foreignProject],
   );
 
-  // The shared fixture owns a legacy Review decision that retargeting invalidates.
+  // Keep the legacy Review decision intact and remove witnesses with their owning tasks.
   const independentTask = randomUUID();
+  const foreignTask = randomUUID();
 
   await pool.query(
     `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
-     VALUES ($1, $2, 999, 'Unstarted task', 'p', $3, 'Backlog', 'Backlog')`,
-    [independentTask, fx.project, fx.flow],
+     VALUES ($1, $2, 999, 'Unstarted task', 'p', $3, 'Backlog', 'Backlog'),
+            ($4, $5, 999, 'Foreign task', 'p', $6, 'Backlog', 'Backlog')`,
+    [independentTask, fx.project, fx.flow, foreignTask, fx.foreignProject, fx.foreignFlow],
   );
   const response = await GET(scopedRequest(controller));
   const reader = response.body!.getReader();
@@ -1791,7 +1793,7 @@ it("IT-DTA-09 wakes authorized open pages on target-only task edits and particip
     );
 
     expect(stale.rowCount).toBe(0);
-    await changeAssignment(fx.foreignTask, {
+    await changeAssignment(foreignTask, {
       flowId: null,
       assignedAgentLinkId: foreignLinkId,
     });
@@ -1849,12 +1851,7 @@ it("IT-DTA-09 wakes authorized open pages on target-only task edits and particip
        ON CONFLICT DO NOTHING`,
       [randomUUID(), fx.project, fx.member],
     );
-    await pool.query("DELETE FROM tasks WHERE id = $1", [independentTask]);
-    await changeAssignment(fx.foreignTask, {
-      flowId: fx.foreignFlow,
-      assignedAgentLinkId: null,
-    });
-    await pool.query("UPDATE tasks SET target_source = 'legacy' WHERE id = $1", [fx.foreignTask]);
+    await pool.query("DELETE FROM tasks WHERE id IN ($1, $2)", [independentTask, foreignTask]);
     await pool.query(`DELETE FROM agent_project_links WHERE id IN ($1, $2)`, [
       linkId,
       foreignLinkId,

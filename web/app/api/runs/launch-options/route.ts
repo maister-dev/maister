@@ -1217,7 +1217,9 @@ async function readLaunchOptions(
       allowAgentAutoLaunch: resolveAllowAgentAutoLaunch({
         taskQueueSettings: project.taskQueueSettings ?? null,
       }),
-      linkTaskParticipation: attachmentEligibilityMap.get(savedTask.assignedAgentLinkId)?.taskParticipation ?? null,
+      linkTaskParticipation: savedTask.assignedAgentLinkId
+        ? attachmentEligibilityMap.get(savedTask.assignedAgentLinkId)?.taskParticipation ?? null
+        : null,
       qualificationFreshness: launchPreview.qualification?.freshness ?? null,
       activeIntentReason: activeIntent?.blockerReason ?? null,
       activeIntentState: activeIntent?.state ?? null,

@@ -12,6 +12,7 @@ import {
   buildAgentTaskContract,
 } from "@/lib/run-results/agent-task-schema";
 import { issueToken } from "@/lib/tokens/issue";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -242,7 +243,7 @@ async function seedNonCodeReportTask(): Promise<{
   const taskNumber = ++taskNumberCounter;
   const contract = buildAgentTaskContract();
 
-  await db.insert(schema.tasks).values({
+  await insertAssignedTask(db, {
     id: taskId,
     projectId: fx.projectAId,
     number: taskNumber,

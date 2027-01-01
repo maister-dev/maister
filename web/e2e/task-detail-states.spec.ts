@@ -495,7 +495,9 @@ test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DA
 
       try {
         await work.goto(`/work?project=${fx.projectSlug}&stage=${stage}`);
-        const row = work.getByTestId("work-row").filter({
+        const visibleWork = work.getByRole("main").filter({ visible: true });
+        const row = visibleWork.getByTestId("work-row").filter({
+          visible: true,
           has: work.locator(`a[href="/projects/${fx.projectSlug}/tasks/${seeded.number}"]`),
         });
 

@@ -1,10 +1,13 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import path from "node:path";
 
 import { test, expect, type Page, type Response } from "@playwright/test";
+import { drizzle } from "drizzle-orm/node-postgres";
 
-import { singleValue } from "./_seed/db";
+import { insertAssignedTask } from "../test-support/assigned-task";
+import { singleValue, withE2EDb } from "./_seed/db";
 import { launchAssignedTask, readReturnLaunchReceipt, waitForTaskLaunchRun } from "./_seed/task-launch";
 import { waitForTaskAgentPrompt } from "./_seed/task-agent-launch";
 import { STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
@@ -212,16 +215,30 @@ test.describe("run git panel (ADR-181)", () => {
 
   test("reviews a fresh correction snapshot and rechecks its head before archive", async ({ page }) => {
     const fx = loadRunFixture("workbenchGit");
-    const taskId = await singleValue<string>(
-      `INSERT INTO tasks (id, project_id, number, title, prompt, status, stage,
-                         assigned_agent_link_id, target_revision, target_source)
-       SELECT gen_random_uuid(), project_id, 3, 'Archive the reviewed checkout', prompt,
-              'Backlog', 'Backlog', assigned_agent_link_id, 1, 'explicit'
-       FROM tasks WHERE id=$1 RETURNING id AS value`,
-      [fx.continuation.taskId],
-    );
+    const taskId = randomUUID();
 
-    if (!taskId) throw new Error("Missing task for workbench archive");
+    await withE2EDb(async (pool) => {
+      const { rows: [source] } = await pool.query<{
+        projectId: string;
+        prompt: string;
+        assignedAgentLinkId: string;
+      }>(
+        `SELECT project_id AS "projectId", prompt, assigned_agent_link_id AS "assignedAgentLinkId"
+         FROM tasks WHERE id=$1 AND assigned_agent_link_id IS NOT NULL`,
+        [fx.continuation.taskId],
+      );
+      if (!source) throw new Error("Missing assigned task for workbench archive");
+      await insertAssignedTask(drizzle(pool), {
+        ...source,
+        id: taskId,
+        number: 3,
+        title: "Archive the reviewed checkout",
+        status: "Backlog",
+        stage: "Backlog",
+        targetRevision: 1,
+        targetSource: "explicit",
+      });
+    });
     const first = await launchAssignedTask(page, taskId);
     const base = await deliverReviewCommit(first, fx.continuation.mainBaseSha, "Checkout for archive");
 

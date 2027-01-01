@@ -12,6 +12,7 @@ import {
   AGENT_TASK_CONTRACT_SHA256,
   buildAgentTaskContract,
 } from "@/lib/run-results/agent-task-schema";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -293,7 +294,7 @@ beforeAll(async () => {
     deliveryObligation: "code_delivery",
   };
 
-  await db.insert(schema.tasks).values({
+  await insertAssignedTask(db, {
     id: fx.eligibleTaskId,
     projectId: fx.projectId,
     number: 2,
@@ -484,13 +485,14 @@ describe("POST /api/runs/[runId]/return-preview", () => {
     }
   });
 
-  it("returns 404 for unknown runs and hidden private scratch runs BEFORE body parsing", async () => {
+  it("returns 404 for missing, private and inaccessible runs BEFORE body parsing", async () => {
     const hugeMalformed = "x".repeat(140 * 1024);
 
     for (const [runId, userId] of [
       [randomUUID(), fx.memberAId],
       [fx.privateScratchRunId, fx.memberBId],
       [fx.privateScratchRunId, fx.outsiderId],
+      [fx.eligibleRunId, fx.outsiderId],
     ] as const) {
       const res = await callReturnPreview({
         runId,
@@ -499,24 +501,23 @@ describe("POST /api/runs/[runId]/return-preview", () => {
       });
 
       expect(res.status).toBe(404);
-      expect(res.body).toMatchObject({
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+      expect(res.body).toEqual({
         code: "PRECONDITION",
-        details: { reason: "run_unavailable" },
+        message: "Run not found",
       });
     }
   });
 
-  it("returns 403 for viewers and non-members BEFORE body parsing", async () => {
-    for (const userId of [fx.viewerId, fx.outsiderId]) {
-      const res = await callReturnPreview({
-        runId: fx.eligibleRunId,
-        userId,
-        rawBody: "{",
-      });
+  it("returns 403 for viewers BEFORE body parsing", async () => {
+    const res = await callReturnPreview({
+      runId: fx.eligibleRunId,
+      userId: fx.viewerId,
+      rawBody: "{",
+    });
 
-      expect(res.status).toBe(403);
-      expect(res.body).toMatchObject({ code: "UNAUTHORIZED" });
-    }
+    expect(res.status).toBe(403);
+    expect(res.body).toMatchObject({ code: "UNAUTHORIZED" });
   });
 
   it("enforces 128 KiB body limit (413), schema/budget validation (422), and redacts 409 errors", async () => {

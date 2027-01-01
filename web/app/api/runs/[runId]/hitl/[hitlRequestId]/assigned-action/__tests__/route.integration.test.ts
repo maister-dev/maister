@@ -9,6 +9,7 @@ import { NextRequest } from "next/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -138,7 +139,7 @@ async function seedPausedAssignedCheckpoint(opts?: {
     deliveryObligation: "non_code_report",
   };
 
-  await db.insert(schema.tasks).values({
+  await insertAssignedTask(db, {
     id: taskId,
     projectId: fx.projectId,
     number: num,

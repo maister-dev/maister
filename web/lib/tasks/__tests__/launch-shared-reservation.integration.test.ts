@@ -2225,7 +2225,7 @@ it("enforces canonical lock order for tryStartRun against event ingestion and fo
 
   const assignedTaskId = randomUUID();
 
-  await db.insert(tasks).values({
+  await insertAssignedTask(db, {
     id: assignedTaskId,
     projectId: fixture.projectId,
     number: ++sequence,

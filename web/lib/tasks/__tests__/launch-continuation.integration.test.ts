@@ -4185,11 +4185,19 @@ it("keeps instructions out of previewDigest but refuses a selected comment edite
   const taskId = randomUUID();
   const taskNum = ++number;
 
-  await database.pool.query(
-    `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-     VALUES ($1, $2, $3, 'Decision A3 task', 'Original prompt', 'Done', 1, $4, 1, 'explicit', 1)`,
-    [taskId, fixture.projectId, taskNum, devLinkId],
-  );
+  await insertAssignedTask(database.db, {
+    id: taskId,
+    projectId: fixture.projectId,
+    number: taskNum,
+    title: "Decision A3 task",
+    prompt: "Original prompt",
+    status: "Done",
+    revision: 1,
+    assignedAgentLinkId: devLinkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+    qualificationInputRevision: 1,
+  });
   const { runId } = await seedPrimaryAgentRunForReturnTest({
     taskId,
     taskNumber: taskNum,
@@ -4325,11 +4333,19 @@ it("refuses a published-only Return if the remote moves after preview and before
     const pubTaskId = randomUUID();
     const pubTaskNum = ++number;
 
-    await database.pool.query(
-      `INSERT INTO tasks (id, project_id, number, title, prompt, status, revision, assigned_agent_link_id, target_revision, target_source, qualification_input_revision)
-       VALUES ($1, $2, $3, 'Published-only verifySeed', 'Prompt', 'InFlight', 1, $4, 1, 'explicit', 1)`,
-      [pubTaskId, fixture.projectId, pubTaskNum, devLinkId],
-    );
+    await insertAssignedTask(database.db, {
+      id: pubTaskId,
+      projectId: fixture.projectId,
+      number: pubTaskNum,
+      title: "Published-only verifySeed",
+      prompt: "Prompt",
+      status: "InFlight",
+      revision: 1,
+      assignedAgentLinkId: devLinkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
     const { runId: pubRunId } = await seedPrimaryAgentRunForReturnTest({
       taskId: pubTaskId,
       taskNumber: pubTaskNum,

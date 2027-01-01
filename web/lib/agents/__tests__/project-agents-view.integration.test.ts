@@ -202,7 +202,8 @@ describe("loadProjectAgentsPanelData (R4 Phase 2)", () => {
     const update = async (patch: Parameters<typeof updateAgentLink>[0]["patch"]): Promise<void> =>
       updateAgentLink({ ...target, review: (await readBindingImpact(db, target)).guard, patch }, db);
     await update({ branchBase: release, deliveryPolicyOverride: { trigger: "auto_on_ready" } });
-    const panel = await loadProjectAgentsPanelData({ projectId, canReadRepoFiles: true, mcpRequirements: [] }, db);
+    const { id: userId } = await insertActivePrincipal(fixture.db, { role: "admin" });
+    const panel = await loadProjectAgentsPanelData({ projectId, userId, canReadRepoFiles: true, mcpRequirements: [] }, db);
     expect(panel.attached[0]).toMatchObject({
       branchBase: release,
       projectDelivery: { targetBranch: null },

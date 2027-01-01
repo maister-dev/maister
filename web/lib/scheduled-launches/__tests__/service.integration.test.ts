@@ -12,6 +12,8 @@ import {
   dispatchClaimedScheduledLaunch,
   rearmScheduledLaunch,
 } from "@/lib/scheduled-launches/service";
+import { recordTaskTargetActivity } from "@/lib/social/activity";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -219,7 +221,7 @@ describe("createScheduledLaunch", () => {
     // 1. Refuse createScheduledLaunch when the task is already assigned to a project agent.
     const agentTaskId = randomUUID();
 
-    await db.insert(schema.tasks).values({
+    await insertAssignedTask(db, {
       id: agentTaskId,
       projectId: fixture.projectId,
       number: 2,
@@ -261,17 +263,35 @@ describe("createScheduledLaunch", () => {
       db,
     });
 
+    const reassignToAgent = (taskId: string): Promise<void> =>
+      db.transaction(async (tx) => {
+        await tx
+          .update(schema.tasks)
+          .set({
+            flowId: null,
+            assignedAgentLinkId: linkId,
+            targetRevision: 1,
+            targetSource: "explicit",
+          })
+          .where(eq(schema.tasks.id, taskId));
+        await recordTaskTargetActivity(tx, {
+          projectId: fixture.projectId,
+          taskId,
+          actor: { type: "system", id: null },
+          payload: {
+            previousTarget: { kind: "flow", flowId: fixture.flowId },
+            nextTarget: { kind: "agent", attachmentId: linkId },
+            previousTargetRevision: 0,
+            nextTargetRevision: 1,
+            targetSource: "explicit",
+            viaLegacyFlowId: false,
+          },
+        });
+      });
+
     // Set attemptNumber=0 explicitly so we verify claim does NOT burn attempts.
-    await db
-      .update(schema.tasks)
-      .set({
-        flowId: null,
-        assignedAgentLinkId: linkId,
-        targetRevision: 1,
-        targetSource: "explicit",
-        attemptNumber: 0,
-      })
-      .where(eq(schema.tasks.id, fixture.taskId));
+    await db.update(schema.tasks).set({ attemptNumber: 0 }).where(eq(schema.tasks.id, fixture.taskId));
+    await reassignToAgent(fixture.taskId);
 
     // Refuse rearmScheduledLaunch on the reassigned task.
     await expect(
@@ -377,15 +397,7 @@ describe("createScheduledLaunch", () => {
       db,
     });
 
-    await db
-      .update(schema.tasks)
-      .set({
-        flowId: null,
-        assignedAgentLinkId: linkId,
-        targetRevision: 1,
-        targetSource: "explicit",
-      })
-      .where(eq(schema.tasks.id, flowTask2Id));
+    await reassignToAgent(flowTask2Id);
 
     const launchSpy = vi.fn();
     const dispatchResult = await dispatchClaimedScheduledLaunch({
