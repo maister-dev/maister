@@ -23,6 +23,48 @@ type Review = {
   requestKey: string;
 };
 
+export type ConversationDraft = {
+  question: string;
+  exceptionTaskId?: string;
+  pendingSend?: {
+    endpoint: string;
+    body: ReturnType<typeof sendBody>;
+    requestKey: string;
+  };
+};
+
+export type ScopeDisplayLabels = {
+  taskRef?: string;
+  runLabel?: string;
+  pairs?: Readonly<Record<string, { taskRef: string; runLabel?: string }>>;
+};
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+
+export function isUuid(value: string): boolean {
+  return UUID_PATTERN.test(value);
+}
+
+export function compactId(value: string): string {
+  return isUuid(value) ? value.slice(0, 8) : value;
+}
+
+function CompactId({ id }: { id: string }): ReactElement {
+  return (
+    <code
+      className={
+        isUuid(id)
+          ? "inline-block max-w-[9ch] truncate align-bottom font-mono text-[11px] text-mute"
+          : "font-mono text-[11px] text-mute"
+      }
+      title={id}
+    >
+      {id}
+    </code>
+  );
+}
+
 function sendBody({ intent, preview }: Review) {
   if (intent.kind === "new") return { intent, proof: preview.proof };
   const { conversationId: _address, ...fields } = intent;
@@ -45,8 +87,10 @@ function newQuestionScope(
 
 export function ScopeLabel({
   scope,
+  labels,
 }: {
   scope: ConversationScope;
+  labels?: ScopeDisplayLabels;
 }): ReactElement {
   const t = useTranslations("agentActivity.conversation");
 
@@ -54,33 +98,97 @@ export function ScopeLabel({
     return (
       <section className="space-y-1 text-sm wrap-anywhere">
         <h3 className="font-semibold">{t("scope.comparison")}</h3>
-        <p>{t("compare.period", { from: scope.from, to: scope.to })}</p>
-        <ol>
-          {scope.pairs.map(({ taskId, runId }) => (
-            <li key={runId}>
-              {t("compare.pair", { task: taskId, run: runId })}
-            </li>
-          ))}
+        <p className="text-xs text-mute">
+          {t("compare.periodFrom")} <LocalTime iso={scope.from} />{" "}
+          {t("compare.periodTo")} <LocalTime iso={scope.to} /> (
+          {t("compare.periodExclusive")})
+        </p>
+        <ol className="space-y-0.5">
+          {scope.pairs.map(({ taskId, runId }) => {
+            const pairLabel = labels?.pairs?.[runId];
+
+            return (
+              <li
+                key={runId}
+                className="flex flex-wrap items-baseline gap-1.5"
+                title={`${taskId} · ${runId}`}
+              >
+                {pairLabel ? (
+                  <>
+                    <span className="font-medium text-ink">
+                      {pairLabel.taskRef}
+                      {pairLabel.runLabel ? ` · ${pairLabel.runLabel}` : ""}
+                    </span>
+                    <CompactId id={runId} />
+                  </>
+                ) : (
+                  <>
+                    <span>
+                      {t("compare.pair", {
+                        task: compactId(taskId),
+                        run: compactId(runId),
+                      })}
+                    </span>
+                    {isUuid(runId) ? <CompactId id={runId} /> : null}
+                  </>
+                )}
+              </li>
+            );
+          })}
         </ol>
       </section>
     );
 
   return (
-    <p className="text-sm wrap-anywhere">
-      {t(`scope.${scope.kind}`)}
-      {"taskId" in scope ? <code> · {scope.taskId}</code> : null}
-      {"runId" in scope ? <code> · {scope.runId}</code> : null}
+    <p className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-sm wrap-anywhere">
+      <span>{t(`scope.${scope.kind}`)}</span>
+      {labels?.taskRef ? (
+        <span className="font-mono font-semibold text-ink">
+          · {labels.taskRef}
+        </span>
+      ) : null}
+      {labels?.runLabel ? (
+        <span className="text-ink">· {labels.runLabel}</span>
+      ) : null}
+      {"taskId" in scope ? (
+        <>
+          <span aria-hidden="true" className="text-mute">
+            ·
+          </span>
+          <CompactId id={scope.taskId} />
+        </>
+      ) : null}
+      {"runId" in scope ? (
+        <>
+          <span aria-hidden="true" className="text-mute">
+            ·
+          </span>
+          <CompactId id={scope.runId} />
+        </>
+      ) : null}
       {scope.kind === "memory" ? (
-        <code>
-          {" "}
-          · {scope.noteId} · {scope.revisionId}
-        </code>
+        <>
+          <span aria-hidden="true" className="text-mute">
+            ·
+          </span>
+          <CompactId id={scope.noteId} />
+          <span aria-hidden="true" className="text-mute">
+            ·
+          </span>
+          <CompactId id={scope.revisionId} />
+        </>
       ) : null}
     </p>
   );
 }
 
-function ReviewedContext({ preview }: { preview: Preview }): ReactElement {
+function ReviewedContext({
+  preview,
+  scopeLabels,
+}: {
+  preview: Preview;
+  scopeLabels?: ScopeDisplayLabels;
+}): ReactElement {
   const t = useTranslations("agentActivity.conversation");
   const { profile } = preview;
 
@@ -97,6 +205,24 @@ function ReviewedContext({ preview }: { preview: Preview }): ReactElement {
         {profile.agentId} · {profile.definitionRevision} · {profile.runnerId} ·{" "}
         {profile.model}
       </p>
+      {preview.profileComparisons.length ? (
+        <section className="space-y-1">
+          <h4 className="font-semibold">{t("profileComparison.title")}</h4>
+          {preview.profileComparisons.map((comparison) => (
+            <div key={comparison.runId} data-testid="conversation-profile-comparison">
+              <CompactId id={comparison.runId} />
+              <dl className="grid grid-cols-2 gap-x-3">
+                {(["definition", "persona", "runner", "model"] as const).map((field) => (
+                  <div key={field} className="flex flex-wrap justify-between gap-x-1">
+                    <dt>{t(`profileComparison.${field}`)}</dt>
+                    <dd className="font-medium">{t(`profileComparison.${comparison[field]}`)}</dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          ))}
+        </section>
+      ) : null}
       <p>{t("restrictions")}</p>
       <h4>{t("sources")}</h4>
       {preview.sources.length ? (
@@ -106,14 +232,26 @@ function ReviewedContext({ preview }: { preview: Preview }): ReactElement {
               <strong>{source.handle}</strong> · {t(`source.${source.kind}`)} ·{" "}
               <EvidenceLabel token={source.label} />
               {preview.selectionDigest && source.taskId && source.runId ? (
-                <p>
+                <p
+                  className="text-xs text-mute"
+                  title={`${source.taskId} · ${source.runId}`}
+                >
                   {t("compare.pair", {
-                    task: source.taskId,
-                    run: source.runId,
+                    task:
+                      scopeLabels?.pairs?.[source.runId]?.taskRef ??
+                      compactId(source.taskId),
+                    run:
+                      scopeLabels?.pairs?.[source.runId]?.runLabel ??
+                      compactId(source.runId),
                   })}
                 </p>
               ) : null}
-              {source.revision ? <code> · {source.revision}</code> : null}
+              {source.revision ? (
+                <code title={source.revision}>
+                  {" "}
+                  · {compactId(source.revision)}
+                </code>
+              ) : null}
               {source.truncated ? " · " + t("truncated") : null}
             </li>
           ))}
@@ -136,6 +274,9 @@ function ReviewedContext({ preview }: { preview: Preview }): ReactElement {
 export function ConversationComposer({
   base,
   scope,
+  scopeLabels,
+  draft,
+  onDraftChange,
   onSent,
   onUnavailable,
   onBusy,
@@ -143,6 +284,9 @@ export function ConversationComposer({
 }: {
   base: string;
   scope: ConversationScope;
+  scopeLabels?: ScopeDisplayLabels;
+  draft?: ConversationDraft;
+  onDraftChange?: (next: ConversationDraft) => void;
   position?: {
     conversationId: string;
     expectedVersion: string;
@@ -153,11 +297,22 @@ export function ConversationComposer({
   onBusy?: (busy: boolean) => void;
 }): ReactElement {
   const t = useTranslations("agentActivity.conversation");
-  const [question, setQuestion] = useState("");
-  const [exceptionTaskId, setExceptionTaskId] = useState<string>();
+  const [localDraft, setLocalDraft] = useState<ConversationDraft>({
+    question: "",
+  });
+  const activeDraft = draft ?? localDraft;
+  const question = activeDraft.question;
+  const exceptionTaskId = activeDraft.exceptionTaskId;
+  const setDraft = (next: ConversationDraft): void => {
+    if (onDraftChange) onDraftChange(next);
+    else setLocalDraft(next);
+  };
   const hintId = useId();
   const [review, setReview] = useState<Review | null>(null);
-  const [error, setError] = useState<ConversationFailure | null>(null);
+  const { pendingSend } = activeDraft;
+  const [error, setError] = useState<ConversationFailure | null>(
+    pendingSend ? "uncertain" : null,
+  );
   const [pending, setPending] = useState(false);
   const active = useRef<AbortController | null>(null);
   const endpoint = `/api${base}/conversations`;
@@ -168,7 +323,7 @@ export function ConversationComposer({
   const valid = Boolean(
     retry || (question.trim() && length <= 4000 && !question.includes("\0")),
   );
-  const uncertain = error === "uncertain" && !!review;
+  const uncertain = Boolean(pendingSend);
 
   useEffect(
     () => () => {
@@ -179,10 +334,10 @@ export function ConversationComposer({
   );
 
   function refuse(reason: ConversationFailure): void {
-    if (reason !== "uncertain") setReview(null);
+    setReview(null);
+    if (pendingSend && reason !== "uncertain") setDraft({ question, exceptionTaskId });
     if (reason === "unavailable") {
-      setQuestion("");
-      setExceptionTaskId(undefined);
+      setDraft({ question: "", exceptionTaskId: undefined });
       onUnavailable?.();
     }
     setError(reason);
@@ -196,7 +351,16 @@ export function ConversationComposer({
     setPending(true);
     onBusy?.(true);
     try {
-      if (!review) {
+      // Keep only the exact replay envelope across a modal close, never the source preview.
+      const request = pendingSend ?? (review && {
+        endpoint: position
+          ? `${endpoint}/${encodeURIComponent(position.conversationId)}/turns`
+          : endpoint,
+        body: sendBody(review),
+        requestKey: review.requestKey,
+      });
+
+      if (!request) {
         const fields = { question, scope: selected, references: [] };
         const intent: ConversationPreviewRequest = position
           ? retry
@@ -228,20 +392,19 @@ export function ConversationComposer({
 
         return;
       }
-      const target = position
-        ? `${endpoint}/${encodeURIComponent(position.conversationId)}/turns`
-        : endpoint;
       const sent = await conversationCommand<{ conversationId: string }>(
-        target,
-        sendBody(review),
+        request.endpoint,
+        request.body,
         controller.signal,
-        { key: review.requestKey },
+        { key: request.requestKey },
       );
 
       if (controller.signal.aborted) return;
-      if (!sent.ok) return refuse(sent.error);
-      setQuestion("");
-      setExceptionTaskId(undefined);
+      if (!sent.ok) {
+        if (sent.error === "uncertain") setDraft({ ...activeDraft, pendingSend: request });
+        return refuse(sent.error);
+      }
+      setDraft({ question: "", exceptionTaskId: undefined });
       setReview(null);
       setError(null);
       onSent(sent.value.conversationId);
@@ -256,7 +419,7 @@ export function ConversationComposer({
 
   return (
     <section className="space-y-3 text-sm" data-testid="conversation-composer">
-      <ScopeLabel scope={scope} />
+      <ScopeLabel labels={scopeLabels} scope={scope} />
       {retry ? (
         <p>{t("retryHint")}</p>
       ) : (
@@ -269,7 +432,7 @@ export function ConversationComposer({
           testId="conversation-question"
           value={question}
           onChange={(value) => {
-            setQuestion(value);
+            setDraft({ ...activeDraft, question: value });
             setReview(null);
             setError(null);
           }}
@@ -284,7 +447,10 @@ export function ConversationComposer({
             isSelected={taskException}
             testId="conversation-task-exception"
             onChange={(checked) => {
-              setExceptionTaskId(checked ? scope.taskId : undefined);
+              setDraft({
+                ...activeDraft,
+                exceptionTaskId: checked ? scope.taskId : undefined,
+              });
               setReview(null);
               setError(null);
             }}
@@ -296,11 +462,13 @@ export function ConversationComposer({
           </p>
         </div>
       ) : null}
-      {review ? <ReviewedContext preview={review.preview} /> : null}
+      {review ? (
+        <ReviewedContext preview={review.preview} scopeLabels={scopeLabels} />
+      ) : null}
       {error ? <p role="alert">{t(`error.${error}`)}</p> : null}
       <div className="flex flex-wrap gap-2">
         <Button
-          data-testid={review ? "conversation-send" : "conversation-preview"}
+          data-testid={review || uncertain ? "conversation-send" : "conversation-preview"}
           disabled={!valid || pending || error === "unavailable"}
           isPending={pending}
           variant="primary"
@@ -314,6 +482,7 @@ export function ConversationComposer({
             disabled={pending}
             variant="secondary"
             onClick={() => {
+              setDraft({ question, exceptionTaskId });
               setReview(null);
               setError(null);
             }}

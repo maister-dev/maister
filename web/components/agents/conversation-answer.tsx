@@ -4,6 +4,13 @@ import type { ReactElement } from "react";
 import type { AnswerV1 } from "@/lib/agent-conversations/answer";
 import type { AuthorizedSource } from "./conversation-request";
 
+import {
+  ArchiveBoxIcon,
+  BookOpenIcon,
+  CheckBadgeIcon,
+  InboxArrowDownIcon,
+  QuestionMarkCircleIcon,
+} from "@heroicons/react/24/outline";
 import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { useState } from "react";
@@ -12,10 +19,41 @@ import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
 import { ModalSurface } from "@/components/ui/modal";
 
+import { compactId } from "./conversation-composer";
 import { useAgentWorkRead } from "./use-agent-work-read";
 import { EvidenceLabel } from "./conversation-evidence-label";
 
 type Citation = AnswerV1["facts"][number]["citations"][number];
+type MemoryEvidenceState = AuthorizedSource["memoryEvidence"][number];
+
+const MEMORY_BADGE_STYLE: Record<
+  MemoryEvidenceState,
+  { className: string; icon: typeof ArchiveBoxIcon }
+> = {
+  available: {
+    className: "border-line bg-ivory text-mute",
+    icon: ArchiveBoxIcon,
+  },
+  injected: {
+    className:
+      "border-[color-mix(in_oklab,var(--accent-2)_35%,var(--line))] bg-accent-2-soft text-accent-2",
+    icon: InboxArrowDownIcon,
+  },
+  consulted: {
+    className: "border-memory-border bg-memory-chip-bg text-memory-accent",
+    icon: BookOpenIcon,
+  },
+  applied: {
+    className:
+      "border-[color-mix(in_oklab,var(--good)_35%,var(--line))] bg-good-soft text-good",
+    icon: CheckBadgeIcon,
+  },
+  unknown: {
+    className:
+      "border-[color-mix(in_oklab,var(--attention)_38%,var(--line))] bg-attention-soft text-attention",
+    icon: QuestionMarkCircleIcon,
+  },
+};
 
 function MemoryBadges({
   states,
@@ -32,14 +70,21 @@ function MemoryBadges({
         className="flex flex-wrap gap-2"
         data-testid="conversation-memory-evidence"
       >
-        {states.map((state) => (
-          <li
-            key={state}
-            className="rounded-full border border-line bg-ivory px-2 py-1"
-          >
-            {t(`memory.${state}`)}
-          </li>
-        ))}
+        {states.map((state) => {
+          const style = MEMORY_BADGE_STYLE[state] ?? MEMORY_BADGE_STYLE.unknown;
+          const Icon = style.icon;
+
+          return (
+            <li
+              key={state}
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium ${style.className}`}
+              data-memory-state={state}
+            >
+              <Icon aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+              {t(`memory.${state}`)}
+            </li>
+          );
+        })}
       </ul>
       <p className="text-xs text-mute">{t("memoryCausality")}</p>
     </div>
@@ -93,8 +138,15 @@ function SourceView({
         {t(`source.${source.kind}`)} · <EvidenceLabel token={source.label} />
       </h3>
       {source.taskId && source.runId ? (
-        <p data-testid="conversation-source-work">
-          {t("compare.pair", { task: source.taskId, run: source.runId })}
+        <p
+          className="font-mono text-xs text-mute"
+          data-testid="conversation-source-work"
+          title={`${source.taskId} · ${source.runId}`}
+        >
+          {t("compare.pair", {
+            task: compactId(source.taskId),
+            run: compactId(source.runId),
+          })}
         </p>
       ) : null}
       {source.kind === "configuration" && (!previous || previous !== model) ? (
@@ -105,12 +157,19 @@ function SourceView({
         </p>
       ) : null}
       <p>
-        <EvidenceLabel token={source.provenance} /> {source.author}{" "}
+        <EvidenceLabel token={source.provenance} />{" "}
+        {source.author ? (
+          <span className="font-mono text-xs text-mute" title={source.author}>
+            {compactId(source.author)}
+          </span>
+        ) : null}{" "}
         {source.recordedAt ? <LocalTime iso={source.recordedAt} /> : null}
       </p>
       {source.revision ? (
         <p>
-          {t("revision")} <code>{source.revision}</code> {source.range}
+          {t("revision")}{" "}
+          <code title={source.revision}>{compactId(source.revision)}</code>{" "}
+          {source.range}
         </p>
       ) : null}
       {source.excerpt ? (

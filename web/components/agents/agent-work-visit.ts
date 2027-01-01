@@ -5,6 +5,8 @@ import type { WorkFilters } from "./agent-work-filters";
 
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
+import { useLatestRef } from "@/lib/use-latest-ref";
+
 import { agentNavigationState } from "./agent-history-state";
 
 export type WorkPageSelection = WorkFilters & { cursor: BrowserPageCursor };
@@ -75,6 +77,7 @@ export function useAgentWorkVisit(
   initial: WorkPageSelection,
 ) {
   const [selection, setSelection] = useState<WorkSelection | null>(null);
+  const selectionRef = useLatestRef(selection);
   const [revoked, setRevoked] = useState(false);
   const back = useRef<WorkReturn | undefined>(undefined);
   const refresh = useRef<
@@ -150,14 +153,19 @@ export function useAgentWorkVisit(
     setSelection(next);
   }
 
-  function expand(expanded: WorkSelection["expanded"]): void {
-    if (!selection) return;
-    const next = { ...selection, expanded };
+  const expand = useCallback(
+    (expanded: WorkSelection["expanded"]): void => {
+      const current = selectionRef.current;
 
-    back.current = undefined;
-    remember({ scope, selection: next });
-    setSelection(next);
-  }
+      if (!current) return;
+      const next = { ...current, expanded };
+
+      back.current = undefined;
+      remember({ scope, selection: next });
+      setSelection(next);
+    },
+    [scope, selectionRef],
+  );
 
   function beforeLeaving(focus: string): void {
     if (!selection || !onWorkPage(base)) return;
@@ -190,10 +198,12 @@ export function useAgentWorkVisit(
     [base, selection],
   );
 
-  function restoreFocus(): void {
-    if (!selection || !onWorkPage(base)) return;
+  const restoreFocus = useCallback((): void => {
+    const current = selectionRef.current;
+
+    if (!current || !onWorkPage(base)) return;
     if (
-      refresh.current?.selection !== selection ||
+      refresh.current?.selection !== current ||
       document.activeElement !== document.body
     )
       refresh.current = undefined;
@@ -203,14 +213,21 @@ export function useAgentWorkVisit(
     const target = document.getElementById(saved.focus);
 
     if (!target) return;
+    let disclosure = target.closest("details");
+
+    while (disclosure) {
+      disclosure.open = true;
+      disclosure = disclosure.parentElement?.closest("details") ?? null;
+    }
     target.focus({ preventScroll: true });
+    if (document.activeElement !== target) return;
     window.scrollTo(0, saved.scroll);
     refresh.current = undefined;
     if (back.current) {
       back.current = undefined;
-      remember({ scope, selection });
+      remember({ scope, selection: current });
     }
-  }
+  }, [base, scope, selectionRef]);
 
   return {
     selection,

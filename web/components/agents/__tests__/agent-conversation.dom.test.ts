@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentConversations } from "../agent-conversations";
 import { AgentConversation } from "../agent-conversation";
 import { ConversationComposer } from "../conversation-composer";
+import { ConversationEntry } from "../conversation-entry";
 
 const attention = vi.hoisted(() => ({ pageTick: 0 }));
 
@@ -20,7 +21,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock("next-intl", () => ({
   useLocale: () => "en",
   useTranslations: () =>
-    Object.assign((key: string) => key, { has: () => true }),
+    Object.assign((key: string) => key === "task_launch_input_v2" ? "Recorded task input" : key, { has: () => true }),
 }));
 
 const base = "/projects/one/agents/fixture%3Aauthor";
@@ -48,6 +49,7 @@ const source = {
   truncated: false,
 };
 const preview = {
+  profileComparisons: [],
   profile,
   proof: "proof",
   digest: "digest",
@@ -956,6 +958,7 @@ it("keeps the prompt draft beside refreshed instructions after a stale review, t
   const revision = Promise.withResolvers<Response>();
   fetchMock
     .mockResolvedValueOnce(Response.json(thread))
+    .mockResolvedValueOnce(Response.json({ prompt: "Prefilled prompt" }))
     .mockReturnValueOnce(revision.promise)
     .mockResolvedValueOnce(new Response(null, { status: 409 }))
     .mockResolvedValueOnce(Response.json({ prompt: "Current effective value" }))
@@ -965,7 +968,7 @@ it("keeps the prompt draft beside refreshed instructions after a stale review, t
       createElement(AgentConversation, { base, conversationId: "private" }),
     ),
   );
-  async function edit() {
+  async function edit(expectPrefill?: string) {
     await click("conversation-change-open");
     const trigger = document.querySelector<HTMLButtonElement>(
       '[data-testid="conversation-change-action"] [aria-haspopup="listbox"]',
@@ -981,6 +984,10 @@ it("keeps the prompt draft beside refreshed instructions after a stale review, t
     const fields = document.querySelectorAll<HTMLTextAreaElement>(
       '[data-testid^="conversation-change-"] textarea',
     );
+    if (expectPrefill !== undefined) {
+      expect(fields[0]?.value).toBe(expectPrefill);
+    }
+    if (fields.length === 0) return fields;
     await act(async () => {
       for (const field of fields) {
         Object.getOwnPropertyDescriptor(
@@ -993,7 +1000,7 @@ it("keeps the prompt draft beside refreshed instructions after a stale review, t
     await click("conversation-change-preview");
     return fields;
   }
-  const draft = await edit();
+  const draft = await edit("Prefilled prompt");
   expect(draft[0].disabled).toBe(true);
   expect(draft[1].disabled).toBe(true);
   expect(
@@ -1032,6 +1039,138 @@ it("keeps the prompt draft beside refreshed instructions after a stale review, t
   expect(document.body.textContent).not.toContain("Retained report");
 });
 
+it("shows historical profile differences and replays the original send after reopening and an untyped 503", async () => {
+  await act(async () =>
+    root.render(createElement(ConversationEntry, { base, scope })),
+  );
+  fetchMock
+    .mockResolvedValueOnce(Response.json({
+      ...preview,
+      sources: [{ ...source, label: "task_launch_input_v2" }],
+      profileComparisons: [{
+        taskId: scope.taskId, runId: scope.runId, definition: "changed",
+        persona: "same", runner: "unknown", model: "changed",
+      }],
+    }))
+    .mockRejectedValueOnce(new TypeError("lost response"))
+    .mockResolvedValueOnce(new Response("upstream unavailable", { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ conversationId: "private", turnId: "turn" }));
+  await click("conversation-entry-completed_attempt");
+  await type("Why was the old definition different?");
+  await click("conversation-preview");
+  const review = document.querySelector('[data-testid="conversation-review"]')!;
+
+  expect.soft(review.textContent).toContain("Recorded task input");
+  expect.soft(review.textContent).toContain("profileComparison.changed");
+  expect.soft(review.textContent).toContain("profileComparison.unknown");
+  await click("conversation-send");
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('button[aria-label="close"]')!.click();
+  });
+  await click("conversation-entry-completed_attempt");
+  expect(document.querySelector("textarea")?.disabled).toBe(true);
+  expect(document.body.textContent).not.toContain("Recorded task input");
+  await click("conversation-send");
+  expect(document.body.textContent).toContain("error.uncertain");
+  await click("conversation-send");
+  const requests = fetchMock.mock.calls.slice(1).map(([url, init]) => ({
+    url, body: init?.body, key: new Headers(init?.headers).get("Idempotency-Key"),
+  }));
+
+  expect(requests[0].key).toBeTruthy();
+  expect(requests).toEqual(Array(3).fill(requests[0]));
+  expect(document.querySelector("textarea")).toBeNull();
+});
+
+it("preserves ConversationEntry draft across close/reopen, wipes it on 404 revocation, renders LocalTime for comparison scope, and differentiates memory evidence badges", async () => {
+  const onUnavailable = vi.fn();
+
+  await act(async () =>
+    root.render(
+      createElement(ConversationEntry, {
+        base,
+        scope: {
+          kind: "comparison",
+          from: "2026-04-01T00:00:00.000Z",
+          to: "2026-04-15T00:00:00.000Z",
+          pairs: [{ taskId: "task-1", runId: "run-1" }],
+        },
+        onUnavailable,
+      }),
+    ),
+  );
+  await click("conversation-entry-comparison");
+  // Comparison period uses <LocalTime> (<time dateTime=...>) instead of raw ISO text.
+  const times = document.querySelectorAll<HTMLTimeElement>(
+    '[data-testid="conversation-composer"] time',
+  );
+
+  expect(times).toHaveLength(2);
+  expect(times[0].getAttribute("datetime")).toBe("2026-04-01T00:00:00.000Z");
+  expect(times[1].getAttribute("datetime")).toBe("2026-04-15T00:00:00.000Z");
+  expect(
+    document.querySelector('[data-testid="conversation-composer"]')?.textContent,
+  ).not.toContain("2026-04-01T00:00:00.000Z");
+
+  // Draft persists across collapse and reopen.
+  await type("Keep across close");
+  await act(async () => {
+    document
+      .querySelector<HTMLButtonElement>('button[aria-label="close"]')!
+      .click();
+  });
+  expect(document.querySelector('[data-testid="conversation-composer"]')).toBeNull();
+  await click("conversation-entry-comparison");
+  expect(document.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(
+    "Keep across close",
+  );
+
+  // 404 revocation immediately clears the draft and closes the panel.
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }));
+  await click("conversation-preview");
+  expect(onUnavailable).toHaveBeenCalledTimes(1);
+  expect(document.querySelector('[data-testid="conversation-composer"]')).toBeNull();
+  await click("conversation-entry-comparison");
+  expect(document.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("");
+
+  // MemoryBadges visually differentiate all 5 graduated evidence states with icons and distinct classes.
+  const thread = detail("2", "answered");
+
+  thread.turns.items[0].sources[0].kind = "memory";
+  fetchMock
+    .mockResolvedValueOnce(Response.json(thread))
+    .mockResolvedValueOnce(
+      Response.json({
+        ...source,
+        kind: "memory",
+        provenance: "vault_manifest",
+        memoryEvidence: [
+          "available",
+          "injected",
+          "consulted",
+          "applied",
+          "unknown",
+        ],
+        excerpt: "Verified memory revision",
+      }),
+    );
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  await click("conversation-citation");
+  const badgeItems = [
+    ...document.querySelectorAll<HTMLLIElement>(
+      '[data-testid="conversation-memory-evidence"] li',
+    ),
+  ];
+
+  expect(badgeItems).toHaveLength(5);
+  expect(new Set(badgeItems.map((el) => el.className)).size).toBe(5);
+  expect(badgeItems.every((el) => el.querySelector("svg[aria-hidden='true']") !== null)).toBe(true);
+});
+
 it("resets expired conversation pages and submits a cleared search without the old private query", async () => {
   history.replaceState(
     { __NA: true, viewerState: "retained" },
@@ -1045,6 +1184,7 @@ it("resets expired conversation pages and submits a cleared search without the o
       Response.json({ details: { reason: "invalid_cursor" } }, { status: 400 }),
     )
     .mockResolvedValueOnce(Response.json(page))
+    .mockResolvedValueOnce(Response.json({ ...page, nextCursor: "private-page" }))
     .mockResolvedValueOnce(Response.json(page))
     .mockResolvedValueOnce(Response.json(page));
   await act(async () =>
@@ -1053,6 +1193,7 @@ it("resets expired conversation pages and submits a cleared search without the o
         base,
         canStart: false,
         initialCursor: "expired",
+        visitScope: "one",
       }),
     ),
   );
@@ -1086,6 +1227,13 @@ it("resets expired conversation pages and submits a cleared search without the o
   expect(location.search).toBe("?tab=conversations");
   expect(replace.mock.lastCall?.[0]).toMatchObject({ viewerState: "retained" });
   expect(replace.mock.lastCall?.[0]).not.toHaveProperty("__NA");
+  await act(async () =>
+    [...document.querySelectorAll("button")].find((node) => node.textContent === "nextPage")!.click(),
+  );
+  expect(JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body))).toEqual({
+    archive: "open", query: "my secret", cursor: "private-page",
+  });
+  expect(location.search).toBe("?tab=conversations");
   expect(location.href).not.toContain("secret");
   await act(async () =>
     document
@@ -1096,4 +1244,26 @@ it("resets expired conversation pages and submits a cleared search without the o
     archive: "open",
   });
   expect(field.value).toBe("");
+});
+
+it("restores a private search page for the same viewer only and discards it on revocation", async () => {
+  const select = async (visitScope: string) => {
+    await act(async () => root.render(null));
+    await act(async () => root.render(createElement(AgentConversations, {
+      base, visitScope, canStart: false,
+    })));
+    return JSON.parse(String(fetchMock.mock.lastCall?.[1]?.body));
+  };
+  const selection = { archive: "open", query: "private", cursor: "next" };
+  const saved = { maisterAgentConversations: { scope: "one", selection } };
+
+  history.replaceState(saved, "", base + "?tab=conversations");
+  fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(Response.json({ items: [], nextCursor: null }));
+  expect(await select("one")).toEqual(selection);
+  expect(history.state).not.toHaveProperty("maisterAgentConversations");
+  history.replaceState(saved, "", base + "?tab=conversations");
+  expect(await select("two")).toEqual({ archive: "open" });
+  expect(document.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe("");
+  expect(history.state).not.toHaveProperty("maisterAgentConversations");
 });

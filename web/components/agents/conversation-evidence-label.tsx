@@ -6,5 +6,5 @@ import { useTranslations } from "next-intl";
 export function EvidenceLabel({ token }: { token: string }): string {
   const t = useTranslations("agentActivity.conversation.evidence");
 
-  return /^[a-z][a-z_]+$/u.test(token) && t.has(token) ? t(token) : token;
+  return /^[a-z][a-z0-9_]+$/u.test(token) && t.has(token) ? t(token) : token;
 }

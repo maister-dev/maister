@@ -8,13 +8,16 @@ import { useCallback, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
+import { LocalTime } from "@/components/ui/local-time";
 import { TextField } from "@/components/ui/text-field";
 
+import { isUuid } from "./conversation-composer";
 import { ConversationEntry } from "./conversation-entry";
 
 type Scope = Extract<ConversationScope, { kind: "comparison" }>;
 type Selection = Scope["pairs"][number] & {
   taskRef: string;
+  runLabel?: string;
   launchedAt: string;
 };
 type Comparison = {
@@ -191,11 +194,38 @@ export function CompareWork({
           {t("close")}
         </Button>
       </div>
+      {Number.isFinite(Date.parse(from + "Z")) &&
+      Number.isFinite(Date.parse(to + "Z")) ? (
+        <p
+          className="m-0 text-xs text-mute"
+          data-testid="comparison-period-preview"
+        >
+          {t("periodFrom")}{" "}
+          <LocalTime iso={new Date(from + "Z").toISOString()} />{" "}
+          {t("periodTo")}{" "}
+          <LocalTime iso={new Date(to + "Z").toISOString()} /> (
+          {t("periodExclusive")})
+        </p>
+      ) : null}
       <ul aria-live="polite" className="space-y-2">
         {attempts.map((item) => (
           <li key={item.runId} className="flex flex-wrap items-center gap-2">
-            <span>{item.taskRef}</span>
-            <code className="wrap-anywhere">{item.runId}</code>
+            <span className="font-mono font-semibold text-ink">
+              {item.taskRef}
+            </span>
+            {item.runLabel ? (
+              <span className="text-xs text-ink-2">{item.runLabel}</span>
+            ) : null}
+            <code
+              className={
+                isUuid(item.runId)
+                  ? "inline-block max-w-[9ch] truncate align-bottom font-mono text-xs text-mute"
+                  : "wrap-anywhere font-mono text-xs text-mute"
+              }
+              title={item.runId}
+            >
+              {item.runId}
+            </code>
             {!inRange(selection, item.launchedAt) ? (
               <span>{t("excluded")}</span>
             ) : null}
@@ -229,6 +259,14 @@ export function CompareWork({
                 from: new Date(from + "Z").toISOString(),
                 to: new Date(to + "Z").toISOString(),
                 pairs: attempts.map(({ taskId, runId }) => ({ taskId, runId })),
+              }}
+              scopeLabels={{
+                pairs: Object.fromEntries(
+                  attempts.map((item) => [
+                    item.runId,
+                    { taskRef: item.taskRef, runLabel: item.runLabel },
+                  ]),
+                ),
               }}
               onUnavailable={onUnavailable}
             />

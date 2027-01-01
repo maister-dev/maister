@@ -9578,7 +9578,9 @@
         "limit": "Select at most 10 tasks and 20 Runs.",
         "remove": "Remove",
         "removeName": "Remove Run {run}",
-        "period": "From {from} up to, excluding, {to}.",
+        "periodFrom": "From",
+        "periodTo": "to",
+        "periodExclusive": "end exclusive",
         "pair": "Task {task} · Run {run}"
       },
       "evidence": {
@@ -9675,6 +9677,7 @@
       "empty": "No conversations here yet.",
       "partial": "Some conversations are outside the current page. Refine your search.",
       "pages": "Conversation pages",
+      "unsupportedDefinition": "Check the pinned package. Conversations need a trusted manual delivery agent in session mode with no Flow or required external MCP servers.",
       "cannotStart": "Starting a conversation requires launch access and an enabled agent.",
       "entry": {
         "completed_attempt": "Discuss this Run",
@@ -9697,6 +9700,16 @@
       "followUp": "Follow-up question",
       "retryHint": "Review the original question and current sources before retrying.",
       "review": "Current agent and context",
+      "profileComparison": {
+        "title": "Compared with the current profile",
+        "definition": "Definition",
+        "persona": "Instructions",
+        "runner": "Runner",
+        "model": "Model",
+        "same": "Same",
+        "changed": "Changed",
+        "unknown": "Unknown"
+      },
       "restrictions": "Read-only context. No tools, MCP, delegation or changes to tasks and Runs.",
       "sources": "Sources",
       "truncated": "Excerpt shortened",

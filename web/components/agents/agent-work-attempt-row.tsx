@@ -16,6 +16,7 @@ import { CursorPager } from "@/components/navigation/cursor-pager";
 import { LocalTime } from "@/components/ui/local-time";
 import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 
+import { compactId } from "./conversation-composer";
 import { ConversationEntry } from "./conversation-entry";
 import { PickAttempt } from "./work-comparison";
 
@@ -36,7 +37,15 @@ export function WorkActor({
 
   return (
     <span>
-      {t(`actor.${actor.type}`)} {actor.id}
+      {t(`actor.${actor.type}`)}
+      {actor.id ? (
+        <>
+          {" "}
+          <code className="font-mono text-xs text-mute" title={actor.id}>
+            {compactId(actor.id)}
+          </code>
+        </>
+      ) : null}
     </span>
   );
 }
@@ -74,8 +83,8 @@ export function WorkClosureItem({
       </div>
       {acceptance ? (
         <details>
-          <summary className="cursor-pointer">
-            {t("acceptedBy", { user: acceptance.actorUserId })} ·{" "}
+          <summary className="cursor-pointer" title={acceptance.actorUserId}>
+            {t("acceptedBy", { user: compactId(acceptance.actorUserId) })} ·{" "}
             <LocalTime iso={acceptance.acceptedAt} />
           </summary>
           <p>
@@ -125,6 +134,11 @@ export function WorkAttemptRow({
       attempt.endedAt !== null &&
       ["Done", "Crashed", "Failed", "Abandoned"].includes(attempt.status));
 
+  const attemptLabel =
+    attempt.primaryAttemptNumber !== null && attempt.role === "primary"
+      ? t("primaryAttempt", { number: attempt.primaryAttemptNumber })
+      : `${t(`role.${attempt.role}`)} · ${attempt.runId.slice(0, 8)}`;
+
   return (
     <li className="space-y-1 py-3">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -132,11 +146,10 @@ export function WorkAttemptRow({
           className="font-semibold underline underline-offset-2"
           href={`/runs/${encodeURIComponent(attempt.runId)}`}
           id={focus}
+          title={attempt.runId}
           onNavigate={() => beforeLeaving(focus)}
         >
-          {attempt.primaryAttemptNumber !== null && attempt.role === "primary"
-            ? t("primaryAttempt", { number: attempt.primaryAttemptNumber })
-            : `${t(`role.${attempt.role}`)} · ${attempt.runId.slice(0, 8)}`}
+          {attemptLabel}
         </Link>
         <StatusChip casing="normal" tone={attemptTone(attempt.status)}>
           {activity(`status.${attempt.status}`)}
@@ -153,6 +166,7 @@ export function WorkAttemptRow({
             attempt={{
               taskId,
               taskRef,
+              runLabel: attemptLabel,
               runId: attempt.runId,
               launchedAt: attempt.launchedAt,
             }}
@@ -169,6 +183,7 @@ export function WorkAttemptRow({
               taskId,
               runId: attempt.runId,
             }}
+            scopeLabels={{ taskRef, runLabel: attemptLabel }}
             onUnavailable={onUnavailable}
           />
         ) : null}
@@ -225,7 +240,7 @@ export function WorkAttemptRow({
           {specialist.sourceTaskNumber ? (
             <Link
               className="underline"
-              href={`/projects/${slug}/tasks/${specialist.sourceTaskNumber}`}
+              href={`/projects/${encodeURIComponent(slug)}/tasks/${specialist.sourceTaskNumber}`}
               id={`${focus}-source-task`}
               onNavigate={() => beforeLeaving(`${focus}-source-task`)}
             >
@@ -235,7 +250,7 @@ export function WorkAttemptRow({
           {specialist.carrierTaskNumber ? (
             <Link
               className="underline"
-              href={`/projects/${slug}/tasks/${specialist.carrierTaskNumber}`}
+              href={`/projects/${encodeURIComponent(slug)}/tasks/${specialist.carrierTaskNumber}`}
               id={`${focus}-carrier-task`}
               onNavigate={() => beforeLeaving(`${focus}-carrier-task`)}
             >

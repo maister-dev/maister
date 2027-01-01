@@ -94,6 +94,10 @@ function detail(task: ProjectAgentWorkPage["items"][number]) {
     branch: null,
     resultRevision: 1,
     resultValidity: "valid",
+    samePullRequest: {
+      prNumber: 5, predecessorRunId: "prior", predecessorAttemptNumber: 1,
+      predecessorGeneration: 1, priorHead: "before", head: "after",
+    },
     corrections: [],
     evidence: [],
     canDiscuss: true,
@@ -269,7 +273,7 @@ it("keeps the returned attempt focused across authority checks unless the user m
       async () =>
         new Promise<void>((resolve) => requestAnimationFrame(() => resolve())),
     );
-  const focus = "work-attempt-task-attempt";
+  const focus = "work-attempt-task-attempt-predecessor";
   const saved = history.state.maisterAgentWork;
   const selection = {
     ...saved.selection,
@@ -310,6 +314,7 @@ it("keeps the returned attempt focused across authority checks unless the user m
   });
   await nextFrame();
   expect(document.activeElement?.id).toBe(focus);
+  expect(document.activeElement?.closest("details")?.open).toBe(true);
   for (const moveFocus of [false, true]) {
     const response = Promise.withResolvers<Response>();
     const query = document.querySelector<HTMLInputElement>(

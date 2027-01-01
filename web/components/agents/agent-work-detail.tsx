@@ -18,6 +18,7 @@ import {
   WorkClosureItem,
   WorkRelatedPage,
 } from "./agent-work-attempt-row";
+import { compactId } from "./conversation-composer";
 import { useAgentWorkRead } from "./use-agent-work-read";
 
 export function AgentWorkDetail({
@@ -127,12 +128,18 @@ export function AgentWorkDetail({
           <dl className="flex flex-wrap gap-x-8 gap-y-2 text-xs">
             <div>
               <dt className="text-mute">{t("currentAgent")}</dt>
-              <dd>{detail.currentAgentId ?? "—"}</dd>
+              <dd title={detail.currentAgentId ?? undefined}>
+                {detail.currentAgentId ? compactId(detail.currentAgentId) : "—"}
+              </dd>
             </div>
             {detail.humanAssigneeId ? (
               <div>
                 <dt className="text-mute">{t("humanAssignee")}</dt>
-                <dd>{detail.humanAssigneeId}</dd>
+                <dd title={detail.humanAssigneeId}>
+                  <code className="font-mono text-xs text-mute">
+                    {compactId(detail.humanAssigneeId)}
+                  </code>
+                </dd>
               </div>
             ) : null}
           </dl>

@@ -241,16 +241,39 @@ export default async function TaskDetailPage({
         <details className="text-sm">
           <summary className="cursor-pointer">{work("participants")}</summary>
           <ul className="space-y-1 py-2">
-            {participants.map(({ agentId, role }) => (
-              <li key={`${agentId}:${role}`}>
-                <Link
-                  className="break-all underline"
-                  href={`/projects/${slug}/agents/${encodeURIComponent(agentId)}?tab=work&role=${role}`}
-                >
-                  {work(`role.${role}`)} · {agentId}
-                </Link>
-              </li>
-            ))}
+            {participants.map(({ agentId, role }) => {
+              const displayName =
+                (detail.task.assignedAgent?.agentId === agentId
+                  ? detail.task.assignedAgent.name
+                  : null) ??
+                detail.runs.find((run) => run.sourceAgentId === agentId)
+                  ?.agentName ??
+                manualAgents.find((agent) => agent.id === agentId)?.name ??
+                mentionCandidates.find((agent) => agent.id === agentId)?.name ??
+                null;
+
+              return (
+                <li key={`${agentId}:${role}`}>
+                  <Link
+                    className="break-all underline"
+                    href={`/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agentId)}?tab=work&role=${role}`}
+                    title={agentId}
+                  >
+                    {work(`role.${role}`)} ·{" "}
+                    {displayName && displayName !== agentId ? (
+                      <>
+                        {displayName}{" "}
+                        <span className="font-mono text-xs text-mute">
+                          ({agentId})
+                        </span>
+                      </>
+                    ) : (
+                      agentId
+                    )}
+                  </Link>
+                </li>
+              );
+            })}
           </ul>
         </details>
       ) : null}

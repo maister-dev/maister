@@ -19,11 +19,13 @@ import { CheckboxField } from "@/components/ui/checkbox-field";
 import { SelectField } from "@/components/ui/select-field";
 import { TextareaField, TextField } from "@/components/ui/text-field";
 import { randomClientId } from "@/lib/client-crypto";
+import { useLatestRef } from "@/lib/use-latest-ref";
 
 import {
   DestinationReceipt,
   ReviewPanel,
 } from "./agent-conversation-change-review";
+import { vaultRequest, VaultRequestError } from "./agent-memory-requests";
 import { SourceButton } from "./conversation-answer";
 import { prepareChange, readyForReview } from "./conversation-change-intent";
 import { EvidenceLabel } from "./conversation-evidence-label";
@@ -109,10 +111,42 @@ function Editor({
   const [pending, setPending] = useState(false);
   const [showCurrent, setShowCurrent] = useState(false);
   const active = useRef<AbortController | null>(null);
+  const bodyTouched = useRef(false);
+  const onUnavailableRef = useLatestRef(context.onUnavailable);
 
   useEffect(() => () => active.current?.abort(), []);
   const { action } = form;
   const prompt = action === "prompt_replace" || action === "prompt_restore";
+
+  useEffect(() => {
+    if (action !== "prompt_replace" || bodyTouched.current) return;
+    const controller = new AbortController();
+
+    void vaultRequest<AgentDefinitionView>(`/api${base}/definition`, {
+      signal: controller.signal,
+    })
+      .then((definition) => {
+        if (controller.signal.aborted || bodyTouched.current) return;
+        if (typeof definition.prompt === "string" && definition.prompt.length > 0) {
+          setForm((previous) =>
+            previous.action === "prompt_replace" && !bodyTouched.current
+              ? { ...previous, body: definition.prompt ?? "" }
+              : previous,
+          );
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        if (
+          err instanceof VaultRequestError &&
+          [401, 403, 404].includes(err.issue.status)
+        ) {
+          onUnavailableRef.current();
+        }
+      });
+
+    return () => controller.abort();
+  }, [action, base, onUnavailableRef]);
 
   function update(fields: Partial<ChangeForm>): void {
     setForm((previous) => ({ ...previous, ...fields }));
@@ -221,6 +255,7 @@ function Editor({
                 (action === "vault_create" || action === "vault_edit") &&
                 (next === "vault_create" || next === "vault_edit");
 
+              if (!preserveBody) bodyTouched.current = false;
               update({ action: next, ...(preserveBody ? {} : { body: "" }) });
             }}
           />
@@ -266,7 +301,10 @@ function Editor({
               rows={5}
               testId="conversation-change-body"
               value={form.body}
-              onChange={(body) => update({ body })}
+              onChange={(body) => {
+                bodyTouched.current = true;
+                update({ body });
+              }}
             />
           ) : null}
           <TextareaField

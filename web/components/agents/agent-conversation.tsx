@@ -11,7 +11,7 @@ import { useEffect, useState } from "react";
 
 import { RunStreamLiveness } from "@/components/feedback/run-stream-liveness";
 import { Button } from "@/components/ui/button";
-import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
+import { StatusChip } from "@/components/ui/status-chip";
 import {
   advanceRunStreamLifecycle,
   initialRunStreamLifecycle,
@@ -27,18 +27,12 @@ import {
   ConversationTurnView,
   ThreadStateAction,
 } from "./agent-conversation-turn";
+import { attachmentTone } from "./attachment-tone";
 import { ConversationComposer } from "./conversation-composer";
 import { ConversationEntry } from "./conversation-entry";
 import { useAgentWorkRead } from "./use-agent-work-read";
 
 const MAX_CONVERSATION_TURNS = 64;
-
-function attachmentTone(state: string): StatusChipTone {
-  if (state === "attached") return "good";
-  if (state === "deleted") return "danger";
-
-  return "attention";
-}
 
 function nextConversationScope(
   scope: ConversationScope | undefined,

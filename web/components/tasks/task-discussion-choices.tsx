@@ -28,7 +28,7 @@ export function TaskActionDisclosure({
       <summary className="inline-flex h-8 cursor-pointer list-none items-center rounded-md border border-line bg-paper px-2.5 font-mono text-[11px] font-semibold text-ink-2 hover:border-amber hover:text-amber">
         {label}
       </summary>
-      <div className="absolute right-0 z-20 mt-1 flex min-w-[220px] flex-col gap-2 rounded-lg border border-line bg-paper p-2 shadow-lg">
+      <div className="absolute left-0 z-20 mt-1 flex min-w-[220px] max-w-[calc(100vw-2rem)] flex-col gap-2 rounded-lg border border-line bg-paper p-2 shadow-lg sm:left-auto sm:right-0">
         {children}
       </div>
     </details>

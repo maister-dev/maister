@@ -12,6 +12,7 @@ import { CursorPager } from "@/components/navigation/cursor-pager";
 import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
 import { StatusChip } from "@/components/ui/status-chip";
+import { useLatestRef } from "@/lib/use-latest-ref";
 
 import { AgentWorkDetail } from "./agent-work-detail";
 import { AgentWorkFilters, workFilterRequest } from "./agent-work-filters";
@@ -77,11 +78,23 @@ export function AgentWork({
   const page = result.staleValue;
   const expired = selection?.malformed || result.kind === "expired";
   const pending = !expired && !invalidRange && result.kind === "pending";
+  const expandedTaskNumber =
+    page?.items.find((item) => item.taskId === selection?.expanded?.taskId)
+      ?.taskNumber ?? null;
+  const expandedToggleIdRef = useLatestRef(
+    expandedTaskNumber !== null ? `work-expand-${expandedTaskNumber}` : null,
+  );
+  const handleCollapse = useCallback(() => {
+    const toggleId = expandedToggleIdRef.current;
+
+    expand(undefined);
+    if (toggleId) document.getElementById(toggleId)?.focus();
+  }, [expand, expandedToggleIdRef]);
 
   // A comparison can start with all rows collapsed. Its opener belongs to the list.
   useEffect(() => {
     if (page) restoreFocus();
-  }, [page, restoreFocus]);
+  }, [canStart, page, selection, restoreFocus]);
 
   if (revoked || result.kind === "unavailable")
     return <p role="alert">{activity("permissionChanged")}</p>;
@@ -163,7 +176,7 @@ export function AgentWork({
                   <div className="flex flex-wrap items-baseline gap-2">
                     <Link
                       className="break-words font-semibold underline underline-offset-2"
-                      href={`/projects/${slug}/tasks/${item.taskNumber}`}
+                      href={`/projects/${encodeURIComponent(slug)}/tasks/${item.taskNumber}`}
                       id={taskLinkId}
                       onNavigate={() => beforeLeaving(taskLinkId)}
                     >
@@ -241,10 +254,7 @@ export function AgentWork({
                   restoreFocus={restoreFocus}
                   slug={slug}
                   taskRef={taskRef}
-                  onCollapse={() => {
-                    expand(undefined);
-                    document.getElementById(toggleId)?.focus();
-                  }}
+                  onCollapse={handleCollapse}
                   onPage={(cursors) => expand({ ...open, cursors })}
                   onUnavailable={handleUnavailable}
                 />

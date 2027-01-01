@@ -59,7 +59,10 @@ const querySchema = z
     memoryBacklinkCursor: z.union([z.string(), z.array(z.string())]).optional(),
     compare: z.literal("1").optional(),
     conversationArchive: z.enum(["open", "archived", "all"]).optional(),
-    conversationCursor: z.string().min(1).max(2048).optional(),
+    conversationCursor: z.preprocess(
+      (value) => (value === "" ? undefined : value),
+      z.string().min(1).max(2048).optional(),
+    ),
     tab: z
       .enum([
         "work",
@@ -213,17 +216,21 @@ export default async function ProjectAgentPage({
       const { actor, projectId, taskKey } = access;
 
       return {
-        detail: { ...detail, actor, projectId, taskKey },
+        detail: {
+          ...detail, actor, projectId, taskKey,
+          unsupportedDefinition: access.canDiscuss && !detail.canDiscuss,
+        },
         definition,
         evidence,
         memory,
       };
     });
+  const visitScope = JSON.stringify([detail.actor.id, detail.projectId, detail.agentId]);
   const { history, attempts } = evidence;
   const t = await getTranslations("agentActivity");
   const work = await getTranslations("agentWork");
   const locale = await getLocale();
-  const base = `/projects/${slug}/agents/${encodeURIComponent(detail.agentId)}`;
+  const base = `/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(detail.agentId)}`;
   const tabs = [
     "work",
     ...(detail.canReadDefinition ? ["conversations" as const] : []),
@@ -250,7 +257,7 @@ export default async function ProjectAgentPage({
       />
       <Link
         className="text-sm text-mute underline"
-        href={`/projects/${slug}?tab=agents`}
+        href={`/projects/${encodeURIComponent(slug)}?tab=agents`}
       >
         {t("backToAgents")}
       </Link>
@@ -293,7 +300,7 @@ export default async function ProjectAgentPage({
               <>
                 <Link
                   className="underline"
-                  href={`/runs/${detail.activity.lastLaunched.runId}`}
+                  href={`/runs/${encodeURIComponent(detail.activity.lastLaunched.runId)}`}
                 >
                   {t(`status.${detail.activity.lastLaunched.status}`)}
                 </Link>{" "}
@@ -316,7 +323,7 @@ export default async function ProjectAgentPage({
               <>
                 <Link
                   className="underline"
-                  href={`/runs/${detail.activity.lastCompleted.runId}`}
+                  href={`/runs/${encodeURIComponent(detail.activity.lastCompleted.runId)}`}
                 >
                   {t(`status.${detail.activity.lastCompleted.status}`)}
                 </Link>{" "}
@@ -347,11 +354,9 @@ export default async function ProjectAgentPage({
       {workTab ? <AgentWorkTabs active={workTab} base={base} /> : null}
       {query.tab === "conversations" ? (
         <AgentConversations
-          key={JSON.stringify([
-            detail.actor.id,
-            detail.projectId,
-            detail.agentId,
-          ])}
+          key={visitScope}
+          visitScope={visitScope}
+          unsupportedDefinition={detail.unsupportedDefinition}
           base={base}
           canStart={detail.canDiscuss}
           initialArchive={query.conversationArchive}

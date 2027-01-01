@@ -5,16 +5,17 @@ import type { ProjectAgentConversationPage } from "@/lib/agent-conversations/thr
 
 import { useTranslations } from "next-intl";
 import Link from "next/link";
-import { useCallback, useState } from "react";
+import { useCallback, useLayoutEffect, useState } from "react";
 
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { Tabs } from "@/components/navigation/tabs";
 import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
-import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
+import { StatusChip } from "@/components/ui/status-chip";
 import { SearchField } from "@/components/ui/text-field";
 
 import { agentNavigationState } from "./agent-history-state";
+import { attachmentTone } from "./attachment-tone";
 import { ConversationEntry } from "./conversation-entry";
 import { useAgentWorkRead } from "./use-agent-work-read";
 
@@ -25,23 +26,31 @@ type Selection = {
   cursor?: string;
 };
 
-function attachmentTone(state: string): StatusChipTone {
-  if (state === "attached") return "good";
-  if (state === "deleted") return "danger";
+const visitKey = "maisterAgentConversations";
 
-  return "attention";
+function forgetSearch(): void {
+  if (!window.history.state?.[visitKey]) return;
+  const state = { ...window.history.state };
+
+  delete state[visitKey];
+  window.history.replaceState(state, "");
 }
 
-function syncPublicConversationUrl(selection: Selection): void {
+function syncPublicConversationUrl(scope: string, selection: Selection): void {
   const params = new URLSearchParams(window.location.search);
 
   params.set("tab", "conversations");
   if (selection.archive === "open") params.delete("conversationArchive");
   else params.set("conversationArchive", selection.archive);
-  if (selection.cursor) params.set("conversationCursor", selection.cursor);
+  // Search cursors are bound to a private query that cannot be restored from a URL.
+  if (!selection.query && selection.cursor) params.set("conversationCursor", selection.cursor);
   else params.delete("conversationCursor");
+  const state = agentNavigationState();
+
+  if (selection.query) state[visitKey] = { scope, selection };
+  else delete state[visitKey];
   window.history.replaceState(
-    agentNavigationState(),
+    state,
     "",
     `${window.location.pathname}?${params}`,
   );
@@ -50,11 +59,15 @@ function syncPublicConversationUrl(selection: Selection): void {
 export function AgentConversations({
   base,
   canStart,
+  unsupportedDefinition,
+  visitScope,
   initialArchive = "open",
   initialCursor,
 }: {
   base: string;
   canStart: boolean;
+  unsupportedDefinition?: boolean;
+  visitScope: string;
   initialArchive?: ArchiveFilter;
   initialCursor?: string;
 }): ReactElement {
@@ -67,12 +80,47 @@ export function AgentConversations({
     archive: initialArchive,
     cursor: initialCursor,
   });
+  const [restored, setRestored] = useState(false);
+
+  useLayoutEffect(() => {
+    function restore(): void {
+      if (
+        revoked ||
+        window.location.pathname.replace(/%3a/gi, ":") !== base.replace(/%3a/gi, ":") ||
+        new URLSearchParams(window.location.search).get("tab") !== "conversations"
+      ) return;
+      // Only the initiating viewer can restore the submitted query, never a result row.
+      const visit = window.history.state?.[visitKey];
+      const saved: Selection | undefined = visit?.scope === visitScope
+        ? visit.selection
+        : undefined;
+
+      if (saved?.archive === initialArchive && typeof saved.query === "string" && !initialCursor) {
+        const { query, cursor } = saved;
+
+        setSelection({ archive: initialArchive, query, cursor });
+        setDraft(query);
+      } else {
+        forgetSearch();
+        setSelection({ archive: initialArchive, cursor: initialCursor });
+        setDraft("");
+      }
+      setRestored(true);
+    }
+
+    restore();
+    window.addEventListener("popstate", restore);
+
+    return () => window.removeEventListener("popstate", restore);
+  }, [base, initialArchive, initialCursor, revoked, visitScope]);
+
   const handleUnavailable = useCallback(() => {
+    forgetSearch();
     setDraft("");
     setRevoked(true);
   }, []);
   const result = useAgentWorkRead<ProjectAgentConversationPage>(
-    revoked ? null : "/api" + base + "/conversations/search",
+    revoked || !restored ? null : "/api" + base + "/conversations/search",
     JSON.stringify(selection),
     handleUnavailable,
   );
@@ -82,7 +130,7 @@ export function AgentConversations({
 
   function updateSelection(next: Selection): void {
     setSelection(next);
-    syncPublicConversationUrl(next);
+    syncPublicConversationUrl(visitScope, next);
   }
 
   if (revoked || result.kind === "unavailable")
@@ -103,7 +151,7 @@ export function AgentConversations({
             onUnavailable={handleUnavailable}
           />
         ) : (
-          <span className="text-sm text-mute">{t("cannotStart")}</span>
+          <span className="text-sm text-mute">{t(unsupportedDefinition ? "unsupportedDefinition" : "cannotStart")}</span>
         )}
       </header>
       <form

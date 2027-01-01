@@ -2,6 +2,10 @@
 
 import type { ReactElement } from "react";
 import type { ConversationScope } from "@/lib/agent-conversations/inputs";
+import type {
+  ConversationDraft,
+  ScopeDisplayLabels,
+} from "./conversation-composer";
 
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
@@ -15,6 +19,7 @@ import { ConversationComposer } from "./conversation-composer";
 export function ConversationEntry({
   base,
   scope,
+  scopeLabels,
   id,
   label,
   beforeLeaving,
@@ -22,6 +27,7 @@ export function ConversationEntry({
 }: {
   base: string;
   scope: ConversationScope;
+  scopeLabels?: ScopeDisplayLabels;
   id?: string;
   label?: string;
   beforeLeaving?: () => void;
@@ -31,7 +37,18 @@ export function ConversationEntry({
   const router = useRouter();
   const [opened, setOpened] = useState(false);
   const [busy, setBusy] = useState(false);
+  const scopeKey = JSON.stringify([base, scope]);
+  const [savedDraft, setSavedDraft] = useState<{
+    key: string;
+    draft: ConversationDraft;
+  }>({ key: scopeKey, draft: { question: "" } });
+  const draft =
+    savedDraft.key === scopeKey ? savedDraft.draft : { question: "" };
   const title = label ?? t(`entry.${scope.kind}`);
+
+  function clearDraft(): void {
+    setSavedDraft({ key: scopeKey, draft: { question: "" } });
+  }
 
   useLayoutEffect(() => {
     if (!id || beforeLeaving || window.history.state?.discussionFocus !== id)
@@ -65,11 +82,15 @@ export function ConversationEntry({
           onClose={() => setOpened(false)}
         >
           <ConversationComposer
-            key={JSON.stringify([base, scope])}
+            key={scopeKey}
             base={base}
+            draft={draft}
             scope={scope}
+            scopeLabels={scopeLabels}
             onBusy={setBusy}
+            onDraftChange={(next) => setSavedDraft({ key: scopeKey, draft: next })}
             onSent={(conversationId) => {
+              clearDraft();
               if (beforeLeaving) beforeLeaving();
               else if (id)
                 window.history.replaceState(
@@ -82,6 +103,7 @@ export function ConversationEntry({
               );
             }}
             onUnavailable={() => {
+              clearDraft();
               setOpened(false);
               if (onUnavailable) onUnavailable();
               else router.refresh?.();

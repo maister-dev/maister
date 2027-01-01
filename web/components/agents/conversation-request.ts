@@ -47,7 +47,13 @@ function failure(
   if (reason === "active_turn_exists" || reason === "host_pressured")
     return "busy";
   if (status === 409) return "stale";
-  if (status === 422 || status === 503) return "blocked";
+  if (
+    status === 422 ||
+    (status === 503 &&
+      (reason === "execution_host_unavailable" ||
+        reason === "native_subagent_prohibition_unproven"))
+  )
+    return "blocked";
 
   return status >= 500 ? "uncertain" : "failed";
 }
