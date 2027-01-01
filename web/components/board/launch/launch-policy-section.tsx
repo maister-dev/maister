@@ -352,15 +352,17 @@ export function LaunchPolicySection({
                         />
                       </div>
                     ) : null}
-                    <div className="flex flex-col gap-1">
-                      <span className={FIELD_LABEL_CLASS}>{t("trigger")}</span>
-                      <LaunchSelect
-                        label={t("trigger")}
-                        options={triggerOptions}
-                        value={policy.currentPolicy.trigger}
-                        onChange={policy.setPolicyTrigger}
-                      />
-                    </div>
+                    {!policy.requireManualReview ? (
+                      <div className="flex flex-col gap-1">
+                        <span className={FIELD_LABEL_CLASS}>{t("trigger")}</span>
+                        <LaunchSelect
+                          label={t("trigger")}
+                          options={triggerOptions}
+                          value={policy.currentPolicy.trigger}
+                          onChange={policy.setPolicyTrigger}
+                        />
+                      </div>
+                    ) : null}
                   </>
                 ) : null}
               </div>
@@ -445,7 +447,7 @@ export function LaunchPolicySection({
                 onChange={policy.setExecHumanGate}
               />
             </div>
-            {!isAssignedNonCode ? (
+            {!isAssignedAgent ? (
               <div className="flex flex-col gap-1">
                 <span className={FIELD_LABEL_CLASS}>{t("execPromotion")}</span>
                 <LaunchSelect

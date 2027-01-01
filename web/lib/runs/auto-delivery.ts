@@ -14,6 +14,7 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isLaunchedLineageRun } from "@/lib/evaluations/membership";
 import {
   resolveLayeredDeliveryPolicy,
+  supportsDirectAgentAutomaticDelivery,
   type DeliveryPolicy,
   type ProjectDeliveryPolicyRestrictions,
   type StoredDeliveryPolicy,
@@ -202,7 +203,7 @@ export async function deliverRunIfAutoReady(
     .from(projects)
     .where(eq(projects.id, run.projectId))) as Array<{
     mainBranch: string;
-    sourceKind: string;
+    sourceKind: "local" | "remote";
     promotionMode: string | null;
     deliveryPolicyDefault: StoredDeliveryPolicy | null;
     deliveryPolicyRestrictions: ProjectDeliveryPolicyRestrictions | null;
@@ -218,7 +219,7 @@ export async function deliverRunIfAutoReady(
     return;
   }
 
-  if (isDirectAgent && project.sourceKind === "remote") {
+  if (isDirectAgent && !supportsDirectAgentAutomaticDelivery(project.sourceKind)) {
     await switchRunToManual({
       db,
       runId,

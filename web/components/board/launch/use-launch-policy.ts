@@ -87,6 +87,7 @@ export function useLaunchPolicy(options: LaunchOptions | null) {
   }
 
   const publishesBranch = policyStrategy === "publish_branch";
+  const requireManualReview = options?.assignedAgent?.automaticDeliverySupported === false;
   const currentPolicy = useMemo<DeliveryPolicy>(
     () =>
       deliveryPolicyForLaunch({
@@ -94,8 +95,8 @@ export function useLaunchPolicy(options: LaunchOptions | null) {
         push: policyPush,
         trigger: policyTrigger,
         targetBranch: targetBranch || baseBranch,
-      }),
-    [baseBranch, policyPush, policyStrategy, policyTrigger, targetBranch],
+      }, { requireManualReview }),
+    [baseBranch, policyPush, policyStrategy, policyTrigger, targetBranch, requireManualReview],
   );
 
   const onExecPresetChange = useCallback((preset: ExecutionPreset): void => {
@@ -196,6 +197,7 @@ export function useLaunchPolicy(options: LaunchOptions | null) {
     policyTrigger,
     setPolicyTrigger: (trigger: DeliveryPolicyTrigger) => setDraft((current) => ({ ...current, trigger })),
     publishesBranch,
+    requireManualReview,
     currentPolicy,
     execPreset,
     execChecks,

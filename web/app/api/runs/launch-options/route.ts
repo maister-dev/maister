@@ -84,6 +84,7 @@ import {
 } from "@/lib/runs/launchability";
 import {
   resolveDeliveryPolicy,
+  supportsDirectAgentAutomaticDelivery,
   type ProjectDeliveryPolicyRestrictions,
   type StoredDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
@@ -1078,6 +1079,8 @@ async function readLaunchOptions(
       ? {
           assignedAgent: {
             ...assignedAgent,
+            automaticDeliverySupported: assignedAgent.workspace === "worktree" &&
+              supportsDirectAgentAutomaticDelivery(project.sourceKind),
             targetBranchOrigin: assignedSettings?.deliveryPolicy.targetBranchOrigin,
             baseBranchFixed: Boolean(assignedSettings?.agentSnapshot.workspaceRef),
             continuationSupport: assignedAgentContinuationSupport,

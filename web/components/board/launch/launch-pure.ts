@@ -38,6 +38,7 @@ export type LaunchAssignedAgentSummary = LaunchTaskAgentOption & {
   deliveryObligation?: "code_delivery" | "non_code_report" | null;
   targetBranchOrigin?: DeliveryTargetOrigin;
   baseBranchFixed?: boolean;
+  automaticDeliverySupported?: boolean;
   continuationSupport: "supported" | "resume_unsupported";
 };
 

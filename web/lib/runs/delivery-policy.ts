@@ -10,6 +10,11 @@ export type DeliveryPolicyPush = "never" | "on_success";
 
 export type DeliveryPolicyTrigger = "manual" | "auto_on_ready";
 
+/** Addressed repositories require human confirmation before a direct agent can publish. */
+export function supportsDirectAgentAutomaticDelivery(sourceKind: "local" | "remote"): boolean {
+  return sourceKind === "local";
+}
+
 export type DeliveryObligation = "code_delivery" | "non_code_report";
 
 export type DeliveryTargetOrigin =
@@ -330,8 +335,15 @@ export function resolveLayeredDeliveryPolicy(args: {
         ? "link_override"
         : baseOrigin;
 
-  const trigger: DeliveryPolicyTrigger =
-    launch.trigger ?? link.trigger ?? base.trigger;
+  const manualAgentDelivery = args.isDirectAgent && args.isAddressedWorkspace && !args.isBranchContinuation;
+  if (manualAgentDelivery && launch.trigger === "auto_on_ready") {
+    throw new MaisterError("PRECONDITION", "Remote agent publication requires manual review", {
+      details: { reason: "delivery_policy_inconsistent", field: "trigger" },
+    });
+  }
+  const trigger: DeliveryPolicyTrigger = manualAgentDelivery
+    ? "manual"
+    : launch.trigger ?? link.trigger ?? base.trigger;
   const triggerOrigin: DeliveryPolicyFieldOrigin =
     launch.trigger !== undefined
       ? "launch_override"
@@ -370,14 +382,15 @@ export function resolveLayeredDeliveryPolicy(args: {
   if (
     !args.isBranchContinuation &&
     strategy === "publish_branch" &&
-    (push === "never" || trigger === "manual")
+    (push === "never" || (!manualAgentDelivery && trigger === "manual"))
   ) {
     const explicitManualPush =
       launch.push === "never" ||
       (launch.push === undefined && link.push === "never");
-    const explicitManualTrigger =
+    const explicitManualTrigger = !manualAgentDelivery && (
       launch.trigger === "manual" ||
-      (launch.trigger === undefined && link.trigger === "manual");
+      (launch.trigger === undefined && link.trigger === "manual")
+    );
 
     if (explicitManualPush || explicitManualTrigger) {
       throw new MaisterError(
@@ -598,13 +611,15 @@ export function switchDeliveryPolicyToManual(
 
 export function deliveryPolicyForLaunch(
   policy: DeliveryPolicy,
-  options?: Readonly<{ requireManualBranchContinuation?: boolean }>,
+  options?: Readonly<{ requireManualBranchContinuation?: boolean; requireManualReview?: boolean }>,
 ): DeliveryPolicy {
   if (options?.requireManualBranchContinuation) {
     return { ...policy, trigger: "manual" };
   }
 
-  return policy.strategy === "publish_branch"
+  const resolved: DeliveryPolicy = policy.strategy === "publish_branch"
     ? { ...policy, push: "on_success", trigger: "auto_on_ready" }
     : policy;
+
+  return options?.requireManualReview ? switchDeliveryPolicyToManual(resolved) : resolved;
 }

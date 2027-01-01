@@ -115,6 +115,73 @@ function serveLaunchResponse(payload: object, status = 202): void {
 }
 
 describe("launch destination", () => {
+  it.each([
+    { from: "manual", to: "auto_on_ready", automatic: true },
+    { from: "auto_on_ready", to: "manual", automatic: false },
+  ])("uses only the assigned agent delivery trigger when changing $from to $to", async ({ from, to, automatic }) => {
+    const request = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url.startsWith("/api/runs/launch-options?")) return Response.json({
+        ...launchOptions,
+        selectedFlowId: "",
+        assignedAgent: {
+          agentId: "team:dev", linkId: "link-dev", eligible: true, workspace: "worktree",
+          automaticDeliverySupported: true, blockers: [], name: "Developer",
+        },
+        executionPolicyDefault: { preset: automatic ? "supervised" : "unattended" },
+        deliveryPolicyDefault: { ...launchOptions.deliveryPolicyDefault, strategy: "pull_request", trigger: from },
+      });
+      if (url === "/api/task-launch-intents") {
+        return Response.json({ details: { reason: "launch_settings_changed" } }, { status: 409 });
+      }
+      throw new Error(`Unexpected launch request: ${url}`);
+    });
+    vi.stubGlobal("fetch", request);
+    await clickButton("Launch");
+    await clickButton("launch.execAdvancedShow");
+    expect.soft(document.querySelector('button[aria-label="launch.execPromotion"]')).toBeNull();
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="launch.trigger"]');
+    if (!trigger) throw new Error("Missing agent delivery trigger");
+    await act(async () => trigger.click());
+    const option = document.querySelector<HTMLElement>(`[role="option"][data-key="v:${to}"]`);
+    if (!option) throw new Error(`Missing trigger: ${to}`);
+    await act(async () => option.click());
+    expect(document.body.textContent).toContain(automatic ? "launch.prAutomaticPush" : "launch.prManualPush");
+    await clickButton("launch.createRun");
+    const posted = request.mock.calls.find(([url]) => url === "/api/task-launch-intents")?.[1];
+    expect(JSON.parse(String(posted?.body))).toMatchObject({
+      deliveryPolicy: { strategy: "pull_request", trigger: to }, autoPromote: automatic,
+    });
+  });
+
+  it.each(["pull_request", "publish_branch"])("explains manual remote %s publication before submission", async (strategy) => {
+    const request = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url.startsWith("/api/runs/launch-options?")) return Response.json({
+        ...launchOptions,
+        selectedFlowId: "",
+        assignedAgent: {
+          agentId: "team:dev", linkId: "link-dev", eligible: true, workspace: "worktree",
+          automaticDeliverySupported: false, blockers: [], name: "Developer",
+        },
+        deliveryPolicyDefault: {
+          ...launchOptions.deliveryPolicyDefault, strategy, push: "on_success", trigger: "manual",
+        },
+      });
+      if (url === "/api/task-launch-intents")
+        return Response.json({ details: { reason: "launch_settings_changed" } }, { status: 409 });
+      throw new Error(`Unexpected launch request: ${url}`);
+    });
+    vi.stubGlobal("fetch", request);
+    await clickButton("Launch");
+    expect.soft(document.body.textContent).toContain("launch.remoteAgentManualReview");
+    expect.soft(document.body.textContent).not.toContain("launch.publishBranchSummary");
+    expect.soft(document.querySelector('button[aria-label="launch.trigger"]')).toBeNull();
+    await clickButton("launch.createRun");
+    const posted = request.mock.calls.find(([url]) => url === "/api/task-launch-intents")?.[1];
+    const body = JSON.parse(String(posted?.body));
+    expect(body.autoPromote).toBe(false);
+    expect(body).not.toHaveProperty("deliveryPolicy");
+  });
+
   it.each(["allowAutoPush", "allowAutoTrigger"])(
     "disables branch publication when %s is denied, keeping manual PRs available",
     async (restriction) => {

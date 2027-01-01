@@ -1,6 +1,7 @@
 import "server-only";
 
 import { taskAgentFiles, type TaskAgentFiles } from "./launch-agent-files";
+import { agentBaseOverride } from "./agent-base-branch";
 import { isMaisterError } from "@/lib/errors";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import {
@@ -75,6 +76,7 @@ import {
   deliveryPolicyForLaunch,
   snapshotResolvesTask,
   resolveLayeredDeliveryPolicy,
+  supportsDirectAgentAutomaticDelivery,
   legacyPromotionModeFromStrategy,
 } from "@/lib/runs/delivery-policy";
 import { assertNoBlindShip } from "@/lib/runs/execution-policy";
@@ -860,17 +862,16 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
           trigger,
         })
       : declaredRef;
-  const baseBranch =
-    selection.baseBranch ??
-    (declaredRef === "trigger"
+  const override = agentBaseOverride({
+    workspaceRef: declaredRef === "trigger"
       ? project.sourceKind === "remote"
         ? resolvedWorkspaceRef
         : null
-      : declaredRef) ??
-    runtime.link.branchBase ??
-    runtime.effective.parsed.recommended?.branch_base ??
-    task.baseBranch ??
-    project.mainBranch;
+      : declaredRef,
+    branchBase: runtime.link.branchBase ?? null,
+    recommended: runtime.effective.parsed.recommended?.branch_base,
+  });
+  const baseBranch = selection.baseBranch ?? override?.branch ?? task.baseBranch ?? project.mainBranch;
   const explicitTargetBranch =
     selection.targetBranch ??
     selection.deliveryPolicy?.targetBranch ??
@@ -906,6 +907,8 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
       requestedPolicy.trigger !== reportPolicy.trigger)
   )
     throw launchRefusal("delivery_policy_inconsistent", "PRECONDITION");
+  const requireManualReview = Boolean(options?.assignedPrimary) &&
+    !supportsDirectAgentAutomaticDelivery(project.sourceKind);
   const layeredDelivery = resolveLayeredDeliveryPolicy({
     projectDefault: project.deliveryPolicyDefault,
     projectPromotionMode: project.promotionMode,
@@ -921,7 +924,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     baseFallbackBranch: baseBranch,
     isDirectAgent: Boolean(options?.assignedPrimary),
     isBranchContinuation: branchContinuation !== null,
-    isAddressedWorkspace: predecessor?.ownership === "host_owned",
+    isAddressedWorkspace: requireManualReview || predecessor?.ownership === "host_owned",
   });
   const deliveryPolicy = isNonCodeReport
     ? {
@@ -933,6 +936,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     : {
         ...deliveryPolicyForLaunch(layeredDelivery.policy, {
           requireManualBranchContinuation: branchContinuation !== null,
+          requireManualReview,
         }),
         targetBranchOrigin: layeredDelivery.origins.targetBranch,
         deliveryObligation: "code_delivery" as const,

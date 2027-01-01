@@ -3535,6 +3535,8 @@
     "prManualPush": "Creating or updating the pull request manually also pushes the source branch.",
     "prPushAfterRelease": "This launch puts promotion on hold. Lifting the hold lets the execution policy automatically push the source branch and open or update the pull request. Manual delivery also pushes the branch.",
     "publishBranchSummary": "Creates a run from {base} and publishes its branch when ready.",
+    "manualBranchSummary": "Creates a run from {base} for branch publication.",
+    "remoteAgentManualReview": "Remote projects require manual delivery. Review the changes and confirm publication in Review.",
     "push": "Push",
     "pushNever": "Never",
     "pushOnSuccess": "On success",

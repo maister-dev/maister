@@ -393,7 +393,7 @@ export function LaunchPopoverContent({
             options.assignedAgent.workspace === "worktree") ? (
             <p className="font-mono">
               {policy.publishesBranch
-                ? t("publishBranchSummary", { base: policy.baseBranch || "-" })
+                ? t(policy.requireManualReview ? "manualBranchSummary" : "publishBranchSummary", { base: policy.baseBranch || "-" })
                 : t("summary", {
                     branch: policy.targetBranch || "-",
                     base: policy.baseBranch || "-",
@@ -406,6 +406,9 @@ export function LaunchPopoverContent({
                     policy.currentExecutionPolicy,
                   ))}
                 </strong>
+              ) : null}
+              {policy.requireManualReview ? (
+                <strong className="mt-1 block text-ink">{t("remoteAgentManualReview")}</strong>
               ) : null}
             </p>
           ) : null}

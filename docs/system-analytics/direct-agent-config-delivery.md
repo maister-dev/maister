@@ -168,7 +168,11 @@ agent cannot inherit automatic delivery from a Flow execution policy.
 For an assigned primary Run, the launch form sets `autoPromote` from the
 resolved delivery trigger. The service derives the same default when the
 field is omitted. Only `publish_branch` and `pull_request` support automatic
-publication. Ordinary branch publication requires `push=on_success` and
+publication on local projects. On remote projects an assigned agent's
+inherited PR or branch policy requires manual review, with `autoPromote=false`.
+An explicit request for automatic delivery fails with `delivery_policy_inconsistent`.
+The worker retains its manual-review guard for earlier Runs.
+Ordinary automatic branch publication requires `push=on_success` and
 `trigger=auto_on_ready`. Setting either `allowAutoPush` or `allowAutoTrigger`
 to false disables that choice and blocks automatic PR publication. A manual
 PR remains available when the strategy, target and push policy permit it.

@@ -129,8 +129,12 @@ verified session resume support displays a warning. A human can still record
 an answer when the agent pauses for a question.
 
 A writable worktree shows base, integration target when applicable and delivery
-choices within project limits. The dialog excludes AI-assisted rebase and
-automatic merge for assigned agents. A read-only repository can select the
+choices within project limits. The delivery trigger is the sole promotion
+choice for assigned agents. Advanced execution settings omit the Flow
+promotion selector. Remote projects require manual publication and the
+dialog explains the review step before submission. The dialog excludes
+AI-assisted rebase and automatic merge for assigned agents.
+A read-only repository can select the
 base revision unless the agent fixes its source. A verified branch list that
 omits that source blocks launch. The dialog names the missing branch and
 links to **Manage project agents**. Restore the branch or update the source

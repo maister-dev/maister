@@ -49522,6 +49522,9 @@ components:
                 baseBranchFixed:
                   type: boolean
                   description: The read-only agent's workspace reference determines the source branch.
+                automaticDeliverySupported:
+                  type: boolean
+                  description: Only a local project with a writable assigned agent supports automatic publication, subject to strategy and project restrictions. Remote projects require manual review.
                 deliveryObligation: { type: string, nullable: true, enum: [code_delivery, non_code_report, null] }
                 continuationSupport:
                   type: string
