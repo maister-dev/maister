@@ -1758,13 +1758,15 @@ const REFUSING_OUTCOMES: ReadonlySet<string> = new Set([
 export async function steerOnConnection(
   conn: AcpConnection,
   args: {
+    purpose?: SessionRecord["purpose"];
     adapter: ExecutorAgent;
     acpSessionId: string;
     contentBlocks: acp.ContentBlock[];
     timeoutMs?: number;
   },
-  logger: Logger,
+  rootLogger: Logger,
 ): Promise<SteerAttempt> {
+  const logger = conversationLogger(rootLogger, args.purpose);
   const timeoutMs = args.timeoutMs ?? STEER_ACP_TIMEOUT_MS;
   const request = conn.request<SteerResponse>(STEER_METHOD, {
     sessionId: args.acpSessionId,

@@ -29,10 +29,10 @@ import * as releases from "../release-manifest";
 import { SupervisorDiagnosticsResponseSchema } from "../types";
 
 import { conversationPolicy as policy, conversationRunner as runner } from "./_fixtures/conversation-runner";
+import { conversationIsolationCapability } from "./_fixtures/controlled-conversation-supervisor";
 import {
   bootHost,
   cleanupRuntimeRoot,
-  fixtureIsolationCapability,
   fixtureSupervisorRelease,
 } from "./_fixtures/boot-host";
 
@@ -66,7 +66,11 @@ require("node:readline").createInterface({input:io}).on("line", line => {
 it("IT-EDGE-PAC-02 negotiates only the latest isolated ACP proof across independent cache writes", async () => {
   const runtimeRoot = await mkdtemp(join(os.tmpdir(), "probe-installation-"));
   const installedRelease = await fixtureSupervisorRelease(runtimeRoot);
-  const host = await bootHost({ runtimeRoot, installedRelease });
+  const host = await bootHost({
+    runtimeRoot,
+    installedRelease,
+    verifiedIsolation: () => null,
+  });
   const cachePath = adapterSmokeCachePath(host.runtimeRoot);
   const hostKey = host.hostState.hostKey;
   const request = {
@@ -110,20 +114,7 @@ it("IT-EDGE-PAC-02 negotiates only the latest isolated ACP proof across independ
     const platform = vi.spyOn(os, "platform").mockReturnValue("linux");
 
     vi.spyOn(launcher, "conversationIsolationCapability").mockImplementation(
-      (identity, build) => ({
-        ...fixtureIsolationCapability(identity),
-        build,
-        os: "linux",
-        driver: "linux_bwrap",
-        profiles: [
-          {
-            workloadClass: "acp_session",
-            workspace: "none",
-            network: "allowlist",
-            hardLimits: [],
-          },
-        ],
-      }),
+      (identity, build) => conversationIsolationCapability(identity, build),
     );
     const launch = vi
       .spyOn(launcher, "startConversationScope")
@@ -228,6 +219,32 @@ it("IT-EDGE-PAC-02 negotiates only the latest isolated ACP proof across independ
     expect(legacy.error).toBeNull();
     expect(await readFile(cachePath, "utf8")).not.toContain(hostKey);
     expect((await diagnostics("1"))?.conversationV1).toEqual(evidence);
+    // A host without verifiedIsolation configured must not attach conversationV1
+    // diagnostics even when installedRelease and a valid smoke cache exist.
+    const unverifiedHost = await bootHost({
+      runtimeRoot,
+      stateDir: host.stateDir,
+      hostState: host.hostState,
+      installedRelease,
+    });
+
+    try {
+      const unverifiedRes = await fetch(unverifiedHost.url + "/diagnostics", {
+        headers: { [CONVERSATION_DIAGNOSTICS_HEADER]: "1" },
+      });
+
+      expect(unverifiedRes.status).toBe(200);
+      const unverifiedBody = SupervisorDiagnosticsResponseSchema.parse(
+        await unverifiedRes.json(),
+      );
+
+      expect(
+        unverifiedBody.adapters.find((adapter) => adapter.id === "claude")
+          ?.smoke.conversationV1,
+      ).toBeUndefined();
+    } finally {
+      await unverifiedHost.stop();
+    }
     for (const invalid of [undefined, "2", "1, 1"]) {
       const old = await diagnostics(invalid);
 

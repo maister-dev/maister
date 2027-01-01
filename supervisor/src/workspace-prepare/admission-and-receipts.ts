@@ -78,6 +78,10 @@ import {
 } from "../../../runtime/workspace-prepare";
 import { isWorkspaceRetainedIntegrityOwner } from "../../../runtime/operational-workspace";
 import { isSupervisorError, SupervisorError } from "../types";
+import {
+  isPrivateWorkspace,
+  workspaceSafeLogFields,
+} from "../private-log-fields";
 import { applyFence } from "../execution-fence";
 import { REPLAYED_HEADER } from "../command-receipts";
 import { isUnconfirmedWorkspaceReceipt } from "../host-state";
@@ -435,6 +439,35 @@ export function createWorkspacePrepareContext(
     );
   });
 
+  function isPrivateWorkspaceEffect(
+    effect: WorkspaceEffect,
+    handle?: string,
+  ): boolean {
+    const resolvedHandle =
+      handle ??
+      (effect.binding.target.kind === "workspace" ||
+      effect.binding.target.kind === "cancelWorkload"
+        ? effect.binding.target.handle
+        : effect.request.owner.kind === "workspaceOperation" ||
+            effect.request.owner.kind === "retained"
+          ? effect.request.owner.workspaceHandle
+          : undefined);
+    const workspace = resolvedHandle
+      ? state.getWorkspace(resolvedHandle)
+      : undefined;
+    const execution = resolvedHandle
+      ? state.getWorkspaceExecutionState(resolvedHandle)
+      : undefined;
+    const payload = effect.request.payload;
+
+    return isPrivateWorkspace({
+      kind: workspace?.kind,
+      preparationMode: execution?.preparationMode,
+      requestMode: "mode" in payload ? payload.mode : undefined,
+      disposition: "disposition" in payload ? payload.disposition : undefined,
+    });
+  }
+
   function assertCurrent(row: CommandReceiptRow): void {
     const current = state.getFence(row.runId);
 
@@ -677,7 +710,7 @@ export function createWorkspacePrepareContext(
             retainsReconciliationOwner(row, effect)))
       ) {
         logger.warn(
-          {
+          workspaceSafeLogFields(isPrivateWorkspaceEffect(effect), {
             commandId: row.commandId,
             runId: row.runId,
             kind: row.kind,
@@ -688,7 +721,7 @@ export function createWorkspacePrepareContext(
               typeof error.code === "string"
                 ? error.code
                 : undefined,
-          },
+          }),
           "workspace operation awaiting same-command reconciliation",
         );
 
@@ -732,12 +765,12 @@ export function createWorkspacePrepareContext(
         phase = "indeterminate";
       }
       logger.warn(
-        {
+        workspaceSafeLogFields(isPrivateWorkspaceEffect(effect), {
           commandId: row.commandId,
           runId: row.runId,
           phase,
           errorType: error instanceof Error ? error.name : typeof error,
-        },
+        }),
         "workspace-preparation-unsettled",
       );
     }
@@ -862,6 +895,7 @@ export function createWorkspacePrepareContext(
       request.owner.kind === "workspaceOperation"
     ) {
       const releasedHandle = request.owner.workspaceHandle;
+      const privateWorkspace = isPrivateWorkspaceEffect(effect, releasedHandle);
 
       await args
         .onWorkspaceReleased?.({
@@ -871,10 +905,12 @@ export function createWorkspacePrepareContext(
         })
         .catch((error) => {
           logger.warn(
-            {
+            workspaceSafeLogFields(privateWorkspace, {
               workspaceHandle: releasedHandle,
-              err: error instanceof Error ? error.message : String(error),
-            },
+              ...(privateWorkspace
+                ? { errorType: error instanceof Error ? error.name : typeof error }
+                : { err: error instanceof Error ? error.message : String(error) }),
+            }),
             "failed to release workspace views after workspace release",
           );
         });
@@ -882,17 +918,24 @@ export function createWorkspacePrepareContext(
         .reclaimReleasedWorkspaceSnapshots(releasedHandle)
         .catch((error) => {
           logger.warn(
-            {
+            workspaceSafeLogFields(privateWorkspace, {
               workspaceHandle: releasedHandle,
-              err: error instanceof Error ? error.message : String(error),
-            },
+              ...(privateWorkspace
+                ? { errorType: error instanceof Error ? error.name : typeof error }
+                : { err: error instanceof Error ? error.message : String(error) }),
+            }),
             "failed to reclaim operational integrity snapshots after workspace release",
           );
         });
     }
-    if (request.owner.kind === "workspaceOperation")
+    if (request.owner.kind === "workspaceOperation") {
+      const privateWorkspace = isPrivateWorkspaceEffect(
+        effect,
+        request.owner.workspaceHandle,
+      );
+
       logger.info(
-        {
+        workspaceSafeLogFields(privateWorkspace, {
           commandId: row.commandId,
           runId: row.runId,
           workspaceHandle: request.owner.workspaceHandle,
@@ -914,9 +957,10 @@ export function createWorkspacePrepareContext(
                 targetRef: request.payload.expected.targetRef,
               }
             : {}),
-        },
+        }),
         "retained-workspace-operation-settled",
       );
+    }
   }
 
   async function admit(
@@ -986,12 +1030,12 @@ export function createWorkspacePrepareContext(
         assertCurrent(existing);
         state.recordWorkspacePreparationStop(command.id, requestDigest);
         logger.info(
-          {
+          workspaceSafeLogFields(isPrivateWorkspaceEffect(effect), {
             commandId: command.id,
             runId: existing.runId,
             assignmentId: existing.assignmentId,
             active: inflight.has(command.id),
-          },
+          }),
           "workspace preparation Stop retained",
         );
       }
@@ -1333,11 +1377,11 @@ export function createWorkspacePrepareContext(
         qualification?.holdIfUnretired();
         state.reportRuntimeStorageFailure(error);
         logger.error(
-          {
+          workspaceSafeLogFields(isPrivateWorkspaceEffect(effect), {
             commandId: row.commandId,
             runId: row.runId,
             errorType: error instanceof Error ? error.name : typeof error,
-          },
+          }),
           "workspace-preparation-terminal-write-failed",
         );
       })

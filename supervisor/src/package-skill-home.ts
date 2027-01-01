@@ -7,14 +7,15 @@ import type {
 } from "../../runtime/package-skill-tree";
 
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
 import {
   cp,
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readlink,
-  readFile,
   realpath,
   rename,
   rm,
@@ -65,14 +66,11 @@ function hasForbiddenSkillPathSegment(relativePath: string): boolean {
 async function assertSafeSkillDirectoryEntries(
   directory: string,
 ): Promise<void> {
-  async function walk(current: string, depth: number): Promise<void> {
+  async function walk(current: string): Promise<void> {
     const entries = await readdir(current, { withFileTypes: true });
 
     for (const entry of entries) {
-      if (
-        depth > 0 &&
-        FORBIDDEN_SKILL_PATH_SEGMENTS.has(entry.name.toLowerCase())
-      ) {
+      if (FORBIDDEN_SKILL_PATH_SEGMENTS.has(entry.name.toLowerCase())) {
         log.error(
           {
             reason: "package_skill_view_integrity",
@@ -95,12 +93,12 @@ async function assertSafeSkillDirectoryEntries(
         throw skillViewIntegrityFailure();
       }
       if (entry.isDirectory()) {
-        await walk(full, depth + 1);
+        await walk(full);
       }
     }
   }
 
-  await walk(directory, 0);
+  await walk(directory);
 }
 
 type PackageSkillHomeAdapter = Readonly<{
@@ -108,6 +106,7 @@ type PackageSkillHomeAdapter = Readonly<{
   suffix: string;
   global: string;
   credentials: readonly string[];
+  runtimeEntries: readonly string[];
 }>;
 
 const adapters: Partial<Record<ExecutorAgent, PackageSkillHomeAdapter>> = {
@@ -116,30 +115,70 @@ const adapters: Partial<Record<ExecutorAgent, PackageSkillHomeAdapter>> = {
     suffix: "",
     global: ".claude",
     credentials: [".credentials.json"],
+    runtimeEntries: [
+      "projects",
+      "todos",
+      "debug",
+      "session-env",
+      "statsig",
+      "shell-snapshots",
+      "file-history",
+      "paste-cache",
+      "ide",
+      "cache",
+      "backups",
+      "telemetry",
+      "tasks",
+      "plans",
+      "history.jsonl",
+      "stats-cache.json",
+    ],
   },
   codex: {
     key: "CODEX_HOME",
     suffix: "",
     global: ".codex",
     credentials: ["auth.json", "config.toml"],
+    runtimeEntries: [
+      "sessions",
+      "archived_sessions",
+      "log",
+      "state",
+      "tmp",
+      "cache",
+      "shell_snapshots",
+      "history.jsonl",
+      "version.json",
+      "models_cache.json",
+    ],
   },
   gemini: {
     key: "GEMINI_CLI_HOME",
     suffix: ".gemini",
     global: ".gemini",
     credentials: ["oauth_creds.json", "google_accounts.json", "settings.json"],
+    runtimeEntries: [
+      "tmp",
+      "history",
+      "cache",
+      "installation_id",
+      "state.json",
+      "sessions",
+    ],
   },
   opencode: {
     key: "OPENCODE_CONFIG_DIR",
     suffix: "",
     global: ".config/opencode",
     credentials: [],
+    runtimeEntries: ["storage", "cache", "state", "log", "sessions"],
   },
   mimo: {
     key: "XDG_CONFIG_HOME",
     suffix: "",
     global: ".config",
     credentials: [],
+    runtimeEntries: ["cache", "state", "log", "sessions"],
   },
 };
 
@@ -249,8 +288,33 @@ async function assertSkillTreeDigest(
   }
 }
 
+const SETTINGS_OPEN_FLAGS =
+  constants.O_RDONLY |
+  (constants.O_NOFOLLOW ?? 0) |
+  (constants.O_NONBLOCK ?? 0);
+
 async function verifiedSettings(file: string, digest: string): Promise<Buffer> {
-  const bytes = await readFile(file);
+  const metadata = await lstat(file);
+
+  if (metadata.isSymbolicLink() || !metadata.isFile())
+    throw skillViewIntegrityFailure();
+  const handle = await open(file, SETTINGS_OPEN_FLAGS);
+  let bytes: Buffer;
+
+  try {
+    const opened = await handle.stat();
+
+    if (
+      !opened.isFile() ||
+      opened.ino !== metadata.ino ||
+      opened.dev !== metadata.dev ||
+      opened.size !== metadata.size
+    )
+      throw skillViewIntegrityFailure();
+    bytes = await handle.readFile();
+  } finally {
+    await handle.close();
+  }
 
   if (createHash("sha256").update(bytes).digest("hex") !== digest)
     throw skillViewIntegrityFailure();
@@ -330,6 +394,9 @@ export async function preparePackageSkillHome(
       code === "ENOTDIR" ||
       code === "EISDIR" ||
       code === "ELOOP" ||
+      code === "EEXIST" ||
+      code === "ENOTEMPTY" ||
+      code === "EACCES" ||
       (isMaisterError(error) && error.code === "CONFIG")
     )
       throw skillViewIntegrityFailure(error);
@@ -424,7 +491,7 @@ async function prepareSkillHome(
       throw skillViewIntegrityFailure();
     const configEntries = await readdir(config);
     for (const name of configEntries) {
-      const lower = name.toLowerCase();
+      if (name === "skills") continue;
       if (adapter.credentials.includes(name)) {
         const credential = path.join(config, name);
 
@@ -435,14 +502,27 @@ async function prepareSkillHome(
           throw skillViewIntegrityFailure();
         continue;
       }
-      if (
-        lower === "hooks" ||
-        lower === "hooks.json" ||
-        lower === "agents" ||
-        (!view?.settingsDigest && lower === "settings.json")
-      ) {
-        throw skillViewIntegrityFailure();
+      if (name === "settings.json" && Boolean(view?.settingsDigest)) continue;
+      if (adapter.runtimeEntries.includes(name)) {
+        const entryPath = path.join(config, name);
+        const entryStat = await lstat(entryPath);
+
+        if (
+          entryStat.isSymbolicLink() ||
+          (!entryStat.isFile() && !entryStat.isDirectory()) ||
+          (await realpath(entryPath)) !== entryPath
+        )
+          throw skillViewIntegrityFailure();
+        continue;
       }
+      log.error(
+        {
+          reason: "package_skill_view_integrity",
+          entry: name,
+        },
+        "package-skill-home-digest-refusal",
+      );
+      throw skillViewIntegrityFailure();
     }
     await verifySkills(target);
     if (view?.settingsDigest)
@@ -588,6 +668,25 @@ async function assertPrivateSkillFiles(entry: string): Promise<void> {
   await assertPrivateTreeEntries(entry);
 }
 
+async function assertNoForbiddenTopLevelEntries(
+  directory: string,
+): Promise<void> {
+  const entries = await readdir(directory);
+
+  for (const name of entries) {
+    if (FORBIDDEN_SKILL_PATH_SEGMENTS.has(name.toLowerCase())) {
+      log.error(
+        {
+          reason: "package_skill_view_integrity",
+          entry: name,
+        },
+        "package-skill-home-digest-refusal",
+      );
+      throw skillViewIntegrityFailure();
+    }
+  }
+}
+
 async function verifyPublishedSkillView(
   home: WorkspaceFileRoot,
   skills: readonly PackageSkillTreeWitness[],
@@ -598,6 +697,7 @@ async function verifyPublishedSkillView(
   const root = await assertCanonicalDirectoryNoFollow(target, home.realPath);
 
   await assertPrivateSkillFiles(root.realPath);
+  await assertSafeSkillDirectoryEntries(root.realPath);
   await verifyAddressedSkillDirectory(root.realPath, skills);
   await verifyWorkspaceFileRoot(root);
 
@@ -611,6 +711,7 @@ export async function assertProtectedCodexSkillView(
 ): Promise<void> {
   try {
     await verifyWorkspaceFileRoot(home);
+    await assertNoForbiddenTopLevelEntries(home.realPath);
     await assertPrivateTreeEntries(
       home.realPath,
       path.join(home.realPath, "skills"),
@@ -643,6 +744,7 @@ export async function prepareProtectedCodexSkills(
 
   try {
     await verifyWorkspaceFileRoot(home);
+    await assertNoForbiddenTopLevelEntries(home.realPath);
     for (const name of ["config.toml", "auth.json"]) {
       const metadata = await ownedPathMetadata(path.join(home.realPath, name));
 
@@ -669,6 +771,7 @@ export async function prepareProtectedCodexSkills(
 
     try {
       await copyAddressedSkills(prepared, skills.map(reviewedSkillFiles));
+      await assertSafeSkillDirectoryEntries(prepared);
       await verifyAddressedSkillDirectory(prepared, skills);
       await verifyWorkspaceFileRoot(home);
       await rename(prepared, target);

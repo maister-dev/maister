@@ -4,7 +4,10 @@ import type { SessionEvent, SupervisorErrorBody } from "../types";
 import type { HttpApiContext } from "./context";
 import type { SessionCommandEvent, SessionIdParams } from "./types";
 
-import { conversationSafeLogFields } from "../private-log-fields";
+import {
+  conversationSafeLogFields,
+  isPrivateConversation,
+} from "../private-log-fields";
 import { z } from "zod";
 
 import { checkpointSession } from "../checkpoint-teardown";
@@ -479,8 +482,10 @@ async function handleListSessions(
   reply.send(
     ctx.registry
       .list()
-      .filter(
-        (record) => !query.data.runId || record.runId === query.data.runId,
+      .filter((record) =>
+        query.data.runId
+          ? record.runId === query.data.runId
+          : !isPrivateConversation(record.purpose),
       )
       .map(toSessionListEntry),
   );

@@ -52,15 +52,32 @@ async function receiveAuthorization() {
   throw new Error("Missing conversation authorization");
 }
 
-// The adapter may start a single SDK CLI. No shell, secondary agent or MCP
-// process is an authorized descendant of this invocation.
-function guardChildren(executable) {
-  const children = fs.readdirSync("/proc").filter((pid) => /^\d+$/.test(pid) && pid !== "1");
-  assert.ok(children.length <= 1);
-  for (const pid of children) {
+// ACP v1 overlaps its single SDK session with a coalesced auth-status read.
+// The latter may repeat the exact session settings, never a different policy.
+function guardChildren(executable, settings, procFs = fs) {
+  let session = false;
+  let probe = false;
+  for (const pid of procFs.readdirSync("/proc")) {
+    if (pid === "1" || !/^\d+$/.test(pid)) continue;
+    const root = "/proc/" + pid;
     try {
-      assert.equal(fs.realpathSync("/proc/" + pid + "/exe"), executable);
+      assert.ok(procFs.realpathSync(root + "/exe") === executable);
+      assert.ok(/^PPid:\s+1$/m.test(procFs.readFileSync(root + "/status", "utf8")));
+      const args = procFs.readFileSync(root + "/cmdline", "utf8").split("\0").slice(1);
+      const tail = args.join("\0");
+      const status = "auth\0status\0--json\0";
+      if (tail === status || tail === "--settings\0" + JSON.stringify(settings) + "\0" + status) {
+        assert.ok(!probe);
+        probe = true;
+      } else {
+        assert.ok(!session && ["--input-format", "--output-format"].every((flag) => {
+          const index = args.indexOf(flag);
+          return index >= 0 && args[index + 1] === "stream-json";
+        }));
+        session = true;
+      }
     } catch (error) {
+      // A short-lived probe may have exited between listing and observation.
       if (error.code !== "ENOENT") throw error;
     }
   }
@@ -96,7 +113,7 @@ async function main() {
   const proxy = await startConversationProxy("/run/maister-egress/egress.sock");
   const monitor = setInterval(() => {
     try {
-      guardChildren(header.executable);
+      guardChildren(header.executable, settings);
     } catch {
       process.exit(125);
     }
@@ -128,7 +145,7 @@ async function main() {
   }
 }
 
-module.exports = { receiveAuthorization };
+module.exports = { receiveAuthorization, guardChildren };
 
 if (require.main === module) main().catch(() => {
   // No stderr or provider exception text crosses the private control boundary.

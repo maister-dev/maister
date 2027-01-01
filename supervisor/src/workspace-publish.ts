@@ -830,7 +830,7 @@ export async function openRetainedWorkspacePullRequest(
     }
   }
   assertOwner();
-  const published = await publishOwnedWorkspace(input, request);
+  const published = await publishOwnedWorkspace(input, request, logger);
   try {
     const approvedWorkspace = request.payload.grantRevision
       ? { ...workspace, approved: { source: input.source, verify } }

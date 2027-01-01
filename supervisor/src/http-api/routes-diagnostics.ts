@@ -19,7 +19,7 @@ export function registerDiagnosticRoutes(ctx: HttpApiContext): void {
     reply.header("Vary", CONVERSATION_DIAGNOSTICS_HEADER);
     const snapshot = await diagnostics.get({ force: refresh });
     const body =
-      conversationV1 && ctx.installedRelease
+      conversationV1 && ctx.opts.verifiedIsolation && ctx.installedRelease
         ? await withConversationDiagnostics(snapshot, {
             hostKey: ctx.hostState.hostKey,
             storeId: ctx.hostState.storeId,

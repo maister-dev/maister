@@ -23,6 +23,7 @@ import {
 import {
   addressedRequest,
   materializeEmptyDirectory,
+  waitForWorkspaceReceipt,
 } from "./_fixtures/prepare-workspace";
 
 it("keeps debug logs private through session creation, ACP prompt, rejected replay and deletion", async () => {
@@ -156,10 +157,163 @@ it("keeps debug logs private through session creation, ACP prompt, rejected repl
       payload: remove,
     });
     expect(deletion.statusCode).toBe(204);
+
+    // Exercise prepare/stop (unsettled + stop-retained), preserve (empty_verified),
+    // and release (retention_gc / empty_verified) on the private workspace.
+    const stopRunId = "private-stop-" + randomUUID();
+    const stopAssignmentId = randomUUID();
+    const stopCommandId = randomUUID();
+    const stopPayload = {
+      workspaceProtocol: 1,
+      command: {
+        id: stopCommandId,
+        kind: "workspace.prepare",
+        issuedAt: new Date().toISOString(),
+      },
+      owner: {
+        kind: "assignment",
+        hostKey,
+        runId: stopRunId,
+        assignmentId: stopAssignmentId,
+        assignmentEpoch: 1,
+      },
+      payload: {
+        mode: "emptyDirectory",
+        inputDigest: "b".repeat(64),
+      },
+    };
+    const stopRes = await addressedRequest(
+      host,
+      "/v1/workspaces/prepare/stop",
+      stopPayload,
+    );
+
+    expect(stopRes.status).toBe(202);
+    await stopRes.body?.cancel();
+    expect(await waitForWorkspaceReceipt(host, stopCommandId)).toMatchObject({
+      phase: "rejected",
+      refusal: {
+        details: { reason: "addressed_stop_before_workspace_delivery" },
+      },
+    });
+
+    // Also exercise `workspace preparation Stop retained` against an accepted receipt.
+    const retainedStopRunId = "private-retained-stop-" + randomUUID();
+    const retainedStopAssignmentId = randomUUID();
+    const retainedStopCommandId = randomUUID();
+    const retainedStopPayload = {
+      workspaceProtocol: 1,
+      command: {
+        id: retainedStopCommandId,
+        kind: "workspace.prepare",
+        issuedAt: new Date().toISOString(),
+      },
+      owner: {
+        kind: "assignment",
+        hostKey,
+        runId: retainedStopRunId,
+        assignmentId: retainedStopAssignmentId,
+        assignmentEpoch: 1,
+      },
+      payload: {
+        mode: "emptyDirectory",
+        inputDigest: "c".repeat(64),
+      },
+    };
+    const [prepPending, stopRetainedRes] = await Promise.all([
+      addressedRequest(host, "/v1/workspaces/prepare", retainedStopPayload),
+      addressedRequest(host, "/v1/workspaces/prepare/stop", retainedStopPayload),
+    ]);
+
+    expect(prepPending.status).toBe(202);
+    expect(stopRetainedRes.status).toBe(202);
+    await prepPending.body?.cancel();
+    await stopRetainedRes.body?.cancel();
+    await waitForWorkspaceReceipt(host, retainedStopCommandId);
+
+    const claimId = randomUUID();
+    const dispositionId = randomUUID();
+    const quiescenceId = randomUUID();
+    const releaseCommandId = randomUUID();
+    const issuedAt = new Date().toISOString();
+    const opOwner = {
+      kind: "workspaceOperation",
+      hostKey,
+      workspaceHandle: handle,
+      workspaceGeneration: generation,
+      claimId,
+      fence: 1,
+    };
+    const preserveRes = await addressedRequest(
+      host,
+      `/v1/workspaces/${handle}/preserve`,
+      {
+        workspaceProtocol: 1,
+        owner: opOwner,
+        command: {
+          id: dispositionId,
+          kind: "workspace.preserve",
+          issuedAt,
+        },
+        payload: {
+          generation,
+          disposition: "empty_verified",
+          quiescenceId,
+        },
+      },
+    );
+
+    expect(preserveRes.status).toBe(202);
+    await preserveRes.body?.cancel();
+    const preserved = (await waitForWorkspaceReceipt(
+      host,
+      dispositionId,
+    )) as {
+      phase: string;
+      outcomeSha256: string;
+      result: { proof: string };
+    };
+
+    expect(preserved.phase).toBe("completed");
+    const releaseRes = await fetch(`${host.url}/v1/workspaces/${handle}`, {
+      method: "DELETE",
+      headers: {
+        [EXECUTION_HOST_KEY_HEADER]: hostKey,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        workspaceProtocol: 1,
+        owner: opOwner,
+        command: {
+          id: releaseCommandId,
+          kind: "workspace.release",
+          issuedAt,
+        },
+        payload: {
+          generation,
+          dispositionId,
+          quiescenceId,
+          disposition: "empty_verified",
+          proof: preserved.result.proof,
+        },
+      }),
+    });
+
+    expect(releaseRes.status).toBe(202);
+    await releaseRes.body?.cancel();
+    const released = (await waitForWorkspaceReceipt(
+      host,
+      releaseCommandId,
+    )) as { phase: string; outcomeSha256: string };
+
+    expect(released.phase).toBe("completed");
     const logs = lines.join("");
 
     expect(logs).toContain("acp prompt-sent");
     expect(logs).toContain("http DELETE /sessions/:id");
+    expect(logs).toContain("workspace-preparation-unsettled");
+    expect(logs).toContain("retained-workspace-operation-settled");
+    expect(logs).toContain("retained workspace release complete");
     for (const value of [
       sentinel,
       handle,
@@ -173,6 +327,18 @@ it("keeps debug logs private through session creation, ACP prompt, rejected repl
       acpSessionId,
       prompt.command.id,
       remove.command.id,
+      stopRunId,
+      stopAssignmentId,
+      stopCommandId,
+      retainedStopRunId,
+      retainedStopAssignmentId,
+      retainedStopCommandId,
+      claimId,
+      dispositionId,
+      quiescenceId,
+      releaseCommandId,
+      preserved.outcomeSha256,
+      released.outcomeSha256,
       host.runtimeRoot,
       "PRIVATE_MODEL_SENTINEL",
       "different request",
@@ -181,6 +347,11 @@ it("keeps debug logs private through session creation, ACP prompt, rejected repl
       '"blocks":',
       '"promptBytes":',
       '"worktreePath":',
+      '"workspaceHandle":',
+      '"claimId":',
+      '"dispositionId":',
+      '"outcomeSha256":',
+      '"fence":',
     ])
       expect(logs).not.toContain(value);
   } finally {

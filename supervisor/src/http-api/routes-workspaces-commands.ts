@@ -16,6 +16,10 @@ import {
   normalizePublicationOrigin,
   PUBLICATION_REPO_IDENTITY,
 } from "../../../runtime/workspace-publication";
+import {
+  isPrivateWorkspace,
+  workspaceSafeLogFields,
+} from "../private-log-fields";
 import { readCommandIsolationRetirement } from "../command-isolation-retirement";
 import { receiptToResponse } from "../command-receipts";
 import { reconcileRunSessionProcesses } from "../session-process-ownership";
@@ -63,13 +67,13 @@ async function handleAdoptWorkspace(
       };
 
       ctx.logger.info(
-        {
+        workspaceSafeLogFields(isPrivateWorkspace({ kind: handle.kind }), {
           executionWorkspaceId: handle.id,
           runId: handle.runId,
           kind: handle.kind,
           replayed,
           status: 200,
-        },
+        }),
         "http POST /workspaces/adopt",
       );
 
@@ -194,10 +198,10 @@ async function handlePublishWorkspace(
           .length > 0
       ) {
         ctx.logger.error(
-          {
+          workspaceSafeLogFields(isPrivateWorkspace({ kind: handle.kind }), {
             workspaceHandle: handle.id,
             reason: "operational_delivery_forbidden",
-          },
+          }),
           "refused legacy workspace publication on operational workspace",
         );
         throw new SupervisorError(
@@ -339,7 +343,11 @@ async function handleReleaseWorkspace(
       }
 
       ctx.logger.info(
-        { executionWorkspaceId: handle.id, released, status: 200 },
+        workspaceSafeLogFields(isPrivateWorkspace({ kind: handle.kind }), {
+          executionWorkspaceId: handle.id,
+          released,
+          status: 200,
+        }),
         "http DELETE /workspaces/:id",
       );
 
