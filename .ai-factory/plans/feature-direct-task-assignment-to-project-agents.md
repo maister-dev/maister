@@ -4,7 +4,7 @@ Branch: feature/direct-task-assignment-to-project-agents
 
 Created: 2026-12-29
 
-Status: Implemented through P10. The database installation includes migrations 0553–0565 and the [assignment and recovery guards in 0566–0567](../../docs/decisions/adr-255.md). Live-provider and hosted-CI qualification remain open.
+Status: Implemented through P10. The database installation includes migrations 0553–0569 ([ADR-255](../../docs/decisions/adr-255.md), including the assignment, recovery, attention-revision, and review guards in 0566–0569). Live-provider and hosted-CI qualification remain open.
 
 ## Settings
 
