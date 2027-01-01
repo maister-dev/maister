@@ -4,11 +4,12 @@ import type { MaisterError } from "@/lib/errors";
 import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchServerSourceSnapshot } from "./launch-server-source";
 
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, DrizzleQueryError, eq, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
 import { projects, taskLaunchRequests, taskLaunchSourceWaits, taskQualifications, tasks } from "@/lib/db/schema";
+import { pgErrorOf } from "@/lib/db/pg-error";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { isMaisterError } from "@/lib/errors";
@@ -365,6 +366,28 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
   }
 }
 
+const sourceConstraints = new Set([
+  "task_launch_request_identity", "task_launch_request_revision", "task_launch_request_state",
+  "task_launch_request_project", "task_launch_shared_reservation", "task_launch_intents_shape_check",
+  "stage_d_placement_writer", "direct_task_assignment_writer_required",
+]);
+
+/** Drizzle errors carry the full input snapshot in both the query and nested causes. */
+function logSourceFailure(requestId: string, error: unknown): void {
+  const pg = pgErrorOf(error);
+  const errorType = error instanceof DrizzleQueryError ? "DrizzleQueryError"
+    : isMaisterError(error) ? "MaisterError"
+      : error instanceof z.ZodError ? "ZodError" : pg ? "PostgresError" : "UnknownError";
+
+  log.error({
+    requestId: z.uuid().safeParse(requestId).data,
+    phase: "pending_source",
+    errorType,
+    sqlState: pg?.code,
+    constraint: pg?.constraint && sourceConstraints.has(pg.constraint) ? pg.constraint : undefined,
+  }, "task launch source reconciliation failed");
+}
+
 /** Read-only source probes may race. Promotion and terminal outcomes compare the original request revision. */
 export async function reconcilePendingTaskLaunchSources(db: Db, cursor?: SourceCursor): Promise<SourceCursor | undefined> {
   const rows = await db.select({
@@ -379,7 +402,7 @@ export async function reconcilePendingTaskLaunchSources(db: Db, cursor?: SourceC
     const outcomes = await Promise.allSettled(batch.map(({ row, expired, started }) => resolvePendingSource(db, row, expired, started)));
     outcomes.forEach((outcome, index) => {
       if (outcome.status === "rejected")
-        log.error({ err: outcome.reason, requestId: batch[index].row.id }, "task launch source reconciliation failed");
+        logSourceFailure(batch[index].row.id, outcome.reason);
     });
   }
   const last = rows.at(-1)?.row;

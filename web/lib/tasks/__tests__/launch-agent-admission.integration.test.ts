@@ -326,6 +326,27 @@ async function settleLaunchFixture(): Promise<void> {
   await fake?.waitForCanonicalEvents();
 }
 
+const sourceErrors: string[] = [];
+
+vi.mock("pino", async (original) => {
+  const actual = await original<typeof import("pino")>();
+
+  return {
+    ...actual,
+    default: (...args: Parameters<typeof actual.default>) => {
+      const options = args[0];
+
+      if (options && "name" in options && options.name === "task-launch-source") {
+        return actual.default({ ...options, level: "error" }, {
+          write: (line: string): void => { sourceErrors.push(line); },
+        });
+      }
+
+      return actual.default(...args);
+    },
+  };
+});
+
 afterEach(settleLaunchFixture);
 
 afterAll(async () => {
@@ -4795,6 +4816,40 @@ it("rejects cross-purpose replay and replaces an auxiliary helper only at its or
     .where(eq(taskLaunchIntents.id, receipt.intentId));
 
   expect(successor.executionWitness?.role).toBe("auxiliary");
+});
+
+it("redacts authored input and nested database errors when promotion fails", async () => {
+  const db = database.db;
+  const principal = await interactiveTaskLaunchPrincipal();
+  const { taskId, agentId } = await request("none");
+  const title = "sentinel-private-task-title";
+  const prompt = "sentinel-private-task-prompt";
+
+  await db.update(tasks).set({ title, prompt }).where(eq(tasks.id, taskId));
+  const selection = { taskId, agentId, workspace: "none" as const, placement: { kind: "anyEligible" as const } };
+  const preview = await taskLaunchV2Preview(db, taskId, selection, { helperAuxiliary: true });
+  const receipt = await acceptVersionedInteractiveHelperTaskLaunch(db, principal, {
+    ...selection, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken,
+  }, randomUUID());
+  const restore = await enableDirectRunner();
+
+  try {
+    await database.pool.query("ALTER TABLE task_launch_intents ADD CONSTRAINT task_launch_request_identity CHECK (false) NOT VALID");
+    await reconcilePendingTaskLaunchSources(db);
+  } finally {
+    await database.pool.query("ALTER TABLE task_launch_intents DROP CONSTRAINT task_launch_request_identity");
+    await restore();
+    await cancelVersionedInteractiveTaskLaunch(db, principal, receipt.requestId, receipt.stateVersion, randomUUID());
+  }
+  const line = sourceErrors.find((record) => record.includes(receipt.requestId));
+
+  expect(line).toBeDefined();
+  expect(line?.includes(title)).toBe(false);
+  expect(line?.includes(prompt)).toBe(false);
+  expect(JSON.parse(line!)).toMatchObject({
+    requestId: receipt.requestId, phase: "pending_source", errorType: "DrizzleQueryError",
+    sqlState: "23514", constraint: "task_launch_request_identity",
+  });
 });
 
 it.each(["agent", "flow"] as const)("preserves %s helper purpose through pending source reconciliation and versioned replay", async (kind) => {
