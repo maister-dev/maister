@@ -106,6 +106,7 @@ import { seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
 import { insertDirectPrimaryAgentRun } from "@/test-support/primary-task-launch";
 import { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } from "@/lib/run-results/agent-task-schema";
 import { git, initRepo } from "@/test-support/git-fixture";
+import { addIgnoredNestedCheckout } from "@/test-support/git-remote-fixture";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 
 let testDatabase: StartedPostgresTestDb;
@@ -3013,13 +3014,17 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     return path.join(checkout, "child", "README.md");
   }
 
-  it("refuses changed tracked submodule bytes despite the project's submodule ignore setting", async () => {
+  it.each(["child", "grandchild"])("refuses changed tracked submodule bytes despite the project's submodule ignore setting (%s)", async (depth) => {
     const ctx = await seedLiveAssignedSession({});
     const { runId, projectId, acpSessionId } = ctx.seeded;
     const checkout = ctx.workspace!.worktreePath;
     try {
-      const file = await addIgnoredSubmodule(ctx.tmpRoot, checkout);
+      const file = depth === "child"
+        ? await addIgnoredSubmodule(ctx.tmpRoot, checkout)
+        : path.join(await addIgnoredNestedCheckout(ctx.tmpRoot, checkout), "tracked.txt");
       await writeFile(file, "in progress");
+      if (depth === "grandchild")
+        expect(await git(checkout, "status", "--porcelain", "--ignore-submodules=none")).toBe("");
       const { hitlRequestId } = await createOrActivateAgentQuestion({
         ...input(ctx.seeded), continuationVersion: 1, requestKey: "submodule", continuationDisposition: "resume",
       }, { db, executionHosts: ctx.hosts });

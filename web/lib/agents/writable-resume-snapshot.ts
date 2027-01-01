@@ -88,8 +88,8 @@ const GIT_PROBE_OPTIONS = {
   env: { ...process.env, LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0" },
 } as const;
 
-function parsePorcelainZPaths(stdout: string): string[] {
-  const tokens = stdout.split("\0");
+function checkpointPaths(porcelain: string, index: string): string[] {
+  const tokens = porcelain.split("\0");
   const paths = new Set<string>();
 
   for (let i = 0; i < tokens.length; i += 1) {
@@ -114,6 +114,13 @@ function parsePorcelainZPaths(stdout: string): string[] {
     }
   }
 
+  // Even --ignore-submodules=none can miss a grandchild hidden by the
+  // child's Git settings. The first tab in ls-files -s -z starts the raw path.
+  for (const entry of index.split("\0")) {
+    if (entry.startsWith("160000 "))
+      paths.add(normalizeAndValidateRelativePath(entry.slice(entry.indexOf("\t") + 1)));
+  }
+
   return [...paths].sort();
 }
 
@@ -121,8 +128,7 @@ function parsePorcelainZPaths(stdout: string): string[] {
  * Compute exact HEAD commit and a deterministic SHA-256 digest over git index
  * state (`ls-files -s -z`), git porcelain status (`status --porcelain=v1 -z
  * --untracked-files=all`), and the exact bounded working-tree bytes (including
- * nested Git repositories / dirty submodules) of every dirty tracked or
- * untracked path.
+ * nested Git repositories) of every dirty path and every indexed gitlink.
  */
 export async function computeLocalWorktreeStateDigest(
   cwd: string,
@@ -171,7 +177,7 @@ export async function computeLocalWorktreeStateDigest(
 
   const statusDigest = await digestWritableEntries({
     rootReal,
-    paths: parsePorcelainZPaths(statusRes.stdout),
+    paths: checkpointPaths(statusRes.stdout, indexRes.stdout),
     prefix: ["head\0", headSha, "\0status\0", statusRes.stdout, "\0index\0", indexRes.stdout],
     startedAt,
     limits,

@@ -22,6 +22,9 @@ retry with the same per-turn key and payload continues activation. A changed
 payload conflicts. Activation revokes the agent token, so it cannot read or
 replay the receipt afterwards.
 
+For a local checkout, Web fingerprints every indexed submodule and its
+nested contents even when Git reports a clean parent. A submodule can hide
+changes to its own children through its local Git settings.
 For a host-owned checkout, the supervisor's current fingerprint includes
 `nestedDigest` over files and Git state inside nested checkouts. An explicit
 null certifies that the tree has no Git links. A missing field from an
