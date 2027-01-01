@@ -2910,19 +2910,23 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     },
   );
 
+  async function addIgnoredSubmodule(root: string, checkout: string): Promise<string> {
+    const repo = await initRepo(path.join(root, "child"));
+    await writeFile(path.join(repo, "README.md"), "base");
+    await git(repo, "add", "README.md");
+    await git(repo, "commit", "-qm", "base");
+    await git(checkout, "-c", "protocol.file.allow=always", "submodule", "add", repo, "child");
+    await git(checkout, "commit", "-qm", "add child");
+    await git(checkout, "config", "submodule.child.ignore", "dirty");
+    return path.join(checkout, "child", "README.md");
+  }
+
   it("refuses changed tracked submodule bytes despite the project's submodule ignore setting", async () => {
     const ctx = await seedLiveAssignedSession({});
     const { runId, projectId, acpSessionId } = ctx.seeded;
     const checkout = ctx.workspace!.worktreePath;
-    const file = path.join(checkout, "child", "README.md");
     try {
-      const repo = await initRepo(path.join(ctx.tmpRoot, "child"));
-      await writeFile(path.join(repo, "README.md"), "base");
-      await git(repo, "add", "README.md");
-      await git(repo, "commit", "-qm", "base");
-      await git(checkout, "-c", "protocol.file.allow=always", "submodule", "add", repo, "child");
-      await git(checkout, "commit", "-qm", "add child");
-      await git(checkout, "config", "submodule.child.ignore", "dirty");
+      const file = await addIgnoredSubmodule(ctx.tmpRoot, checkout);
       await writeFile(file, "in progress");
       const { hitlRequestId } = await createOrActivateAgentQuestion({
         ...input(ctx.seeded), continuationVersion: 1, requestKey: "submodule", continuationDisposition: "resume",
@@ -3117,6 +3121,31 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       throw error;
     }
   }
+
+  it("retains the New attempt owner until hidden submodule edits are preserved", async () => {
+    const ctx = await answeredNewAttempt();
+    const { runId } = ctx.seeded;
+    const checkout = ctx.workspace!.worktreePath;
+
+    try {
+      const file = await addIgnoredSubmodule(ctx.tmpRoot, checkout);
+      await writeFile(file, "uncommitted work");
+      expect(await git(checkout, "status", "--porcelain=v1")).toBe("");
+      await expect(ctx.confirm()).rejects.toMatchObject({
+        code: "PRECONDITION", details: { reason: "unpreserved_workspace_changes" },
+      });
+      const [predecessor] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
+
+      expect(predecessor.status).toBe("NeedsInputIdle");
+      expect(await db.select().from(schema.taskLaunchIntents)
+        .where(eq(schema.taskLaunchIntents.sourceRunId, runId))).toHaveLength(0);
+      expect(await readFile(file, "utf8")).toBe("uncommitted work");
+      await writeFile(file, "base");
+      expect((await ctx.confirm()).kind).toBe("transferred");
+    } finally {
+      await ctx.cleanup();
+    }
+  });
 
   it("replays a concurrent New attempt even after its checkout becomes dirty", async () => {
     const ctx = await answeredNewAttempt();
