@@ -520,6 +520,19 @@ test("the ordinary integration remainder and dedicated lanes cover every routine
   assert.throws(() => webRemainderFiles([all[0], all[0]]), /duplicate/u);
 });
 
+test("all split agent-question suites stay in mandatory External coverage", () => {
+  const selected = externalIntegrationFiles();
+  const questions = [
+    "agent-question",
+    "agent-question-assigned-checkpoint",
+    "agent-question-assigned-response",
+    "agent-question-writable-resume",
+  ].map(name => `lib/services/__tests__/${name}.integration.test.ts`);
+
+  assert.deepEqual(questions.filter(file => !selected.includes(file)), []);
+  assert.deepEqual(webRemainderFiles(questions), []);
+});
+
 test("External owns literal route paths and rejects files outside the Web tree", () => {
   const selected = externalIntegrationFiles();
   assert(selected.includes("app/api/agents/[agentId]/event/__tests__/route.integration.test.ts"));

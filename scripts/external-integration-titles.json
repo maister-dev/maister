@@ -84,8 +84,8 @@
     "sha256": "b838326c687f061d572c4aa5d511bf33b75b7c8b5eb383ba2742ff7acccb49ad"
   },
   "lib/agents/__tests__/agent-flow-launch.integration.test.ts": {
-    "count": 23,
-    "sha256": "2afb57449850f252d6daa40a7c381b74c5adc754988ffd2df7abaa4b66e8a577"
+    "count": 24,
+    "sha256": "1295b12e56c08f2bf00f6df6531ff04fbcade62f144f86bb7a919c7b32e807ec"
   },
   "lib/agents/__tests__/retry-batch.integration.test.ts": {
     "count": 5,
@@ -116,8 +116,8 @@
     "sha256": "c80c660aae8bc2da006da73c5679d0ee5f0c4ed7cba43931a016ea144790421a"
   },
   "lib/run-schedules/__tests__/dispatch.integration.test.ts": {
-    "count": 31,
-    "sha256": "43661c2af1091e36e16432137ff0d6ecb335cfe5692f57ac2a56d96cd1b25061"
+    "count": 32,
+    "sha256": "f560c27c7622c9d73e883d2ccb03563dbfc2ba3d88fd2dcb41248e49cb41c337"
   },
   "lib/scheduler/handlers/__tests__/flow-run-admission.integration.test.ts": {
     "count": 8,
@@ -127,9 +127,21 @@
     "count": 17,
     "sha256": "95523fabc6cd4e65e23ce28fe6f70400d74cc0a2591aaa30d155ebede00b7a1e"
   },
+  "lib/services/__tests__/agent-question-assigned-checkpoint.integration.test.ts": {
+    "count": 14,
+    "sha256": "a9af0f51d871372d4c079c1b5409cfd4f364f47ae1a03b89a607662a3707d073"
+  },
+  "lib/services/__tests__/agent-question-assigned-response.integration.test.ts": {
+    "count": 2,
+    "sha256": "b07bec8a92b7bf8579a0f888cafaceffdd634e558e384b3a0e572c27cb0b10d3"
+  },
+  "lib/services/__tests__/agent-question-writable-resume.integration.test.ts": {
+    "count": 69,
+    "sha256": "94a6bd7fe39974e8366c289c937218164ac966b5650208f9476d6c930eda96b1"
+  },
   "lib/services/__tests__/agent-question.integration.test.ts": {
-    "count": 75,
-    "sha256": "1f9a170b16ee9fb2d1a0c131c4d54aa45eeb10be1edc01292b99496eb6cbedb2"
+    "count": 27,
+    "sha256": "bcbd45019da5108fcc9343f7ea4dad360a513c1c4b80c1e088a47b98f483a11d"
   },
   "lib/services/__tests__/flow-node-question.integration.test.ts": {
     "count": 5,
