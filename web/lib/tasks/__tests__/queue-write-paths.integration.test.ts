@@ -1617,7 +1617,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", String(slots));
       await takeSchedulerLock(tx);
       const [locked] = await tx.select().from(fullSchema.runs).where(eq(fullSchema.runs.id, idle.id)).for("update");
-      return checkReleasedAgentResumeGate(tx, locked);
+      return checkReleasedAgentResumeGate(tx, locked, supervisor.host.id);
     });
     const deferred = { allowed: false, reason: "higher_priority_waiting" };
     await expect(gate(1)).resolves.toEqual(deferred);
@@ -1625,6 +1625,8 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     cleanup.defer(() => cancelV2(accepted));
     await expect(gate(1)).resolves.toEqual(deferred);
     await expect(gate(2)).resolves.toEqual({ allowed: true });
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+    await expect(gate(2)).resolves.toEqual(deferred);
   }, 60_000);
 
   // The supervisor fixture supplies its terminal workspace receipts. Keep the

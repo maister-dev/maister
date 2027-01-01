@@ -171,7 +171,7 @@ export async function claimAgentMessage(
     }
     if (run.status === "NeedsInputIdle") {
       if (turn.state !== "queued") return defer("run_state");
-      const resumeGate = await checkReleasedAgentResumeGate(tx, run);
+      const resumeGate = await checkReleasedAgentResumeGate(tx, run, placementHost.id);
 
       if (!resumeGate.allowed) return defer("capacity");
       const hostWait = await readHostCapacityWaitReason(tx, placementHost.id);

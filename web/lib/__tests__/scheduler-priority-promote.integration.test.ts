@@ -19,7 +19,7 @@ import { acceptAgentMessage } from "@/lib/agents/turns";
 import * as fullSchema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { mintPlacement, releaseAssignmentForRun } from "@/lib/execution-host";
-import { declareExecutionHostRegistryWriter, findActiveLocalHost } from "@/lib/execution-host/hosts";
+import { declareExecutionHostRegistryWriter, findActiveLocalHost, insertLocalHost } from "@/lib/execution-host/hosts";
 import { createPromotionCandidateReaders } from "@/lib/scheduler/promotion-candidates";
 import { readFullyReservedHosts, reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
@@ -548,7 +548,9 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
     return { livePersistentA, idlePersistentA };
   }
 
-  async function seedIdlePeers(db: Db, { projectId, agentB, linkB, localHost }: AgentPair) {
+  async function seedIdlePeers(
+    db: Db, { projectId, agentB, linkB, localHost }: AgentPair, urgentHost = localHost,
+  ) {
     seq += 1;
     const pausedTaskId = randomUUID();
     const pausedIdleRun = randomUUID();
@@ -646,7 +648,7 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
     ]);
     await db.transaction(async (tx) => {
       for (const rId of [pausedIdleRun, urgentIdleRun, normalIdleRun]) {
-        await mintPlacement(tx, { runId: rId, reason: "launch", host: localHost });
+        await mintPlacement(tx, { runId: rId, reason: "launch", host: rId === urgentIdleRun ? urgentHost : localHost });
         await releaseAssignmentForRun(tx, rId, "checkpointed");
       }
     });
@@ -796,6 +798,56 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
     });
   });
 
+  async function configureOneSlotHost(tx: Db, host: AgentPair["localHost"]): Promise<void> {
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", host.hostKey);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:49998");
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+    await tx.update(fullSchema.executionHosts).set({
+      capabilities: { ...host.capabilities, workspaceProtocol: [1] }, readiness: "ready",
+    }).where(eq(fullSchema.executionHosts.id, host.id));
+  }
+
+  it.each([
+    [1, "same", "queued"], [2, "same", "queued"],
+    [1, "different", "queued"], [2, "different", "claimed"],
+  ] as const)("ranks an urgent C3 before a new wake with %i agent slots on %s hosts", async (cap, hosts, expected) => {
+    await withAgentQueue(async (tx, pair) => {
+      await configureOneSlotHost(tx, pair.localHost);
+      vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", String(cap));
+      const urgentHost = hosts === "same" ? pair.localHost : await insertLocalHost(tx, {
+        hostKey: `eh_${randomUUID().replaceAll("-", "")}`, bootId: randomUUID(), role: "secondary",
+        capabilities: { protocolVersion: 1, supervisorVersion: "test", adapters: [], workspaceProtocol: [1] },
+      });
+      if (hosts === "different") vi.stubEnv("MAISTER_ADDITIONAL_EXECUTION_HOSTS", JSON.stringify([{
+        hostKey: urgentHost.hostKey, url: "http://127.0.0.1:49999", displayName: "Urgent peer", maxConcurrentRuns: 1,
+      }]));
+      const { normalIdleRun, urgentIdleRun } = await seedIdlePeers(tx, pair, urgentHost);
+      await takeSchedulerLock(tx);
+      const normal = await claimAgentIdleSlotInTx(tx, { runId: normalIdleRun, placementHost: pair.localHost });
+      const urgent = await claimAgentIdleSlotInTx(tx, { runId: urgentIdleRun, placementHost: urgentHost });
+      expect([normal.outcome, urgent.outcome]).toEqual([expected, "claimed"]);
+      expect(await statusOf(normalIdleRun, tx)).toBe(expected === "claimed" ? "Running" : "NeedsInputIdle");
+      expect(await statusOf(urgentIdleRun, tx)).toBe("Running");
+      expect((await readFullyReservedHosts(tx)).sort()).toEqual(
+        expected === "claimed" ? [pair.localHost.id, urgentHost.id].sort() : [urgentHost.id],
+      );
+    });
+  });
+
+  it("keeps a persistent message queued behind an urgent C3 on the only shared host slot", async () => {
+    await withAgentQueue(async (tx, pair) => {
+      await configureOneSlotHost(tx, pair.localHost);
+      await tx.update(fullSchema.agentProjectLinks).set({ maxConcurrentRuns: 2 })
+        .where(eq(fullSchema.agentProjectLinks.id, pair.linkA));
+      const { idlePersistentA } = await seedPersistentTurns(tx, pair);
+      const { urgentIdleRun } = await seedIdlePeers(tx, pair);
+      const message = await acceptAgentMessage(tx, idlePersistentA, "Wake up");
+      expect(await claimAgentMessage(tx, message.id, pair.localHost)).toMatchObject({ kind: "queued", reason: "capacity" });
+      expect(await statusOf(idlePersistentA, tx)).toBe("NeedsInputIdle");
+      expect((await claimNextPromotionInTx(tx, "agent")).decision).toMatchObject({ kind: "run", id: urgentIdleRun });
+    });
+  });
+
   it("yields a direct idle claim to an urgent Pending Run only while it needs the last slot", async () => {
     await withAgentQueue(async (db, pair) => {
       const { runBC1, runBC3, taskB1 } = await seedPeerCandidates(db, pair);
@@ -821,24 +873,7 @@ describe("promoteNextPending priority ordering (ADR-121 C1)", () => {
         .where(eq(fullSchema.runs.id, runBC3));
       const { urgentIdleRun } = await seedIdlePeers(db, pair);
       const started: string[] = [];
-      const [localHostRow] = await db
-        .select()
-        .from(fullSchema.executionHosts)
-        .where(eq(fullSchema.executionHosts.id, localHost.id));
-
-      await db
-        .update(fullSchema.executionHosts)
-        .set({
-          capabilities: {
-            ...(localHostRow?.capabilities ?? {}),
-            workspaceProtocol: ["v1"],
-          },
-          readiness: "ready",
-        })
-        .where(eq(fullSchema.executionHosts.id, localHost.id));
-      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", localHost.hostKey);
-      vi.stubEnv("MAISTER_SUPERVISOR_URL", "http://127.0.0.1:49998");
-      vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+      await configureOneSlotHost(db, localHost);
 
       await db.transaction(async (tx) => {
         await mintPlacement(tx, {

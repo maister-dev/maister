@@ -19,12 +19,12 @@ import {
 import {
   projects,
   runs,
+  taskLaunchHostReservations,
   taskLaunchIntents,
   taskLaunchRequests,
   tasks,
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { getLatestAssignment } from "@/lib/execution-host/assignments";
 import { hasActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
 import { currentFlowQuestionResumeEligible } from "@/lib/execution-host/flow-question-source";
 import {
@@ -424,7 +424,14 @@ export function createPromotionCandidateReaders(args: {
   const runLinkId = sql<string | null>`CASE WHEN ${runs.runKind} = 'agent' AND ${runs.companyId} IS NULL
     THEN coalesce(${runs.agentLinkId}, (SELECT l.id FROM agent_project_links l
       WHERE l.project_id = ${runs.projectId} AND l.agent_id = coalesce(${runs.sourceAgentId}, ${runs.agentId}))) END`;
-
+  // A Pending Run already holding its assignment debit needs no second host slot.
+  const slotHostId = sql<string | null>`(
+    SELECT CASE WHEN latest.state = 'active' AND EXISTS (
+      SELECT 1 FROM execution_host_slot_reservations slot WHERE slot.assignment_id = latest.id
+    ) THEN NULL ELSE latest.execution_host_id END
+    FROM execution_assignments latest WHERE latest.run_id = ${runs.id}
+    ORDER BY latest.epoch DESC LIMIT 1
+  )`;
 
   async function readContinuations(
     targetPool: SchedulerPool,
@@ -434,6 +441,7 @@ export function createPromotionCandidateReaders(args: {
       .select({
         id: runs.id,
         attachmentId: runLinkId,
+        slotHostId,
         runKind: runs.runKind,
         companyId: runs.companyId,
         workspaceMode: runs.workspaceMode,
@@ -460,6 +468,7 @@ export function createPromotionCandidateReaders(args: {
       .select({
         id: runs.id,
         attachmentId: runLinkId,
+        slotHostId,
         runKind: runs.runKind,
         companyId: runs.companyId,
         workspaceMode: runs.workspaceMode,
@@ -499,6 +508,7 @@ export function createPromotionCandidateReaders(args: {
         ref: {
           runId: r.id,
           attachmentId: r.attachmentId,
+          slotHostId: r.slotHostId,
           runKind: r.runKind,
           companyId: r.companyId,
           workspaceMode: r.workspaceMode,
@@ -516,6 +526,7 @@ export function createPromotionCandidateReaders(args: {
         ref: {
           runId: r.id,
           attachmentId: r.attachmentId,
+          slotHostId: r.slotHostId,
           runKind: r.runKind,
           companyId: r.companyId,
           workspaceMode: r.workspaceMode,
@@ -609,9 +620,24 @@ export function createPromotionCandidateReaders(args: {
       ref: { intentId: row.id, attachmentId: row.attachmentId },
     }));
 
+  const hostSlots = new Map<string, HostSlot | undefined>();
+
+  async function previewHost(hostId: string): Promise<HostSlot | undefined> {
+    if (!hostSlots.has(hostId))
+      hostSlots.set(hostId, await previewRetainedHostSlot(tx, hostId));
+    return hostSlots.get(hostId);
+  }
+
   async function previewIntent(
     intent: typeof taskLaunchIntents.$inferSelect,
   ): Promise<HostSlot | undefined> {
+    if (intent.preparationIdentity) {
+      if (intent.state !== "queued") return undefined;
+      const [released] = await tx.select({ hostId: taskLaunchHostReservations.hostId })
+        .from(taskLaunchHostReservations)
+        .where(and(eq(taskLaunchHostReservations.intentId, intent.id), eq(taskLaunchHostReservations.state, "released")));
+      return released ? previewHost(released.hostId) : undefined;
+    }
     const [request] = await tx
       .select()
       .from(taskLaunchRequests)
@@ -630,19 +656,22 @@ export function createPromotionCandidateReaders(args: {
   async function previewRetention(
     candidate: AdmissionCandidate,
   ): Promise<HostSlot | undefined> {
-    const { runId, companyId, runKind } = candidate.ref;
+    const { slotHostId, companyId, runKind } = candidate.ref;
 
     if (
-      typeof runId !== "string" ||
+      !slotHostId ||
       companyId !== null ||
       (runKind !== "flow" && runKind !== "agent")
     )
       return undefined;
-    const placed = await getLatestAssignment(tx, runId);
+    return previewHost(slotHostId);
+  }
 
-    if (!placed || placed.state !== "released") return undefined;
-
-    return previewRetainedHostSlot(tx, placed.executionHostId);
+  async function previewCandidateHost(candidate: AdmissionCandidate): Promise<HostSlot | undefined> {
+    if (typeof candidate.ref.intentId !== "string") return previewRetention(candidate);
+    const [intent] = await tx.select().from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, candidate.ref.intentId));
+    return intent ? previewIntent(intent) : undefined;
   }
 
   const peerPool: "flow" | "agent" = pool === "flow" ? "agent" : "flow";
@@ -665,18 +694,7 @@ export function createPromotionCandidateReaders(args: {
     ]);
 
     for (const peer of candidates) {
-      let host: HostSlot | undefined;
-
-      if (typeof peer.ref.intentId === "string") {
-        const [intent] = await tx
-          .select()
-          .from(taskLaunchIntents)
-          .where(eq(taskLaunchIntents.id, peer.ref.intentId));
-
-        if (intent) host = await previewIntent(intent);
-      } else {
-        host = await previewRetention(peer);
-      }
+      const host = await previewCandidateHost(peer);
       if (host) return { peer, host };
     }
 
@@ -737,6 +755,8 @@ export function createPromotionCandidateReaders(args: {
     readContinuations,
     acceptedInPool,
     acceptedCandidates,
+    previewHost,
+    previewCandidateHost,
     previewIntent,
     previewRetention,
     yieldLastSlotToPeer,

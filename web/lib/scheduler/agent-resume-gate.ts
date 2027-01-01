@@ -15,7 +15,7 @@ import {
 } from "@/lib/scheduler/attachment-capacity";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { countOutstandingC2Claims, evaluateC2Candidate, type C2CandidateRow } from "@/lib/scheduler/c2-eligibility";
-import { createPromotionCandidateReaders, freshTaskCandidates } from "@/lib/scheduler/promotion-candidates";
+import { createPromotionCandidateReaders, freshTaskCandidates, type HostSlot } from "@/lib/scheduler/promotion-candidates";
 import { orderAdmissions, type AdmissionCandidate } from "@/lib/tasks/admission-selector";
 
 const log = pino({
@@ -40,50 +40,45 @@ export type HigherPriorityWaiterGroup = Readonly<{
   waiterCount: number;
   /** Remaining free slots on this attachment (`null` = unbounded / unlinked). */
   attachmentFreeSlots: number | null;
+  host?: HostSlot;
 }>;
 
 /**
- * F17: evaluate global pool contention and per-attachment contention
- * independently.
- * - A higher-priority waiter on attachment B never consumes attachment A's
- *   per-attachment slots.
- * - Each peer attachment B contributes at most `min(waitersOnB, freeSlotsOnB)`
- *   to global pool demand so a saturated or narrow attachment cannot defer an
- *   unrelated attachment when global slots remain free.
+ * Consume capacity in admission order. A waiter blocked by its own attachment
+ * or supervisor cannot occupy a global slot or another owner's last slot.
  */
 export function evaluateHigherPriorityResumeContention(input: Readonly<{
   poolFree: number;
   myLinkId: string | null;
   myAttachmentFree: number;
+  myHost?: HostSlot;
   higherWaiterGroups: readonly HigherPriorityWaiterGroup[];
 }>): Readonly<{
   deferred: boolean;
   sameAttachmentWaiting: number;
   effectiveGlobalWaiting: number;
 }> {
-  let sameAttachmentWaiting = 0;
+  const byLink = new Map<string, number>();
+  const byHost = new Map<string, number>();
   let effectiveGlobalWaiting = 0;
 
-  for (const group of input.higherWaiterGroups) {
-    const waiters = Math.max(0, group.waiterCount);
-
-    if (waiters === 0) continue;
-    if (
-      input.myLinkId !== null &&
-      group.linkId !== null &&
-      group.linkId === input.myLinkId
-    ) {
-      sameAttachmentWaiting += waiters;
-    }
-
-    const boundedDemand =
-      group.attachmentFreeSlots === null
-        ? waiters
-        : Math.min(waiters, Math.max(0, group.attachmentFreeSlots));
-
+  for (const { linkId, host, attachmentFreeSlots, waiterCount } of input.higherWaiterGroups) {
+    const linkUsed = linkId ? byLink.get(linkId) ?? 0 : 0;
+    const hostUsed = host ? byHost.get(host.hostId) ?? 0 : 0;
+    const boundedDemand = Math.min(
+      waiterCount,
+      (attachmentFreeSlots ?? Number.POSITIVE_INFINITY) - linkUsed,
+      host ? host.total - host.occupied - hostUsed : Number.POSITIVE_INFINITY,
+    );
+    if (boundedDemand <= 0) continue;
+    if (linkId) byLink.set(linkId, linkUsed + boundedDemand);
+    if (host) byHost.set(host.hostId, hostUsed + boundedDemand);
     effectiveGlobalWaiting += boundedDemand;
   }
 
+  const sameAttachmentWaiting = input.myLinkId ? byLink.get(input.myLinkId) ?? 0 : 0;
+  const hostContended = input.myHost !== undefined &&
+    (byHost.get(input.myHost.hostId) ?? 0) >= input.myHost.total - input.myHost.occupied;
   const sameAttachmentContended =
     input.myLinkId !== null &&
     Number.isFinite(input.myAttachmentFree) &&
@@ -91,14 +86,14 @@ export function evaluateHigherPriorityResumeContention(input: Readonly<{
   const globalPoolContended = effectiveGlobalWaiting >= input.poolFree;
 
   return {
-    deferred: sameAttachmentContended || globalPoolContended,
+    deferred: sameAttachmentContended || globalPoolContended || hostContended,
     sameAttachmentWaiting,
     effectiveGlobalWaiting,
   };
 }
 
 /**
- * Shared C3 priority, pause, pool-cap, and attachment-cap gate for every
+ * Shared C3 priority, pause, pool, attachment and host contention gate for every
  * released agent claimant (`NeedsInputIdle` permission resume, release-to-idle
  * handoff, and persistent-message wake). Must be called inside a transaction
  * holding `takeSchedulerLock(tx)` after locking the target `runs` row.
@@ -117,6 +112,7 @@ export async function checkReleasedAgentResumeGate(
     agentId?: string | null;
     taskLaunchIntentId?: string | null;
   }>,
+  placementHostId: string,
 ): Promise<ReleasedAgentResumeGateDecision> {
   let taskPriority: TaskPriority | null = null;
 
@@ -195,8 +191,11 @@ export async function checkReleasedAgentResumeGate(
     tx,
     pool: "agent",
     fullHosts: await readFullyReservedHosts(tx),
-    reservedC2ByPool: { agent: outstanding, flow: 0 },
+    reservedC2ByPool: { agent: outstanding, flow: await countOutstandingC2Claims(tx, "flow") },
   });
+  const myHost = await readers.previewHost(placementHostId);
+  if (await readers.yieldLastSlotToPeer(mine, myHost))
+    return { allowed: false, reason: "higher_priority_waiting" };
   const queued = await readers.readContinuations("agent", effective.cap);
   const accepted = await readers.acceptedInPool({ pool: "agent", live: liveAgentRuns, cap: effective.cap });
   const contenders = orderAdmissions([
@@ -206,32 +205,36 @@ export async function checkReleasedAgentResumeGate(
     ...(outstanding < poolFree ? await freshTaskCandidates(tx, "agent") : []),
   ]);
 
-  const demand = new Map<string | null, number>();
+  const demand: Array<Pick<HigherPriorityWaiterGroup, "linkId" | "host">> = [];
   for (const contender of contenders) {
     if (contender === mine) break;
     if (contender.ref.taskId && (await evaluateC2Candidate(
       tx, contender.ref.candidate as C2CandidateRow, Date.now(),
     )).kind !== "eligible") continue;
-    const linkId = contender.ref.attachmentId ?? null;
-    demand.set(linkId, (demand.get(linkId) ?? 0) + 1);
+    demand.push({
+      linkId: contender.ref.attachmentId ?? null,
+      host: await readers.previewCandidateHost(contender),
+    });
   }
-  if (demand.size === 0) return { allowed: true };
+  if (demand.length === 0) return { allowed: true };
 
-  const linkIds = [...demand.keys()].filter((id) => id !== null);
+  const linkIds = [...new Set(demand.flatMap(({ linkId }) => linkId ? [linkId] : []))];
   const limits = linkIds.length ? await tx.select({
     id: agentProjectLinks.id,
     free: sql<number | null>`CASE WHEN ${agentProjectLinks.maxConcurrentRuns} IS NOT NULL
       THEN ${agentProjectLinks.maxConcurrentRuns} - (${correlatedAttachmentUsageSql('"agent_project_links"')})::int END`,
   }).from(agentProjectLinks).where(inArray(agentProjectLinks.id, linkIds)) : [];
   const freeByLink = new Map(limits.map(({ id, free }) => [id, free]));
-  const higherWaiterGroups = [...demand].map(([linkId, waiterCount]) => ({
+  const higherWaiterGroups = demand.map(({ linkId, host }) => ({
     linkId,
-    waiterCount,
+    host,
+    waiterCount: 1,
     attachmentFreeSlots: linkId ? freeByLink.get(linkId) ?? null : null,
   }));
 
   const contention = evaluateHigherPriorityResumeContention({
     poolFree,
+    myHost,
     myLinkId: attachmentCap?.linkId ?? null,
     myAttachmentFree,
     higherWaiterGroups,
@@ -241,6 +244,7 @@ export async function checkReleasedAgentResumeGate(
     log.debug(
       {
         runId: run.id,
+        placementHostId,
         myPriority: taskPriority ?? "normal",
         poolFree,
         myAttachmentFree: Number.isFinite(myAttachmentFree)

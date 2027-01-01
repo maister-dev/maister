@@ -92,7 +92,7 @@ export async function claimAgentIdleSlotInTx(
   if (current?.status !== "NeedsInputIdle") {
     return { outcome: "noop" };
   }
-  const resumeGate = await checkReleasedAgentResumeGate(tx, current);
+  const resumeGate = await checkReleasedAgentResumeGate(tx, current, placementHost.id);
 
   if (!resumeGate.allowed) {
     log.debug(
