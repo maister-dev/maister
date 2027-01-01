@@ -5,6 +5,7 @@ import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { parseAgentDefinition } from "@/lib/agents/definition";
+import { searchProjectAgentWork } from "@/lib/agents/work-history";
 import { getProjectAgentWork } from "@/lib/agents/work-outcomes";
 import { AGENT_TASK_CONTRACT_SHA256 } from "@/lib/run-results/agent-task-schema";
 import { computeRetainedResultDigest } from "@/lib/run-results/retained-result-digest";
@@ -363,7 +364,8 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
         userId: memberId,
         workspace: "worktree",
         deliveryPolicySnapshot: {
-          strategy: isPr ? "pull_request" : "merge",
+          // Review can override the frozen PR strategy and merge locally.
+          strategy: "pull_request",
           push: "never",
           trigger: "manual",
           targetBranch: "main",
@@ -482,7 +484,14 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
           ],
         },
       });
-      if (!isPr) return;
+      if (!isPr) {
+        const findDelivery = (delivery: "merged" | "branch") =>
+          searchProjectAgentWork(testDatabase.db, { ...request, filters: { delivery } });
+
+        expect((await findDelivery("merged")).items).toMatchObject([{ taskId }]);
+        expect((await findDelivery("branch")).items).toEqual([]);
+        return;
+      }
       await testDatabase.db.insert(fullSchema.domainEvents).values({
         kind: "run.review_opened",
         projectId,

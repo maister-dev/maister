@@ -16,6 +16,7 @@ import { and, desc, eq, inArray, notExists, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import {
   lockAgentEventClaim,
@@ -79,6 +80,22 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+/** Session identity carries write authority. Other callers own separate token or workflow grants. */
+async function requireTaskSessionGrant(
+  tx: QualificationDb,
+  projectId: string,
+  sessionUserId: string,
+  action: "createTask" | "editTask",
+): Promise<void> {
+  const allowed = await lockProjectWriteGrant(tx, projectId, sessionUserId, [action]);
+
+  if (!allowed) {
+    log.warn({ projectId, action }, "[FIX:task-grant] rejected changed session authority");
+    throw new MaisterError("UNAUTHORIZED", "Project access denied");
+  }
+  log.debug({ projectId, action }, "[FIX:task-grant] locked session authority");
+}
+
 export type CreateTaskInput = {
   title: string;
   prompt: string;
@@ -98,6 +115,7 @@ export type CreateTaskInput = {
 
 export type CreateTaskContext = {
   projectId: string;
+  sessionUserId?: string;
   actorUserId?: string | null;
   librarianOperationId?: string;
   // ADR-156: the run that authored this task, when one did. Without it
@@ -277,6 +295,11 @@ async function writeTask(
     );
   }
 
+  // Acquire the allocation lock first to avoid upgrading two shared project locks.
+  if (ctx.sessionUserId !== undefined)
+    await requireTaskSessionGrant(tx, ctx.projectId, ctx.sessionUserId, "createTask");
+  const authorUserId = ctx.sessionUserId ?? ctx.actorUserId;
+
   if (assignedAgentLinkId !== null) {
     await assertAttachmentEligibleForTaskAssignment(tx, {
       projectId: ctx.projectId,
@@ -336,7 +359,7 @@ async function writeTask(
       agentId: input.agentId ?? null,
       triggerEventId: input.triggerEventId ?? null,
       agentEventClaimId: claim?.id ?? null,
-      createdByUserId: ctx.actorUserId ?? null,
+      createdByUserId: authorUserId ?? null,
       revision: ctx.librarianOperationId ? 1 : 0,
       statementRevision: ctx.librarianOperationId ? 1 : null,
       launchIntent: ctx.librarianOperationId ? "none" : null,
@@ -410,7 +433,7 @@ async function writeTask(
     };
   }
 
-  const actor = ctx.actor ?? actorForUserId(ctx.actorUserId);
+  const actor = ctx.actor ?? actorForUserId(authorUserId);
 
   if (source) {
     await insertTaskSourceInTx(tx, {
@@ -673,6 +696,7 @@ export type UpdateTaskInput = {
    * `executionTarget`. Set true so legacy PUT never silently clears an assigned agent.
    */
   legacyPutPreserveAgent?: boolean;
+  sessionUserId?: string;
   actorUserId?: string | null;
   actor?: SocialActor;
   runnerId?: string | null;
@@ -782,6 +806,8 @@ export async function updateTask(
       throw new MaisterError("PRECONDITION", `task not found: ${taskId}`);
     }
 
+    if (input.sessionUserId !== undefined)
+      await requireTaskSessionGrant(tx, projectId, input.sessionUserId, "editTask");
     const task = rows[0];
 
     if (
@@ -1005,6 +1031,9 @@ export async function updateTask(
       .update(tasks)
       .set({
         ...patch,
+        // Any accepted task edit ends the active consent. Only the separate
+        // qualifier clarification writer can carry it across an input revision.
+        reassignmentConsent: null,
         ...(targetChanged
           ? explicitTaskTargetChange(task, currentTargetRevision + 1)
           : {}),
@@ -1017,11 +1046,7 @@ export async function updateTask(
         flowId: nextFlowId,
         assignedAgentLinkId: nextAssignedAgentLinkId,
       });
-      const actor =
-        input.actor ??
-        (input.actorUserId !== undefined
-          ? actorForUserId(input.actorUserId)
-          : ({ type: "system", id: null } as const));
+      const actor = input.actor ?? actorForUserId(input.sessionUserId ?? input.actorUserId);
 
       await recordTaskTargetActivity(tx, {
         taskId,
@@ -1068,8 +1093,11 @@ export async function updateTask(
       .where(and(eq(tasks.id, taskId), eq(tasks.projectId, projectId)));
 
     log.debug(
-      { taskId, from: task.revision, to: updatedRows[0].revision },
-      "task revision advanced",
+      {
+        taskId, from: task.revision, to: updatedRows[0].revision,
+        retiredConsent: task.reassignmentConsent != null,
+      },
+      "[FIX:task-consent] task revision advanced",
     );
 
     return (await projectTaskRows(tx, [updatedRows[0]]))[0];

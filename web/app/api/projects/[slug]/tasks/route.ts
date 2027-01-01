@@ -106,7 +106,7 @@ export async function POST(
         flowId: body.flowId,
         executionTarget: body.executionTarget,
       },
-      { projectId: project.id, actorUserId: user.id },
+      { projectId: project.id, sessionUserId: user.id },
     );
 
     log.info(

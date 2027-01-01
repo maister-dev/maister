@@ -1208,11 +1208,10 @@ async function acceptTaskQualification(
             targetSource: "triage" as const,
           }
         : {}),
-      ...(consumedConsent ||
-        (current.reassignmentConsent &&
-          routing.expected?.triageRound ===
-            current.reassignmentConsent.triageRound &&
-          outcome !== "not_applied_lock_contended")
+      // Publication terminates its own round even if contention prevents
+      // routing. A stale qualifier cannot retire a newer round's consent.
+      ...(current.reassignmentConsent &&
+        routing.expected?.triageRound === current.reassignmentConsent.triageRound
         ? { reassignmentConsent: null }
         : {}),
       // F16: replacing the accepted assessment without applying a matching

@@ -166,7 +166,7 @@ async function handleTaskUpdate<T extends z.ZodType<UpdateTaskInput>>(
 
     const updated = await updateTask(resolved.task.id, resolved.project.id, {
       ...body,
-      actorUserId: user.id,
+      sessionUserId: user.id,
       ...(options?.isPut && body.executionTarget === undefined
         ? { legacyPutPreserveAgent: true }
         : {}),

@@ -100,8 +100,9 @@ export async function executeLocalBranchContinuationUpdate(args: {
   const persistReceipt = async (
     receipt: BranchDeliveryContinuationReceiptV1,
     errorText: string | null,
+    writer: ExecutionDb = db,
   ): Promise<void> => {
-    const [updated] = await db
+    const [updated] = await writer
       .update(workspaces)
       .set({
         branchDelivery: preserveBranchDeliveryWithWitness(
@@ -228,23 +229,33 @@ export async function executeLocalBranchContinuationUpdate(args: {
       }
     }
 
-    // The remote target read can outlive both project policy and operator grants.
-    await assertNativeProjectPublication(() => db, claim.run);
-    await authorizePromotionEffect(db, claim, ctx);
-
     let pushError: unknown = null;
 
-    if (!reconcileOnly) {
-      await persistReceipt(
-        buildContinuationReceipt({
-          promotionAttemptId: claim.attemptId,
-          commandId: null,
-          witness,
-          expectedNewHead: candidate,
-          state: "claiming",
-        }),
-        null,
-      );
+    if (reconcileOnly) {
+      await assertNativeProjectPublication(() => db, claim.run);
+      await authorizePromotionEffect(db, claim, ctx);
+    } else {
+      // The receipt CAS can wait on a workspace writer. Authorize after that
+      // wait and roll back an unissued receipt on denial. Git remains outside.
+      await db.transaction(async (tx) => {
+        await persistReceipt(
+          buildContinuationReceipt({
+            promotionAttemptId: claim.attemptId,
+            commandId: null,
+            witness,
+            expectedNewHead: candidate,
+            state: "claiming",
+          }),
+          null,
+          tx,
+        );
+        await assertNativeProjectPublication(() => tx, claim.run);
+        await authorizePromotionEffect(tx, claim, ctx);
+        log.debug(
+          { runId, attemptId: claim.attemptId },
+          "[FIX:publication] authorized existing branch receipt",
+        );
+      });
       try {
         await pushBranch({
           projectRepoPath: workspace.parentRepoPath,

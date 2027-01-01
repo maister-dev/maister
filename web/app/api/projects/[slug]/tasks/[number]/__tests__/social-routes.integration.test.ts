@@ -8,6 +8,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
+import { sql } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { Pool } from "pg";
@@ -16,6 +17,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as schemaModule from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } from "@/lib/run-results/agent-task-schema";
+import { readAcrossWriters } from "@/test-support/fault-barriers";
 import { insertDirectPrimaryAgentRun } from "@/test-support/primary-task-launch";
 import { createTask, getTaskDTO } from "@/lib/services/tasks";
 import { applyTriageVerdict } from "@/lib/services/triage";
@@ -559,6 +561,50 @@ describe("execution target selection and atomic updates (T04)", () => {
       await pool.query("UPDATE users SET account_status='active' WHERE id=$1", [fx.memberId]);
     }
   });
+
+  it.each(["POST", "PATCH", "PUT"] as const)(
+    "revalidates the %s authority at the write after an overlapping revocation",
+    async (method) => {
+      actAs(fx.memberId);
+      const { rows: [membership] } = await pool.query(
+        "SELECT id FROM project_members WHERE project_id=$1 AND user_id=$2", [fx.projectId, fx.memberId],
+      );
+      const snapshot = async () => (await pool.query(
+        `SELECT t.revision,t.target_revision,t.flow_id,t.assigned_agent_link_id,t.launch_armed_at,
+          p.next_task_number,(SELECT COUNT(*) FROM task_activity WHERE task_id=t.id) AS activity
+         FROM tasks t JOIN projects p ON p.id=t.project_id WHERE t.id=$1`, [fx.taskId],
+      )).rows[0];
+      const before = await snapshot();
+      const revoke = {
+        POST: sql`UPDATE users SET account_status='pending' WHERE id=${fx.memberId}`,
+        PATCH: sql`DELETE FROM project_members WHERE id=${membership.id}`,
+        PUT: sql`UPDATE project_members SET role='viewer' WHERE id=${membership.id}`,
+      };
+      const executionTarget = { kind: "unassigned" };
+      const fields = { title: "Revoked edit", prompt: "Not authorized", executionTarget };
+      const params = routeParams(SLUG, fx.taskNumber);
+
+      try {
+        const response = await readAcrossWriters(db, "task-grant-" + method, [revoke[method]], () => {
+          if (method === "POST") return tasksPOST(jsonRequest(method, fields), { params: Promise.resolve({ slug: SLUG }) });
+          if (method === "PATCH") return taskPATCH(jsonRequest(method, fields), params);
+          return taskPUT(jsonRequest(method, {
+            ...fields, runnerId: null, baseBranch: null, targetBranch: null, promotionMode: null, executionPolicy: null,
+          }), params);
+        });
+
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({ code: "UNAUTHORIZED" });
+        expect(await snapshot()).toEqual(before);
+      } finally {
+        await pool.query("UPDATE users SET account_status='active' WHERE id=$1", [fx.memberId]);
+        await pool.query(
+          `INSERT INTO project_members (id,project_id,user_id,role) VALUES ($1,$2,$3,'member')
+           ON CONFLICT (id) DO UPDATE SET role='member'`, [membership.id, fx.projectId, fx.memberId],
+        );
+      }
+    },
+  );
 
   it("IT-DTA-03 makes explicit task execution target create, patch, clear, and protected reassignment atomic with activity and legacy write guards", async () => {
     const pkgDir = path.join(os.tmpdir(), `maister-dta03-${randomUUID()}`);

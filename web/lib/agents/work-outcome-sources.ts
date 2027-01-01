@@ -14,9 +14,11 @@ export function workDeliverySql(): SQL {
       AND r.agent_workspace IN ('repo_read', 'none') THEN 'report'
     WHEN w.promotion_state = 'failed' THEN 'failed'
     WHEN w.pr_state = 'merged' THEN 'merged'
+    WHEN w.promotion_state = 'done' AND COALESCE(w.promotion_mode,
+      CASE WHEN w.pr_url IS NOT NULL OR w.pr_number IS NOT NULL THEN 'pull_request'
+           ELSE r.delivery_policy_snapshot->>'strategy' END
+    ) IN ('local_merge','merge','rebase_merge','ai_rebase_merge') THEN 'merged'
     WHEN w.pr_url IS NOT NULL OR w.pr_number IS NOT NULL THEN 'pull_request'
-    WHEN w.promotion_state = 'done' AND COALESCE(r.delivery_policy_snapshot->>'strategy',
-      w.promotion_mode) IN ('local_merge','merge','rebase_merge','ai_rebase_merge') THEN 'merged'
     WHEN w.promotion_state = 'done' AND w.branch IS NOT NULL THEN 'branch'
     WHEN w.promotion_state = 'claiming' OR r.status = 'Review' THEN 'pending'
     WHEN w.promotion_state IS NULL OR w.promotion_state = 'none' THEN 'none'

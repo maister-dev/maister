@@ -34,6 +34,7 @@ import {
   loadTaskQualificationInput,
   prepareTaskQualification,
 } from "@/lib/tasks/qualification";
+import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 import { getTaskQualificationSummaries } from "@/lib/tasks/qualification-queries";
 import { seedAgentRun } from "@/test-support/agent-run-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
@@ -1166,6 +1167,67 @@ it("IT-DAR-03 validates strict routing union and same-project link on INSERT, ap
     }).then((p) => db.transaction(p.apply)),
   ).rejects.toMatchObject({ code: "PRECONDITION" });
 });
+
+it.each(["edit", "contention", "hold"] as const)(
+  "retires reassignment consent on %s without overwriting the human target",
+  async (scenario) => {
+    const fx = await seedRoutingFixture("consent-" + scenario);
+    const executionTarget = { kind: "agent" as const, attachmentId: fx.linkA.linkId };
+    const title = "Protected assignment";
+    const { taskId, number } = await createTask(
+      { title, prompt: title, executionTarget }, { projectId: fx.projectId, actorUserId: fx.memberId }, db,
+    );
+
+    await sendTaskToTriage({
+      taskId, projectId: fx.projectId, taskRef: `${fx.taskKey}-${number}`, title,
+      actor: { type: "user", id: fx.memberId }, allowReassignment: true,
+      expectedInputRevision: 1, expectedTargetRevision: 1, idempotencyKey: randomUUID(),
+    }, db);
+    const { rows: [task] } = await database.pool.query(
+      "SELECT reassignment_consent FROM tasks WHERE id=$1", [taskId],
+    );
+    const qualifier = await fx.spawnQualifierRunForTask(taskId, {
+      triageRound: task.reassignment_consent.triageRound,
+      inputRevision: task.reassignment_consent.inputRevision,
+    });
+    const input = await loadTaskQualificationInput(db, fx.projectId, taskId);
+    const candidate = await db.transaction((await prepareTaskQualification(db, {
+      projectId: fx.projectId, taskId,
+      author: { kind: "agent_run", runId: qualifier.runId, tokenId: qualifier.tokenId },
+      request: {
+        requestKey: randomUUID(), expectedInputRevision: input.inputRevision,
+        expectedQualificationRevision: input.currentQualificationRevision,
+        qualification: scenario === "hold" ? {
+          ...qualificationFixture(),
+          decision: "needs_review",
+          reasonCodes: ["human_review"],
+          nextActions: ["Review proposed change"],
+        } : qualificationFixture(),
+        routing: scenario === "hold" ? { targetKind: "none" } : {
+          targetKind: "agent", expectedLinkRevision: 1,
+          attachmentId: scenario === "edit" ? fx.linkB.linkId : fx.linkA.linkId,
+        },
+      },
+    })).apply);
+    if (scenario === "edit") {
+      await updateTask(taskId, fx.projectId, {
+        executionTarget, promotionMode: "pull_request", sessionUserId: fx.memberId,
+      }, db);
+    }
+    const terminal = await qualifier.finishRun(candidate.qualificationId);
+    await db.transaction(async (holder) => {
+      if (scenario !== "edit") await lockTaskLaunchReservation(holder, taskId);
+      expect(await db.transaction(terminal.apply)).toMatchObject({ status: "Done" });
+    });
+    expect((await database.pool.query(
+      `SELECT assigned_agent_link_id,target_revision,reassignment_consent,launch_armed_at,
+        current_qualification_id FROM tasks WHERE id=$1`, [taskId],
+    )).rows[0]).toEqual({
+      assigned_agent_link_id: fx.linkA.linkId, target_revision: 1, reassignment_consent: null,
+      launch_armed_at: null, current_qualification_id: candidate.qualificationId,
+    });
+  },
+);
 
 it("IT-EDGE-DAR-02 binds one-use reassignment consent to actor, revisions, and triage round so spent consent, competing rounds, and intervening edits cannot overwrite protected targets", async () => {
   const fx = await seedRoutingFixture("edge02");

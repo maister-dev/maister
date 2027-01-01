@@ -43,6 +43,7 @@ import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { promoteRun } from "@/lib/runs/promote";
 import { loadGitState } from "@/lib/workbench-git/read-model";
 import { openPullRequest } from "@/lib/workbench-git/service";
+import { poll } from "@/test-support/durable-workers-ledger";
 import { operationalContractFixture } from "@/test-support/operational-agent";
 import { expectWebPostReceipt } from "@/test-support/web-api-contract";
 import {
@@ -1542,6 +1543,58 @@ describe("publish under a public branch name", () => {
           ?.continuationReceipt ?? null,
       ).toBeNull();
     } finally {
+      push.mockRestore();
+      readPr.mockRestore();
+    }
+  });
+
+  it("rechecks publication policy after waiting to record an existing-branch claim", async () => {
+    const { provider, git, promote, projectId, workspaceId, prior, remoteBranch } =
+      await preparePrContinuation();
+    const push = vi.spyOn(git, "pushBranch");
+    const holder = await testDatabase.pool.connect();
+    const readPr = vi.spyOn(provider, "readRecordedPullRequest").mockImplementationOnce(async () => {
+      vi.mocked(remoteBranchHead).mockImplementationOnce(async (args) => {
+        expect(args.branch).toBe("main");
+        const head = await remoteBranchHeadRef.impl!(args);
+
+        await holder.query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE", [workspaceId]);
+        return head;
+      });
+      return {
+        state: "open", headSha: prior, baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`, isCrossRepository: false,
+      };
+    });
+
+    try {
+      await holder.query("BEGIN");
+      const publication = Promise.allSettled([promote("pull_request")]);
+
+      try {
+        await poll(async () => {
+          await holder.query("SELECT pg_stat_clear_snapshot()");
+          const { rows } = await holder.query(
+            `SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+              AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`,
+          );
+          return rows[0];
+        }, 5000, "continuation waiting on its workspace receipt", 25);
+        await db.update(projects).set({
+          deliveryPolicyRestrictions: { allowedStrategies: ["merge"] },
+        }).where(eq(projects.id, projectId));
+      } finally {
+        await holder.query("ROLLBACK");
+        await publication;
+      }
+      expect((await publication)[0]).toMatchObject({
+        status: "rejected", reason: { details: { reason: "delivery_policy_restricted" } },
+      });
+      expect(push).not.toHaveBeenCalled();
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
+      expect((await workspaceRow(db, workspaceId)).branchDelivery?.continuationReceipt ?? null).toBeNull();
+    } finally {
+      holder.release();
       push.mockRestore();
       readPr.mockRestore();
     }
