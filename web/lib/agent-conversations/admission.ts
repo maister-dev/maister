@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { ConversationProfileActor } from "./profile";
+import type { ExecutionAssignment } from "@/lib/db/schema";
 import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 
 import { and, eq, isNull, sql } from "drizzle-orm";
@@ -70,11 +71,31 @@ export async function preflightConversationClaim(
   }
 }
 
-/** Called inside the C1 claim savepoint with the private Pending Run locked. */
-export async function claimConversationTurn(
+/** A Flow must not yield indefinitely to a turn whose frozen evidence can no longer be used. */
+export async function preflightConversationPeer(
+  db: Db,
+  runId: string,
+): Promise<ConversationClaim | null> {
+  const claim = await preflightConversationClaim(db, runId);
+  if (!claim) return null;
+  try {
+    // Run outside the scheduler. A busy peer does not own the last host slot.
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '1ms'`);
+      await authorizeQueuedClaim(tx, claim);
+    });
+    return claim;
+  } catch (error) {
+    if (!isMaisterError(error) || error.code === "CRASH") throw error;
+    log.debug({ code: error.code }, "[FIX:private-c1] excluded a refused peer from host arbitration");
+    return null;
+  }
+}
+
+async function authorizeQueuedClaim(
   tx: ExecutionDbTransaction,
   claim: ConversationClaim,
-): Promise<"preparing" | "running"> {
+): Promise<{ assignment: ExecutionAssignment; projectId: string }> {
   const { runId, conversationId } = claim;
   const assignment = await getActiveAssignment(tx, runId);
   if (
@@ -99,6 +120,16 @@ export async function claimConversationTurn(
     Date.now() - claim.observedAt > 30_000
   )
     throw conversationRefusal("preview_mismatch");
+  return { assignment, projectId: current.actor.projectId };
+}
+
+/** Only the agent C1 claim savepoint can acquire a workspace or start the Run. */
+export async function claimConversationTurn(
+  tx: ExecutionDbTransaction,
+  claim: ConversationClaim,
+): Promise<"preparing" | "running"> {
+  const { runId, conversationId } = claim;
+  const { assignment, projectId } = await authorizeQueuedClaim(tx, claim);
   const host = await lockActiveLocalHost(tx);
   if (
     !host ||
@@ -121,7 +152,7 @@ export async function claimConversationTurn(
     await reserveConversationWorkspace(
       tx,
       { host, assignment },
-      current.actor.projectId,
+      projectId,
     );
     log.debug({ state: "preparing" }, "Reserved empty private workspace");
     return "preparing";

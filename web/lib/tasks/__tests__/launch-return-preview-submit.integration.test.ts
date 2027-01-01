@@ -53,6 +53,7 @@ import {
   setupContinuationFlowManifest,
   type LaunchContinuationContext,
 } from "./helpers/launch-continuation-fixtures";
+import { createQueueAutoGateHelpers } from "./helpers/queue-auto-gate-fixtures";
 
 let database: StartedPostgresTestDb;
 let fixture: TaskLaunchFixture;
@@ -1197,9 +1198,21 @@ it.each(["registered", "index-only"])("keeps Return custody until ignored nested
   expect(statuses).toEqual([409, 201]);
 }, 60_000);
 
-it("refuses Return if the reviewed checkout changes while waiting for runner settings", async () => {
-  const { statuses, reviewRunId, reviewWt, submit } = await prepareReviewReturn();
-  const refusal = await dirtyCheckoutDuringHandoff(database.db, reviewWt, "ACP runner", submit);
+it.each(["ACP runner", "execution host"] as const)("refuses Return if the reviewed checkout changes while waiting for %s", async (resource) => {
+  await using cleanup = new AsyncDisposableStack();
+  const { statuses, reviewRunId, reviewWt, submit } = await prepareReviewReturnForCtx(ctx(), async () => {
+    if (resource !== "execution host") return;
+    const { setUpV2 } = createQueueAutoGateHelpers(() => ({
+      db: database.db, testDatabase: database, userId: fixture.userId, tempRoot: root, supervisor: hostFixture,
+    }));
+
+    cleanup.defer(() => {
+      vi.stubEnv("MAISTER_WORKTREES_ROOT", path.join(root, "worktrees"));
+      vi.stubEnv("MAISTER_RUNTIME_ROOT", path.join(root, "runtime"));
+    });
+    await setUpV2({ ...fixture, repoPath: fixture.repo }, cleanup);
+  }, resource === "execution host" ? (id) => `refs/heads/snapshot/${id}` : undefined);
+  const refusal = await dirtyCheckoutDuringHandoff(database.db, reviewWt, resource, submit);
 
   expect(statuses).toEqual([409]);
   expect(refusal).toMatchObject({ details: { reason: "return_preview_changed" } });

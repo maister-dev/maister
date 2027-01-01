@@ -524,6 +524,7 @@ export async function seedCorrectionAgent(
 export async function prepareReviewReturn(
   ctx: LaunchContinuationContext,
   prepareCheckout?: (worktree: string) => Promise<void>,
+  snapshotRef: (runId: string) => string = (id) => `refs/maister/rescue/${id}/1`,
 ) {
   const { database, fixture, root } = ctx;
   const {
@@ -606,7 +607,7 @@ export async function prepareReviewReturn(
   const revSha = (
     await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: reviewWt })
   ).stdout.trim();
-  const revRescue = `refs/maister/rescue/${reviewRunId}/1`;
+  const revRescue = snapshotRef(reviewRunId);
 
   await execFileAsync("git", ["update-ref", revRescue, revSha], {
     cwd: fixture.repo,

@@ -18,6 +18,10 @@ import {
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
 import { releaseSlotOnIdle } from "@/lib/scheduler/admission";
 
+import { readParkedAgentTurn } from "./resume";
+import { hasWritableCheckpointEvidence } from "./writable-resume-policy";
+import { parseParkedWritableWorktreeSnapshot } from "./writable-resume-snapshot";
+
 const log = pino({
   name: "writable-resume-park",
   level: process.env.LOG_LEVEL ?? "info",
@@ -53,6 +57,7 @@ export async function parkRecoverableWritableResumeFailure(
         id: runs.id,
         status: runs.status,
         executionRole: runs.executionRole,
+        agentWorkspace: runs.agentWorkspace,
         executionAssignmentId: runs.executionAssignmentId,
       })
       .from(runs)
@@ -104,7 +109,31 @@ export async function parkRecoverableWritableResumeFailure(
       .for("update")
       .limit(1);
 
-    if (!hitl) return false;
+    if (!hitl) {
+      // No human grant exists for host pressure. Only an undispatched wake
+      // of the original proved checkout can retry after the mount returns.
+      if (
+        run.agentWorkspace !== "worktree" ||
+        assignment.placementReason !== "resume" ||
+        input.reason !== "resumed_worktree_missing"
+      ) return false;
+
+      const [wake] = await tx.select({ ordinal: agentTurns.ordinal, prompt: agentTurns.prompt })
+        .from(agentTurns)
+        .where(and(
+          eq(agentTurns.runId, input.runId),
+          eq(agentTurns.executionAssignmentId, assignment.id),
+          eq(agentTurns.assignmentEpoch, assignment.epoch),
+          eq(agentTurns.variant, "resume"),
+          eq(agentTurns.state, "claimed"),
+          isNull(agentTurns.commandId),
+          input.turnId ? eq(agentTurns.id, input.turnId) : undefined,
+        ))
+        .for("update");
+      const original = wake && await readParkedAgentTurn(tx, assignment, wake);
+
+      if (!hasWritableCheckpointEvidence(parseParkedWritableWorktreeSnapshot(original))) return false;
+    }
 
     const now = new Date();
 
@@ -117,7 +146,7 @@ export async function parkRecoverableWritableResumeFailure(
       .update(executionAssignments)
       .set({
         state: "released",
-        releasedReason: "resume_blocked",
+        releasedReason: hitl ? "resume_blocked" : "pressure_resume_blocked",
         endedAt: now,
         updatedAt: now,
       })
@@ -132,7 +161,7 @@ export async function parkRecoverableWritableResumeFailure(
       .update(runs)
       .set({
         status: "NeedsInputIdle",
-        resumeRequestedAt: null,
+        resumeRequestedAt: hitl ? null : sql`clock_timestamp() + interval '60 seconds'`,
         resumeStartedAt: null,
         keepaliveUntil: null,
         checkpointAt: now,
@@ -157,23 +186,25 @@ export async function parkRecoverableWritableResumeFailure(
         ),
       );
 
-    // Remove only the failed grant. The accepted answer and any bound
-    // successor remain immutable across refusal and retry.
-    const responseObj =
-      hitl.response && typeof hitl.response === "object"
-        ? { ...(hitl.response as Record<string, unknown>) }
-        : {};
+    if (hitl) {
+      // Remove only the failed grant. The accepted answer and any bound
+      // successor remain immutable across refusal and retry.
+      const responseObj =
+        hitl.response && typeof hitl.response === "object"
+          ? { ...(hitl.response as Record<string, unknown>) }
+          : {};
 
-    delete responseObj._agentResume;
+      delete responseObj._agentResume;
 
-    await tx
-      .update(hitlRequests)
-      .set({
-        response: responseObj,
-        continuationOutcome: "refused",
-        continuationReason: input.reason,
-      })
-      .where(eq(hitlRequests.id, hitl.id));
+      await tx
+        .update(hitlRequests)
+        .set({
+          response: responseObj,
+          continuationOutcome: "refused",
+          continuationReason: input.reason,
+        })
+        .where(eq(hitlRequests.id, hitl.id));
+    }
 
     // Close any open continuation episode for this run so future explicit
     // Resume attempts start with a clean fenced episode.
@@ -209,7 +240,7 @@ export async function parkRecoverableWritableResumeFailure(
         turnId: input.turnId ?? null,
         reason: input.reason,
       },
-      "writable-primary-resume-refused-recoverable",
+      "[FIX] writable-primary-resume-refused-recoverable",
     );
     // Only the worker that committed the rollback can release the slot.
     // A promotion failure cannot undo the durable human answer.

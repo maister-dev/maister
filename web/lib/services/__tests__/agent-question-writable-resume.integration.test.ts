@@ -1492,6 +1492,31 @@ describe("agent-question writable resume and permission checkpoints (integration
         "UPDATE agent_turns SET parked_workspace_snapshot = NULL WHERE command_id = $1",
         [ctx.commandId],
       )).rejects.toMatchObject({ code: "23514", constraint: "agent_turns_parked_workspace_owner" });
+      // A detached mount must not consume the original pressure checkpoint or
+      // trigger terminal continuation settlement, even on a second refusal.
+      const parentGit = path.join(ctx.workspace!.parentRepoPath!, ".git");
+      await rename(parentGit, parentGit + ".offline");
+      try {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const failed = await claimAgentResumeSlot(db, runId, ctx.hosts);
+          if (failed.outcome !== "claimed" || !failed.assignmentId) throw new Error("Expected retry claim");
+          const [blocked] = await db.select().from(schema.agentTurns)
+            .where(eq(schema.agentTurns.executionAssignmentId, failed.assignmentId));
+          await startAgentSession(runId, {
+            db, executionHosts: ctx.hosts, assignmentId: failed.assignmentId, agentTurnId: blocked.id,
+          });
+          const [retained] = await db.select().from(schema.runs).where(eq(schema.runs.id, runId));
+          expect(retained).toMatchObject({ status: "NeedsInputIdle", resumeRequestedAt: expect.any(Date) });
+          expect(await db.select().from(schema.executionCommands).where(and(
+            eq(schema.executionCommands.executionAssignmentId, failed.assignmentId),
+            inArray(schema.executionCommands.kind, ["session.create", "session.prompt"]),
+          ))).toEqual([]);
+          expect(await claimAgentResumeSlot(db, runId, ctx.hosts)).toEqual({ outcome: "queued" });
+          await db.update(schema.runs).set({ resumeRequestedAt: new Date(0) }).where(eq(schema.runs.id, runId));
+        }
+      } finally {
+        await rename(parentGit + ".offline", parentGit);
+      }
       const slot = await claimAgentResumeSlot(db, runId, ctx.hosts);
 
       if (slot.outcome !== "claimed" || !slot.assignmentId) throw new Error("Host-pressure resume not admitted");

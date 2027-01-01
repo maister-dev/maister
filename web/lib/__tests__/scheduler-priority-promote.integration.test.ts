@@ -1007,6 +1007,31 @@ it.each([
   expect(rows).toEqual(Array(refusals).fill({ status: "Pending" }));
 }, 60_000);
 
+it.each(["preflight", "claim"])("does not yield the last Flow slot to a private peer refused at %s (PAC-03)", async (mode) => {
+  const database = await template.createDatabase();
+
+  onTestFinished(() => database.stop());
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "1");
+  vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+  const db: Db = database.db;
+  const flow = await seedPendingRunRow(db, await seedProjectRow(db), "low", new Date());
+  const fixture = await seedConversationAdmission(database, path.join(tempRoot, randomUUID()));
+  const privateId = await enqueuePrivatePeer(db, fixture);
+
+  await db.transaction((tx) => mintPlacement(tx, { runId: flow, reason: "launch", host: fixture.host }));
+  await expect(claimNextPromotionInTx(db, "flow")).resolves.toMatchObject({ decision: null });
+  if (mode === "preflight") fixture.fake.setDiagnostics(null);
+  else await database.pool.query(
+    "UPDATE agent_project_links SET max_concurrent_runs=7 WHERE id=$1", [fixture.actor.agentLinkId],
+  );
+  await expect(claimNextPromotionInTx(db, "agent")).resolves.toMatchObject({ decision: null });
+  await expect(claimNextPromotionInTx(db, "flow")).resolves.toMatchObject({
+    decision: { kind: "run", id: flow },
+  });
+  expect(await statusOfRow(db, privateId)).toBe("Pending");
+}, 60_000);
+
 it("IT-PAC-03: only C1 claims private turns, excluding invalid peers before LIMIT and debiting both host and attachment once across replicas", async () => {
   const database = await template.createDatabase();
   onTestFinished(() => database.stop());

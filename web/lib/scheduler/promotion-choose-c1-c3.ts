@@ -46,7 +46,7 @@ export async function tryClaimTaskIntentCandidate(
   cand: AdmissionCandidate,
   intentId: string,
   readers: Pick<CandidateReaders, "previewIntent" | "yieldLastSlotToPeer">,
-): Promise<PromotionDecision | null> {
+): Promise<PromotionDecision | ConversationPreflight | null> {
   const [intent] = await tx
     .select()
     .from(taskLaunchIntents)
@@ -77,11 +77,9 @@ export async function tryClaimTaskIntentCandidate(
   if (intent?.state === "run_bound") {
     return { kind: "task_bound", intentId: intent.id };
   }
-  if (
-    intent?.state === "queued" &&
-    (await readers.yieldLastSlotToPeer(cand, await readers.previewIntent(intent)))
-  ) {
-    return null;
+  if (intent?.state === "queued") {
+    const arbitration = await readers.yieldLastSlotToPeer(cand, await readers.previewIntent(intent));
+    if (arbitration) return arbitration === true ? null : arbitration;
   }
   try {
     const claim = await claimTaskLaunchIntent(tx, intentId);
@@ -132,14 +130,8 @@ export async function tryClaimContinuationCandidate(args: {
   if (ref.privateTurn && preflight?.claims.has(runId)) {
     refusedPrivateRunIds.add(runId);
   }
-  if (
-    await readers.yieldLastSlotToPeer(
-      cand,
-      await readers.previewRetention(cand),
-    )
-  ) {
-    return null;
-  }
+  const arbitration = await readers.yieldLastSlotToPeer(cand, await readers.previewRetention(cand));
+  if (arbitration) return arbitration === true ? null : arbitration;
   const runKind = ref.runKind as string;
 
   if (ref.privateTurn && !preflight?.claims.has(runId)) {

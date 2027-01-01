@@ -64,7 +64,7 @@ export async function raceHandoffAtSeedRead(
 export async function dirtyCheckoutDuringHandoff<T>(
   db: Db,
   worktreePath: string,
-  resource: "task reservation" | "workspace" | "task row" | "project grant" | "ACP runner",
+  resource: "task reservation" | "workspace" | "task row" | "project grant" | "ACP runner" | "execution host",
   submit: () => Promise<T>,
 ): Promise<T> {
   const transfer = handoff.transferPredecessorTaskLaunchReservation;
@@ -91,6 +91,10 @@ export async function dirtyCheckoutDuringHandoff<T>(
             .where(eq(schema.tasks.id, taskId)).for("update");
         } else if (resource === "ACP runner") {
           await lock.select({ id: schema.platformAcpRunners.id }).from(schema.platformAcpRunners).for("update");
+        } else if (resource === "execution host") {
+          if (!prepared.verifiedSource) throw new Error("Expected a versioned handoff");
+          await lock.select({ id: schema.executionHosts.id }).from(schema.executionHosts)
+            .where(eq(schema.executionHosts.id, prepared.verifiedSource.sourceHost.hostId)).for("update");
         } else {
           await lock.select({ id: schema.projects.id }).from(schema.projects)
             .where(eq(schema.projects.id, projectId)).for("update");

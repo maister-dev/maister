@@ -3,7 +3,7 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { AgentTurn, ExecutionAssignment } from "@/lib/db/schema";
 
-import { and, desc, eq, inArray, lt } from "drizzle-orm";
+import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { admitAgentGenerationTurn } from "./generation-turn";
@@ -58,7 +58,8 @@ export async function admitCompletedAgentResume(
 }
 
 /** Admission, workspace verification and prompt dispatch must all select
- * the same immediate predecessor. Never search back for an older proof. */
+ * the same immediate predecessor. A pressure wake rolled back before any
+ * command was sent is not a new execution and carries no checkout proof. */
 export async function readParkedAgentTurn(
   db: Db,
   assignment: ExecutionAssignment,
@@ -73,6 +74,18 @@ export async function readParkedAgentTurn(
         eq(agentTurns.runId, assignment.runId),
         resume && lt(agentTurns.ordinal, resume.ordinal),
         inArray(agentTurns.variant, [...OWNED_TURN_VARIANTS]),
+        sql`NOT (
+          ${agentTurns.variant} = 'resume' AND ${agentTurns.state} = 'superseded'
+          AND ${agentTurns.commandId} IS NULL AND EXISTS (
+            SELECT 1 FROM execution_assignments rolled_back
+            WHERE rolled_back.id = ${agentTurns.executionAssignmentId}
+              AND rolled_back.run_id = ${agentTurns.runId}
+              AND rolled_back.epoch = ${agentTurns.assignmentEpoch}
+              AND rolled_back.execution_host_id = ${assignment.executionHostId}
+              AND rolled_back.state = 'released'
+              AND rolled_back.released_reason = 'pressure_resume_blocked'
+          )
+        )`,
       ),
     )
     .orderBy(desc(agentTurns.ordinal))

@@ -25,6 +25,7 @@ import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
 import { causeReason } from "@/lib/domain-events/taxonomy";
 import { releaseAssignmentForRun } from "@/lib/execution-host";
+import { eligibleDirectHostIds } from "@/lib/execution-host/project-preference";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import { takeSchedulerLock, tryTakeSchedulerLock } from "@/lib/scheduler/lock";
@@ -497,6 +498,10 @@ async function claimHandoff(
   }).catch((error: unknown) => {
     if (!guarded || pgErrorOf(error)?.code !== "55P03") throw error;
 
+    log.debug(
+      { projectId, taskId: request.taskId, handoffCause: input.handoffCause, reason: "lock_not_available" },
+      "[FIX:handoff] released scheduler before waiting and verifying the seed again",
+    );
     // Wait without the scheduler. The winning writer may finish a snapshot,
     // promote, resume or transfer the predecessor while the caller is blocked.
     return waitForRows;
@@ -537,6 +542,12 @@ async function lockHandoffRows(
       "task-launch-handoff-conflict",
     );
     throw launchRefusal("launch_source_unavailable", "CONFLICT");
+  }
+
+  // Source revalidation takes shared locks on all configured local endpoints.
+  // Acquire them before settlement, while contention can still invalidate the seed.
+  if (input.verifySeed && prepared.verifiedSource) {
+    await eligibleDirectHostIds(tx, projectId, rowLock);
   }
 
   await tx

@@ -16,6 +16,7 @@ import pino from "pino";
 import {
   claimConversationTurn,
   preflightConversationClaim,
+  preflightConversationPeer,
 } from "@/lib/agent-conversations/admission";
 import { executionAssignments, runs, scratchRuns } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -52,6 +53,7 @@ export async function claimNextPromotionInTx(
   revokedAgentResumes: RevokedAgentResume[];
 }> {
   const claims = new Map<string, ConversationClaim>();
+  const probe = pool === "flow" ? preflightConversationPeer : preflightConversationClaim;
   const excluded = new Set<string>();
   const revokedAgentResumes: RevokedAgentResume[] = [];
 
@@ -93,7 +95,7 @@ export async function claimNextPromotionInTx(
     probedWindows++;
     for (const runId of result.decision.runIds) {
       if (claims.has(runId) || excluded.has(runId)) continue;
-      const claim = await preflightConversationClaim(db, runId);
+      const claim = await probe(db, runId);
 
       if (claim && claim.runId === runId) claims.set(runId, claim);
       else excluded.add(runId);

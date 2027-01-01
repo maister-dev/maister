@@ -68,7 +68,7 @@ export function idleAgentContinuationReadySql(tx: Pick<Db, "select">) {
     runAttachmentCapacityAvailableSql(),
     assignedQuestionResumeAllowedSql(runs.id),
     or(
-      isNotNull(runs.resumeRequestedAt),
+      sql`${runs.resumeRequestedAt} <= clock_timestamp()`,
       exists(
         tx
           .select({ id: hitlRequests.id })

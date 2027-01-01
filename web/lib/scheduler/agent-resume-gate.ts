@@ -214,6 +214,13 @@ export async function checkReleasedAgentResumeGate(
     // Reserved standalone C1 owners have already debited the attachment
     // and host. They still need a global slot when they become live.
     const host = await readers.previewCandidateHost(contender);
+    if (host === "unavailable") {
+      log.debug(
+        { cls: contender.cls, reason: "placement_unavailable" },
+        "[FIX:agent-resume] excluded unschedulable demand",
+      );
+      continue;
+    }
     const linkId = contender.ref.ownsAttachmentDebit ? null : contender.ref.attachmentId ?? null;
     demand.push({ linkId, host });
     log.debug(

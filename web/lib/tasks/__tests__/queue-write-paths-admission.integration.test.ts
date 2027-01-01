@@ -784,6 +784,17 @@ describe("joint authorization gate automatic admission and lock-order", () => {
     return row;
   }
 
+  async function waitUntilIntentDue(id: string): Promise<void> {
+    // Admission compares the database deadline with the PostgreSQL clock.
+    const intents = fullSchema.taskLaunchIntents;
+    await expect.poll(async () => {
+      const [row] = await testDatabase.db
+        .select({ due: sql<boolean>`${intents.dueAt} <= clock_timestamp()` })
+        .from(intents).where(eq(intents.id, id));
+      return row.due;
+    }, { timeout: 10_000 }).toBe(true);
+  }
+
   async function acceptManualPeer(
     projectId: string, linkId: string,
     placement: TaskLaunchPlacementPolicy = { kind: "pinned", executionHostId: supervisor.host.id },
@@ -828,9 +839,11 @@ describe("joint authorization gate automatic admission and lock-order", () => {
     const [host] = await client.select().from(fullSchema.executionHosts)
       .where(eq(fullSchema.executionHosts.id, supervisor.host.id));
     // The retained resume still fits, but this supervisor cannot launch the fresh task's runner.
-    await client.update(fullSchema.executionHosts).set({
+    const removeRunner = () => client.update(fullSchema.executionHosts).set({
       capabilities: { ...host.capabilities, directProjectRunners: { checkedAt: new Date().toISOString(), revisions: {} } },
     }).where(eq(fullSchema.executionHosts.id, host.id));
+    await removeRunner();
+    await expect(gate(1)).resolves.toEqual({ allowed: true });
     await expect(gate(2)).resolves.toEqual({ allowed: true });
     await client.update(fullSchema.executionHosts).set({ capabilities: host.capabilities })
       .where(eq(fullSchema.executionHosts.id, host.id));
@@ -842,6 +855,8 @@ describe("joint authorization gate automatic admission and lock-order", () => {
     await expect(gate(2)).resolves.toEqual({ allowed: true });
     vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
     await expect(gate(2)).resolves.toEqual(deferred);
+    await removeRunner();
+    await expect(gate(1)).resolves.toEqual({ allowed: true });
   }, 60_000);
 
   // The supervisor fixture supplies its terminal workspace receipts. Keep the
@@ -918,7 +933,7 @@ describe("joint authorization gate automatic admission and lock-order", () => {
         expect(await tryStartRun(runId, { db: client })).toMatchObject({ started: false });
       }
       expect(await readIntent(id)).toMatchObject({ state: "queued", dispatchCommittedAt: null });
-      await expect.poll(async () => Number((await readIntent(id)).dueAt) <= Date.now(), { timeout: 10_000 }).toBe(true);
+      await waitUntilIntentDue(id);
       await promoteNextPending({ db: client, pool: "agent" });
       expect(await readFullyReservedHosts(client)).not.toContain(hostId);
       expect(await claimTaskLaunchIntent(client, id)).toBeNull();
@@ -929,7 +944,7 @@ describe("joint authorization gate automatic admission and lock-order", () => {
       await setDrain(slug, true);
       expect(await claimTaskLaunchIntent(client, id)).toBeNull();
       await cancelV2(peer);
-      await expect.poll(async () => Number((await readIntent(id)).dueAt) <= Date.now(), { timeout: 10_000 }).toBe(true);
+      await waitUntilIntentDue(id);
       await prepareTaskLaunchIntent(client, id);
       expect(await readIntent(id)).toMatchObject({ state: "run_bound", runId, preparationIdentity: claim.identity });
       expect(await claimTaskLaunchIntent(client, id)).toBeNull();
@@ -991,7 +1006,7 @@ describe("joint authorization gate automatic admission and lock-order", () => {
     expect(await readFullyReservedHosts(client)).toContain(hostId);
 
     await settleFixtureCheckout(runId);
-    await expect.poll(async () => Number((await readIntent(id)).dueAt) <= Date.now(), { timeout: 10_000 }).toBe(true);
+    await waitUntilIntentDue(id);
     const { decision } = await claimNextPromotionInTx(client, "agent");
     expect(await readIntent(id)).toMatchObject({
       state: "queued", runId, preparationIdentity: claim.identity, dispatchCommittedAt: null,
@@ -1004,7 +1019,7 @@ describe("joint authorization gate automatic admission and lock-order", () => {
     expect(await attachment()).toMatchObject({ available: false, used: 1 });
     await readiness("ready");
     await setDrain(slug, true);
-    await expect.poll(async () => Number((await readIntent(id)).dueAt) <= Date.now(), { timeout: 10_000 }).toBe(true);
+    await waitUntilIntentDue(id);
     expect(await claimTaskLaunchIntent(client, id)).toBeNull();
     await peerCleanup.disposeAsync();
     await prepareTaskLaunchIntent(client, id);

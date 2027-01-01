@@ -84,6 +84,7 @@ export async function claimAgentIdleSlotInTx(
       agentId: runs.agentId,
       taskLaunchIntentId: runs.taskLaunchIntentId,
       resumeRequestedAt: runs.resumeRequestedAt,
+      deferred: sql<boolean>`${runs.resumeRequestedAt} > clock_timestamp()`,
     })
     .from(runs)
     .where(eq(runs.id, runId))
@@ -92,6 +93,7 @@ export async function claimAgentIdleSlotInTx(
   if (current?.status !== "NeedsInputIdle") {
     return { outcome: "noop" };
   }
+  if (current.deferred) return { outcome: "queued" };
   const resumeGate = await checkReleasedAgentResumeGate(tx, current, placementHost.id);
 
   if (!resumeGate.allowed) {

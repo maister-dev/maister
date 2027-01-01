@@ -92,19 +92,10 @@ export async function choosePromotion(
       pool,
       fullHosts,
       reservedC2ByPool,
+      preflight,
     });
 
-    const continuations = await readers.readContinuations(
-      pool,
-      cap,
-      !preflight
-        ? undefined
-        : preflight.allowPreflight
-          ? { kind: "exclude_ids", runIds: [...preflight.excluded] }
-          : preflight.claims.size
-            ? { kind: "only_ids", runIds: [...preflight.claims.keys()] }
-            : { kind: "exclude_all" },
-    );
+    const continuations = await readers.readContinuations(pool, cap);
     const acceptedRows = await readers.acceptedInPool({
       pool,
       live: liveCount,

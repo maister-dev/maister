@@ -25,6 +25,17 @@ export async function resolvePolicy(
   project: PlacementProject,
   input: PlacementSelection,
 ): Promise<TaskLaunchPlacementPolicy> {
+  const policy = await previewLaunchPolicy(db, project, input);
+  if (policy) return policy;
+  throw launchRefusal("host_ineligible", "PRECONDITION");
+}
+
+/** A legacy local launch without a selected endpoint requires no managed host slot. */
+export async function previewLaunchPolicy(
+  db: Db,
+  project: PlacementProject,
+  input: PlacementSelection,
+): Promise<TaskLaunchPlacementPolicy | null> {
   const explicit = explicitLaunchPlacement(input);
   if (explicit) return explicit;
   const pinned = project.defaultExecutionHostId;
@@ -32,7 +43,7 @@ export async function resolvePolicy(
   if (project.executionHostAutoPlacement) return { kind: "anyEligible" };
   const direct = await resolveTaskLaunchPlacement(db, project, undefined);
   if (direct) return { kind: "pinned", executionHostId: direct.selection.effectiveExecutionHostId };
-  throw launchRefusal("host_ineligible", "PRECONDITION");
+  return null;
 }
 
 export function placementToken(metadataToken: string, project: PlacementProject, placement: TaskLaunchPlacementPolicy): string {

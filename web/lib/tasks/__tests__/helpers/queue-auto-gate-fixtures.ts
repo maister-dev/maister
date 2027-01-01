@@ -144,7 +144,7 @@ export function createQueueAutoGateHelpers(getCtx: () => QueueAutoGateContext) {
   }
 
   async function setUpV2(
-    fixture: Awaited<ReturnType<typeof seedAutomaticAgentFixture>>,
+    fixture: Readonly<{ projectId: string; repoPath: string; runnerId: string }>,
     cleanup: AsyncDisposableStack,
   ): Promise<void> {
     const client = ctx().testDatabase.db;

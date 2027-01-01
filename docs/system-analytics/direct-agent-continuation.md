@@ -70,7 +70,7 @@ sequenceDiagram
 
 1. **Question contract & isolation:** Keep legacy `reTriggerMode` valid for non-assigned callers. Add orthogonal versioned disposition fields strictly on task-bound assigned asks; explicitly exclude them from `scopedHumanAskBodySchema` so private/scoped forms never inherit task fields. Require a bounded per-turn `requestKey` on new assigned asks, keyed to Run, turn, and caller; after parking, reject receipt reads from the revoked issuing token even on identical replay.
 2. **Checkpoint & continuation invariants:** Park only after confirmed checkpoint and retirement on the owning host. Record `continued` only for the matching Run, turn and prompt command with verified admission. A transport acknowledgement alone is insufficient. Terminal application must reconcile the same turn if it precedes driver recovery. Branch on verified resumed intent before initial materialization, pristine HEAD, and first-effect checks in `tasks/launch-first-dispatch.ts` and `agents/session-workspace-prep.ts` so dirty tracked/untracked files and local commits are verified and preserved instead of reset or recreated. Explicit operator actions on an answered parked checkpoint use browser-session-only `POST /api/runs/{runId}/hitl/{hitlRequestId}/assigned-action` (`resume`, `new_attempt`, `end`), validating under the Run lock that `hitlRequestId` owns the current parked turn and assignment generation.
-3. **Single-reservation handoff:** In `prepareInteractiveTaskLaunchHandoff` / `applyPreparedTaskLaunch` (`tasks/launch-intent.ts`) and `transferPredecessorTaskLaunchReservation` (`tasks/launch-handoff.ts`), acquire locks in unified canonical order (`advisory -> projects -> [workspaces] -> runs -> assignments/intents/requests -> tasks -> agent_project_links`); verify predecessor, target, consent, current grants, verified seed custody, and absence of competing work; in one transaction supersede a parked or `Review` predecessor as `Abandoned`, settle its `run_bound` intent, advance state version, and emit the launch change **before** inserting the successor intent/request. Keep `Done` predecessors and settled receipts immutable; on P8 return of a `Done` task, transition the task to `InFlight` and re-gate undispatched dependents when the successor receipt commits.
+3. **Single-reservation handoff.** `transferPredecessorTaskLaunchReservation` in `tasks/launch-handoff.ts` follows the [canonical lock order](direct-task-assignment.md#canonical-lock-order-and-logging-contract), including the task reservation before the workspace and Run. It verifies predecessor, target, consent, current grants, seed custody and absence of competing work. A [guarded handoff](../decisions/adr-256.md#guarded-handoff-locks) releases all locks before waiting for a contested host or other required row and verifies the checkout again outside the transaction. In one transaction it marks a parked or `Review` predecessor `Abandoned`, settles its `run_bound` intent, advances the state version and emits the launch change **before** inserting the successor intent/request. Keep `Done` predecessors and settled receipts immutable. On P8 return of a `Done` task, transition the task to `InFlight` and re-gate undispatched dependents when the successor receipt commits.
 
 ### Answer delivery, cancellation, and resumption recovery (Implemented — ADR-256)
 
@@ -96,8 +96,12 @@ checkpoint. Never infer a proof for an older parked turn from the current
 checkout. A permanent bound or unsupported representation records the
 limitation once, releases capacity and leaves the Run in `NeedsInputIdle`
 without an automatic wake. A stale wake cannot claim that checkout.
-A missing parent repository during verification is recoverable. A host that cannot
-prove the writable representation supports recording the answer only.
+If the parent repository disappears before dispatch, a pressure wake releases
+its slot and returns to `NeedsInputIdle`. The next wake is due after 60 seconds.
+Only a superseded, command-free wake released as `pressure_resume_blocked`
+on the same host may be skipped to reach the original proof. Each retry
+rechecks the original checkout and ACP session. A host that cannot prove
+the writable representation supports recording the answer only.
 See the [writable checkpoint contract](hitl.md) for mixed-version hosts.
 
 ### Return-for-corrections preview, seed verification, and settlement (Implemented — ADR-256)

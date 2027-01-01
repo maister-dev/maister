@@ -4,6 +4,7 @@ import type { DelegationBounds } from "@/lib/run-results/types";
 import type { Db as HostDb } from "@/lib/execution-host/db";
 import type { SchedulerPool } from "@/lib/scheduler/capacity";
 import type { SQL } from "drizzle-orm";
+import type { ConversationPreflight, ConversationPreflightState } from "./promotion-claim-types";
 
 import {
   and,
@@ -68,7 +69,7 @@ import {
 } from "@/lib/tasks/admission-selector";
 import { weightOf, type TaskPriority } from "@/lib/tasks/criticality";
 import { automaticTaskLaunchDrainSql, boundAgentDispatchEligibleSql } from "@/lib/tasks/launch-capacity";
-import { resolvePolicy } from "@/lib/tasks/launch-placement-policy";
+import { previewLaunchPolicy } from "@/lib/tasks/launch-placement-policy";
 import {
   resolveAutoReserve,
   resolveEdgeDrain,
@@ -338,6 +339,10 @@ export type HostSlot = Readonly<{
   total: number;
 }>;
 
+// Undefined means no new debit (legacy execution or an already reserved slot).
+// A required but unavailable host cannot contribute schedulable demand.
+type HostPreview = HostSlot | undefined | "unavailable";
+
 export type AcceptedPoolRow = {
   id: string;
   priority: TaskPriority | null;
@@ -477,40 +482,39 @@ export async function freshTaskCandidates(tx: HostDb, pool: "flow" | "agent"): P
 /** Preview the pinned agent's runner and placement without launching or reserving. */
 async function previewFreshAgentHost(
   tx: HostDb, projectId: string, linkId: string,
-): Promise<HostSlot | undefined> {
+): Promise<HostPreview> {
   const [target] = await tx.select({ project: projects, agentId: agentProjectLinks.agentId })
     .from(projects)
     .innerJoin(agentProjectLinks, eq(projects.id, agentProjectLinks.projectId))
     .where(and(eq(projects.id, projectId), eq(agentProjectLinks.id, linkId)));
-  if (!target) return undefined;
+  if (!target) return "unavailable";
   try {
-    const placement = await resolvePolicy(tx, target.project, {});
+    const placement = await previewLaunchPolicy(tx, target.project, {});
     const runtime = await resolveAgentLaunchRuntime({
-      db: tx, agentId: target.agentId, projectId, placement, trigger: { source: "manual" },
+      db: tx, agentId: target.agentId, projectId, placement: placement ?? undefined, trigger: { source: "manual" },
     });
-    if (runtime.link.id !== linkId) return undefined;
+    if (runtime.link.id !== linkId) return "unavailable";
+    if (!placement) return undefined;
     return await previewAutomaticAgentTaskHost(tx, placement, {
       projectId, agentId: target.agentId, runnerId: runtime.resolution.runnerId,
       workspace: runtime.effective.parsed.workspace,
-    });
+    }) ?? "unavailable";
   } catch (error) {
     if (!isMaisterError(error)) throw error;
-    return undefined;
+    return "unavailable";
   }
 }
 
-type PrivateTurnFilter =
-  | { kind: "exclude_ids" | "only_ids"; runIds: readonly string[] }
-  | { kind: "exclude_all" };
-
 /** Keep the bounded C1 window open to ordinary Runs even after exhausting the probe budget. */
-function privateTurnPredicate(filter: PrivateTurnFilter) {
-  if (filter.kind === "exclude_all") return isNull(runs.agentConversationId);
-  const inSet = sql`${runs.id}=ANY(${sql.param(filter.runIds)}::text[])`;
+function privateTurnPredicate(preflight: ConversationPreflightState) {
+  const { allowPreflight, claims, excluded } = preflight;
+  if (!allowPreflight && !claims.size) return isNull(runs.agentConversationId);
+  const ids = allowPreflight ? [...excluded] : [...claims.keys()];
+  const inSet = sql`${runs.id}=ANY(${sql.param(ids)}::text[])`;
 
-  return filter.kind === "only_ids"
-    ? sql`(${runs.agentConversationId} IS NULL OR ${inSet})`
-    : sql`(${runs.agentConversationId} IS NULL OR NOT (${inSet}))`;
+  return allowPreflight
+    ? sql`(${runs.agentConversationId} IS NULL OR NOT (${inSet}))`
+    : sql`(${runs.agentConversationId} IS NULL OR ${inSet})`;
 }
 
 export function createPromotionCandidateReaders(args: {
@@ -518,8 +522,9 @@ export function createPromotionCandidateReaders(args: {
   pool: "flow" | "agent";
   fullHosts: string[];
   reservedC2ByPool: Readonly<{ flow: number; agent: number }>;
+  preflight?: ConversationPreflightState;
 }) {
-  const { tx, pool, fullHosts, reservedC2ByPool } = args;
+  const { tx, pool, fullHosts, reservedC2ByPool, preflight } = args;
 
   const retainedOwnerCanRun = retainedOwnerCanRunSql(tx, fullHosts);
   const runLinkId = sql<string | null>`CASE WHEN ${runs.runKind} = 'agent' AND ${runs.companyId} IS NULL
@@ -537,7 +542,6 @@ export function createPromotionCandidateReaders(args: {
   async function readContinuations(
     targetPool: SchedulerPool,
     poolCap: number,
-    privateTurnFilter?: PrivateTurnFilter,
   ): Promise<AdmissionCandidate[]> {
     const c1rows = await tx
       .select({
@@ -565,8 +569,8 @@ export function createPromotionCandidateReaders(args: {
         and(
           pendingContinuationAvailable(tx, targetPool),
           retainedOwnerCanRun,
-          privateTurnFilter && targetPool === "agent"
-            ? privateTurnPredicate(privateTurnFilter)
+          preflight && targetPool === "agent"
+            ? privateTurnPredicate(preflight)
             : undefined,
         ),
       )
@@ -592,7 +596,7 @@ export function createPromotionCandidateReaders(args: {
         and(
           eq(runs.status, "NeedsInputIdle"),
           isNull(runs.agentConversationId),
-          isNotNull(runs.resumeRequestedAt),
+          sql`${runs.resumeRequestedAt} <= clock_timestamp()`,
           currentFlowQuestionResumeEligible(tx),
           resumeOwnerEnabledSql(),
           inArray(runs.runKind, POOL_RUN_KINDS[targetPool]),
@@ -733,7 +737,7 @@ export function createPromotionCandidateReaders(args: {
     }));
 
   const hostSlots = new Map<string, HostSlot | undefined>();
-  const freshAgentHosts = new Map<string, HostSlot | undefined>();
+  const freshAgentHosts = new Map<string, HostPreview>();
 
   async function previewHost(hostId: string): Promise<HostSlot | undefined> {
     if (!hostSlots.has(hostId))
@@ -743,7 +747,7 @@ export function createPromotionCandidateReaders(args: {
 
   async function previewIntent(
     intent: typeof taskLaunchIntents.$inferSelect,
-  ): Promise<HostSlot | undefined> {
+  ): Promise<HostPreview> {
     if (intent.preparationIdentity) {
       if (intent.state !== "queued") return undefined;
       const [released] = await tx.select({ hostId: taskLaunchHostReservations.hostId })
@@ -756,13 +760,13 @@ export function createPromotionCandidateReaders(args: {
       .from(taskLaunchRequests)
       .where(eq(taskLaunchRequests.id, intent.id));
 
-    if (!request) return undefined;
+    if (!request?.policyKind || intent.runId || intent.state !== "queued") return undefined;
     try {
-      return await previewFreshTaskLaunchHost(tx, intent, request);
+      return await previewFreshTaskLaunchHost(tx, intent, request) ?? "unavailable";
     } catch (error) {
       if (!isMaisterError(error)) throw error;
 
-      return undefined;
+      return "unavailable";
     }
   }
 
@@ -780,7 +784,7 @@ export function createPromotionCandidateReaders(args: {
     return previewHost(slotHostId);
   }
 
-  async function previewCandidateHost(candidate: AdmissionCandidate): Promise<HostSlot | undefined> {
+  async function previewCandidateHost(candidate: AdmissionCandidate): Promise<HostPreview> {
     const { taskId, attachmentId, projectId } = candidate.ref;
     if (taskId && attachmentId && projectId) {
       if (!freshAgentHosts.has(attachmentId))
@@ -814,7 +818,7 @@ export function createPromotionCandidateReaders(args: {
 
     for (const peer of candidates) {
       const host = await previewCandidateHost(peer);
-      if (host) return { peer, host };
+      if (host && host !== "unavailable") return { peer, host };
     }
 
     return undefined;
@@ -824,18 +828,33 @@ export function createPromotionCandidateReaders(args: {
 
   async function yieldLastSlotToPeer(
     candidate: AdmissionCandidate,
-    host: HostSlot | undefined,
-  ): Promise<boolean> {
-    if (!host || host.occupied + 1 !== host.total) return false;
+    host: HostPreview,
+  ): Promise<boolean | ConversationPreflight> {
+    if (!host || host === "unavailable" || host.occupied + 1 !== host.total) return false;
     opposingHead ??= readPeerHead();
     const contender = await opposingHead;
 
     if (!contender || contender.host.hostId !== host.hostId) return false;
+    if (!await peerOutranks(candidate, contender.peer, host)) return false;
+    // Never give a private peer the last slot on queue presence alone. The
+    // caller probes diagnostics outside the scheduler lock and reselects.
+    const { privateTurn, runId } = contender.peer.ref;
+    if (privateTurn && runId && !preflight?.claims.has(runId)) {
+      return { kind: "preflight_conversation", runIds: [runId] };
+    }
+    return true;
+  }
+
+  async function peerOutranks(
+    candidate: AdmissionCandidate,
+    peer: AdmissionCandidate,
+    host: HostSlot,
+  ): Promise<boolean> {
     const delta =
-      weightOf(candidate.priority) - weightOf(contender.peer.priority);
+      weightOf(candidate.priority) - weightOf(peer.priority);
 
     if (delta) return delta < 0;
-    const rank = CLASS_RANK[candidate.cls] - CLASS_RANK[contender.peer.cls];
+    const rank = CLASS_RANK[candidate.cls] - CLASS_RANK[peer.cls];
 
     if (rank) return rank > 0;
     const result = await tx.execute(sql`
@@ -859,13 +878,13 @@ export function createPromotionCandidateReaders(args: {
         : null;
 
     if (lastPool) return lastPool === pool;
-    const fifo = candidate.fifoMs - contender.peer.fifoMs;
+    const fifo = candidate.fifoMs - peer.fifoMs;
 
     return (
       fifo > 0 ||
       (fifo === 0 &&
         String(candidate.ref.intentId ?? candidate.ref.runId).localeCompare(
-          String(contender.peer.ref.intentId ?? contender.peer.ref.runId),
+          String(peer.ref.intentId ?? peer.ref.runId),
         ) > 0)
     );
   }
