@@ -5,11 +5,14 @@ import { z } from "zod";
 
 import {
   errorResponse,
-  parseJsonBody,
   parseRouteBody,
   type RouteParams,
 } from "../workbench-lifecycle/route-utils";
 
+import { requireActiveSession } from "@/lib/authz";
+import { getDb } from "@/lib/db/client";
+import { readOptionalBoundedJson } from "@/lib/http/bounded-json";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { branchNameSchema, remoteNameSchema } from "@/lib/worktree";
 import {
@@ -69,8 +72,18 @@ export async function POST(
   const { runId } = await params;
 
   try {
+    const user = await requireActiveSession();
     assertInteractiveLaunchOrigin(req);
-    const parsed = parseRouteBody(exportBodySchema, await parseJsonBody(req));
+    await authorizeProjectScratchRun(getDb(), runId, user.id, "promoteRun", {
+      allowMissingScratchRowForNonScratch: true,
+      authMode: "session",
+    });
+    const parsed = parseRouteBody(
+      exportBodySchema,
+      await readOptionalBoundedJson(req, 16 * 1024, {
+        requireContentType: false,
+      }),
+    );
     const common = {
       remote: parsed.remote ?? "origin",
       branchName: parsed.branchName ?? null,

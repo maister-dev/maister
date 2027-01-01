@@ -22,6 +22,7 @@ import {
   readRetainedParkedPullRequestHead,
   requireReleasedPublicationOwner,
   stalePromotion,
+  verifiedAddressedContinuation,
 } from "./addressed";
 import { squashForCommitPolicy, squashesRunHistory } from "./merge-delivery";
 import {
@@ -454,9 +455,8 @@ async function verifyHostOwnedPullRequestFinalize(args: {
   ws: Workspace;
   claim: FlowClaim;
   pr: { url: string; number: number | null };
-  addressedPublication?: PublishedTarget;
 }): Promise<{ replayed: true } | null> {
-  const { tx, runId, ws, claim, pr, addressedPublication } = args;
+  const { tx, runId, ws, claim, pr } = args;
   const current = await loadRunForUpdate(tx, runId);
 
   if (
@@ -488,17 +488,6 @@ async function verifyHostOwnedPullRequestFinalize(args: {
       "The Run or its recorded PR changed during finalization",
     );
 
-  if (addressedPublication)
-    await recordPublished({
-      database: tx,
-      workspaceId: ws.id,
-      remote: addressedPublication.remote,
-      branch: addressedPublication.remoteBranch,
-      source: addressedPublication.source,
-      at: new Date(),
-      fence: { kind: "promotion", attemptId: claim.attemptId },
-    });
-
   return null;
 }
 
@@ -514,7 +503,7 @@ export async function finalizePullRequest(args: {
   sourceHead: string;
   attribution: PromotionAttribution | null;
   autonomousObservation?: WorkspacePublicationSnapshot | null;
-  addressedPublication?: PublishedTarget;
+  publication?: PublishedTarget;
 }): Promise<PromoteRunResult> {
   const { runId, ctx, db, claim, pr, sourceHead, attribution } = args;
   const promotionLane =
@@ -530,7 +519,6 @@ export async function finalizePullRequest(args: {
         ws,
         claim,
         pr,
-        addressedPublication: args.addressedPublication,
       });
 
       if (replay) return replay;
@@ -638,15 +626,28 @@ export async function finalizePullRequest(args: {
         { runId, previousPrNumber: ws.prNumber, prNumber: pr.number },
         "[FIX:W08] tracking replacement pull request",
       );
+    if (args.publication) {
+      await recordPublished({
+        database: tx,
+        workspaceId: ws.id,
+        remote: args.publication.remote,
+        branch: args.publication.remoteBranch,
+        source: args.publication.source,
+        at: now,
+        fence: { kind: "promotion", attemptId: claim.attemptId },
+      });
+    }
+
     await tx
       .update(workspaces)
       .set({
         promotionState: "done",
+        branchDelivery: verifiedAddressedContinuation(claim, sourceHead, pr),
         promotedAt: now,
         scheduledRemovalAt,
         prUrl: pr.url,
         prNumber: pr.number,
-        ...(rescan || args.addressedPublication ? { prState: pr.state === "merged" ? null : "open" as const } : {}),
+        ...(rescan || args.publication ? { prState: pr.state === "merged" ? null : "open" as const } : {}),
         ...(rescan ? { prHasConflicts: null, prMergedAt: null, prMergeCommitSha: null } : {}),
         // ADR-126 T11: the "auto" glyph datum (null for human/scratch callers).
         promotionLane,

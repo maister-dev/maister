@@ -31,7 +31,7 @@ import {
   localContinuationReviewSource,
   existingBranchUpdateConfirmationSchema,
 } from "@/lib/workbench-git/branch-continuation";
-import { recordPublished } from "@/lib/workbench-git/publication";
+import type { PublishedTarget } from "@/lib/workbench-git/publication";
 import { readRecordedPullRequest, type RecordedPullRequest } from "@/lib/workbench-git/pull-request";
 import {
   currentBranchName,
@@ -138,6 +138,7 @@ function continuationPrReader(input: {
 async function assertOriginalPrReady(expectedPr: OriginalPr, witness: BranchContinuationWitnessV1): Promise<void> {
   const prePr = await expectedPr.read();
   const expectedBaseRef = witness.target.ref;
+  const expectedHeadRef = witness.published.ref;
 
   if (prePr.state !== "open") {
     throw new MaisterError(
@@ -156,6 +157,35 @@ async function assertOriginalPrReady(expectedPr: OriginalPr, witness: BranchCont
           reason: "pr_base_mismatch",
           expectedBaseRef,
           observedBaseRef: prePr.baseRef,
+        },
+      },
+    );
+  }
+
+  if (prePr.isCrossRepository !== false) {
+    throw new MaisterError(
+      "CONFLICT",
+      `Original pull request #${expectedPr.number} is from a fork or unverified repository; cross-repository PR updates are forbidden`,
+      {
+        details: {
+          reason: "pr_head_mismatch",
+          expectedHeadRef,
+          observedHeadRef: prePr.headRef ?? null,
+          isCrossRepository: prePr.isCrossRepository ?? null,
+        },
+      },
+    );
+  }
+
+  if (prePr.headRef !== expectedHeadRef) {
+    throw new MaisterError(
+      "CONFLICT",
+      `Original pull request #${expectedPr.number} head branch changed (${prePr.headRef ?? "unknown"} !== ${expectedHeadRef})`,
+      {
+        details: {
+          reason: "pr_head_mismatch",
+          expectedHeadRef,
+          observedHeadRef: prePr.headRef ?? null,
         },
       },
     );
@@ -192,6 +222,7 @@ async function confirmUpdatedPr(input: {
 }): Promise<{ url: string; number: number }> {
   const { originalPr, runId, attemptId, witness, candidate, observedHead } = input;
   const expectedBaseRef = witness.target.ref;
+  const expectedHeadRef = witness.published.ref;
   let observed: RecordedPullRequest | undefined;
   let cause: unknown;
 
@@ -200,8 +231,13 @@ async function confirmUpdatedPr(input: {
   } catch (error) {
     cause = error;
   }
-  if (observed?.state === "open" && observed.baseRef === expectedBaseRef &&
-      observed.headSha.toLowerCase() === candidate.toLowerCase()) {
+  if (
+    observed?.state === "open" &&
+    observed.baseRef === expectedBaseRef &&
+    observed.headRef === expectedHeadRef &&
+    observed.isCrossRepository === false &&
+    observed.headSha.toLowerCase() === candidate.toLowerCase()
+  ) {
     return { url: originalPr.url, number: originalPr.number };
   }
 
@@ -215,7 +251,15 @@ async function confirmUpdatedPr(input: {
 
   await input.persistReceipt(receipt, receipt.error);
   log.warn(
-    { runId, attemptId, prNumber: originalPr.number, observedHead, prState: observed?.state },
+    {
+      runId,
+      attemptId,
+      prNumber: originalPr.number,
+      observedHead,
+      prState: observed?.state,
+      observedHeadRef: observed?.headRef ?? null,
+      isCrossRepository: observed?.isCrossRepository ?? null,
+    },
     "existing-branch push confirmed but original PR verification failed",
   );
   throw new MaisterError(
@@ -226,7 +270,13 @@ async function confirmUpdatedPr(input: {
       details: {
         reason: "pr_verification_unconfirmed", observedHead, prNumber: originalPr.number,
         ...(observed && {
-          prState: observed.state, prHead: observed.headSha, expectedBaseRef, observedBaseRef: observed.baseRef,
+          prState: observed.state,
+          prHead: observed.headSha,
+          expectedBaseRef,
+          observedBaseRef: observed.baseRef,
+          expectedHeadRef,
+          observedHeadRef: observed.headRef ?? null,
+          isCrossRepository: observed.isCrossRepository ?? null,
         }),
       },
     },
@@ -415,6 +465,7 @@ export function resolveConfirmedBranchContinuation(args: {
 export async function executeLocalBranchContinuationUpdate(args: {
   reviewedTargetCommit: string | undefined;
   reviewedSource: PromoteRunInput["reviewedSource"];
+  reviewedContinuationReceipt?: BranchDeliveryContinuationReceiptV1 | null;
   runId: string;
   db: ExecutionDb;
   claim: FlowClaim;
@@ -428,6 +479,7 @@ export async function executeLocalBranchContinuationUpdate(args: {
     pr: { url: string; number: number | null };
     sourceHead: string;
     attribution: PromotionAttribution | null;
+    publication?: PublishedTarget;
   }) => Promise<PromoteRunResult>;
   finalizeBranch: (delivery: WorkspaceDelivery) => Promise<PromoteRunResult>;
 }): Promise<PromoteRunResult> {
@@ -572,7 +624,9 @@ export async function executeLocalBranchContinuationUpdate(args: {
     const reviewed = localContinuationReviewSource(
       candidate,
       witness,
-      workspace.branchDelivery?.continuationReceipt,
+      args.reviewedContinuationReceipt !== undefined
+        ? args.reviewedContinuationReceipt
+        : workspace.branchDelivery?.continuationReceipt,
     );
 
     if (args.reviewedSource?.head !== reviewed.head ||
@@ -880,16 +934,6 @@ export async function executeLocalBranchContinuationUpdate(args: {
         })
       : null;
 
-    // Verified! Persist publication record + verified continuation receipt.
-    await recordPublished({
-      database: db,
-      workspaceId: workspace.id,
-      remote: target.remote,
-      branch: target.remoteBranch,
-      at: new Date(),
-      fence: { kind: "promotion", attemptId: claim.attemptId },
-    });
-
     const verifiedReceipt = buildContinuationReceipt({
       promotionAttemptId: claim.attemptId,
       commandId: null,
@@ -902,6 +946,17 @@ export async function executeLocalBranchContinuationUpdate(args: {
     });
 
     await persistReceipt(verifiedReceipt, null);
+
+    const publishedTarget: PublishedTarget = {
+      remote: target.remote,
+      remoteBranch: target.remoteBranch,
+      source: {
+        remote: target.remote,
+        branch: target.remoteBranch,
+        head: postRemoteHead,
+        repositoryDigest,
+      },
+    };
 
     log.info(
       {
@@ -926,13 +981,14 @@ export async function executeLocalBranchContinuationUpdate(args: {
         pr: confirmedPr,
         sourceHead: candidate,
         attribution,
+        publication: publishedTarget,
       });
     }
 
     return args.finalizeBranch({
       commit: candidate,
       diffStat,
-      publication: target,
+      publication: publishedTarget,
     });
   } catch (err) {
     // No local Git process is still running. Release the lease on transient

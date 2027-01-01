@@ -31,6 +31,8 @@ const STATE = {
   mergedAt: "2026-09-26T08:00:00Z",
   mergeCommitSha: null,
   baseRef: "refs/heads/main",
+  headRef: "refs/heads/feature/x",
+  isCrossRepository: false,
   hasConflicts: null,
   headSha: "a".repeat(40),
 };
@@ -56,6 +58,8 @@ describe("readRecordedPullRequest", () => {
       state: "merged",
       headSha: "a".repeat(40),
       baseRef: "refs/heads/main",
+      headRef: "refs/heads/feature/x",
+      isCrossRepository: false,
     });
     expect(getPrState).toHaveBeenCalledWith({
       provider: "github",

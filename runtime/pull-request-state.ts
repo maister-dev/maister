@@ -47,6 +47,8 @@ export type PrStateReadResult =
       hasConflicts: boolean | null;
       headSha: string | null;
       baseRef: string | null;
+      headRef?: string | null;
+      isCrossRepository?: boolean | null;
     }
   | { kind: "skip"; transient: boolean; reason: string; rateLimited?: true }
   | { kind: "unsupported" };
@@ -231,7 +233,7 @@ async function githubPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
         "--repo",
         `${githubHost}/${parsed.owner}/${parsed.repo}`,
         "--json",
-        "state,mergedAt,mergeCommit,mergeable,mergeStateStatus,headRefOid,baseRefName,url,number",
+        "state,mergedAt,mergeCommit,mergeable,mergeStateStatus,headRefOid,baseRefName,headRefName,isCrossRepository,url,number",
       ],
       {
         signal: args.signal ?? AbortSignal.timeout(EXEC_TIMEOUT_MS),
@@ -253,6 +255,8 @@ async function githubPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
     mergeStateStatus?: string;
     headRefOid?: string | null;
     baseRefName?: string | null;
+    headRefName?: string | null;
+    isCrossRepository?: boolean | null;
   };
 
   try {
@@ -278,6 +282,11 @@ async function githubPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
     hasConflicts: githubConflicts(payload.mergeable, payload.mergeStateStatus),
     headSha: nonEmptyString(payload.headRefOid),
     baseRef: branchRef(payload.baseRefName),
+    headRef: branchRef(payload.headRefName),
+    isCrossRepository:
+      typeof payload.isCrossRepository === "boolean"
+        ? payload.isCrossRepository
+        : null,
   };
 }
 
@@ -349,7 +358,10 @@ async function gitlabPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
     has_conflicts?: boolean;
     detailed_merge_status?: string;
     sha?: string | null;
+    source_branch?: string | null;
     target_branch?: string | null;
+    source_project_id?: number | null;
+    target_project_id?: number | null;
     diff_refs?: { head_sha?: string | null } | null;
   };
 
@@ -375,6 +387,12 @@ async function gitlabPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
     mergeCommitSha: nonEmptyString(payload.merge_commit_sha),
     hasConflicts: gitlabConflicts(payload),
     baseRef: branchRef(payload.target_branch),
+    headRef: branchRef(payload.source_branch),
+    isCrossRepository:
+      Number.isSafeInteger(payload.source_project_id) &&
+      Number.isSafeInteger(payload.target_project_id)
+        ? payload.source_project_id !== payload.target_project_id
+        : null,
     headSha:
       nonEmptyString(payload.sha) ??
       nonEmptyString(payload.diff_refs?.head_sha),
@@ -460,8 +478,17 @@ async function giteaPrState(
     merged_at?: string | null;
     merge_commit_sha?: string | null;
     mergeable?: boolean;
-    base?: { ref?: string | null } | null;
-    head?: { sha?: string | null } | null;
+    base?: {
+      ref?: string | null;
+      repo_id?: number | null;
+      repo?: { id?: number | null; full_name?: string | null } | null;
+    } | null;
+    head?: {
+      ref?: string | null;
+      sha?: string | null;
+      repo_id?: number | null;
+      repo?: { id?: number | null; full_name?: string | null } | null;
+    } | null;
   };
 
   try {
@@ -489,7 +516,44 @@ async function giteaPrState(
       typeof payload.mergeable === "boolean" ? !payload.mergeable : null,
     headSha: nonEmptyString(payload.head?.sha),
     baseRef: branchRef(payload.base?.ref),
+    headRef: branchRef(payload.head?.ref),
+    isCrossRepository: giteaIsCrossRepository(payload.head, payload.base),
   };
+}
+
+function giteaIsCrossRepository(
+  head:
+    | {
+        repo_id?: number | null;
+        repo?: { id?: number | null; full_name?: string | null } | null;
+      }
+    | null
+    | undefined,
+  base:
+    | {
+        repo_id?: number | null;
+        repo?: { id?: number | null; full_name?: string | null } | null;
+      }
+    | null
+    | undefined,
+): boolean | null {
+  const headId = head?.repo?.id ?? head?.repo_id;
+  const baseId = base?.repo?.id ?? base?.repo_id;
+
+  if (Number.isSafeInteger(headId) && Number.isSafeInteger(baseId)) {
+    return headId !== baseId;
+  }
+  const headName = nonEmptyString(head?.repo?.full_name)?.toLowerCase() ?? null;
+  const baseName = nonEmptyString(base?.repo?.full_name)?.toLowerCase() ?? null;
+
+  if (headName !== null && baseName !== null) {
+    return headName !== baseName;
+  }
+  if (head && "repo" in head && head.repo === null && base?.repo != null) {
+    return true;
+  }
+
+  return null;
 }
 
 function mapGiteaState(state: string | undefined): "open" | "closed" | null {

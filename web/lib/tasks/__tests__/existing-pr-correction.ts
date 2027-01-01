@@ -46,7 +46,13 @@ export async function verifyExistingPrCorrection(
     const headSha = await remoteHead(remote, branch);
 
     if (!headSha) throw new Error("The PR branch no longer exists");
-    return { state: "open", baseRef: "refs/heads/main", headSha };
+    return {
+      state: "open",
+      baseRef: "refs/heads/main",
+      headRef: `refs/heads/${branch}`,
+      headSha,
+      isCrossRepository: false,
+    };
   });
 
   try {

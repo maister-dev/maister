@@ -30,7 +30,7 @@ import { statusPorcelain } from "./working-tree";
 
 import { MaisterError } from "@/lib/errors";
 import { retryDigest } from "@/lib/agents/retry-digest";
-import { normalizePublicationOrigin } from "../../../runtime/workspace-publication";
+import { normalizePublicationOrigin, readPublicationPushResult } from "../../../runtime/workspace-publication";
 import { executeRepositoryGit } from "@/lib/project-config-persistence/git-process";
 import { redactUrl } from "@/lib/repo-source";
 import {
@@ -211,6 +211,7 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       ? validate(gitCommitSchema, args.sourceCommit, "sourceCommit")
       : null;
   const sourceRef = sourceCommit ?? `refs/heads/${branch}`;
+  const targetRef = `refs/heads/${remoteBranch}`;
   const setUpstream = args.setUpstream === true && sourceCommit === null;
   const target =
     remoteBranch === branch
@@ -241,11 +242,11 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       repo,
       "push",
       ...leaseArgs,
-      ...(requireCreation ? ["--porcelain"] : []),
+      ...(requireCreation ? ["--porcelain", "--no-follow-tags", "--recurse-submodules=no"] : []),
       ...(setUpstream ? ["--set-upstream"] : []),
       "--end-of-options",
       destination.name,
-      `${sourceRef}:refs/heads/${remoteBranch}`,
+      `${sourceRef}:${targetRef}`,
     ];
     const { stdout, stderr } = await execFileAsync("git", pushArgs, {
       signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
@@ -255,11 +256,17 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
 
     // An equal existing head yields a successful "up to date" even with an
     // empty lease. Only Git's new-ref receipt proves this Run created it.
-    if (requireCreation && !stdout.split("\n").some((line) => line.startsWith("*\t"))) {
-      throw new GitPushRejectedError("The destination branch already exists", {
-        canForce: false,
-        retryHint: "Choose a new branch name.",
-      });
+    if (requireCreation) {
+      const result = readPublicationPushResult(stdout, sourceRef, targetRef);
+
+      if (result === "unchanged" || result === "rejected") {
+        throw new GitPushRejectedError("The destination branch already exists", {
+          canForce: false,
+          retryHint: "Choose a new branch name.",
+        });
+      }
+      if (result !== "created")
+        throw new MaisterError("EXECUTOR_UNAVAILABLE", "Git did not confirm creation of the reviewed branch");
     }
 
     log.debug({ stdout: redactUrl(stdout), stderr: redactUrl(stderr) }, "pushBranch done");
@@ -275,14 +282,11 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
     // failure. A transport error without a rejected ref stays uncertain.
     if (requireCreation) {
       const stdout = gitErrorFields(err)?.stdout;
-      const rejected = typeof stdout === "string" && stdout.split("\n").some((line) => {
-        const [flag, refspec, summary] = line.split("\t");
+      const result = typeof stdout === "string"
+        ? readPublicationPushResult(stdout, sourceRef, targetRef)
+        : "unknown";
 
-        return flag === "!" && refspec?.endsWith(`:refs/heads/${remoteBranch}`) &&
-          (summary?.startsWith("[rejected]") || summary?.startsWith("[remote rejected]"));
-      });
-
-      if (rejected) {
+      if (result === "rejected" || result === "unchanged") {
         log.info({ remote, remoteBranch }, "[FIX:AA04] received definitive branch creation rejection");
         throw new GitPushRejectedError("The remote refused to create the reviewed branch", {
           cause: asError(err), canForce: false, retryHint: "Check the destination and choose a fresh branch name.",

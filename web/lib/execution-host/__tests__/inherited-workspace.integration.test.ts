@@ -1683,6 +1683,12 @@ async function correctionWitness(
   repository: string,
   branch: string,
   base: string,
+  pr: {
+    number: number;
+    url: string;
+    headBranch: string;
+    baseBranch: string;
+  } | null = null,
 ) {
   const { buildAndVerifyBranchContinuationWitness } =
     await import("@/lib/workbench-git/branch-continuation");
@@ -1708,7 +1714,7 @@ async function correctionWitness(
       publicationGeneration: null,
       repositoryIdentity: normalizePublicationOrigin(repository)!,
       publishedAt: new Date().toISOString(),
-      pr: null,
+      pr,
     },
   });
 }
@@ -3562,7 +3568,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
   });
 }, 60_000);
 
-it("confirms and replays an existing branch update on the owning supervisor", async () => {
+it.each(["publish_branch", "pull_request"] as const)("confirms and replays an existing branch update on the owning supervisor (%s)", async (strategy) => {
   const {
     db,
     base,
@@ -3570,15 +3576,20 @@ it("confirms and replays an existing branch update on the owning supervisor", as
     repository,
     readWorkspace,
     supervisor: owner,
-  } = await prepareWorkspaceFixture();
+  } = await prepareWorkspaceFixture(strategy === "pull_request" ? { usePullRequestProvider: true } : undefined);
   const { executionWorkspaceId: handle, id } = await readWorkspace();
 
   if (!handle) throw new Error("The continuation fixture has no checkout");
   const checkout = privateCheckoutPath(owner, handle);
   const branch = "feature/correction";
-  const witness = await correctionWitness(runId, repository, branch, base);
+  const pr = strategy === "pull_request"
+    ? { number: 7, url: localPullRequestUrl, headBranch: branch, baseBranch: "main" }
+    : null;
+  const witness = await correctionWitness(
+    runId, pr ? "ssh://git@github.com/stage-c-fixture/repo.git" : repository, branch, base, pr,
+  );
   const deliveryPolicy = {
-    strategy: "publish_branch",
+    strategy,
     push: "never",
     trigger: "manual",
     targetBranch: "main",
@@ -3588,6 +3599,19 @@ it("confirms and replays an existing branch update on the owning supervisor", as
   await writeFile(join(checkout, "README.md"), "reviewed correction\n");
   await git(checkout, "commit", "-am", "reviewed correction");
   const head = await git(checkout, "rev-parse", "HEAD");
+
+  if (pr && root) {
+    const state = (headRefOid: string) => JSON.stringify({
+      url: pr.url, number: 7, state: "OPEN", headRefOid,
+      baseRefName: "main", headRefName: branch, isCrossRepository: false,
+    });
+
+    await writeFile(join(root, "pr-state.json"), state(base));
+    await writeFile(join(repository, ".git/hooks/post-receive"),
+      `#!/bin/sh
+printf '%s' '${state(head)}' > ../../pr-state.json
+`, { mode: 0o755 });
+  }
 
   await db.transaction(async (tx) => {
     await tx
@@ -3622,9 +3646,9 @@ it("confirms and replays an existing branch update on the owning supervisor", as
     await import("@/lib/runs/promotion-operation");
   const body = buildPromotionRequestBody({
     targetBranch: "main",
-    reviewedTargetCommit: null,
+    reviewedTargetCommit: pr ? base : null,
     deliveryPolicy,
-    mode: "publish_branch",
+    mode: strategy,
     canPromote: true,
     reviewReady: true,
     diffTruncated: false,
@@ -3635,7 +3659,7 @@ it("confirms and replays an existing branch update on the owning supervisor", as
       remote: "origin",
       remoteBranch: branch,
       expectedPriorHead: base,
-      expectedPrNumber: null,
+      expectedPrNumber: pr?.number ?? null,
     },
   });
   const { POST } = await import("@/app/api/runs/[runId]/promote/route");
@@ -3662,7 +3686,7 @@ it("confirms and replays an existing branch update on the owning supervisor", as
     });
 
   try {
-    const stale = await send();
+    const stale = await send(pr ? base : undefined);
 
     expect(stale.status, JSON.stringify(await stale.json())).toBe(409);
   } finally {
@@ -3686,17 +3710,68 @@ it("confirms and replays an existing branch update on the owning supervisor", as
     targetHead: advanced,
     branchContinuation: { liveRemoteHead: base, hasConflict: false, reviewedSource: { head } },
   });
+  // A failed finalization must roll back both the verified receipt and its
+  // source, leaving the same retained command recoverable from Git state.
+  const publication = await import("@/lib/workbench-git/publication");
+  const interrupted = vi.spyOn(publication, "recordPublished")
+    .mockRejectedValueOnce(new MaisterError("CONFLICT", "Interrupted finalization"));
+
+  try {
+    const aborted = await send(advanced);
+
+    expect(interrupted).toHaveBeenCalledOnce();
+    expect(aborted.status).toBe(409);
+  } finally {
+    interrupted.mockRestore();
+  }
+  const pending = await readWorkspace();
+  const commandId = pending.branchDelivery?.continuationReceipt?.commandId;
+
+  expect(commandId).toEqual(expect.any(String));
+  expect(pending.promotionState).toBe("claiming");
+  expect(pending.branchDelivery?.continuationReceipt?.state).toBe("claiming");
+  expect(pending.branchDelivery?.publishedSource).toBeUndefined();
+  expect(await (await refresh()).json()).toMatchObject({
+    branchContinuation: { liveRemoteHead: head, hasConflict: false },
+  });
   const response = await send(advanced);
   const result = await response.json();
 
   expect(response.status, JSON.stringify(result)).toBe(200);
-  expect(result).toMatchObject({
-    commit: head,
-    publication: { remoteBranch: branch },
-  });
+  expect(result).toMatchObject(pr
+    ? { pullRequestUrl: pr.url, prNumber: pr.number }
+    : { commit: head, publication: { remoteBranch: branch } });
   expect(await git(repository, "rev-parse", "refs/heads/" + branch)).toBe(head);
   expect(await git(repository, "rev-parse", "refs/heads/main")).toBe(advanced);
+  const settled = await readWorkspace();
+
+  expect(settled.branchDelivery).toMatchObject({
+    publishedSource: { branch, head, remote: "origin", repositoryDigest: expect.any(String) },
+    continuationReceipt: { commandId, state: "verified", confirmedPrNumber: pr?.number ?? null },
+  });
   expect(await (await send(advanced)).json()).toEqual(result);
+  expect(await readWorkspace()).toEqual(settled);
+  // Hold the first replay after inspection until a concurrent caller has
+  // consumed the same command, exercising a late duplicate finalization.
+  const settle = retainedOperations.settleRetainedWorkspaceCommand;
+  const release = Promise.withResolvers<void>();
+  const replaying = vi.spyOn(retainedOperations, "settleRetainedWorkspaceCommand")
+    .mockImplementationOnce(async (...args) => {
+      await release.promise;
+      return settle(...args);
+    });
+  const delayed = send(advanced);
+
+  try {
+    await vi.waitFor(() => expect(replaying).toHaveBeenCalledOnce());
+    expect(await (await send(advanced)).json()).toEqual(result);
+    expect(await readWorkspace()).toEqual(settled);
+  } finally {
+    release.resolve();
+    replaying.mockRestore();
+  }
+  expect(await (await delayed).json()).toEqual(result);
+  expect(await readWorkspace()).toEqual(settled);
   const commands = (await listCommandsForRun(db, runId)).filter(
     ({ kind }) => kind === "workspace.publish",
   );
@@ -3983,7 +4058,7 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 finalizes a parked addressed Run only at the p
 
   await writeFile(
     statusFile,
-    JSON.stringify({ url: localPullRequestUrl, number: 7, state: "OPEN", headRefOid: base, baseRefName: "main" }),
+    JSON.stringify({ url: localPullRequestUrl, number: 7, state: "OPEN", headRefOid: base, baseRefName: "main", headRefName: "feature/pr", isCrossRepository: false }),
   );
   const stale = await finalize();
   const staleBody = await stale.json();
@@ -3993,14 +4068,14 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 finalizes a parked addressed Run only at the p
   expect(await readWorkspace()).toMatchObject({ promotionState: "none" });
   await writeFile(
     statusFile,
-    JSON.stringify({ url: localPullRequestUrl, number: 7, state: "CLOSED", headRefOid: head, baseRefName: "main" }),
+    JSON.stringify({ url: localPullRequestUrl, number: 7, state: "CLOSED", headRefOid: head, baseRefName: "main", headRefName: "feature/pr", isCrossRepository: false }),
   );
   expect(await (await finalize()).json()).toMatchObject({
     details: { reason: "pr_closed" },
   });
   await writeFile(
     statusFile,
-    JSON.stringify({ url: localPullRequestUrl, number: 7, state: "OPEN", headRefOid: head, baseRefName: "main" }),
+    JSON.stringify({ url: localPullRequestUrl, number: 7, state: "OPEN", headRefOid: head, baseRefName: "main", headRefName: "feature/pr", isCrossRepository: false }),
   );
   const read = workspacePreparation.readAddressedWorkspacePullRequest;
   const observation = vi
@@ -5214,3 +5289,312 @@ it("C-09 claims and returns operator commits from the selected supervisor throug
     ]),
   );
 }, 90_000);
+
+it("preserves addressed continuation recovery on effect_unconfirmed, transient failures, and rejects head mismatch", async () => {
+  const {
+    db,
+    base,
+    runId,
+    repository,
+    readWorkspace,
+    supervisor: owner,
+  } = await prepareWorkspaceFixture({ usePullRequestProvider: true });
+  const { executionWorkspaceId: handle, id } = await readWorkspace();
+
+  if (!handle || !root) throw new Error("The continuation fixture has no checkout");
+  const checkout = privateCheckoutPath(owner, handle);
+  const branch = "feature/addressed-recovery";
+  const witness = await correctionWitness(
+    runId,
+    "ssh://git@github.com/stage-c-fixture/repo.git",
+    branch,
+    base,
+    {
+      number: 7,
+      url: localPullRequestUrl,
+      headBranch: branch,
+      baseBranch: "main",
+    },
+  );
+  await writeFile(
+    join(root, "pr-state.json"),
+    JSON.stringify({
+      url: localPullRequestUrl,
+      number: 7,
+      state: "OPEN",
+      headRefOid: base,
+      baseRefName: "main",
+      headRefName: branch,
+      isCrossRepository: false,
+    }),
+  );
+  const deliveryPolicy = {
+    strategy: "pull_request",
+    push: "never",
+    trigger: "manual",
+    targetBranch: "main",
+  } as const;
+
+  await git(repository, "branch", branch, base);
+  await writeFile(join(checkout, "README.md"), "addressed recovery\n");
+  await git(checkout, "commit", "-am", "addressed recovery");
+  const head = await git(checkout, "rev-parse", "HEAD");
+
+  await db.transaction(async (tx) => {
+    await tx
+      .update(runs)
+      .set({
+        status: "Review",
+        reviewEnteredAt: new Date(),
+        deliveryPolicySnapshot: deliveryPolicy,
+      })
+      .where(eq(runs.id, runId));
+    await releaseAssignmentForRun(tx, runId, "run_terminal");
+    await tx
+      .update(workspaces)
+      .set({
+        branchDelivery: {
+          target: null,
+          error: null,
+          continuationWitness: witness,
+        },
+      })
+      .where(eq(workspaces.id, id));
+  });
+  startCanonicalProjectionWorker();
+
+  const { readAddressedReviewSource } =
+    await import("@/lib/runs/review-source");
+  const review = await readAddressedReviewSource({
+    db,
+    workspace: await readWorkspace(),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const { buildPromotionRequestBody } =
+    await import("@/lib/runs/promotion-operation");
+  const body = buildPromotionRequestBody({
+    targetBranch: "main",
+    reviewedTargetCommit: base,
+    deliveryPolicy,
+    mode: "pull_request",
+    canPromote: true,
+    reviewReady: true,
+    diffTruncated: false,
+    legacyNeedsRelaunch: false,
+    reviewedSource: { head, fingerprint: review.fingerprint },
+    continuation: {
+      predecessorRunId: witness.predecessor.runId,
+      remote: "origin",
+      remoteBranch: branch,
+      expectedPriorHead: base,
+      expectedPrNumber: 7,
+    },
+  });
+  const { POST } = await import("@/app/api/runs/[runId]/promote/route");
+  const { GET: gitState } =
+    await import("@/app/api/runs/[runId]/git-state/route");
+  const send = () =>
+    POST(
+      new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
+        method: "POST",
+        headers: {
+          origin: new URL(process.env.AUTH_URL || "http://localhost").origin,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      }),
+      { params: Promise.resolve({ runId }) },
+    );
+
+  // 1. Simulate effect_unconfirmed after the remote push already landed to `head`
+  // while PR verification has not confirmed yet. Promotion stays `claiming`,
+  // receipt stamps `pushed_unverified_pr`, and git-state reports hasConflict=false.
+  const settleSpy = vi
+    .spyOn(retainedOperations, "settleRetainedWorkspaceCommand")
+    .mockImplementationOnce(async (_db, cmd) => {
+      await git(checkout, "push", repository, `HEAD:refs/heads/${branch}`);
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "The original supervisor has not confirmed the workspace operation",
+        { details: { reason: "effect_unconfirmed", commandId: cmd.id } },
+      );
+    });
+
+  try {
+    const res = await send();
+
+    expect(res.status).toBe(503);
+    const wsAfterUnconfirmed = await readWorkspace();
+
+    expect(wsAfterUnconfirmed.promotionState).toBe("claiming");
+    expect(
+      wsAfterUnconfirmed.branchDelivery?.continuationReceipt,
+    ).toMatchObject({
+      state: "pushed_unverified_pr",
+      observedHead: head,
+    });
+    const stateRes = await gitState(
+      new Request(`http://localhost/api/runs/${runId}/git-state`),
+      { params: Promise.resolve({ runId }) },
+    );
+
+    expect(await stateRes.json()).toMatchObject({
+      branchContinuation: {
+        liveRemoteHead: head,
+        hasConflict: false,
+        receipt: { state: "pushed_unverified_pr", observedHead: head },
+      },
+    });
+  } finally {
+    settleSpy.mockRestore();
+  }
+
+  // 2. Simulate a transient provider failure on the same claiming command:
+  // receipt stamps `indeterminate` (not `conflict`) and returns 503.
+  await git(repository, "update-ref", `refs/heads/${branch}`, base, head);
+  const transientSpy = vi
+    .spyOn(retainedOperations, "settleRetainedWorkspaceCommand")
+    .mockImplementationOnce(async (_db, cmd) => {
+      const lastError = {
+        code: "PRECONDITION",
+        message: "PR provider temporarily unavailable",
+        details: { reason: "publication_provider_unavailable" },
+      };
+
+      await db
+        .update(executionCommands)
+        .set({ state: "failed", lastError, completedAt: new Date() })
+        .where(eq(executionCommands.id, cmd.id));
+
+      return {
+        ...cmd,
+        state: "failed",
+        lastError,
+      };
+    });
+
+  try {
+    const res = await send();
+
+    expect(res.status).toBe(503);
+    const wsAfterTransient = await readWorkspace();
+
+    expect(wsAfterTransient.promotionState).toBe("failed");
+    expect(
+      wsAfterTransient.branchDelivery?.continuationReceipt,
+    ).toMatchObject({
+      state: "indeterminate",
+    });
+    const stateRes = await gitState(
+      new Request(`http://localhost/api/runs/${runId}/git-state`),
+      { params: Promise.resolve({ runId }) },
+    );
+
+    expect(await stateRes.json()).toMatchObject({
+      branchContinuation: {
+        liveRemoteHead: base,
+        hasConflict: false,
+        receipt: { state: "indeterminate" },
+      },
+    });
+  } finally {
+    transientSpy.mockRestore();
+  }
+
+  // 3. Branch-only publication whose supervisor receipt disagrees with reviewed head
+  // is refused with ACP_PROTOCOL (502).
+  const branchOnlyWitness = await correctionWitness(
+    runId,
+    "ssh://git@github.com/stage-c-fixture/repo.git",
+    branch,
+    base,
+  );
+
+  await db
+    .update(runs)
+    .set({
+      deliveryPolicySnapshot: {
+        strategy: "publish_branch",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+    })
+    .where(eq(runs.id, runId));
+  await db
+    .update(workspaces)
+    .set({
+      promotionState: "none",
+      promotionAttemptId: null,
+      branchDelivery: {
+        target: null,
+        error: null,
+        continuationWitness: branchOnlyWitness,
+      },
+    })
+    .where(eq(workspaces.id, id));
+  const badObservedSpy = vi
+    .spyOn(retainedOperations, "settleRetainedWorkspaceCommand")
+    .mockImplementationOnce(async (_db, cmd) => {
+      const result = {
+        git: { observedTarget: base },
+      };
+
+      await db
+        .update(executionCommands)
+        .set({ state: "succeeded", result, completedAt: new Date() })
+        .where(eq(executionCommands.id, cmd.id));
+
+      return {
+        ...cmd,
+        state: "succeeded",
+        result,
+      };
+    });
+
+  try {
+    const branchBody = buildPromotionRequestBody({
+      targetBranch: "main",
+      reviewedTargetCommit: base,
+      deliveryPolicy: {
+        strategy: "publish_branch",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+      mode: "publish_branch",
+      canPromote: true,
+      reviewReady: true,
+      diffTruncated: false,
+      legacyNeedsRelaunch: false,
+      reviewedSource: { head, fingerprint: review.fingerprint },
+      continuation: {
+        predecessorRunId: branchOnlyWitness.predecessor.runId,
+        remote: "origin",
+        remoteBranch: branch,
+        expectedPriorHead: base,
+        expectedPrNumber: null,
+      },
+    });
+    const res = await POST(
+      new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
+        method: "POST",
+        headers: {
+          origin: new URL(process.env.AUTH_URL || "http://localhost").origin,
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(branchBody),
+      }),
+      { params: Promise.resolve({ runId }) },
+    );
+
+    expect(res.status).toBe(500);
+    expect(await res.json()).toMatchObject({
+      code: "ACP_PROTOCOL",
+      message:
+        "The retained publication receipt target disagrees with the reviewed head",
+    });
+  } finally {
+    badObservedSpy.mockRestore();
+  }
+}, 60_000);

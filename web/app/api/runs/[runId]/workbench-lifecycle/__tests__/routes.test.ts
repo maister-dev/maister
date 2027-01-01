@@ -1,9 +1,25 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { requireActiveSession } from "@/lib/authz";
 import { MaisterError, type MaisterErrorCode } from "@/lib/errors";
 import { stopRun } from "@/lib/runs/stop";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
 import * as lifecycleService from "@/lib/workbench-lifecycle/service";
 
+vi.mock("@/lib/authz", () => ({
+  requireActiveSession: vi.fn(),
+}));
+vi.mock("@/lib/db/client", () => ({
+  getDb: vi.fn(() => ({})),
+}));
+vi.mock("@/lib/scratch-runs/visibility", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/scratch-runs/visibility")>();
+
+  return {
+    ...actual,
+    authorizeProjectScratchRun: vi.fn(),
+  };
+});
 vi.mock("@/lib/runs/stop", () => ({ stopRun: vi.fn() }));
 
 vi.mock("@/lib/workbench-lifecycle/service", () => ({
@@ -35,6 +51,20 @@ async function json(res: Response): Promise<Record<string, unknown>> {
 describe("workbench lifecycle route wrappers", () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    vi.mocked(requireActiveSession).mockResolvedValue({
+      id: "user-1",
+      email: "user@example.com",
+      name: "User",
+      role: "member",
+      accountStatus: "active",
+      mustChangePassword: false,
+    });
+    vi.mocked(authorizeProjectScratchRun).mockResolvedValue({
+      runId: "run-1",
+      projectId: "proj-1",
+      runKind: "flow",
+      scratch: null,
+    } as never);
   });
 
   it("POST /api/runs/[runId]/stop delegates to stopRun", async () => {
@@ -243,6 +273,27 @@ describe("workbench lifecycle route wrappers", () => {
         expectedHead: "a".repeat(40),
       },
     );
+  });
+
+  it("POST /api/runs/[runId]/export-branch enforces session before body parsing", async () => {
+    vi.mocked(requireActiveSession).mockRejectedValueOnce(
+      new MaisterError("UNAUTHENTICATED", "session required"),
+    );
+
+    const { POST } = await import("@/app/api/runs/[runId]/export-branch/route");
+    const res = await POST(
+      new Request("http://localhost/api/runs/run-1/export-branch", {
+        method: "POST",
+        headers: {
+          origin: new URL(process.env.AUTH_URL || "http://localhost").origin,
+        },
+        body: "{not-json",
+      }),
+      { params: Promise.resolve({ runId: "run-1" }) },
+    );
+
+    expect(res.status).toBe(401);
+    expect(lifecycleService.exportWorkbenchBranch).not.toHaveBeenCalled();
   });
 
   // ADR-181 D4: a force is bound to one confirmed head — never sent without it,

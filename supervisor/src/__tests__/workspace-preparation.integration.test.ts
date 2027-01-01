@@ -3017,14 +3017,22 @@ case "$1 $2" in
     next=$((count + 1))
     printf '%s' "$next" > ${shQuote(prViewCountFile)}
     if test "$mode" = "closed"; then
-      printf '{"url":"${localPullRequestUrl}","number":7,"state":"CLOSED","baseRefName":"main","headRefOid":"%s","mergeable":"UNKNOWN","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
+      printf '{"url":"${localPullRequestUrl}","number":7,"state":"CLOSED","baseRefName":"main","headRefName":"feature/cart","isCrossRepository":false,"headRefOid":"%s","mergeable":"UNKNOWN","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
+      exit 0
+    fi
+    if test "$mode" = "fork"; then
+      printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"main","headRefName":"feature/cart","isCrossRepository":true,"headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
+      exit 0
+    fi
+    if test "$mode" = "wrong-head"; then
+      printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"main","headRefName":"feature/other","isCrossRepository":false,"headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
       exit 0
     fi
     if test "$mode" = "fail-second" && test "$next" -ge 2; then
       echo "simulated post-push provider outage" >&2
       exit 1
     fi
-    printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"main","headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
+    printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"main","headRefName":"feature/cart","isCrossRepository":false,"headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
     ;;
   'pr create')
     printf 'created\\n' >> ${shQuote(providerRecord)}
@@ -3290,6 +3298,134 @@ esac
     },
   });
   await expect(stat(providerRecord)).rejects.toThrow();
+
+  // 6. Cross-repository fork PR and wrong head-branch PR are strictly refused
+  // pre-effect (leaving remote branch untouched), and temporary prior-head fetch
+  // refs are cleaned up after updateExisting runs.
+  const prep3 = await prepareAndRead(host, {
+    mode: "ownWorktree",
+    repositoryId: "fixture",
+    commit: commitE,
+    inputDigest: "d".repeat(64),
+  });
+  if (prep3.phase !== "completed") throw new Error("XRB-04 prep3 failed");
+  const ws3 = prep3.result.workspace;
+  const checkout3 = host.hostState.getWorkspace(ws3.handle)!;
+  await writeFile(join(checkout3.realPath, "cart.txt"), "v4 fork/head guard\n");
+  git(checkout3.realPath, "commit", "-am", "cart v4");
+  const commitF = git(checkout3.realPath, "rev-parse", "HEAD");
+
+  for (const [idx, mode] of (["fork", "wrong-head"] as const).entries()) {
+    await writeFile(prModeFile, mode);
+    const badPrReq = {
+      ...updateReq1,
+      command: { ...updateReq1.command, id: randomUUID() },
+      owner: {
+        ...updateReq1.owner,
+        workspaceHandle: ws3.handle,
+        workspaceGeneration: ws3.generation,
+        claimId: randomUUID(),
+        fence: idx + 1,
+      },
+      payload: {
+        ...updateReq1.payload,
+        generation: ws3.generation,
+        expected: {
+          ...updateReq1.payload.expected,
+          head: commitF,
+          priorTarget: commitE,
+        },
+        updateExisting: {
+          ...updateReq1.payload.updateExisting,
+          expectedPriorHead: commitE,
+        },
+      },
+    };
+    expect((await addressedRequest(host, `/v1/workspaces/${ws3.handle}/publication`, badPrReq)).status).toBe(202);
+    expect(await waitForWorkspaceReceipt(host, badPrReq.command.id)).toMatchObject({
+      phase: "rejected",
+      refusal: { details: { reason: "publication_refused" } },
+    });
+    expect(git(repository, "rev-parse", "refs/heads/feature/cart")).toBe(commitE);
+    // Verify no leftover `${candidateRef}-prior` temporary ref remains.
+    const priorRef = `refs/maister/retained-publish/${ws3.handle}/${ws3.generation}/${badPrReq.command.id}-prior`;
+    expect(() => git(checkout3.realPath, "rev-parse", "--verify", priorRef)).toThrow();
+  }
+}, 30_000);
+
+it("releases a fresh publication when a competitor creates its exact ref after preflight", async () => {
+  const root = await createRuntimeRoot("stage-c-fresh-publication-");
+  const remote = join(root, "approved.git");
+  const seed = join(root, "seed");
+
+  git(root, "init", "--bare", "-b", "main", remote);
+  git(root, "init", "-b", "main", seed);
+  git(seed, "commit", "--allow-empty", "-m", "base");
+  git(seed, "push", "--", remote, "HEAD:refs/heads/main");
+  const base = git(seed, "rev-parse", "HEAD");
+
+  vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: remote }));
+  const host = await bootTestHost({ runtimeRoot: root });
+  const prepared = await prepareAndRead(host, {
+    mode: "ownWorktree", repositoryId: "fixture", commit: base, inputDigest: "1".repeat(64),
+  });
+  if (prepared.phase !== "completed") throw new Error("Missing publication checkout");
+  const { handle, generation } = prepared.result.workspace;
+  const checkout = host.hostState.getWorkspace(handle)!.realPath;
+
+  git(checkout, "commit", "--allow-empty", "-m", "correction");
+  const head = git(checkout, "rev-parse", "HEAD");
+  const publication = (targetRef: string, fence: number) => ({
+    workspaceProtocol: 1,
+    command: { kind: "workspace.publish", id: randomUUID(), issuedAt: new Date().toISOString() },
+    owner: {
+      kind: "workspaceOperation", hostKey: host.hostState.hostKey, workspaceHandle: handle,
+      workspaceGeneration: generation, claimId: randomUUID(), fence,
+    },
+    payload: {
+      generation, publication: "push", expected: { head, remoteId: "fixture", targetRef, priorTarget: null },
+    },
+  });
+  const route = `/v1/workspaces/${handle}/publication`;
+  const claim = host.hostState.claimWorkspaceGitOperation.bind(host.hostState);
+
+  for (const [index, competitor] of [head, base].entries()) {
+    const targetRef = `refs/heads/race-${index}`;
+    const request = publication(targetRef, index + 1);
+    const race = vi.spyOn(host.hostState, "claimWorkspaceGitOperation")
+      .mockImplementationOnce((input) => {
+        const claimed = claim(input);
+        git(checkout, "push", "--", remote, `${competitor}:${targetRef}`);
+        return claimed;
+      });
+
+    try {
+      expect((await addressedRequest(host, route, request)).status).toBe(202);
+      expect(await waitForWorkspaceReceipt(host, request.command.id)).toMatchObject({
+        phase: "rejected", refusal: { details: { reason: "publication_refused" } },
+      });
+      expect(race).toHaveBeenCalledOnce();
+      expect(git(remote, "rev-parse", targetRef)).toBe(competitor);
+      expect(host.hostState.getWorkspaceExecutionState(handle)?.operationClaimId).toBeNull();
+    } finally {
+      race.mockRestore();
+    }
+  }
+
+  const fresh = publication("refs/heads/fresh", 3);
+  vi.spyOn(host.hostState, "putReceiptWithRuntimeEvent").mockImplementationOnce(() => {
+    throw new Error("Interrupted after branch creation");
+  });
+  expect((await addressedRequest(host, route, fresh)).status).toBe(202);
+  await vi.waitFor(() => {
+    expect(git(remote, "rev-parse", "refs/heads/fresh")).toBe(head);
+  }, { timeout: 5_000 });
+  await host.stop();
+  const restarted = await bootTestHost({ runtimeRoot: root });
+  expect((await addressedRequest(restarted, route, fresh)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(restarted, fresh.command.id)).toMatchObject({
+    phase: "completed", result: { git: { observedTarget: head, priorTarget: null } },
+  });
 }, 30_000);
 
 it("IT-EDGE-XRB-02: reconciles lost push response strictly against pinned command claim and preserves competing remote advances without rewrite", async () => {
@@ -3527,14 +3663,14 @@ case "$1 $2" in
     mode=$(cat ${shQuote(prModeFile)})
     head_sha=$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/replay-pr)
     if test "$mode" = "closed"; then
-      printf '{"url":"${localPullRequestUrl}","number":7,"state":"CLOSED","baseRefName":"main","headRefOid":"%s","mergeable":"UNKNOWN","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
+      printf '{"url":"${localPullRequestUrl}","number":7,"state":"CLOSED","baseRefName":"main","headRefName":"feature/replay-pr","isCrossRepository":false,"headRefOid":"%s","mergeable":"UNKNOWN","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
       exit 0
     fi
     if test "$mode" = "retargeted"; then
-      printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"release","headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
+      printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"release","headRefName":"feature/replay-pr","isCrossRepository":false,"headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
       exit 0
     fi
-    printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"main","headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
+    printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"main","headRefName":"feature/replay-pr","isCrossRepository":false,"headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
     ;;
   *) exit 88 ;;
 esac

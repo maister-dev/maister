@@ -104,6 +104,8 @@ function buildWorkspaceGitEnv(
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     GIT_TERMINAL_PROMPT: "0",
+    // The per-ref rejection summaries in Git push --porcelain are translated.
+    LC_ALL: "C",
     ...options.previewObjects,
   };
 

@@ -104,8 +104,11 @@ Local publication reads the live integration branch immediately before push.
 
 A private checkout or verified archive at a different commit blocks reuse
 of the old publication. The reviewer must preserve and reconcile the change.
-Local handoff rechecks the retained ref and checkout under the workspace
-lock at settlement. External Git writers must pause during transfer. A
+Handoff verifies the retained ref and checkout outside the scheduler
+transaction. Settlement locks the workspace before the Run and checks its
+observed version. Lock contention, including during successor admission,
+rolls back the claim. Web waits outside the scheduler lock and repeats the
+external observation before retrying. External Git writers must pause during transfer. A
 later local edit belongs to the predecessor and cannot change the pinned
 successor seed.
 

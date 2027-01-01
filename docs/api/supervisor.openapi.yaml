@@ -713,18 +713,41 @@ paths:
                 owner: { type: object }
                 payload:
                   type: object
-                  required: [generation, repositoryId, remote, targetRef, publication, expected, reviewDigest, grantRevision]
+                  additionalProperties: false
+                  required: [generation, expected, publication]
                   properties:
-                    generation: { type: integer, minimum: 1 }
-                    repositoryId: { type: string, minLength: 1 }
-                    remote: { type: string, minLength: 1 }
-                    targetRef: { type: string, minLength: 1 }
+                    generation: { type: integer, minimum: 1, maximum: 9007199254740991 }
+                    expected:
+                      type: object
+                      additionalProperties: false
+                      required: [head, remoteId, targetRef, priorTarget]
+                      properties:
+                        head: { type: string, minLength: 1, maxLength: 64, pattern: '^([a-f0-9]{40}|[a-f0-9]{64})$' }
+                        remoteId: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$' }
+                        targetRef: { type: string, minLength: 1, maxLength: 256, pattern: '^refs/heads/[^\s\x00-\x1f]+$' }
+                        priorTarget:
+                          type: string
+                          nullable: true
+                          minLength: 1
+                          maxLength: 64
+                          pattern: '^([a-f0-9]{40}|[a-f0-9]{64})$'
+                    reviewDigest: { type: string, minLength: 1, maxLength: 64, pattern: '^[a-f0-9]{64}$' }
+                    grantRevision: { type: string, pattern: '^[1-9][0-9]{0,18}$', description: 'Optional monotonic grant revision; requires reviewDigest when provided.' }
                     publication: { type: string, enum: [push, openPullRequest, promote] }
-                    integration: { type: string, enum: [merge, rebase] }
-                    expected: { type: object }
-                    reviewDigest: { type: string }
-                    grantRevision: { type: string }
-                    pullRequest: { type: object }
+                    integration:
+                      type: string
+                      enum: [merge, rebase]
+                      description: 'For promotion to an existing approved target, compute and retain the candidate on the host before updating the target under its exact prior SHA.'
+                    pullRequest:
+                      type: object
+                      additionalProperties: false
+                      required: [baseRef, baseCommit, title, body, draft]
+                      properties:
+                        baseRef: { type: string, minLength: 1, maxLength: 256, pattern: '^refs/heads/[^\s\x00-\x1f]+$' }
+                        baseCommit: { type: string, minLength: 1, maxLength: 64, pattern: '^([a-f0-9]{40}|[a-f0-9]{64})$' }
+                        title: { type: string, minLength: 1, maxLength: 256 }
+                        body: { type: string, maxLength: 32768 }
+                        draft: { type: boolean }
                     updateExisting:
                       type: object
                       additionalProperties: false
@@ -743,18 +766,18 @@ paths:
                               - required: [baseCommit]
                       properties:
                         mode: { type: string, enum: [existing_only] }
-                        predecessorRunId: { type: string, minLength: 1 }
-                        expectedPriorHead: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
-                        baseRef: { type: string, maxLength: 256, pattern: '^refs/heads/[^\s\x00-\x1f]+$' }
-                        baseCommit: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
+                        predecessorRunId: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$' }
+                        expectedPriorHead: { type: string, minLength: 1, maxLength: 64, pattern: '^([a-f0-9]{40}|[a-f0-9]{64})$' }
+                        baseRef: { type: string, minLength: 1, maxLength: 256, pattern: '^refs/heads/[^\s\x00-\x1f]+$' }
+                        baseCommit: { type: string, minLength: 1, maxLength: 64, pattern: '^([a-f0-9]{40}|[a-f0-9]{64})$' }
                         pullRequest:
                           type: object
                           additionalProperties: false
                           required: [number, url, baseRef]
                           properties:
-                            number: { type: integer, minimum: 1 }
-                            url: { type: string, format: uri }
-                            baseRef: { type: string, minLength: 1 }
+                            number: { type: integer, minimum: 1, maximum: 9007199254740991 }
+                            url: { type: string, format: uri, pattern: '^https://', maxLength: 2048 }
+                            baseRef: { type: string, minLength: 1, maxLength: 256, pattern: '^refs/heads/[^\s\x00-\x1f]+$' }
       responses:
         "202":
           description: Accepted. The Location header selects the retained publication receipt.
@@ -6038,10 +6061,12 @@ components:
                       - staleReason
                     additionalProperties: false
                     description: |
-                      (Implemented — ADR-255) Optional cached evidence that native
-                      runner subagent spawning prohibition denies child execution
-                      before spawn and after resume on this host, adapter version,
-                      execution mode, and policy digest.
+                      (Diagnostics/cache schema and fail-closed reader Implemented — ADR-255;
+                      live `adapter-smoke` evidence producer Designed.) Optional cached
+                      evidence that native runner subagent spawning prohibition denies child
+                      execution before spawn and after resume on this host, adapter version,
+                      execution mode, and policy digest. Without fresh verified evidence,
+                      launch and resume fail closed.
                     properties:
                       status:
                         type: string

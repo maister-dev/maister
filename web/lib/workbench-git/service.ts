@@ -576,27 +576,53 @@ export async function openPullRequest(
   );
   await assertNativeProjectPublication(git.db, ctx.run);
 
-  if (ctx.workspace?.branchDelivery?.continuationWitness?.predecessor.pr) {
-    const origPr =
-      ctx.workspace.branchDelivery.continuationWitness.predecessor.pr;
+  const continuationWitness =
+    ctx.workspace?.branchDelivery?.continuationWitness;
+
+  if (continuationWitness) {
+    if (continuationWitness.predecessor.pr) {
+      const origPr = continuationWitness.predecessor.pr;
+
+      log.warn(
+        {
+          runId,
+          workspaceId: ctx.workspace!.id,
+          prNumber: origPr.number,
+          reason: "duplicate_pr_forbidden",
+        },
+        "refusing openPullRequest on existing-PR branch continuation",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        `Original pull request #${origPr.number} already tracks this branch; confirm updating the existing branch instead of opening a duplicate PR`,
+        {
+          details: {
+            reason: "duplicate_pr_forbidden",
+            prNumber: origPr.number,
+            prUrl: origPr.url,
+          },
+        },
+      );
+    }
 
     log.warn(
       {
         runId,
-        workspaceId: ctx.workspace.id,
-        prNumber: origPr.number,
-        reason: "duplicate_pr_forbidden",
+        workspaceId: ctx.workspace!.id,
+        remote: continuationWitness.published.remote,
+        remoteBranch: continuationWitness.published.branch,
+        reason: "existing_branch_strategy_invalid",
       },
-      "refusing openPullRequest on existing-PR branch continuation",
+      "refusing openPullRequest on branch-only continuation",
     );
     throw new MaisterError(
       "PRECONDITION",
-      `Original pull request #${origPr.number} already tracks this branch; confirm updating the existing branch instead of opening a duplicate PR`,
+      `Branch-only continuation targets ${continuationWitness.published.remote}/${continuationWitness.published.branch}; confirm updating the existing branch instead of opening a pull request`,
       {
         details: {
-          reason: "duplicate_pr_forbidden",
-          prNumber: origPr.number,
-          prUrl: origPr.url,
+          reason: "existing_branch_strategy_invalid",
+          remote: continuationWitness.published.remote,
+          remoteBranch: continuationWitness.published.branch,
         },
       },
     );

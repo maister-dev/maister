@@ -16,6 +16,7 @@ import {
   authorizePromotionEffect,
   loadProject,
   markPromotionFailed,
+  rejectFreshBranchPromotion,
   assertDedicatedPublicBranch,
   publicBranchForPromotion,
 } from "./queries";
@@ -46,6 +47,7 @@ import {
   squashRunBranch,
   statusPorcelain,
 } from "@/lib/worktree";
+import { GitPushRejectedError } from "@/lib/worktree/remotes";
 import { readWorktreeProvenanceForPromotion } from "@/lib/worktree-provenance";
 
 // Whether the run's commit policy collapses base..HEAD pre-promotion (C2). This
@@ -449,6 +451,10 @@ export async function publishWorkspaceDelivery(args: {
     );
     return { commit, diffStat, publication: { ...publication, source } };
   } catch (error) {
+    if (target && error instanceof GitPushRejectedError &&
+        requiresNewPublication(claim.run, workspace, target.remote, target.remoteBranch))
+      return rejectFreshBranchPromotion(db, claim, error);
+
     const message = isMaisterError(error)
       ? error.message
       : "Branch delivery failed";

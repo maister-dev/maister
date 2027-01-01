@@ -590,7 +590,19 @@ export async function loadGitState(args: {
       const obs = await readAddressedWorkspacePublicationTarget(db, workspace, {
         remoteId: run.projectId,
         targetRef: continuationWitness.published.ref,
-      }).catch(() => null);
+      }).catch((err: unknown) => {
+        log.warn(
+          {
+            runId: args.runId,
+            workspaceId: workspace.id,
+            targetRef: continuationWitness.published.ref,
+            err: err instanceof Error ? err.message : String(err),
+          },
+          "git-state addressed continuation target probe failed; degrading",
+        );
+
+        return null;
+      });
 
       liveContinuationHead = obs?.priorTarget ?? null;
     }
@@ -602,7 +614,10 @@ export async function loadGitState(args: {
         continuationWitness.published.expectedPriorHead.toLowerCase();
     // A confirmed push with an outstanding PR read can be retried safely only
     // while the exact checkout and remote are still at this attempt's SHA.
-    const matchingAttempt =
+    const observedCheckoutHead = addressed
+      ? (status?.workspace.observedCommit ?? null)
+      : git.head;
+    const matchingLocalAttempt =
       !!legacyWorkspace &&
       continuationReceipt?.commandId === null &&
       continuationReceipt.promotionAttemptId === workspace.promotionAttemptId &&
@@ -610,11 +625,39 @@ export async function loadGitState(args: {
         continuationReceipt.state === "verified" ||
         continuationReceipt.state === "pushed_unverified_pr" ||
         continuationReceipt.state === "indeterminate") &&
-      git.head === continuationReceipt.expectedNewHead;
-    const retryVerification = matchingAttempt &&
-      liveContinuationHead === continuationReceipt.expectedNewHead;
-    const retryUpdate = matchingAttempt &&
+      observedCheckoutHead === continuationReceipt.expectedNewHead;
+    const matchingAddressedClaimingAttempt =
+      addressed &&
+      !!workspace &&
+      workspace.promotionState === "claiming" &&
+      !!continuationReceipt?.commandId &&
+      continuationReceipt.promotionAttemptId === workspace.promotionAttemptId &&
+      (continuationReceipt.state === "claiming" ||
+        // Older writers could stop after verification, before finalization.
+        continuationReceipt.state === "verified" ||
+        continuationReceipt.state === "pushed_unverified_pr" ||
+        continuationReceipt.state === "indeterminate") &&
+      observedCheckoutHead === continuationReceipt.expectedNewHead;
+    const matchingAddressedIndeterminateFailure =
+      addressed &&
+      !!workspace &&
+      workspace.promotionState === "failed" &&
+      !!continuationReceipt?.commandId &&
+      continuationReceipt.promotionAttemptId === workspace.promotionAttemptId &&
       continuationReceipt.state === "indeterminate" &&
+      observedCheckoutHead === continuationReceipt.expectedNewHead;
+    const matchingAttempt =
+      matchingLocalAttempt || matchingAddressedClaimingAttempt;
+    const retryVerification =
+      matchingAttempt &&
+      liveContinuationHead === continuationReceipt.expectedNewHead;
+    const retryUpdate =
+      ((matchingLocalAttempt &&
+        continuationReceipt.state === "indeterminate") ||
+        (matchingAddressedClaimingAttempt &&
+          (continuationReceipt.state === "claiming" ||
+            continuationReceipt.state === "indeterminate")) ||
+        matchingAddressedIndeterminateFailure) &&
       liveContinuationHead === continuationReceipt.expectedPriorHead;
     // An addressed command records conflict only after a definitive refusal.
     // Allow a fresh target review while the destination lease still holds.
@@ -649,7 +692,18 @@ export async function loadGitState(args: {
         db,
         workspace,
         signal: AbortSignal.timeout(8_000),
-      }).catch(() => null);
+      }).catch((err: unknown) => {
+        log.warn(
+          {
+            runId: args.runId,
+            workspaceId: workspace.id,
+            err: err instanceof Error ? err.message : String(err),
+          },
+          "git-state addressed continuation review-source read failed; degrading",
+        );
+
+        return null;
+      });
 
       if (reviewSource) {
         reviewedSource = {

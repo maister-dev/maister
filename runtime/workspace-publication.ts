@@ -1,6 +1,26 @@
 import { branchNameViolation } from "./git-branch.ts";
 import { GIT_OBJECT_ID } from "./wait-head.ts";
 
+/** Git push --porcelain reports each ref separately, including incidental tags. */
+export function readPublicationPushResult(
+  stdout: string,
+  sourceRef: string,
+  targetRef: string,
+): "created" | "unchanged" | "rejected" | "unknown" {
+  const expected = `${sourceRef}:${targetRef}`;
+
+  for (const line of stdout.split("\n")) {
+    const [flag, refs, summary] = line.split("\t");
+
+    if (refs !== expected) continue;
+    if (flag === "*") return "created";
+    if (flag === "=") return "unchanged";
+    if (flag === "!" && /^\[(?:remote )?rejected\] /u.test(summary ?? "")) return "rejected";
+  }
+
+  return "unknown";
+}
+
 export type WorkspacePublicationTarget = {
   remote: string;
   headRef: string;

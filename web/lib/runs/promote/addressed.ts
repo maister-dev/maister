@@ -21,7 +21,7 @@ import type {
 import { randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, sql, type SQL } from "drizzle-orm";
 
 import { GIT_OBJECT_ID } from "../../../../runtime/wait-head";
 import { normalizePublicationOrigin } from "../../../../runtime/workspace-publication";
@@ -32,6 +32,7 @@ import {
   loadProject,
   loadPromotionWorkspaceForUpdate,
   markPromotionFailed,
+  rejectFreshBranchPromotion,
   prBody,
   prTitle,
   assertDedicatedPublicBranch,
@@ -60,7 +61,7 @@ import {
   runs,
   workspaces,
 } from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getAssignmentById } from "@/lib/execution-host/assignments";
 import { getCommand, insertCommand } from "@/lib/execution-host/commands";
 import { closingReferenceForRun } from "@/lib/tasks/external-source/service";
@@ -329,13 +330,12 @@ export async function inspectAddressedPromotion(
   input: PromoteRunInput,
   ctx: PromoteRunContext,
 ): Promise<AddressedInspectionResult> {
-  // Legacy callers lock the workspace first. Refuse contention instead of
-  // waiting on a Run lock held by another lifecycle operation.
-  const [run] = await tx
-    .select()
-    .from(runs)
-    .where(eq(runs.id, observedRun.id))
-    .for("no key update", { noWait: true })
+  // Replays only identify a command under the workspace lock. Its initial
+  // dispatch checks live authority and both finalizers lock and recheck the
+  // Run. Do not race the command projector for a NOWAIT lock on replay.
+  const replay = workspace.promotionState === "claiming" || workspace.promotionState === "done";
+  const currentRun = tx.select().from(runs).where(eq(runs.id, observedRun.id));
+  const [run] = await (replay ? currentRun : currentRun.for("no key update", { noWait: true }))
     .catch((cause: unknown) => {
       if (pgErrorOf(cause)?.code === "55P03")
         throw new MaisterError(
@@ -366,7 +366,6 @@ export async function inspectAddressedPromotion(
   const project = await loadProject(tx, promotionRun.projectId);
   // Reconcile the exact previously claimed command after policy changes.
   // Its first send (including recovery) separately enforces live restrictions.
-  const replay = workspace.promotionState === "claiming" || workspace.promotionState === "done";
   const policy = resolvePromotionPolicy({
     input,
     run: promotionRun,
@@ -824,15 +823,27 @@ export async function reserveAddressedPromotion(
         ? { target, error: null }
         : undefined;
 
+    const claimedAt = new Date();
+    const updatedWorkspace: Workspace = {
+      ...currentWorkspace,
+      promotionState: "claiming",
+      promotionAttemptId: attemptId,
+      promotionClaimedAt: claimedAt,
+      promotionOwnerUserId: ctx.sessionUser.id,
+      promotionMode: base.promotionMode,
+      targetBranch: policy.targetBranch,
+      ...(nextBranchDelivery ? { branchDelivery: nextBranchDelivery } : {}),
+    };
+
     await tx
       .update(workspaces)
       .set({
-        promotionState: "claiming",
-        promotionAttemptId: attemptId,
-        promotionClaimedAt: new Date(),
-        promotionOwnerUserId: ctx.sessionUser.id,
-        promotionMode: base.promotionMode,
-        targetBranch: policy.targetBranch,
+        promotionState: updatedWorkspace.promotionState,
+        promotionAttemptId: updatedWorkspace.promotionAttemptId,
+        promotionClaimedAt: updatedWorkspace.promotionClaimedAt,
+        promotionOwnerUserId: updatedWorkspace.promotionOwnerUserId,
+        promotionMode: updatedWorkspace.promotionMode,
+        targetBranch: updatedWorkspace.targetBranch,
         ...(nextBranchDelivery ? { branchDelivery: nextBranchDelivery } : {}),
       })
       .where(eq(workspaces.id, workspace.id));
@@ -886,14 +897,45 @@ export async function reserveAddressedPromotion(
 
     return {
       ...base,
-      workspace: nextBranchDelivery
-        ? { ...workspace, branchDelivery: nextBranchDelivery }
-        : workspace,
+      workspace: updatedWorkspace,
       attemptId,
       addressedCommand: command.id,
       ...(branchContinuation ? { branchContinuation } : {}),
     };
   });
+}
+
+const DEFINITIVE_CONTINUATION_PRE_PUSH_REFUSALS = new Set<string>([
+  "target_ref_changed",
+  "publication_refused",
+  "head_changed",
+  "source_ref_unapproved",
+  "workspace_rejected",
+  "workspace_writer_active",
+  "operational_delivery_forbidden",
+]);
+
+// Merge into the source just recorded by the finalizer, under the same
+// workspace lock and transaction. A completed command replay skips this write.
+export function verifiedAddressedContinuation(
+  claim: FlowClaim,
+  head: string,
+  pr?: { url: string; number: number | null },
+): SQL | undefined {
+  if (!claim.addressedCommand || !claim.branchContinuation) return undefined;
+
+  const continuationReceipt = buildContinuationReceipt({
+    promotionAttemptId: claim.attemptId,
+    commandId: claim.addressedCommand,
+    witness: claim.branchContinuation,
+    expectedNewHead: head,
+    observedHead: head,
+    confirmedPrNumber: pr?.number,
+    confirmedPrUrl: pr?.url,
+    state: "verified",
+  });
+
+  return sql`${workspaces.branchDelivery} || ${JSON.stringify({ continuationReceipt, error: null })}::jsonb`;
 }
 
 export async function publishAddressedDelivery(
@@ -935,7 +977,100 @@ export async function publishAddressedDelivery(
       "The retained publication claim is inconsistent",
     );
 
-  const applied = await settleRetainedWorkspaceCommand(db, command);
+  let applied: Awaited<ReturnType<typeof settleRetainedWorkspaceCommand>>;
+
+  try {
+    applied = await settleRetainedWorkspaceCommand(db, command);
+  } catch (err) {
+    if (
+      claim.branchContinuation &&
+      isMaisterError(err) &&
+      err.code === "EXECUTOR_UNAVAILABLE" &&
+      err.details?.reason === "effect_unconfirmed"
+    ) {
+      const probe = await readAddressedWorkspacePublicationTarget(
+        db,
+        claim.workspace,
+        {
+          remoteId: claim.run.projectId,
+          targetRef: request.data.expected.targetRef,
+        },
+      ).catch((probeErr: unknown) => {
+        log.warn(
+          {
+            runId: claim.run.id,
+            workspaceId: claim.workspace.id,
+            attemptId: claim.attemptId,
+            commandId,
+            err:
+              probeErr instanceof Error ? probeErr.message : String(probeErr),
+          },
+          "addressed continuation remote probe failed after effect_unconfirmed",
+        );
+
+        return null;
+      });
+      const observedHead = probe?.priorTarget ?? null;
+      const isPrUpdate = request.data.updateExisting?.pullRequest !== undefined;
+      const pushedToExpected =
+        observedHead !== null &&
+        observedHead.toLowerCase() ===
+          request.data.expected.head.toLowerCase();
+      const receiptState =
+        isPrUpdate && pushedToExpected
+          ? ("pushed_unverified_pr" as const)
+          : ("indeterminate" as const);
+      const receiptError =
+        receiptState === "pushed_unverified_pr"
+          ? "Remote branch moved to the expected commit, but original PR verification is still unconfirmed"
+          : "The supervisor has not confirmed the existing-branch update outcome";
+
+      await db
+        .update(workspaces)
+        .set({
+          branchDelivery: preserveBranchDeliveryWithWitness(
+            claim.workspace.branchDelivery,
+            {
+              target: target ?? null,
+              error: receiptError,
+              continuationWitness: claim.branchContinuation,
+              continuationReceipt: buildContinuationReceipt({
+                promotionAttemptId: claim.attemptId,
+                commandId,
+                witness: claim.branchContinuation,
+                expectedNewHead: request.data.expected.head,
+                observedHead,
+                state: receiptState,
+                error: receiptError,
+              }),
+            },
+          ),
+        })
+        .where(
+          and(
+            eq(workspaces.id, claim.workspace.id),
+            eq(workspaces.promotionAttemptId, claim.attemptId),
+            eq(workspaces.promotionState, "claiming"),
+          ),
+        )
+        .catch((persistErr: unknown) => {
+          log.warn(
+            {
+              runId: claim.run.id,
+              workspaceId: claim.workspace.id,
+              attemptId: claim.attemptId,
+              commandId,
+              err:
+                persistErr instanceof Error
+                  ? persistErr.message
+                  : String(persistErr),
+            },
+            "failed to persist addressed continuation receipt after effect_unconfirmed",
+          );
+        });
+    }
+    throw err;
+  }
 
   if (applied.state === "succeeded") {
     const git = applied.result?.git;
@@ -948,6 +1083,11 @@ export async function publishAddressedDelivery(
       throw new MaisterError(
         "ACP_PROTOCOL",
         "The retained publication receipt has no verified target",
+      );
+    if (!request.data.integration && observed !== request.data.expected.head)
+      throw new MaisterError(
+        "ACP_PROTOCOL",
+        "The retained publication receipt target disagrees with the reviewed head",
       );
     const remoteBranch = request.data.expected.targetRef.slice("refs/heads/".length);
     const published = {
@@ -986,72 +1126,12 @@ export async function publishAddressedDelivery(
           "The retained publication receipt has no verified PR",
         );
 
-      if (claim.branchContinuation) {
-        await db
-          .update(workspaces)
-          .set({
-            branchDelivery: preserveBranchDeliveryWithWitness(
-              claim.workspace.branchDelivery,
-              {
-                target: target ?? null,
-                error: null,
-                continuationWitness: claim.branchContinuation,
-                continuationReceipt: buildContinuationReceipt({
-                  promotionAttemptId: claim.attemptId,
-                  commandId,
-                  witness: claim.branchContinuation,
-                  expectedNewHead: request.data.expected.head,
-                  observedHead: observed,
-                  confirmedPrUrl: pr.data.url,
-                  confirmedPrNumber: pr.data.number,
-                  state: "verified",
-                }),
-              },
-            ),
-          })
-          .where(
-            and(
-              eq(workspaces.id, claim.workspace.id),
-              eq(workspaces.promotionAttemptId, claim.attemptId),
-            ),
-          );
-      }
-
       return {
         commit: observed,
         diffStat: null,
         publication: published,
         pullRequest: pr.data,
       };
-    }
-
-    if (claim.branchContinuation) {
-      await db
-        .update(workspaces)
-        .set({
-          branchDelivery: preserveBranchDeliveryWithWitness(
-            claim.workspace.branchDelivery,
-            {
-              target: target ?? null,
-              error: null,
-              continuationWitness: claim.branchContinuation,
-              continuationReceipt: buildContinuationReceipt({
-                promotionAttemptId: claim.attemptId,
-                commandId,
-                witness: claim.branchContinuation,
-                expectedNewHead: request.data.expected.head,
-                observedHead: observed,
-                state: "verified",
-              }),
-            },
-          ),
-        })
-        .where(
-          and(
-            eq(workspaces.id, claim.workspace.id),
-            eq(workspaces.promotionAttemptId, claim.attemptId),
-          ),
-        );
     }
 
     return {
@@ -1061,7 +1141,78 @@ export async function publishAddressedDelivery(
     };
   }
 
-  const reason = applied.lastError?.details;
+  const errorDetails =
+    typeof applied.lastError?.details === "object" &&
+    applied.lastError.details !== null
+      ? (applied.lastError.details as Record<string, unknown>)
+      : {};
+  const errorCode =
+    typeof applied.lastError?.code === "string"
+      ? applied.lastError.code
+      : undefined;
+  const errorReason =
+    typeof errorDetails.reason === "string"
+      ? errorDetails.reason
+      : typeof applied.lastError?.reason === "string"
+        ? applied.lastError.reason
+        : undefined;
+  const mergedErrorDetails: Record<string, unknown> = {
+    ...errorDetails,
+    ...(errorReason && !("reason" in errorDetails)
+      ? { reason: errorReason }
+      : {}),
+  };
+
+  if (claim.branchContinuation) {
+    const definitivePrePushRefusal =
+      errorCode !== "EXECUTOR_UNAVAILABLE" &&
+      errorReason !== undefined &&
+      DEFINITIVE_CONTINUATION_PRE_PUSH_REFUSALS.has(errorReason);
+
+    if (!definitivePrePushRefusal) {
+      const errorMessage =
+        typeof applied.lastError?.message === "string"
+          ? applied.lastError.message
+          : "The supervisor could not complete Git publication";
+      const indeterminateDelivery = preserveBranchDeliveryWithWitness(
+        claim.workspace.branchDelivery,
+        {
+          target: target ?? null,
+          error: errorMessage,
+          continuationWitness: claim.branchContinuation,
+          continuationReceipt: buildContinuationReceipt({
+            promotionAttemptId: claim.attemptId,
+            commandId,
+            witness: claim.branchContinuation,
+            expectedNewHead: request.data.expected.head,
+            observedHead: null,
+            state: "indeterminate",
+            error: errorMessage,
+          }),
+        },
+      );
+
+      await markPromotionFailed(
+        db,
+        claim.workspace.id,
+        claim.attemptId,
+        indeterminateDelivery,
+      );
+      throw new MaisterError("EXECUTOR_UNAVAILABLE", errorMessage, {
+        details: mergedErrorDetails,
+      });
+    }
+  }
+
+  if (
+    target && !claim.branchContinuation && claim.resolvedMode === "publish_branch" &&
+    request.data.expected.priorTarget === null &&
+    (errorReason === "publication_refused" || errorReason === "target_ref_changed") &&
+    requiresNewPublication(claim.run, claim.workspace, target.remote, target.remoteBranch)
+  ) {
+    return rejectFreshBranchPromotion(db, claim, applied.lastError);
+  }
+
   const continuationFailureDelivery = claim.branchContinuation
     ? preserveBranchDeliveryWithWitness(claim.workspace.branchDelivery, {
         target: target ?? null,
@@ -1091,9 +1242,6 @@ export async function publishAddressedDelivery(
     continuationFailureDelivery,
   );
   throw new MaisterError("CONFLICT", "The supervisor refused Git publication", {
-    details:
-      typeof reason === "object" && reason !== null
-        ? (reason as Record<string, unknown>)
-        : {},
+    details: mergedErrorDetails,
   });
 }

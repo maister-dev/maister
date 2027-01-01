@@ -30,6 +30,7 @@ import { pushBranch } from "@/lib/worktree/remotes";
 import { MaisterError } from "@/lib/errors";
 import {
   artifactInstances,
+  projectMembers,
   projects,
   runs,
   scratchRuns,
@@ -40,6 +41,7 @@ import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { promoteRun } from "@/lib/runs/promote";
 import { loadGitState } from "@/lib/workbench-git/read-model";
 import { operationalContractFixture } from "@/test-support/operational-agent";
+import { expectWebPostReceipt } from "@/test-support/web-api-contract";
 import {
   addRunWorktree,
   advanceRemoteBranch,
@@ -70,7 +72,8 @@ vi.mock("@/lib/worktree", async (orig) => {
 let db: StartedPostgresTestDb["db"];
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
-vi.mock("@/lib/authz", () => ({
+vi.mock("@/lib/authz", async (orig) => ({
+  ...(await orig<typeof import("@/lib/authz")>()),
   requireActiveSession: vi.fn(async () => ({ id: "user-1" })),
   requireProjectAction: vi.fn(async () => undefined),
   requireProjectActionForUser: vi.fn(async () => undefined),
@@ -280,7 +283,15 @@ async function seedBranchDelivery() {
 
   await db
     .insert(users)
-    .values({ id: userId, email: `${userId}@example.invalid` });
+    .values({
+      id: userId,
+      email: `${userId}@example.invalid`,
+      accountStatus: "active",
+      mustChangePassword: false,
+    });
+  await db
+    .insert(projectMembers)
+    .values({ projectId: run.projectId, userId, role: "member" });
   await db
     .update(runs)
     .set({
@@ -405,7 +416,7 @@ describe("publish branch delivery", () => {
     })).toBeNull();
   });
 
-  it("refuses missing or foreign origins on both Workbench publication routes before parsing", async () => {
+  it("refuses foreign publication requests before parsing and bounds local branch exports", async () => {
     const run = await seeded({ status: "Review" });
     const routes = [
       await import("@/app/api/runs/[runId]/pr/route"),
@@ -426,6 +437,20 @@ describe("publish branch delivery", () => {
         expect(response.status).toBe(403);
       }
     }
+    const origin = new URL(process.env.AUTH_URL || "http://localhost").origin;
+    const response = await routes[1].POST(
+      new Request(`${origin}/api/runs/${run.runId}/export-branch`, {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: JSON.stringify({ commitMessage: "x".repeat(16 * 1024) }),
+      }),
+      { params: Promise.resolve({ runId: run.runId }) },
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(413);
+    expect(body).toMatchObject({ details: { reason: "json_body_too_large" } });
+    expectWebPostReceipt("/api/runs/{runId}/export-branch", response, body);
     expect((await workspaceRow(db, run.workspaceId)).publishedBranch).toBeNull();
   });
 
@@ -1340,11 +1365,35 @@ describe("publish under a public branch name", () => {
     const readPr = vi.spyOn(provider, "readRecordedPullRequest")
       .mockImplementationOnce(async () => {
         await setOrigin(other);
-        return { state: "open", headSha: prior, baseRef: "refs/heads/main" };
+        return {
+          state: "open",
+          headSha: prior,
+          baseRef: "refs/heads/main",
+          headRef: `refs/heads/${remoteBranch}`,
+          isCrossRepository: false,
+        };
       })
-      .mockResolvedValueOnce({ state: "open", headSha: prior, baseRef: "refs/heads/main" })
-      .mockResolvedValueOnce({ state: "open", headSha: prior, baseRef: "refs/heads/main" })
-      .mockResolvedValue({ state: "open", headSha: candidate, baseRef: "refs/heads/main" });
+      .mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      })
+      .mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      })
+      .mockResolvedValue({
+        state: "open",
+        headSha: candidate,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      });
     const originalPush = git.pushBranch;
     const push = vi.spyOn(git, "pushBranch");
     const changed = { details: { reason: "repository_identity_mismatch" } };
@@ -1408,11 +1457,35 @@ describe("publish under a public branch name", () => {
       throw new MaisterError("EXECUTOR_UNAVAILABLE", "transport interrupted");
     });
     const readPr = vi.spyOn(provider, "readRecordedPullRequest")
-      .mockResolvedValueOnce({ state: "open", headSha: prior, baseRef: "refs/heads/main" })
-      .mockResolvedValueOnce({ state: "open", headSha: prior, baseRef: "refs/heads/main" })
-      .mockResolvedValueOnce({ state: "open", headSha: prior, baseRef: "refs/heads/main" })
+      .mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      })
+      .mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      })
+      .mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      })
       .mockRejectedValueOnce(new MaisterError("EXECUTOR_UNAVAILABLE", "provider timeout"))
-      .mockResolvedValue({ state: "open", headSha: candidate, baseRef: "refs/heads/main" });
+      .mockResolvedValue({
+        state: "open",
+        headSha: candidate,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      });
 
     try {
       await expect(promote("pull_request")).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
@@ -1504,6 +1577,13 @@ describe("publish under a public branch name", () => {
       const done = await workspaceRow(db, workspaceId);
 
       expect(done.promotionState).toBe("done");
+      expect(done.publishedBranch).toBe(remoteBranch);
+      expect(done.publishedRemote).toBe("origin");
+      expect(done.branchDelivery?.publishedSource).toMatchObject({
+        remote: "origin",
+        branch: remoteBranch,
+        head: candidate,
+      });
       expect(done.branchDelivery?.continuationReceipt).toMatchObject({
         promotionAttemptId: done.promotionAttemptId,
         state: "verified",
@@ -1870,6 +1950,124 @@ describe("publish under a public branch name", () => {
     ).rejects.toMatchObject({
       code: "CONFLICT",
       details: { reason: "prior_head_changed", expectedPriorHead: commitA, observedRemoteHead: movedHead },
+    });
+  });
+
+  it("refuses fork PRs and wrong head-branch PRs on local continuation", async () => {
+    const { provider, git, promote, prior, candidate, remoteBranch } =
+      await preparePrContinuation();
+    const push = vi.spyOn(git, "pushBranch");
+    const readPr = vi.spyOn(provider, "readRecordedPullRequest");
+
+    try {
+      readPr.mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: true,
+      });
+      await expect(promote("pull_request")).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "pr_head_mismatch" },
+      });
+      expect(push).not.toHaveBeenCalled();
+
+      readPr.mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: "refs/heads/feature/wrong",
+        isCrossRepository: false,
+      });
+      await expect(promote("pull_request")).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "pr_head_mismatch" },
+      });
+      expect(push).not.toHaveBeenCalled();
+
+      // Post-push wrong head branch must withhold PR confirmation (pushed_unverified_pr).
+      readPr
+        .mockResolvedValueOnce({
+          state: "open",
+          headSha: prior,
+          baseRef: "refs/heads/main",
+          headRef: `refs/heads/${remoteBranch}`,
+          isCrossRepository: false,
+        })
+        .mockResolvedValueOnce({
+          state: "open",
+          headSha: candidate,
+          baseRef: "refs/heads/main",
+          headRef: "refs/heads/feature/wrong",
+          isCrossRepository: false,
+        });
+      await expect(promote("pull_request")).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "pr_verification_unconfirmed" },
+      });
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(candidate);
+    } finally {
+      readPr.mockRestore();
+      push.mockRestore();
+    }
+  });
+
+  it("refuses openPullRequest on branch-only cross-run continuations", async () => {
+    const { captureBranchContinuationWitness } =
+      await import("@/lib/tasks/launch-continuation");
+    const { openPullRequest } = await import("@/lib/workbench-git/service");
+    const pred = await seeded({ taskTitle: "Branch-only continuation", status: "Review" });
+
+    await commitFile(pred.worktree, "only.txt", "v1", "branch only v1");
+    await publish(pred.runId, { branchName: "feature/branch-only-openpr" });
+    const witness = await captureBranchContinuationWitness(db, {
+      projectId: pred.projectId,
+      predecessorRunId: pred.runId,
+      localBranch: "maister/branch-only-succ",
+      localDetached: false,
+      logicalRunId: "branch-only-succ",
+      targetBranch: "main",
+    });
+    const succRunId = crypto.randomUUID();
+    const succWsId = crypto.randomUUID();
+    const succWt = await addRunWorktree(root, repo.parent, "maister/branch-only-succ");
+
+    await db.insert(runs).values({
+      id: succRunId,
+      projectId: pred.projectId,
+      taskId: pred.taskId,
+      runKind: "agent",
+      flowVersion: "agent",
+      status: "Review",
+      deliveryPolicySnapshot: {
+        strategy: "publish_branch",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+    });
+    await db.insert(workspaces).values({
+      id: succWsId,
+      runId: succRunId,
+      projectId: pred.projectId,
+      branch: "maister/branch-only-succ",
+      worktreePath: succWt,
+      parentRepoPath: repo.parent,
+      baseBranch: "main",
+      baseCommit: repo.baseSha,
+      targetBranch: "main",
+      publishedBranch: "feature/branch-only-openpr",
+      publishedRemote: "origin",
+      publishedAt: new Date(),
+      branchDelivery: { target: null, error: null, continuationWitness: witness },
+    });
+
+    await expect(
+      openPullRequest(succRunId, {}, { origin: "http://localhost:3000" }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "existing_branch_strategy_invalid" },
     });
   });
 });

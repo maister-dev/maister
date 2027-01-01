@@ -175,6 +175,21 @@ export async function authorizePromotionEffect(
   );
 }
 
+/** A rejected create has no publication to pin. Never release an uncertain push here. */
+export async function rejectFreshBranchPromotion(
+  db: ExecutionDb,
+  claim: FlowClaim,
+  cause: unknown,
+): Promise<never> {
+  const message = "Choose a new public branch for this correction";
+
+  await markPromotionFailed(db, claim.workspace.id, claim.attemptId, { target: null, error: message });
+  log.info({
+    runId: claim.run.id, attemptId: claim.attemptId, commandId: claim.addressedCommand,
+  }, "[FIX:AB03] released refused branch creation");
+  throw new MaisterError("CONFLICT", message, { cause, details: { reason: "fresh_branch_required" } });
+}
+
 export async function markPromotionFailed(
   db: ExecutionDb,
   workspaceId: string,

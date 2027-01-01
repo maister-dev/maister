@@ -184,6 +184,12 @@ export type RecordedPullRequest = {
   // Normalized `refs/heads/<branch>` base ref reported by the provider, or null
   // when unavailable.
   baseRef: string | null;
+  // Normalized `refs/heads/<branch>` head ref reported by the provider, or null
+  // when unavailable.
+  headRef?: string | null;
+  // Whether the PR originates from a fork/different repository, or null when
+  // unavailable.
+  isCrossRepository?: boolean | null;
 };
 
 // ADR-181 (Codex F4/F5) — the recorded PR as the provider reports it now. A
@@ -236,11 +242,19 @@ export async function readRecordedPullRequest(args: {
       state: read.state,
       headSha: read.headSha,
       baseRef: read.baseRef,
+      headRef: read.headRef ?? null,
+      isCrossRepository: read.isCrossRepository ?? null,
     },
     "recorded pull request read",
   );
 
-  return { state: read.state, headSha: read.headSha, baseRef: read.baseRef };
+  return {
+    state: read.state,
+    headSha: read.headSha,
+    baseRef: read.baseRef,
+    headRef: read.headRef ?? null,
+    isCrossRepository: read.isCrossRepository ?? null,
+  };
 }
 
 // A merged PR that does not carry the worktree's HEAD delivered less than the

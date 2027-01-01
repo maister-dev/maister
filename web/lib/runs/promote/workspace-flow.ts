@@ -3,6 +3,7 @@ import "server-only";
 import type { Project, Run, Workspace } from "@/lib/db/schema";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+import type { BranchDeliveryContinuationReceiptV1 } from "@/lib/workbench-git/branch-continuation";
 import type {
   DiffStat,
   FlowClaim,
@@ -22,6 +23,7 @@ import {
   publishAddressedDelivery,
   reserveAddressedPromotion,
   type AddressedInspection,
+  verifiedAddressedContinuation,
 } from "./addressed";
 import {
   captureFinalDeliveryStat,
@@ -120,8 +122,12 @@ async function observeAutonomousCandidate(
   }
 }
 
+type LocalFlowClaim = FlowClaim & {
+  reviewedContinuationReceipt?: BranchDeliveryContinuationReceiptV1 | null;
+};
+
 type ClaimTxDecision =
-  FlowClaim | AddressedInspection | { replay: FlowClaim } | null;
+  LocalFlowClaim | AddressedInspection | { replay: FlowClaim } | null;
 
 async function claimWorkspacePromotion(args: {
   runId: string;
@@ -436,15 +442,29 @@ async function claimWorkspacePromotion(args: {
         })
       : undefined;
 
+    const promotionOwnerUserId = resolvePromotionOwnerUserId(ctx);
+    const updatedWorkspace: typeof workspace = {
+      ...workspace,
+      promotionState: "claiming",
+      promotionAttemptId: attemptId,
+      promotionClaimedAt: claimedAt,
+      promotionOwnerUserId,
+      promotionMode,
+      targetBranch: resolvedTarget,
+      ...(initialBranchDelivery
+        ? { branchDelivery: initialBranchDelivery }
+        : {}),
+    };
+
     await tx
       .update(workspaces)
       .set({
-        promotionState: "claiming",
-        promotionAttemptId: attemptId,
-        promotionClaimedAt: claimedAt,
-        promotionOwnerUserId: resolvePromotionOwnerUserId(ctx),
-        promotionMode,
-        targetBranch: resolvedTarget,
+        promotionState: updatedWorkspace.promotionState,
+        promotionAttemptId: updatedWorkspace.promotionAttemptId,
+        promotionClaimedAt: updatedWorkspace.promotionClaimedAt,
+        promotionOwnerUserId: updatedWorkspace.promotionOwnerUserId,
+        promotionMode: updatedWorkspace.promotionMode,
+        targetBranch: updatedWorkspace.targetBranch,
         ...(initialBranchDelivery
           ? { branchDelivery: initialBranchDelivery }
           : {}),
@@ -475,7 +495,7 @@ async function claimWorkspacePromotion(args: {
     return {
       attemptId,
       run,
-      workspace,
+      workspace: updatedWorkspace,
       resolvedMode,
       responseMode:
         resolvedMode === "publish_branch"
@@ -488,7 +508,12 @@ async function claimWorkspacePromotion(args: {
       baseCommit: workspace.baseCommit ?? null,
       autonomous: authorization,
       recovery,
-      ...(branchContinuation ? { branchContinuation } : {}),
+      ...(branchContinuation
+        ? {
+            branchContinuation,
+            reviewedContinuationReceipt: previousReceipt ?? null,
+          }
+        : {}),
     };
   });
 }
@@ -822,6 +847,7 @@ export async function finalizeWorkspaceDelivery(args: {
       .update(workspaces)
       .set({
         promotionState: "done",
+        branchDelivery: verifiedAddressedContinuation(claim, commit),
         promotedAt: now,
         scheduledRemovalAt,
         // ADR-126 T11: the "auto" glyph datum (null for human/scratch callers).
@@ -1007,10 +1033,16 @@ export async function promoteWorkspaceRun(
     );
   }
 
+  const reviewedContinuationReceipt: BranchDeliveryContinuationReceiptV1 | null | undefined =
+    decision !== null && "reviewedContinuationReceipt" in decision
+      ? decision.reviewedContinuationReceipt
+      : undefined;
+
   if (claim.branchContinuation && !claim.addressedCommand) {
     return executeLocalBranchContinuationUpdate({
       reviewedTargetCommit: input.reviewedTargetCommit,
       reviewedSource: input.reviewedSource,
+      reviewedContinuationReceipt,
       runId,
       db,
       claim,
@@ -1050,7 +1082,7 @@ export async function promoteWorkspaceRun(
       pr: delivery.pullRequest,
       sourceHead: delivery.commit,
       attribution: input.attribution ?? null,
-      addressedPublication: delivery.publication,
+      publication: delivery.publication,
     });
   }
 

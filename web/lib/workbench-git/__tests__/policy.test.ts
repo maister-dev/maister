@@ -448,4 +448,28 @@ describe("ADR-181 D1 — workbench git policy", () => {
 
     expect(actions.every((a) => !a.enabled)).toBe(true);
   });
+
+  it("disables exportBranch and openPr for cross-run branch continuations (branch-only or PR-backed)", () => {
+    const branchOnly = byId(
+      deriveWorkbenchGitActions(
+        usableParked({
+          runStatus: "Review",
+          hasBranchContinuation: true,
+          publishedBranch: "feature/cart",
+          prUrl: null,
+        }),
+      ),
+    );
+
+    expect(branchOnly.exportBranch).toEqual({
+      id: "exportBranch",
+      enabled: false,
+      disabledReason: "unsupported-run",
+    });
+    expect(branchOnly.openPr).toEqual({
+      id: "openPr",
+      enabled: false,
+      disabledReason: "unsupported-run",
+    });
+  });
 });
