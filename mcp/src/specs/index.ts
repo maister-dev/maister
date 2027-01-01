@@ -195,7 +195,7 @@ export function toolSpecForToolset(
     return {
       ...standard,
       description:
-        "Ask an independent task clarification from this Run. Structured Ask v2 supports per-question sources, published attachments and file or image answers. Preserve the current task and end the turn after opening the question.",
+        "Ask an independent task clarification from this Run. Assigned primary task runs use continuationVersion=1 with a per-turn requestKey, optional continuationDisposition (resume|new_attempt|record_only|human_choice, default resume), and optional bounded continuationInstruction (1..2000 chars). Structured Ask v2 supports per-question sources, published attachments and file or image answers. Preserve the current task and end the turn after opening the question.",
       inputSchema: { ...versionedTaskAskHumanInputSchema, type: "object" },
     };
   if (name === "ask_human" && origin && origin !== "task") {

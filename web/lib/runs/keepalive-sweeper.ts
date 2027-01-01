@@ -108,9 +108,11 @@ import { wasProvenUnsent } from "@/lib/execution-host/outbound-command-continuit
 import type { SupervisorSessionRecord } from "@/lib/execution-host";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { captureAgentPauseSource } from "@/lib/execution-host/agent-pause-source";
+import { prepareAgentFinalization } from "@/lib/agents/finalization/prepare";
 import { captureParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-snapshot";
 import {
   isAgentPermissionPause,
+  openAgentPauseRequests,
   supersedeAgentPausePermissions,
 } from "@/lib/execution-host/agent-pause-permissions";
 
@@ -236,7 +238,7 @@ async function fetchPass1Candidates(db: Db): Promise<Pass1Candidate[]> {
 
   if (rows.length === PER_TICK_LIMIT) {
     permissionScanAfter.set(db, rows[rows.length - 1].id);
-    log.debug({ count: rows.length }, "[FIX:AB15] advanced permission expiry sweep page");
+    log.debug({ count: rows.length }, "advanced permission expiry sweep page");
   } else permissionScanAfter.delete(db);
 
   // M42 (ADR-114): the checkpoint handle comes from the run's ACTIVE session —
@@ -308,7 +310,7 @@ async function fetchCheckpointedCandidates(db: Db): Promise<string[]> {
 
   if (rows.length === PER_TICK_LIMIT) {
     checkpointScanAfter.set(db, rows[rows.length - 1].id);
-    log.debug({ count: rows.length }, "[FIX:X24] advanced permission checkpoint sweep page");
+    log.debug({ count: rows.length }, "advanced permission checkpoint sweep page");
   } else checkpointScanAfter.delete(db);
 
   return rows.map((row: { id: string }) => row.id);
@@ -451,7 +453,7 @@ async function parkSweepCandidate(db: Db, runId: string, expiryId?: string): Pro
       throw error;
     log.warn(
       { runId, reason: error.details.reason, code: error.code },
-      "[FIX:W14] permission checkpoint retained for checkout verification on next sweep",
+      "permission checkpoint retained for checkout verification on next sweep",
     );
 
     return false;
@@ -586,7 +588,6 @@ export async function runPass2(db: Db): Promise<number> {
     if (row.runKind === "agent") {
       // A parked agent has already released its session. Never send a stop
       // to a replacement assignment while preparing the expiry transaction.
-      const { prepareAgentFinalization } = await import("@/lib/agents/finalization/prepare");
       const prepared = await prepareAgentFinalization(row.id, "Abandoned", {
         db,
         reason: "ttl",
@@ -606,7 +607,7 @@ export async function runPass2(db: Db): Promise<number> {
       if (!result.finalized) {
         log.debug(
           { runId: row.id },
-          "[FIX:AC01] idle expiry skipped after concurrent transition",
+          "idle expiry skipped after concurrent transition",
         );
 
         return;
@@ -1224,7 +1225,7 @@ async function fetchBudgetCandidates(db: Db): Promise<BudgetCandidate[]> {
 
   if (rows.length === PER_TICK_LIMIT) {
     budgetScanAfter.set(db, rows[rows.length - 1].id);
-    log.debug({ count: rows.length }, "[FIX:Y06] advanced budget sweep page");
+    log.debug({ count: rows.length }, "advanced budget sweep page");
   } else budgetScanAfter.delete(db);
 
   return rows;
@@ -1976,7 +1977,7 @@ async function redrivePauseCheckpoint(
     }).where(eq(runs.id, runId));
     log.info(
       { runId, priorCommandId: checkpoint.id, checkpointCommandId: next.commandId },
-      "[FIX:X02] replaced a terminal budget checkpoint proven unsent",
+      "replaced a terminal budget checkpoint proven unsent",
     );
 
     return next;
@@ -2001,7 +2002,7 @@ async function deliverPauseCheckpoint(
         (isMaisterError(error) && error.details?.httpStatus === 404))) throw error;
     log.info(
       { checkpointCommandId: operation.commandId, promptCommandId: owner.promptCommandId },
-      "[FIX:AA07] verifying permission session retirement against the command ledger",
+      "verifying permission session retirement against the command ledger",
     );
   }
 }
@@ -2077,11 +2078,7 @@ async function pendingBudgetQuestions(
         AND ${requests.specialistAssignmentId} IS NULL AND ${requests.acceptedId} IS NULL
         AND ${requests.response} IS NULL
       ))`,
-  }).from(requests).where(and(
-    eq(requests.runId, runId),
-    isNull(requests.respondedAt),
-    isNull(requests.supersededAt),
-  )).for("update");
+  }).from(requests).where(openAgentPauseRequests(runId)).for("update");
 
   if (!pending.length || pending.some((row) => !row.matching)) return null;
 
@@ -2123,7 +2120,7 @@ async function actBudgetEscalate(
         throw error;
       log.warn(
         { runId: candidate.id, checkpointCommandId: retained.checkpointCommandId },
-        "[FIX:W15] retained budget checkpoint delivery deferred",
+        "retained budget checkpoint delivery deferred",
       );
 
       return false;
@@ -2239,7 +2236,7 @@ async function actBudgetEscalate(
       if (!isMaisterError(err) || err.code !== "EXECUTOR_UNAVAILABLE") throw err;
       log.warn(
         { runId: candidate.id, assignmentId: client.assignment.id, reason: err.details?.reason },
-        "[FIX:V18] retained budget checkpoint for writable snapshot retry",
+        "retained budget checkpoint for writable snapshot retry",
       );
 
       return false;
@@ -2367,7 +2364,7 @@ async function actBudgetEscalate(
           ));
         log.info(
           { runId: candidate.id, hitlRequestId, count: interrupted.length },
-          "[FIX:Y05] budget checkpoint superseded overlapping pending questions",
+          "budget checkpoint superseded overlapping pending questions",
         );
       }
 
@@ -3159,7 +3156,7 @@ async function runBudgetPass(db: Db, hosts: ExecutionHosts): Promise<number> {
           if (!(isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") && !isFencedError(error))
             throw error;
           log.warn({ runId: candidate.id, checkpointCommandId: owner.checkpointCommandId },
-            "[FIX:Z05] retained guardrail checkpoint delivery deferred");
+            "retained guardrail checkpoint delivery deferred");
         }
 
         return;

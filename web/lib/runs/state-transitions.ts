@@ -77,7 +77,7 @@ import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { admitCompletedAgentResume } from "@/lib/agents/resume";
 import { revokeAgentRunTokensForRun } from "@/lib/agents/tokens";
 import { prepareAgentPermissionCheckpoint } from "@/lib/agents/writable-resume-snapshot";
-import { blockDriftedAssignedResume } from "@/lib/agents/writable-resume-verify";
+import { blockDriftedAssignedResume, blockedWritablePressurePark } from "@/lib/agents/writable-resume-verify";
 import {
   readAgentPermissionResume,
   authorizeAgentPermissionResume,
@@ -223,10 +223,15 @@ async function mintForClaim(
 
 // NeedsInput → NeedsInputIdle CAS + the ADR-166 assignment release in ONE tx:
 // the checkpoint ends this driver incarnation (the resume mints the next epoch).
-async function idleFromNeedsInput(db: Db, runId: string, expiryId?: string): Promise<boolean> {
+async function idleFromNeedsInput(
+  db: Db,
+  runId: string,
+  { expiryId, assertCommit }: { expiryId?: string; assertCommit?: (tx: Db) => Promise<void> } = {},
+): Promise<boolean> {
   const permission = await prepareAgentPermissionCheckpoint(db, runId);
 
   return db.transaction(async (tx: Db) => {
+    await assertCommit?.(tx);
     const rows = await tx
       .update(runs)
       .set({
@@ -266,7 +271,7 @@ async function idleFromNeedsInput(db: Db, runId: string, expiryId?: string): Pro
         ))
         .returning({ id: hitlRequests.id });
 
-      log.debug({ runId, count: captured.length }, "[FIX:P16] captured parked permission worktree");
+      log.debug({ runId, count: captured.length }, "captured parked permission worktree");
     }
 
     await releaseAssignmentForRun(tx, runId, "checkpointed");
@@ -278,7 +283,7 @@ async function idleFromNeedsInput(db: Db, runId: string, expiryId?: string): Pro
 /** Clear only our acknowledged permission checkpoint. A hook arriving during
  * delivery retains the command and owns superseding the permission. */
 export function settleExpiredPermission(db: Db, runId: string, commandId: string): Promise<boolean> {
-  return idleFromNeedsInput(db, runId, commandId);
+  return idleFromNeedsInput(db, runId, { expiryId: commandId });
 }
 
 // ADR-180: FIVE paths now perform NeedsInput → NeedsInputIdle — the sweeper's
@@ -300,10 +305,10 @@ export function settleExpiredPermission(db: Db, runId: string, commandId: string
 // `{ok: false, reason: "status-guard-mismatch"}`.
 export async function markCheckpointed(
   runId: string,
-  opts: StateTransitionOptions = {},
+  opts: StateTransitionOptions & { assertCommit?: (tx: Db) => Promise<void> } = {},
 ): Promise<StateTransitionResult> {
   const db = opts.db ?? getDb();
-  const idled = await idleFromNeedsInput(db, runId);
+  const idled = await idleFromNeedsInput(db, runId, { assertCommit: opts.assertCommit });
 
   if (!idled) {
     log.warn(
@@ -464,21 +469,29 @@ export async function claimAgentIdleResumeInTransaction(
 ): Promise<StateTransitionResult> {
   // NO KEY UPDATE matches claimNextPromotionInTx and avoids upgrading to
   // FOR UPDATE behind a concurrent child-table FK check (FOR KEY SHARE).
-  await tx
-    .select({ id: runs.id })
+  const [current] = await tx
+    .select({
+      status: runs.status,
+      executionRole: runs.executionRole,
+      agentWorkspace: runs.agentWorkspace,
+      assignmentId: runs.executionAssignmentId,
+    })
     .from(runs)
     .where(eq(runs.id, runId))
     .for("no key update");
   const permission = await readAgentPermissionResume(tx, runId);
+  const blockedPressure = current?.status === "NeedsInputIdle" &&
+    current.executionRole === "primary" && current.agentWorkspace === "worktree" &&
+    current.assignmentId && await blockedWritablePressurePark(tx, runId, current.assignmentId);
 
-  if (permission?.kind === "suppressed") {
+  if (permission?.kind === "suppressed" || blockedPressure) {
     await tx
       .update(runs)
       .set({ resumeRequestedAt: null })
       .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
     log.warn(
-      { runId, reason: permission.reason },
-      "agent-resume-suppressed-by-assigned-question-disposition",
+      { runId, reason: permission?.kind === "suppressed" ? permission.reason : "writable_pressure_checkpoint_unproven" },
+      "agent-resume-suppressed-by-checkpoint",
     );
 
     return { ok: false, reason: "disposition-suppressed" };

@@ -1,284 +1,108 @@
 import "server-only";
 
-import type { WorkspaceRestartState, WorkspaceStatus } from "../../../runtime/workspace-prepare";
-import type { Run } from "@/lib/db/schema";
+import type {
+  ResumeWorkspaceRow,
+  VerifyAssignedPrimaryResumeInput,
+} from "./writable-resume-policy";
+import type { ParkedWritableWorktreeSnapshot } from "./writable-resume-snapshot";
 import type { Db } from "@/lib/execution-host/db";
-import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
 
 import { lstat } from "node:fs/promises";
 
-import { and, desc, eq, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
-import pino from "pino";
+import {
+  and,
+  desc,
+  eq,
+  inArray,
+  isNotNull,
+  isNull,
+  or,
+  sql,
+} from "drizzle-orm";
 
-import { getAdapterSupportById, supportsAssignedSessionResume } from "@/lib/acp-runners/adapter-support";
 import {
   assertAgentResumeAuthority,
   assertRetainedAgentSkillPins,
-  retainedAgentMcpTargetsCurrent,
 } from "@/lib/agents/project-instance-profile";
 import {
   agentProjectLinks,
   agents,
+  agentTurns,
   executionAssignments,
   hitlRequests,
-  runs,
   tasks,
   workspaces,
 } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import {
-  readAddressedWorkspaceChangeSummary,
-  readAddressedWorkspaceStatus,
-} from "@/lib/execution-host/workspace-preparation";
-import {
-  computeLocalWorktreeStateDigest,
-  hostWorktreeDigest,
-  parseParkedWritableWorktreeSnapshot,
-  permanentSnapshotLimit,
-  type ParkedWritableWorktreeSnapshot,
-} from "./writable-resume-snapshot";
+import { readAddressedWorkspaceStatus } from "@/lib/execution-host/workspace-preparation";
 import { listWorktrees } from "@/lib/worktree";
 
-const log = pino({
-  name: "writable-resume-verify",
-  level: process.env.LOG_LEVEL ?? "info",
-});
+import { readParkedAgentTurn } from "./resume";
+import {
+  assertLocalResumeWorkspaceRecord,
+  assertWritableAgentAdapterResumeSupported,
+  assertWritableCheckpoint,
+  hasWritableCheckpointEvidence,
+  resumeRefusal,
+  snapshotReadRefusal,
+  verifyHostWorktreeState,
+  verifyLocalWorktreeDigestMatchesSnapshot,
+} from "./writable-resume-policy";
+import {
+  computeLocalWorktreeStateDigest,
+  parseParkedWritableWorktreeSnapshot,
+  readHostWritableState,
+} from "./writable-resume-snapshot";
 
-export const RECOVERABLE_WRITABLE_RESUME_REASONS = new Set<string>([
-  "writable_resume_snapshot_limit",
-  "resumed_capability_evidence_unavailable",
-  "resumed_worktree_missing",
-  "resumed_worktree_commit_changed",
-  "resumed_worktree_dirty_bytes_changed",
-  "writable_adapter_resume_unsupported",
-  "resumed_session_mismatch",
-  "resumed_link_revoked",
-  "resumed_task_owner_changed",
-  "resumed_task_paused",
-  "resumed_workspace_generation_changed",
-]);
+export {
+  RECOVERABLE_WRITABLE_RESUME_REASONS,
+  assertWritableAgentAdapterResumeSupported,
+  assertWritableCheckpoint,
+  blockDriftedAssignedResume,
+  isRecoverableWritableResumeRefusal,
+  verifyHostWorktreeState,
+  type RecoverableWritableResumeReason,
+} from "./writable-resume-policy";
 
-export type RecoverableWritableResumeReason =
-  | "writable_resume_snapshot_limit"
-  | "resumed_capability_evidence_unavailable"
-  | "resumed_worktree_missing"
-  | "resumed_worktree_commit_changed"
-  | "resumed_worktree_dirty_bytes_changed"
-  | "writable_adapter_resume_unsupported"
-  | "resumed_session_mismatch"
-  | "resumed_link_revoked"
-  | "resumed_task_owner_changed"
-  | "resumed_task_paused"
-  | "resumed_workspace_generation_changed";
-
-/**
- * Writable primary session resume requires an adapter whose catalog
- * `resumeStrategy` is proven `"session_resume"` (rejecting `pending_smoke`
- * adapters). Kept strictly separate from Flow rework capability evaluation.
- */
-export function assertWritableAgentAdapterResumeSupported(
-  adapter: string,
-): void {
-  if (supportsAssignedSessionResume(adapter)) return;
-
-  log.warn(
-    {
-      adapter,
-      resumeStrategy: getAdapterSupportById(adapter)?.resumeStrategy ?? "unknown",
-      reason: "writable_adapter_resume_unsupported",
-    },
-    "writable primary resume refused: adapter lacks verified session_resume support",
-  );
-  throw new MaisterError(
-    "PRECONDITION",
-    `Adapter "${adapter}" does not support verified session_resume for writable task sessions`,
-    {
-      details: {
-        reason: "writable_adapter_resume_unsupported",
-        adapter,
-      },
-    },
-  );
-}
-
-export function isRecoverableWritableResumeRefusal(
-  error: unknown,
-): RecoverableWritableResumeReason | null {
-  if (!isMaisterError(error)) return null;
-  const reason = error.details?.reason;
-
-  if (reason === "capability_enforcement_unproven" || reason === "native_subagent_prohibition_unproven")
-    return "resumed_capability_evidence_unavailable";
-
-  // Both skill providers and MCP bindings can still change after preflight,
-  // before prompt assembly. Initial launches have no checkpoint to reclaim.
-  if (
-    typeof reason === "string" && (
-      reason.startsWith("selected_skill_") ||
-      reason === "invalid_selected_skill_pins" ||
-      reason === "agent_mcp_target_unavailable" ||
-      reason === "required_mcp_binding_missing" ||
-      reason === "platform-untrusted" ||
-      reason === "exec-untrusted-stdio" ||
-      reason === "agent-unsupported-transport" ||
-      reason === "launch_agent_package_unavailable" ||
-      reason === "launch_agent_package_changed" ||
-      reason === "launch_agent_definition_changed"
-    )
-  )
-    return "resumed_link_revoked";
-
-  if (
-    typeof reason === "string" &&
-    RECOVERABLE_WRITABLE_RESUME_REASONS.has(reason)
-  ) {
-    return reason as RecoverableWritableResumeReason;
-  }
-
-  return null;
-}
-
-/** The caller holds the Run lock. Refuse stale MCP targets before minting a resume epoch. */
-export async function blockDriftedAssignedResume(
-  tx: Db,
-  runId: string,
-  hitlRequestId: string,
-): Promise<boolean> {
-  const [run] = await tx.select({ profile: runs.projectAgentProfile })
-    .from(runs)
-    .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle"), eq(runs.executionRole, "primary")));
-
-  if (!run?.profile || await retainedAgentMcpTargetsCurrent(tx, run.profile)) return false;
-  const [refused] = await tx.update(hitlRequests)
-    .set({ continuationOutcome: "refused", continuationReason: "resumed_link_revoked" })
-    .where(and(
-      eq(hitlRequests.id, hitlRequestId),
-      eq(hitlRequests.runId, runId),
-      isNull(hitlRequests.supersededAt),
-      inArray(hitlRequests.continuationOutcome, ["pending", "queued"]),
-      sql`${hitlRequests.response}->'_agentResume' IS NULL`,
-    )).returning({ id: hitlRequests.id });
-
-  if (!refused) return false;
-  await tx.update(runs).set({ resumeRequestedAt: null }).where(eq(runs.id, runId));
-  log.warn({ runId, hitlRequestId, reason: "agent_mcp_target_unavailable" },
-    "Refused assigned resume because a retained MCP target changed");
-
-  return true;
-}
-
-function resumeRefusal(
-  reason: RecoverableWritableResumeReason,
-  message: string,
-  extra?: Record<string, unknown>,
-): MaisterError {
-  return new MaisterError("PRECONDITION", message, {
-    details: { reason, ...extra },
-  });
-}
-
-export function assertWritableCheckpoint(
-  snapshot: ParkedWritableWorktreeSnapshot | null,
-): asserts snapshot is ParkedWritableWorktreeSnapshot & { headSha: string; statusDigest: string } {
-  if (snapshot?.limitAxis)
-    throw resumeRefusal("writable_resume_snapshot_limit", "Cannot resume an unverified bounded checkout");
-  if (!snapshot || !snapshot.headSha || !snapshot.statusDigest) {
-    throw resumeRefusal(
-      "resumed_worktree_missing",
-      "The parked writable worktree lacks verified preservation evidence; checkpoint preserved",
-    );
-  }
-}
-
-function snapshotReadRefusal(cause: unknown, message: string): MaisterError {
-  const limitAxis = permanentSnapshotLimit(cause);
-
-  return limitAxis
-    ? resumeRefusal("writable_resume_snapshot_limit", "Cannot verify a bounded checkout", { limitAxis })
-    : resumeRefusal("resumed_worktree_missing", message);
-}
-
-export function verifyHostWorktreeState(
-  snapshot: ParkedWritableWorktreeSnapshot,
-  restart: WorkspaceRestartState | undefined,
-  { observedCommit, headState }: { observedCommit: string | null; headState: WorkspaceStatus["headState"] },
-): string {
-  if (
-    !restart || restart.nestedDigest === undefined ||
-    (observedCommit &&
-      observedCommit !== restart.head)
-  ) {
-    throw resumeRefusal(
-      "resumed_worktree_missing",
-      "The execution host did not return consistent writable preservation state; checkpoint preserved",
-    );
-  }
-
-  if (!restart.headRef || !snapshot.headRef ||
-      restart.headRef !== snapshot.headRef ||
-      headState !== (snapshot.headRef === "HEAD" ? "detached" : "branch")) {
-    throw resumeRefusal(
-      "resumed_worktree_commit_changed",
-      "The parked host-owned checkout branch or detached HEAD changed after checkpoint",
-    );
-  }
-
-  if (restart.head !== snapshot.headSha) {
-    throw resumeRefusal(
-      "resumed_worktree_commit_changed",
-      "The parked host-owned worktree HEAD commit changed after checkpoint; checkpoint preserved",
-      {
-        expectedHeadSha: snapshot.headSha,
-        observedHeadSha: restart.head,
-      },
-    );
-  }
-
-  const liveStatusDigest = hostWorktreeDigest(restart);
-
-  if (liveStatusDigest !== snapshot.statusDigest) {
-    throw resumeRefusal(
-      "resumed_worktree_dirty_bytes_changed",
-      "Tracked or untracked bytes in the parked host-owned workspace changed after checkpoint; checkpoint preserved",
-    );
-  }
-
-  return restart.head;
-}
-
-/**
- * Validate current link/grants, task pause/owner, original ACP session/host,
- * runner resume capability, and exact parked workspace state (existence without
- * recreation, HEAD commit, and tracked/untracked bytes) before resuming a
- * writable primary task session.
- */
-export async function verifyAssignedPrimaryResumePreconditions(
+/** A stale wake must not turn an oversize or pre-migration pressure park
+ * into a new claim after someone has changed the checkout. */
+export async function blockedWritablePressurePark(
   db: Db,
-  input: Readonly<{
-    run: Pick<
-      Run,
-      | "id"
-      | "projectId"
-      | "taskId"
-      | "agentId"
-      | "agentLinkId"
-      | "projectAgentProfile"
-      | "agentWorkspace"
-      | "executionRole"
-    > & {
-      acpSessionId: string | null;
-      runnerSnapshot: RunnerSnapshot | null;
-    };
-    assignmentId: string;
-    addressedWorkspace: { id: string } | undefined;
-  }>,
+  runId: string,
+  assignmentId: string,
+): Promise<boolean> {
+  const [park] = await db
+    .select({ parkedWorkspaceSnapshot: agentTurns.parkedWorkspaceSnapshot })
+    .from(executionAssignments)
+    .leftJoin(agentTurns, and(
+      eq(agentTurns.runId, runId),
+      eq(agentTurns.executionAssignmentId, executionAssignments.id),
+      inArray(agentTurns.variant, ["initial", "resume"]),
+      eq(agentTurns.state, "applied"),
+    ))
+    .where(and(
+      eq(executionAssignments.id, assignmentId),
+      eq(executionAssignments.runId, runId),
+      eq(executionAssignments.state, "released"),
+      eq(executionAssignments.releasedReason, "parked"),
+    ));
+
+  if (!park) return false;
+  const snapshot = parseParkedWritableWorktreeSnapshot(park);
+
+  return !hasWritableCheckpointEvidence(snapshot);
+}
+
+async function verifyAssignedPrimaryDbPreconditions(
+  db: Db,
+  input: VerifyAssignedPrimaryResumeInput,
 ): Promise<
   Readonly<{
-    verifiedHeadSha: string | null;
     snapshot: ParkedWritableWorktreeSnapshot | null;
+    ws: ResumeWorkspaceRow | undefined;
   }>
 > {
-  const { run, assignmentId, addressedWorkspace } = input;
+  const { run, assignmentId } = input;
 
   assertWritableAgentAdapterResumeSupported(run.runnerSnapshot?.adapter ?? "");
 
@@ -331,10 +155,14 @@ export async function verifyAssignedPrimaryResumePreconditions(
     if (run.projectAgentProfile) {
       try {
         const profile = run.projectAgentProfile;
+
         await assertAgentResumeAuthority(db, link, profile);
         await assertRetainedAgentSkillPins(db, profile);
       } catch (error) {
-        if (!isMaisterError(error) || !["CONFIG", "PRECONDITION"].includes(error.code))
+        if (
+          !isMaisterError(error) ||
+          !["CONFIG", "PRECONDITION"].includes(error.code)
+        )
           throw error;
         throw resumeRefusal(
           "resumed_link_revoked",
@@ -413,7 +241,10 @@ export async function verifyAssignedPrimaryResumePreconditions(
           and(
             isNotNull(hitlRequests.respondedAt),
             or(
-              and(eq(hitlRequests.kind, "agent_question"), isNotNull(hitlRequests.assignedQuestionVersion)),
+              and(
+                eq(hitlRequests.kind, "agent_question"),
+                isNotNull(hitlRequests.assignedQuestionVersion),
+              ),
               inArray(hitlRequests.kind, ["hook_trip", "budget_breach"]),
             ),
           ),
@@ -425,8 +256,34 @@ export async function verifyAssignedPrimaryResumePreconditions(
     .orderBy(desc(hitlRequests.respondedAt))
     .limit(1);
 
-  const snapshot = parseParkedWritableWorktreeSnapshot(answeredHitl?.schema);
+  // A pressure park has no HITL grant. It may repeat only the immediately
+  // preceding owned prompt, with that turn's pre-release checkout proof.
+  let checkpoint = answeredHitl?.schema;
 
+  if (!answeredHitl && run.agentWorkspace === "worktree") {
+    const [resume] = await db
+      .select({ ordinal: agentTurns.ordinal, prompt: agentTurns.prompt })
+      .from(agentTurns)
+      .where(and(
+        eq(agentTurns.runId, run.id),
+        eq(agentTurns.executionAssignmentId, assignment.id),
+        eq(agentTurns.assignmentEpoch, assignment.epoch),
+        eq(agentTurns.variant, "resume"),
+        inArray(agentTurns.state, ["claimed", "dispatched"]),
+      ));
+
+    if (resume) checkpoint = await readParkedAgentTurn(db, assignment, resume);
+  }
+  const snapshot = parseParkedWritableWorktreeSnapshot(checkpoint);
+
+  if (run.agentWorkspace === "worktree" && snapshot?.ownershipKind === "host_owned" &&
+      !snapshot.limitAxis && (snapshot.executionWorkspaceId !== assignment.executionWorkspaceId ||
+        (input.addressedWorkspace && input.addressedWorkspace.id !== snapshot.workspaceId))) {
+    throw resumeRefusal(
+      "resumed_workspace_generation_changed",
+      "The resume assignment no longer owns the parked workspace handle",
+    );
+  }
   if (!run.acpSessionId) {
     throw resumeRefusal(
       "resumed_session_mismatch",
@@ -465,60 +322,38 @@ export async function verifyAssignedPrimaryResumePreconditions(
     .where(eq(workspaces.runId, run.id))
     .limit(1);
 
-  if (addressedWorkspace || snapshot?.ownershipKind === "host_owned") {
-    if (!ws || ws.removedAt !== null || ws.ownershipKind !== "host_owned") {
-      throw resumeRefusal(
-        "resumed_worktree_missing",
-        "The parked host-owned workspace is missing; checkpoint preserved",
-      );
-    }
-    if (
-      snapshot &&
-      ((snapshot.workspaceId && ws.id !== snapshot.workspaceId) ||
-        (snapshot.executionWorkspaceId &&
-          ws.executionWorkspaceId !== snapshot.executionWorkspaceId) ||
-        (snapshot.workspaceGeneration !== null &&
-          ws.workspaceGeneration !== snapshot.workspaceGeneration))
-    ) {
-      throw resumeRefusal(
-        "resumed_workspace_generation_changed",
-        "The host-owned workspace handle or generation changed after checkpoint",
-      );
-    }
+  return { snapshot, ws };
+}
 
-    if ((run.agentWorkspace ?? "none") !== "worktree") {
-      return { verifiedHeadSha: null, snapshot };
-    }
-
-    assertWritableCheckpoint(snapshot);
-
-    let hostStatus: Awaited<ReturnType<typeof readAddressedWorkspaceStatus>>;
-    let hostSummary: Awaited<
-      ReturnType<typeof readAddressedWorkspaceChangeSummary>
-    >;
-
-    try {
-      hostStatus = await readAddressedWorkspaceStatus(db, ws);
-      hostSummary = await readAddressedWorkspaceChangeSummary(
-        db,
-        ws,
-        { fingerprint: "current" },
-        AbortSignal.timeout(10_000),
-      );
-    } catch (cause) {
-      throw snapshotReadRefusal(
-        cause,
-        "The parked host-owned writable workspace could not be verified on its execution host; checkpoint preserved",
-      );
-    }
-
-    return {
-      verifiedHeadSha: verifyHostWorktreeState(snapshot, hostSummary.restart, {
-        observedCommit: hostStatus.workspace.observedCommit,
-        headState: hostStatus.headState,
-      }),
-      snapshot,
-    };
+async function verifyHostOwnedResumeWorkspace(
+  db: Db,
+  run: Pick<VerifyAssignedPrimaryResumeInput["run"], "agentWorkspace">,
+  ws: ResumeWorkspaceRow | undefined,
+  snapshot: ParkedWritableWorktreeSnapshot | null,
+): Promise<
+  Readonly<{
+    verifiedHeadSha: string | null;
+    snapshot: ParkedWritableWorktreeSnapshot | null;
+  }>
+> {
+  if (!ws || ws.removedAt !== null || ws.ownershipKind !== "host_owned") {
+    throw resumeRefusal(
+      "resumed_worktree_missing",
+      "The parked host-owned workspace is missing; checkpoint preserved",
+    );
+  }
+  if (
+    snapshot &&
+    (snapshot.ownershipKind !== "host_owned" ||
+      ws.id !== snapshot.workspaceId ||
+      ws.executionHostId !== snapshot.executionHostId ||
+      ws.executionWorkspaceId !== snapshot.executionWorkspaceId ||
+      ws.workspaceGeneration !== snapshot.workspaceGeneration)
+  ) {
+    throw resumeRefusal(
+      "resumed_workspace_generation_changed",
+      "The host-owned workspace handle or generation changed after checkpoint",
+    );
   }
 
   if ((run.agentWorkspace ?? "none") !== "worktree") {
@@ -527,20 +362,59 @@ export async function verifyAssignedPrimaryResumePreconditions(
 
   assertWritableCheckpoint(snapshot);
 
-  if (
-    !ws ||
-    ws.removedAt !== null ||
-    !ws.worktreePath ||
-    !ws.parentRepoPath ||
-    (snapshot.workspaceId && ws.id !== snapshot.workspaceId) ||
-    (snapshot.worktreePath && ws.worktreePath !== snapshot.worktreePath) ||
-    (snapshot.branch && ws.branch !== snapshot.branch)
-  ) {
-    throw resumeRefusal(
-      "resumed_worktree_missing",
-      "The parked writable worktree record is missing or removed; checkpoint preserved",
+  let hostStatus: Awaited<ReturnType<typeof readAddressedWorkspaceStatus>>;
+  let restart: Awaited<ReturnType<typeof readHostWritableState>>;
+
+  try {
+    hostStatus = await readAddressedWorkspaceStatus(db, ws);
+    restart = await readHostWritableState(db, ws);
+  } catch (cause) {
+    throw snapshotReadRefusal(
+      cause,
+      "The parked host-owned writable workspace could not be verified on its execution host; checkpoint preserved",
     );
   }
+
+  return {
+    verifiedHeadSha: verifyHostWorktreeState(snapshot, restart, {
+      observedCommit: hostStatus.workspace.observedCommit,
+      headState: hostStatus.headState,
+    }),
+    snapshot,
+  };
+}
+
+/**
+ * Validate current link/grants, task pause/owner, original ACP session/host,
+ * runner resume capability, and exact parked workspace state (existence without
+ * recreation, HEAD commit, and tracked/untracked bytes) before resuming a
+ * writable primary task session.
+ */
+export async function verifyAssignedPrimaryResumePreconditions(
+  db: Db,
+  input: VerifyAssignedPrimaryResumeInput,
+): Promise<
+  Readonly<{
+    verifiedHeadSha: string | null;
+    snapshot: ParkedWritableWorktreeSnapshot | null;
+  }>
+> {
+  const { run, addressedWorkspace } = input;
+  const { snapshot, ws } = await verifyAssignedPrimaryDbPreconditions(
+    db,
+    input,
+  );
+
+  if (addressedWorkspace || snapshot?.ownershipKind === "host_owned") {
+    return verifyHostOwnedResumeWorkspace(db, run, ws, snapshot);
+  }
+
+  if ((run.agentWorkspace ?? "none") !== "worktree") {
+    return { verifiedHeadSha: null, snapshot };
+  }
+
+  assertWritableCheckpoint(snapshot);
+  assertLocalResumeWorkspaceRecord(ws, snapshot);
 
   // Physical existence check with ZERO worktree recreation.
   try {
@@ -560,9 +434,13 @@ export async function verifyAssignedPrimaryResumePreconditions(
     );
   }
 
-  const registered = (await listWorktrees(ws.parentRepoPath)).find(
-    (entry) => entry.path === ws.worktreePath,
-  );
+  const registrations = await listWorktrees(ws.parentRepoPath).catch((cause: unknown) => {
+    throw snapshotReadRefusal(
+      cause,
+      "The parked writable worktree registration could not be inspected; checkpoint preserved",
+    );
+  });
+  const registered = registrations.find((entry) => entry.path === ws.worktreePath);
 
   if (!registered) {
     throw resumeRefusal(
@@ -589,23 +467,7 @@ export async function verifyAssignedPrimaryResumePreconditions(
     );
   }
 
-  if (currentState.headSha !== snapshot.headSha) {
-    throw resumeRefusal(
-      "resumed_worktree_commit_changed",
-      "The parked worktree HEAD commit changed after checkpoint; checkpoint preserved",
-      {
-        expectedHeadSha: snapshot.headSha,
-        observedHeadSha: currentState.headSha,
-      },
-    );
-  }
-
-  if (currentState.statusDigest !== snapshot.statusDigest) {
-    throw resumeRefusal(
-      "resumed_worktree_dirty_bytes_changed",
-      "Tracked or untracked bytes in the parked worktree changed after checkpoint; checkpoint preserved",
-    );
-  }
+  verifyLocalWorktreeDigestMatchesSnapshot(snapshot, currentState);
 
   return {
     verifiedHeadSha: currentState.headSha,

@@ -9,8 +9,10 @@ import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 
+import { assertLocalResumeWorkspaceRecord } from "@/lib/agents/writable-resume-policy";
 import {
   computeLocalWorktreeStateDigest,
+  parseParkedWritableWorktreeSnapshot,
   WRITABLE_RESUME_DEFAULT_MAX_FILE_BYTES,
 } from "@/lib/agents/writable-resume-snapshot";
 import { assertWritableCheckpoint, verifyHostWorktreeState } from "@/lib/agents/writable-resume-verify";
@@ -21,7 +23,8 @@ const head = "a".repeat(40);
 const tree = "b".repeat(40);
 const indexDigest = "c".repeat(64);
 const headRef = "refs/heads/maister/run-1";
-const restart = { checkpointHead: head, head, headRef, tree, indexDigest, nestedDigest: null };
+const writableDigest = "d".repeat(64);
+const restart = { checkpointHead: head, head, headRef, tree, indexDigest, writableDigest };
 const snapshot: ParkedWritableWorktreeSnapshot = {
   version: 1,
   capturedAt: "2026-12-30T10:00:00.000Z",
@@ -34,16 +37,46 @@ const snapshot: ParkedWritableWorktreeSnapshot = {
   branch: "maister/run-1",
   headRef,
   headSha: head,
-  statusDigest: createHash("sha256").update(JSON.stringify({ head, tree, indexDigest })).digest("hex"),
+  statusDigest: createHash("sha256").update(JSON.stringify({ head, tree, indexDigest, writableDigest })).digest("hex"),
   acpSessionId: "acp-sess-1",
   executionHostId: "host-1",
 };
 
 describe("writable checkpoint evidence (F13)", () => {
-  it.each(["local", "host_owned"] as const)("requires both HEAD and status for %s checkouts", (ownershipKind) => {
-    for (const missing of [{ headSha: null }, { statusDigest: null }]) {
-      expect(() => assertWritableCheckpoint({ ...snapshot, ownershipKind, ...missing })).toThrow(
+  it.each(["local", "host_owned"] as const)("requires HEAD, status and versioned %s checkout identity", (ownershipKind) => {
+    // A v1 local checkpoint can carry the supervisor's adopted handle too.
+    const proof = ownershipKind === "local"
+      ? { ...snapshot, ownershipKind, worktreePath: "/repo/checkout", parentRepoPath: "/repo",
+          workspaceGeneration: null, headRef: undefined }
+      : snapshot;
+    const parse = (value: unknown) => parseParkedWritableWorktreeSnapshot({ parkedWorkspaceSnapshot: value });
+    const incomplete = ownershipKind === "local"
+      ? [{ worktreePath: null }, { parentRepoPath: null }, { branch: null }]
+      : [{ executionWorkspaceId: null }, { workspaceGeneration: null }, { workspaceGeneration: 0 }, { headRef: undefined }];
+
+    expect(() => assertWritableCheckpoint(parse(proof))).not.toThrow();
+    for (const malformed of [
+      { headSha: null }, { statusDigest: null }, { version: 2 }, { workspaceId: null },
+      { ownershipKind: ownershipKind === "local" ? "host_owned" : "local" },
+      { limitAxis: "future_bound" }, { limitAxis: null }, ...incomplete,
+    ]) {
+      expect(() => assertWritableCheckpoint(parse({ ...proof, ...malformed }))).toThrow(
         expect.objectContaining({ code: "PRECONDITION", details: { reason: "resumed_worktree_missing" } }),
+      );
+    }
+    expect(() => assertWritableCheckpoint(parse({ ...proof, statusDigest: null, limitAxis: "representation" }))).toThrow(
+      expect.objectContaining({ details: { reason: "writable_resume_snapshot_limit" } }),
+    );
+    if (ownershipKind === "local") {
+      const row = {
+        id: snapshot.workspaceId!, ownershipKind: "legacy_path" as const, runId: "run-1", projectId: "project-1",
+        companyId: null, worktreePath: proof.worktreePath, parentRepoPath: proof.parentRepoPath, branch: proof.branch,
+        executionHostId: null, executionWorkspaceId: null, workspaceGeneration: null, baseCommit: null,
+        preparationAssignmentId: null, removedAt: null,
+      };
+      expect(() => assertLocalResumeWorkspaceRecord(row, proof)).not.toThrow();
+      expect(() => assertLocalResumeWorkspaceRecord({ ...row, parentRepoPath: "/other" }, proof)).toThrow(
+        expect.objectContaining({ details: { reason: "resumed_worktree_missing" } }),
       );
     }
   });
@@ -57,8 +90,9 @@ describe("writable checkpoint evidence (F13)", () => {
     const other = "d".repeat(40);
 
     expect(() => verifyHostWorktreeState(snapshot, undefined, status)).toThrow(missing);
-    expect(() => verifyHostWorktreeState(snapshot, { ...restart, nestedDigest: undefined }, status)).toThrow(missing);
-    expect(() => verifyHostWorktreeState(snapshot, { ...restart, nestedDigest: "f".repeat(64) }, status))
+    expect(() => verifyHostWorktreeState(snapshot, { ...restart, writableDigest: undefined, nestedDigest: null }, status))
+      .toThrow(missing);
+    expect(() => verifyHostWorktreeState(snapshot, { ...restart, writableDigest: "f".repeat(64) }, status))
       .toThrow(refusal("resumed_worktree_dirty_bytes_changed"));
     expect(() => verifyHostWorktreeState(snapshot, restart, { ...status, observedCommit: other })).toThrow(missing);
     expect(() => verifyHostWorktreeState(snapshot, { ...restart, head: other }, { ...status, observedCommit: other }))

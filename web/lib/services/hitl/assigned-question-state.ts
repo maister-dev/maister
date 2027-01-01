@@ -224,7 +224,7 @@ export async function settleSourceQuestionContinuations(tx: Db, runId: string): 
     .returning({ id: hitlRequests.id });
 
   if (refused.length)
-    log.info({ runId, count: refused.length }, "[FIX:W04] settled undelivered source continuations");
+    log.info({ runId, count: refused.length }, "settled undelivered source continuations");
 }
 
 /**
@@ -278,7 +278,7 @@ export async function confirmAssignedQuestionPromptAccepted(
         commandState: command?.state ?? null,
         transportState: command?.transportState ?? null,
       },
-      "[FIX:P13] waiting for the owned prompt's durable admission",
+      "waiting for the owned prompt's durable admission",
     );
 
     return 0;

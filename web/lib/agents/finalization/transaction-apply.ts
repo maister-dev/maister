@@ -367,7 +367,7 @@ export async function applyAgentFinalizationInTx(args: {
         hitlRequestId: pending.id,
         canRetire: Boolean(canRetire),
       },
-      "[FIX:V19] checked pending question checkpoint before finalization",
+      "checked pending question checkpoint before finalization",
     );
 
     if (!canRetire) return { finalized: false };

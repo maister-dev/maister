@@ -51,6 +51,9 @@ vi.mock("@/lib/execution-host/workspace-stop", () => ({
   settleAddressedWorkloadStops: vi.fn().mockResolvedValue(undefined),
   stopAddressedFlowRun: vi.fn(),
 }));
+vi.mock("@/lib/execution-host/stop-protected-create", () => ({
+  recoverProtectedCreateStops: vi.fn().mockResolvedValue(undefined),
+}));
 vi.mock("@/lib/execution-host", () => ({
   releaseAssignmentForRun: mockReleaseAssignmentForRun,
   createExecutionHosts: vi.fn(() => ({
@@ -79,6 +82,13 @@ vi.mock("@/lib/execution-host/session-binding", () => ({
 vi.mock("@/lib/assignments/service", () => ({
   systemCloseActiveAssignmentsForRun: mockSystemCloseActiveAssignmentsForRun,
   cancelActiveAssignmentsForRun: vi.fn(),
+}));
+vi.mock("@/lib/scheduler/lock", () => ({
+  takeSchedulerLock: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("@/lib/scheduler/capacity", () => ({
+  countLiveRuns: vi.fn().mockResolvedValue(0),
+  effectivePoolCap: vi.fn().mockResolvedValue({ cap: 10 }),
 }));
 vi.mock("@/lib/scheduler", () => ({
   promoteNextPending: mockPromoteNextPending,

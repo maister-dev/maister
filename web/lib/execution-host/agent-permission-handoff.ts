@@ -11,7 +11,7 @@ import type {
 
 import { createHash } from "node:crypto";
 
-import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
@@ -40,7 +40,7 @@ import {
   runSessionIncarnations,
   runs,
 } from "@/lib/db/schema";
-import { OWNED_TURN_VARIANTS } from "@/lib/agents/turn-variants";
+import { readParkedAgentTurn } from "@/lib/agents/resume";
 import {
   assignedAgentHumanAnswerPrompt,
   operationalHumanAnswerPrompt,
@@ -464,36 +464,9 @@ export async function assertAgentResumeTurn(
     );
 
   if (grants.length === 0) {
-    // ADR-182: the repeated input is the previous OWNED turn — a steer between
-    // it and this resume rode that turn and is never a source.
-    const [previous] = await db
-      .select()
-      .from(agentTurns)
-      .where(
-        and(
-          eq(agentTurns.runId, turn.runId),
-          lt(agentTurns.ordinal, turn.ordinal),
-          inArray(agentTurns.variant, [...OWNED_TURN_VARIANTS]),
-        ),
-      )
-      .orderBy(desc(agentTurns.ordinal))
-      .limit(1);
-    const [prior] = previous?.executionAssignmentId
-      ? await db
-          .select()
-          .from(executionAssignments)
-          .where(eq(executionAssignments.id, previous.executionAssignmentId))
-      : [];
-
     if (
-      !previous ||
-      previous.state !== "applied" ||
-      previous.prompt !== turn.prompt ||
-      !prior ||
-      prior.state !== "released" ||
-      prior.releasedReason !== "parked" ||
-      prior.executionHostId !== assignment.executionHostId ||
-      prior.epoch >= assignment.epoch
+      turn.runId !== assignment.runId ||
+      !(await readParkedAgentTurn(db, assignment, turn))
     )
       throw new PromptOwnerInvariantError(
         "agent_resume_original_source_missing",

@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
+import type { ParkedWritableWorktreeSnapshot } from "./writable-resume-snapshot";
 
 import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
@@ -33,12 +34,12 @@ export async function applyPersistentAgentPark(
 
 /** ADR-183 D-M3: the host-pressure park is the persistent park for ANY agent
  * run — a one-shot run parked by its host is not done, it is interrupted — and
- * it always asks for a resume: its interrupted turn may have left no queued
- * successor to date the request by. */
+ * asks for a resume even if its interrupted turn left no queued successor.
+ * An unrepresentable checkout releases capacity without scheduling a wake. */
 export async function applyAgentPark(
   tx: Db,
   runId: string,
-  opts: { cause?: "host_pressure" } = {},
+  opts?: { cause: "host_pressure"; workspaceLimit?: ParkedWritableWorktreeSnapshot["limitAxis"] },
 ): Promise<AgentParkApplication> {
   const [current] = await tx
     .select()
@@ -48,7 +49,7 @@ export async function applyAgentPark(
 
   if (current && (await currentBudgetTermination(tx, current))) {
     log.info(
-      { runId, cause: opts.cause ?? "persistent" },
+      { runId, cause: opts?.cause ?? "persistent" },
       "[FIX] agent park retained for budget stop owner",
     );
 
@@ -56,16 +57,18 @@ export async function applyAgentPark(
   }
   const queuedSince = sql`(SELECT min(${agentTurns.createdAt}) FROM ${agentTurns}
         WHERE ${agentTurns.runId} = ${runId} AND ${agentTurns.state} = 'queued')`;
-  const hostPark = opts.cause === "host_pressure";
+  const hostPark = opts?.cause === "host_pressure";
   const [parked] = await tx
     .update(runs)
     .set({
       status: "NeedsInputIdle",
       checkpointAt: new Date(),
       keepaliveUntil: null,
-      resumeRequestedAt: hostPark
-        ? sql`coalesce(${queuedSince}, clock_timestamp())`
-        : queuedSince,
+      resumeRequestedAt: opts?.workspaceLimit
+        ? null
+        : hostPark
+          ? sql`coalesce(${queuedSince}, clock_timestamp())`
+          : queuedSince,
     })
     .where(
       and(
@@ -82,6 +85,11 @@ export async function applyAgentPark(
 
   if (!parked?.checkpointAt) return { parked: false };
   await releaseAssignmentForRun(tx, runId, "parked");
+  if (opts?.workspaceLimit)
+    log.warn(
+      { runId, assignmentId: parked.assignmentId, limitAxis: opts.workspaceLimit },
+      "[FIX] Host pressure park retained without a writable resume",
+    );
 
   return {
     parked: true,

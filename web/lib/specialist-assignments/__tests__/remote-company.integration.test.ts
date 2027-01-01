@@ -3480,14 +3480,15 @@ describe("Phase 5: Remote Company Operational Agents & Governance", () => {
       });
 
       // Persist a real company Flow assignment_question whose initial checkpoint fails transiently, leaving pending_termination
-      const transientFailHosts = {
+      const transientFailHosts: typeof hosts = {
         ...hosts,
-        forRun: async () => ({
+        forRun: async (runId, options) => ({
+          ...await hosts.forRun(runId, options),
           checkpoint: async () => {
             throw new MaisterError("EXECUTOR_UNAVAILABLE", "Transient checkpoint failure");
           },
         }),
-      } as unknown as typeof hosts;
+      };
       await expect(
         createOrActivateAssignmentQuestion(
           db as never,

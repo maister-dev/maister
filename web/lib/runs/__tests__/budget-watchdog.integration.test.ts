@@ -3106,7 +3106,7 @@ describe("budget stop terminal ownership", () => {
             applyAgentPark(
               tx as never,
               runId,
-              mode === "host_pressure" ? { cause: "host_pressure" } : {},
+              mode === "host_pressure" ? { cause: "host_pressure" } : undefined,
             ),
           )
         ).parked;

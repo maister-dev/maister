@@ -1,9 +1,9 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import type { ExecutionAssignment } from "@/lib/db/schema";
+import type { AgentTurn, ExecutionAssignment } from "@/lib/db/schema";
 
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import pino from "pino";
 
 import { admitAgentGenerationTurn } from "./generation-turn";
@@ -36,32 +36,9 @@ export async function admitCompletedAgentResume(
     .limit(1);
 
   if (queued) return;
-  // ADR-182: a steer is never a turn to repeat — it rode its parent's.
-  const [source] = await tx
-    .select()
-    .from(agentTurns)
-    .where(
-      and(
-        eq(agentTurns.runId, assignment.runId),
-        inArray(agentTurns.variant, [...OWNED_TURN_VARIANTS]),
-      ),
-    )
-    .orderBy(desc(agentTurns.ordinal))
-    .limit(1);
+  const source = await readParkedAgentTurn(tx, assignment);
 
-  if (source?.state !== "applied" || !source.executionAssignmentId) return;
-  const [prior] = await tx
-    .select()
-    .from(executionAssignments)
-    .where(eq(executionAssignments.id, source.executionAssignmentId));
-
-  if (
-    prior?.state !== "released" ||
-    prior.releasedReason !== "parked" ||
-    prior.epoch >= assignment.epoch ||
-    prior.executionHostId !== assignment.executionHostId
-  )
-    return;
+  if (!source) return;
   const turn = await admitAgentGenerationTurn(tx, {
     runId: assignment.runId,
     assignmentId: assignment.id,
@@ -78,4 +55,48 @@ export async function admitCompletedAgentResume(
     },
     "agent-completed-turn-resume-admitted",
   );
+}
+
+/** Admission, workspace verification and prompt dispatch must all select
+ * the same immediate predecessor. Never search back for an older proof. */
+export async function readParkedAgentTurn(
+  db: Db,
+  assignment: ExecutionAssignment,
+  resume?: Pick<AgentTurn, "ordinal" | "prompt">,
+): Promise<AgentTurn | null> {
+  // ADR-182: a steer is never a turn to repeat — it rode its parent's.
+  const [source] = await db
+    .select()
+    .from(agentTurns)
+    .where(
+      and(
+        eq(agentTurns.runId, assignment.runId),
+        resume && lt(agentTurns.ordinal, resume.ordinal),
+        inArray(agentTurns.variant, [...OWNED_TURN_VARIANTS]),
+      ),
+    )
+    .orderBy(desc(agentTurns.ordinal))
+    .limit(1);
+
+  if (
+    source?.state !== "applied" ||
+    !source.executionAssignmentId ||
+    (resume && source.prompt !== resume.prompt)
+  ) return null;
+  const [prior] = await db
+    .select()
+    .from(executionAssignments)
+    .where(eq(executionAssignments.id, source.executionAssignmentId));
+
+  if (
+    prior?.state !== "released" ||
+    prior.releasedReason !== "parked" ||
+    prior.runId !== assignment.runId ||
+    prior.epoch !== source.assignmentEpoch ||
+    prior.epoch >= assignment.epoch ||
+    prior.executionHostId !== assignment.executionHostId
+  )
+    return null;
+
+  return source;
 }

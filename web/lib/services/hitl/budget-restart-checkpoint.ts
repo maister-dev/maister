@@ -183,7 +183,7 @@ export async function releaseRestart(owner: RestartOwner): Promise<void> {
     }).where(eq(hitlRequests.id, owner.hitlRequestId));
     log.info(
       { runId: owner.runId, hitlRequestId: owner.hitlRequestId, checkpointCommandId },
-      "[FIX:AA06] released restart after reconciling checkpoint ownership",
+      "released restart after reconciling checkpoint ownership",
     );
   });
 }

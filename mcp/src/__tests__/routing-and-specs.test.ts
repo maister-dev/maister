@@ -4,6 +4,7 @@ import { agentRoute, agentToolSpecs, validAgentArguments } from "@/agent-tools";
 import { resolveHitlRoute } from "@/routing/hitl-routing";
 import { coerceNumericArgs } from "@/routing/types";
 import { HITL_TOOL_SPECS } from "@/specs/hitl-specs";
+import { toolSpecForToolset } from "@/specs/index";
 import { composeToolSpecs, type ToolSpec } from "@/specs/types";
 import { dispatchTool } from "@/tools";
 
@@ -152,5 +153,18 @@ describe("MCP tool spec composition and argument normalization", () => {
         deliveryPolicyOverride: { strategy: "pull_request", trigger: "manual" },
       }),
     });
+  });
+
+  it("documents assigned-task continuation fields in v2 task ask_human description", () => {
+    const spec = toolSpecForToolset("ask_human", "agent", "task", "2", "task");
+
+    for (const token of [
+      "requestKey",
+      "continuationVersion",
+      "continuationDisposition",
+      "continuationInstruction",
+    ]) {
+      expect(spec.description).toContain(token);
+    }
   });
 });

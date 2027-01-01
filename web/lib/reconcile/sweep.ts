@@ -209,7 +209,7 @@ async function collectInventoryAndReapOrphans(args: {
     await recoverPendingAgentQuestions({ db, executionHosts: hosts });
   } catch (error) {
     log.warn({ code: isMaisterError(error) ? error.code : "INTERNAL" },
-      "[FIX:AA19] pending question recovery unavailable");
+      "pending question recovery unavailable");
   }
 
   try {

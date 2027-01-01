@@ -138,7 +138,7 @@ async function claimBudgetBreachInTx(params: {
       lockedRun?.status === "Abandoned"
     ) {
       await assertLatestHitlInTx(tx, runId, locked);
-      log.info({ runId, hitlRequestId }, "[FIX:P14] recovering terminalized budget park");
+      log.info({ runId, hitlRequestId }, "recovering terminalized budget park");
     } else {
       await assertHitlOwnsCurrentParkedTurnInTx(tx, {
         runId,

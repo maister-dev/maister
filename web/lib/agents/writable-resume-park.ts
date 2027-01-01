@@ -218,7 +218,7 @@ export async function parkRecoverableWritableResumeFailure(
     } catch (error) {
       log.error(
         { runId: input.runId, errorType: error instanceof Error ? error.name : "unknown" },
-        "[FIX:resume-park] promotion deferred after releasing the resume slot",
+        "promotion deferred after releasing the resume slot",
       );
     }
   }

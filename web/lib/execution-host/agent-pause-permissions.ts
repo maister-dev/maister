@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Db } from "./db";
+import type { SQL } from "drizzle-orm";
 
 import { and, eq, isNull, sql } from "drizzle-orm";
 
@@ -9,6 +10,17 @@ import { PromptOwnerInvariantError } from "./prompt-owners";
 
 import { hitlRequests, runs } from "@/lib/db/schema";
 import { systemCloseActiveAssignmentsForHitlRequest } from "@/lib/assignments/service";
+
+/** A refused question remains unanswered for audit, but no longer owns
+ * the prompt. Permissions themselves have no activation state. */
+export function openAgentPauseRequests(runId: string): SQL {
+  return and(
+    eq(hitlRequests.runId, runId),
+    isNull(hitlRequests.respondedAt),
+    isNull(hitlRequests.supersededAt),
+    sql`${hitlRequests.activationState} IS DISTINCT FROM 'failed'`,
+  )!;
+}
 
 /** The run lock serializes an in-flight permission against checkpoint pause. */
 export async function isAgentPermissionPause(
@@ -26,13 +38,7 @@ export async function isAgentPermissionPause(
   const requests = await tx
     .select()
     .from(hitlRequests)
-    .where(
-      and(
-        eq(hitlRequests.runId, runId),
-        isNull(hitlRequests.respondedAt),
-        isNull(hitlRequests.supersededAt),
-      ),
-    );
+    .where(openAgentPauseRequests(runId));
 
   return (
     requests.length > 0 &&

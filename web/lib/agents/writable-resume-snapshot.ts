@@ -2,6 +2,7 @@ import "server-only";
 
 import type { WorkspaceRestartState } from "../../../runtime/workspace-prepare";
 import type { Db } from "@/lib/execution-host/db";
+import type { RetainedWorkspaceRead } from "@/lib/execution-host/workspace-read-authority";
 
 import { createHash } from "node:crypto";
 import { lstat, realpath } from "node:fs/promises";
@@ -9,10 +10,13 @@ import path from "node:path";
 
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
+import { z } from "zod";
+
+import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 
 import {
   digestWritableEntries,
-  normalizeAndValidateRelativePath,
+  writableCheckpointPaths,
   type LocalWorktreeDigestLimits,
 } from "../../../runtime/writable-checkpoint";
 import { executionAssignments, hitlRequests, runs, workspaces } from "@/lib/db/schema";
@@ -28,14 +32,10 @@ const log = pino({
 
 export const PARKED_WRITABLE_SNAPSHOT_VERSION = 1 as const;
 
-type SnapshotLimitAxis = "file_bytes" | "total_bytes" | "entries" | "representation"
-  | "git_listing_bytes" | "host_summary_bytes";
-
-function snapshotLimitAxis(value: unknown): SnapshotLimitAxis | undefined {
-  if (value === "file_bytes" || value === "total_bytes" || value === "entries" || value === "representation" ||
-      value === "git_listing_bytes" || value === "host_summary_bytes")
-    return value;
-}
+const limitAxisSchema = z.enum([
+  "file_bytes", "total_bytes", "entries", "representation", "git_listing_bytes", "host_summary_bytes",
+]);
+type SnapshotLimitAxis = z.infer<typeof limitAxisSchema>;
 
 /** Elapsed time, transport failures and checkout races are retryable. */
 export function permanentSnapshotLimit(cause: unknown): SnapshotLimitAxis | undefined {
@@ -47,7 +47,7 @@ export function permanentSnapshotLimit(cause: unknown): SnapshotLimitAxis | unde
     case "workspace_diff_too_large":
       return "host_summary_bytes";
     case "writable_resume_snapshot_limit":
-      return snapshotLimitAxis(cause.details?.limitAxis);
+      return limitAxisSchema.safeParse(cause.details?.limitAxis).data;
     case "unsupported_checkout":
     case "writable_resume_invalid_path":
     case "writable_resume_special_file":
@@ -55,24 +55,30 @@ export function permanentSnapshotLimit(cause: unknown): SnapshotLimitAxis | unde
   }
 }
 
-export type ParkedWritableWorktreeSnapshot = Readonly<{
-  version: 1;
-  capturedAt: string;
-  ownershipKind: "local" | "host_owned";
-  workspaceId: string | null;
-  worktreePath: string | null;
-  parentRepoPath: string | null;
-  executionWorkspaceId: string | null;
-  workspaceGeneration: number | null;
-  branch: string | null;
-  headRef?: string;
-  headSha: string | null;
-  statusDigest: string | null;
+// The original v1 writer records nullable fields explicitly, including on
+// non-worktree pauses. Never turn a corrupt identity or unknown limit into
+// an omitted comparison. Writable admission requires the owner's full tuple.
+const nonempty = z.string().min(1);
+const parkedSnapshotSchema = z.object({
+  version: z.literal(PARKED_WRITABLE_SNAPSHOT_VERSION),
+  capturedAt: z.iso.datetime({ offset: true }),
+  ownershipKind: z.enum(["local", "host_owned"]),
+  workspaceId: nonempty.nullable(),
+  worktreePath: nonempty.nullable(),
+  parentRepoPath: nonempty.nullable(),
+  executionWorkspaceId: nonempty.nullable(),
+  workspaceGeneration: z.int().positive().nullable(),
+  branch: nonempty.nullable(),
+  headRef: nonempty.optional(),
+  headSha: z.string().regex(GIT_OBJECT_ID).nullable(),
+  statusDigest: z.string().regex(/^[a-f0-9]{64}$/u).nullable(),
   /** Quiescent checkout retained for human disposition only. Never a resume witness. */
-  limitAxis?: SnapshotLimitAxis;
-  acpSessionId: string;
-  executionHostId: string;
-}>;
+  limitAxis: limitAxisSchema.optional(),
+  acpSessionId: nonempty,
+  executionHostId: nonempty,
+});
+
+export type ParkedWritableWorktreeSnapshot = Readonly<z.infer<typeof parkedSnapshotSchema>>;
 
 export {
   WRITABLE_RESUME_DEFAULT_MAX_DURATION_MS,
@@ -87,42 +93,6 @@ const GIT_PROBE_OPTIONS = {
   maxBuffer: 16 * 1024 * 1024,
   env: { ...process.env, LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0" },
 } as const;
-
-function checkpointPaths(porcelain: string, index: string): string[] {
-  const tokens = porcelain.split("\0");
-  const paths = new Set<string>();
-
-  for (let i = 0; i < tokens.length; i += 1) {
-    const entry = tokens[i];
-
-    if (!entry || entry.length < 4) continue;
-    const x = entry[0];
-    const y = entry[1];
-    const filePath = entry.slice(3);
-
-    if (filePath.length > 0) {
-      paths.add(normalizeAndValidateRelativePath(filePath));
-    }
-    // Rename or copy entries in `-z` porcelain emit an extra NUL-terminated original path.
-    if (x === "R" || x === "C" || y === "R" || y === "C") {
-      const origPath = tokens[i + 1];
-
-      if (origPath && origPath.length > 0) {
-        paths.add(normalizeAndValidateRelativePath(origPath));
-      }
-      i += 1;
-    }
-  }
-
-  // Even --ignore-submodules=none can miss a grandchild hidden by the
-  // child's Git settings. The first tab in ls-files -s -z starts the raw path.
-  for (const entry of index.split("\0")) {
-    if (entry.startsWith("160000 "))
-      paths.add(normalizeAndValidateRelativePath(entry.slice(entry.indexOf("\t") + 1)));
-  }
-
-  return [...paths].sort();
-}
 
 /**
  * Compute exact HEAD commit and a deterministic SHA-256 digest over git index
@@ -156,6 +126,42 @@ export async function computeLocalWorktreeStateDigest(
     GIT_PROBE_OPTIONS,
   );
   const headSha = headRes.stdout.trim();
+  const gitDirsRes = await executeRepositoryGit(
+    rootReal,
+    [
+      "-c",
+      "core.fsmonitor=false",
+      "rev-parse",
+      "--git-dir",
+      "--git-common-dir",
+    ],
+    GIT_PROBE_OPTIONS,
+  );
+  const [rawGitDir, rawCommonGitDir] = gitDirsRes.stdout
+    .trim()
+    .split(/\r?\n/u);
+
+  if (!rawGitDir || !rawCommonGitDir) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Writable checkpoint cannot resolve repository Git directories",
+      { details: { reason: "unsupported_checkout" } },
+    );
+  }
+  const gitDirReal = await realpath(path.resolve(rootReal, rawGitDir));
+  const commonGitDirReal = await realpath(
+    path.resolve(rootReal, rawCommonGitDir),
+  );
+  const allowedNestedGitRoots = Array.from(
+    new Set([
+      rootReal,
+      path.join(commonGitDirReal, "modules"),
+      path.join(gitDirReal, "modules"),
+    ]),
+  );
+  const allowedCommonGitDirs = Array.from(
+    new Set([rootReal, commonGitDirReal]),
+  );
   const statusRes = await executeReviewedRepositoryGit(
     rootReal,
     [
@@ -177,10 +183,12 @@ export async function computeLocalWorktreeStateDigest(
 
   const statusDigest = await digestWritableEntries({
     rootReal,
-    paths: checkpointPaths(statusRes.stdout, indexRes.stdout),
+    paths: writableCheckpointPaths(statusRes.stdout, indexRes.stdout),
     prefix: ["head\0", headSha, "\0status\0", statusRes.stdout, "\0index\0", indexRes.stdout],
     startedAt,
     limits,
+    allowedNestedGitRoots,
+    allowedCommonGitDirs,
     readNestedGit: async (root, args) =>
       (await executeReviewedRepositoryGit(root, args, GIT_PROBE_OPTIONS)).stdout,
   });
@@ -191,68 +199,49 @@ export async function computeLocalWorktreeStateDigest(
 export function parseParkedWritableWorktreeSnapshot(
   schema: unknown,
 ): ParkedWritableWorktreeSnapshot | null {
-  if (!schema || typeof schema !== "object") return null;
-  const raw = (schema as Record<string, unknown>).parkedWorkspaceSnapshot;
+  if (!schema || typeof schema !== "object" || !("parkedWorkspaceSnapshot" in schema)) return null;
 
-  if (!raw || typeof raw !== "object") return null;
-  const obj = raw as Record<string, unknown>;
-
-  if (
-    obj.version !== PARKED_WRITABLE_SNAPSHOT_VERSION ||
-    typeof obj.capturedAt !== "string" ||
-    (obj.ownershipKind !== "local" && obj.ownershipKind !== "host_owned") ||
-    typeof obj.acpSessionId !== "string" ||
-    typeof obj.executionHostId !== "string"
-  ) {
-    return null;
-  }
-
-  return {
-    version: 1,
-    capturedAt: obj.capturedAt,
-    ownershipKind: obj.ownershipKind,
-    workspaceId: typeof obj.workspaceId === "string" ? obj.workspaceId : null,
-    worktreePath:
-      typeof obj.worktreePath === "string" ? obj.worktreePath : null,
-    parentRepoPath:
-      typeof obj.parentRepoPath === "string" ? obj.parentRepoPath : null,
-    executionWorkspaceId:
-      typeof obj.executionWorkspaceId === "string"
-        ? obj.executionWorkspaceId
-        : null,
-    workspaceGeneration:
-      typeof obj.workspaceGeneration === "number"
-        ? obj.workspaceGeneration
-        : null,
-    branch: typeof obj.branch === "string" ? obj.branch : null,
-    ...(typeof obj.headRef === "string" && { headRef: obj.headRef }),
-    headSha: typeof obj.headSha === "string" ? obj.headSha : null,
-    statusDigest:
-      typeof obj.statusDigest === "string" ? obj.statusDigest : null,
-    ...(obj.limitAxis !== undefined && { limitAxis: snapshotLimitAxis(obj.limitAxis) }),
-    acpSessionId: obj.acpSessionId,
-    executionHostId: obj.executionHostId,
-  };
+  return parkedSnapshotSchema.safeParse(schema.parkedWorkspaceSnapshot).data ?? null;
 }
 
-export function hostWorktreeDigest({ head, tree, indexDigest, nestedDigest }: WorkspaceRestartState): string {
-  if (nestedDigest === undefined)
-    throw new MaisterError("PRECONDITION", "The host cannot verify nested checkout content", {
+export function hostWorktreeDigest({ head, headRef, tree, indexDigest, writableDigest }: WorkspaceRestartState): string {
+  if (!headRef || !writableDigest)
+    throw new MaisterError("PRECONDITION", "The host cannot verify the checkout branch and exact working bytes", {
       details: { reason: "unsupported_checkout" },
     });
-  // Preserve earlier snapshots only when the current tree has no gitlinks.
   return createHash("sha256")
-    .update(JSON.stringify({ head, tree, indexDigest, ...(nestedDigest !== null && { nestedDigest }) }))
+    .update(JSON.stringify({ head, tree, indexDigest, writableDigest }))
     .digest("hex");
 }
 
 function unavailableCheckpoint(runId: string, reason: string, cause?: unknown): never {
-  log.warn({ runId, reason }, "[FIX:B10] writable checkpoint deferred until custody can be verified");
+  log.warn({ runId, reason }, "writable checkpoint deferred until custody can be verified");
   throw new MaisterError(
     "EXECUTOR_UNAVAILABLE",
     "The parked writable checkout could not be verified. Checkpoint activation will retry.",
     { cause, details: { reason: "resumed_worktree_missing" } },
   );
+}
+
+/** Probe on both capture and resume. A host can be downgraded while a Run is parked. */
+export async function readHostWritableState(db: Db, ws: RetainedWorkspaceRead): Promise<WorkspaceRestartState> {
+  // Older hosts reject unknown selectors. Keep discovery and capture under one deadline.
+  const signal = AbortSignal.timeout(10_000);
+  const current = await readAddressedWorkspaceChangeSummary(db, ws, { fingerprint: "current" }, signal);
+
+  if (!current.restart) unavailableCheckpoint(ws.runId, "host_checkpoint_incomplete");
+  if (!current.restart.headRef || current.writableFingerprintVersion !== 1)
+    throw new MaisterError("PRECONDITION", "The host lacks writable checkout fingerprint support", {
+      details: { reason: "unsupported_checkout" },
+    });
+  const { restart } = await readAddressedWorkspaceChangeSummary(db, ws, { fingerprint: "writable" }, signal);
+
+  if (!restart) unavailableCheckpoint(ws.runId, "host_checkpoint_incomplete");
+  if (restart.head !== current.restart.head || restart.headRef !== current.restart.headRef ||
+      restart.tree !== current.restart.tree || restart.indexDigest !== current.restart.indexDigest)
+    unavailableCheckpoint(ws.runId, "host_checkpoint_changed");
+
+  return restart;
 }
 
 /**
@@ -347,13 +336,11 @@ export async function captureAssignedQuestionCheckpoint(
         headSha = digest.headSha;
         statusDigest = digest.statusDigest;
       } else {
-        const summary = await readAddressedWorkspaceChangeSummary(
-          db, ws, { fingerprint: "current" }, AbortSignal.timeout(10_000),
-        );
-        if (!summary.restart?.headRef) unavailableCheckpoint(runId, "host_checkpoint_incomplete");
-        headSha = summary.restart.head;
-        headRef = summary.restart.headRef;
-        statusDigest = hostWorktreeDigest(summary.restart);
+        const restart = await readHostWritableState(db, ws);
+
+        statusDigest = hostWorktreeDigest(restart);
+        headSha = restart.head;
+        headRef = restart.headRef;
       }
     } catch (cause) {
       if (isMaisterError(cause) && cause.details?.reason === "resumed_worktree_missing") throw cause;
@@ -362,7 +349,7 @@ export async function captureAssignedQuestionCheckpoint(
       limitAxis = permanentSnapshotLimit(cause);
       if (!limitAxis)
         unavailableCheckpoint(runId, ownershipKind === "local" ? "worktree_probe_failed" : "host_probe_failed", cause);
-      log.warn({ runId, ownershipKind, limitAxis }, "[FIX:AC04] parked checkout retained without writable resume evidence");
+      log.warn({ runId, ownershipKind, limitAxis }, "[FIX] parked checkout retained without writable resume evidence");
     }
   }
 

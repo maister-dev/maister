@@ -6,14 +6,13 @@ import { readUnsupportedAcpMessage } from "../../../runtime/unsupported-acp-mess
 import type {
   AgentTurn,
   RunSessionIncarnation,
-  ExecutionAssignment,
   ExecutionCommand,
 } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 import type { BoundClient } from "@/lib/execution-host/client";
 import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import type { PromptOwnerAdmission } from "@/lib/execution-host/ledger";
-import { initialAgentPromptKey, type PromptOwner } from "@/lib/execution-host/prompt-owner-contract";
+import type { PromptOwner } from "@/lib/execution-host/prompt-owner-contract";
 import { conversationOfRun } from "@/lib/execution-host/conversation-command-authority";
 import type {
   AgentFinalizationApplication,
@@ -31,6 +30,12 @@ import type {
 import { and, desc, eq, inArray } from "drizzle-orm";
 import pino from "pino";
 
+import {
+  admitInitialAgentPrompt as admitInitialAgentPromptCore,
+  initialAgentPromptKey,
+  lockPromptTarget as lockPromptTargetCore,
+  type AgentPromptSession,
+} from "./initial-prompt-admission";
 import { loadCompanyAgentSessionContext } from "./company-session-context";
 import { prepareAgentRunFinalization } from "./finalization";
 import { finishAgentContinuationOnPrompt } from "./continuation-episode";
@@ -47,6 +52,7 @@ import {
   HOST_PARKABLE_AGENT_VARIANTS,
   settleHostParkedAgentTurn,
 } from "./host-park-settlement";
+import { captureAssignedQuestionCheckpoint } from "./writable-resume-snapshot";
 import { requireAgentPermissionCompletion } from "./permission";
 import {
   assertAgentResumeTurn,
@@ -76,9 +82,7 @@ import { agentPromptDispatchKey } from "./generation-turn";
 import { prepareConversationPrompt } from "@/lib/agent-conversations/settlement";
 import { boundPromptBody, eventHorizon } from "@/lib/flows/graph/prompt-record";
 import {
-  ADMISSIBLE_PROMPT_INCARNATION_STATES,
   lockCurrentSessionAssignment,
-  staleSessionBinding,
 } from "@/lib/execution-host/session-binding";
 import {
   createPromptOwnerRegistry,
@@ -109,10 +113,6 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-type InitialAgentRef = Extract<
-  Extract<PromptOwner, { kind: "agent_turn" }>["ref"],
-  { variant: "initial" }
->;
 export type AdmittedAgentRef = Extract<
   Extract<PromptOwner, { kind: "agent_turn" }>["ref"],
   {
@@ -125,91 +125,32 @@ export type AdmittedAgentRef = Extract<
       | "consensus_draft";
   }
 >;
-export type AgentPromptSession = Pick<
-  InitialAgentRef,
-  | "version"
-  | "runId"
-  | "assignmentId"
-  | "assignmentEpoch"
-  | "runSessionId"
-  | "incarnationId"
-> &
-  Readonly<{ placementReason: ExecutionAssignment["placementReason"] }>;
+export type { AgentPromptSession };
 
 export { initialAgentPromptKey };
+
+const companyRunVerifier = {
+  verifyCompanyRun: async (tx: Db, runId: string) => {
+    await loadCompanyAgentSessionContext(tx, runId);
+  },
+} as const;
 
 export async function lockAgentPromptSession(
   tx: Db,
   client: BoundClient,
   hostSessionId: string,
 ): Promise<AgentPromptSession> {
-  const { session, conversationId } = await lockPromptTarget(tx, client, hostSessionId);
+  const { session, conversationId } = await lockPromptTargetCore(
+    tx,
+    client,
+    hostSessionId,
+    companyRunVerifier,
+  );
 
   if (conversationId !== null)
     throw new PromptOwnerInvariantError("conversation_turn_forbidden");
 
   return session;
-}
-
-async function lockPromptTarget(
-  tx: Db,
-  client: BoundClient,
-  hostSessionId: string,
-): Promise<{ session: AgentPromptSession; conversationId: string | null }> {
-  const runId = client.assignment.runId;
-  const assignment = await lockCurrentSessionAssignment(tx, {
-    runId,
-    assignmentId: client.assignment.id,
-  });
-
-  if (!assignment || assignment.epoch !== client.assignment.epoch ||
-      assignment.executionHostId !== client.assignment.executionHostId)
-    throw staleSessionBinding(runId, client.assignment.id);
-  const [run] = await tx.select().from(runs).where(eq(runs.id, runId));
-
-  if (run?.runKind !== "agent" || run.status !== "Running")
-    throw new PromptOwnerInvariantError("agent_initial_admission_generation");
-  if (run.companyId != null) {
-    await loadCompanyAgentSessionContext(tx, runId);
-  }
-  const [binding] = await tx
-    .select({ session: runSessions, incarnation: runSessionIncarnations })
-    .from(runSessions)
-    .innerJoin(
-      runSessionIncarnations,
-      eq(runSessionIncarnations.runSessionId, runSessions.id),
-    )
-    .where(
-      and(
-        eq(runSessions.runId, runId),
-        eq(runSessions.executionAssignmentId, assignment.id),
-        eq(runSessions.hostSessionId, hostSessionId),
-        eq(runSessionIncarnations.hostSessionId, hostSessionId),
-        eq(runSessionIncarnations.executionAssignmentId, assignment.id),
-        eq(runSessionIncarnations.assignmentEpoch, assignment.epoch),
-        eq(runSessionIncarnations.executionHostId, assignment.executionHostId),
-        inArray(runSessionIncarnations.state, [
-          ...ADMISSIBLE_PROMPT_INCARNATION_STATES,
-        ]),
-      ),
-    )
-    .for("update")
-    .limit(1);
-
-  if (!binding)
-    throw new PromptOwnerInvariantError("agent_initial_admission_session");
-
-  const session: AgentPromptSession = {
-    version: 1,
-    runId,
-    assignmentId: assignment.id,
-    assignmentEpoch: assignment.epoch,
-    runSessionId: binding.session.id,
-    incarnationId: binding.incarnation.id,
-    placementReason: assignment.placementReason,
-  };
-
-  return { session, conversationId: run.agentConversationId };
 }
 
 /** One first prompt belongs to the already persisted launch generation. */
@@ -218,29 +159,12 @@ export async function admitInitialAgentPrompt(
   client: BoundClient,
   hostSessionId: string,
 ): Promise<PromptOwnerAdmission> {
-  const { session: target, conversationId } = await lockPromptTarget(
+  return admitInitialAgentPromptCore(
     tx,
     client,
     hostSessionId,
+    companyRunVerifier,
   );
-
-  const { placementReason, ...session } = target;
-
-  if (placementReason !== "launch" && (conversationId !== null || placementReason !== "legacy_backfill"))
-    throw new PromptOwnerInvariantError("agent_initial_admission_generation");
-
-  return {
-    owner: {
-      kind: "agent_turn",
-      ref: {
-        ...session,
-        variant: "initial",
-        turnId: session.assignmentId,
-        promptOrdinal: 0,
-      },
-    },
-    logicalOperationKey: initialAgentPromptKey(session.assignmentId),
-  };
 }
 
 /** One admitted turn owns exactly one command whose request still carries its
@@ -960,6 +884,8 @@ export const agentPromptOwner = definePromptOwnerAdapter(
         persistent: runs.persistent,
         status: runs.status,
         companyCancellationIntent: runs.companyCancellationIntent,
+        executionRole: runs.executionRole,
+        agentWorkspace: runs.agentWorkspace,
       })
       .from(runs)
       .where(eq(runs.id, ref.runId));
@@ -978,6 +904,16 @@ export const agentPromptOwner = definePromptOwnerAdapter(
       HOST_PARKABLE_AGENT_VARIANTS.has(ref.variant) &&
       run?.status === "Running"
     ) {
+      // The host stopped this incarnation without a Web checkpoint or
+      // human answer. Inspect its checkout before releasing the owner.
+      const writable = run.executionRole === "primary" && run.agentWorkspace === "worktree"
+        && (ref.variant === "initial" || ref.variant === "resume");
+      const parkedWorkspaceSnapshot = writable
+        ? await captureAssignedQuestionCheckpoint(db, ref.runId)
+        : null;
+
+      if (writable && !parkedWorkspaceSnapshot)
+        throw new PromptOwnerDeferred("agent_park_pending");
       let application: AgentParkApplication = { parked: false };
 
       return {
@@ -995,9 +931,11 @@ export const agentPromptOwner = definePromptOwnerAdapter(
             runId: ref.runId,
             turnId: ref.turnId,
             commandId: command.id,
+            parkedWorkspaceSnapshot,
           });
           application = await applyAgentPark(tx, ref.runId, {
             cause: "host_pressure",
+            workspaceLimit: parkedWorkspaceSnapshot?.limitAxis,
           });
           if (!application.parked)
             throw new PromptOwnerDeferred("agent_park_pending");

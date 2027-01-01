@@ -617,7 +617,7 @@ export async function handleBudgetRestartIntent(args: {
         phase,
         code: isMaisterError(error) ? error.code : "CRASH",
       },
-      "[FIX:V15] budget restart refused before handoff completed",
+      "budget restart refused before handoff completed",
     );
     throw error;
   }
