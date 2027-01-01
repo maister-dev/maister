@@ -1224,6 +1224,8 @@ export async function applyPreparedTaskLaunch(
     ...(request.flowRunnerDraft?.slots ? ["editSettings" as const] : []),
   ]);
 
+  // Isolation takes the project share. Settings writers disarm tasks under that project lock.
+  const isolationSettings = await lockTaskLaunchIsolationSettings(tx, projectId);
   if (request.relaunchOfRunId && authority.reservationLane === "ordinary") {
     await tx
       .select({ id: runs.id })
@@ -1341,7 +1343,6 @@ export async function applyPreparedTaskLaunch(
     throw launchRefusal("clarification_pending", "PRECONDITION");
   if ((await getOpenRelationBlockers([locked.id], tx)).get(locked.id)?.length)
     throw launchRefusal("blocked", "PRECONDITION");
-  const isolationSettings = await lockTaskLaunchIsolationSettings(tx, projectId);
   const beforeConfiguration = await scopedTask(tx, locked.id);
   if (!prepared.verifiedSource && authority.reservationLane === "ordinary")
     await assertLegacyTaskLaunchPlacement(tx, beforeConfiguration.project, request.executionHostId);

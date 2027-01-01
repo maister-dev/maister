@@ -821,6 +821,8 @@ async function acceptVersionedTaskLaunch(
         )).limit(1);
       if (legacy) throw launchRefusal("launch_already_reserved");
     }
+    // Match V1 and project opt-out: project share before any Run or task row.
+    const isolationSettings = await lockTaskLaunchIsolationSettings(tx, scope.projectId);
     if (replacement) {
       // Serialize in the same order as cancellation and launch edits.
       await lockTaskLaunchBoundRun(tx, replacement.requestId);
@@ -860,7 +862,6 @@ async function acceptVersionedTaskLaunch(
         throw launchRefusal("target_terminal", "PRECONDITION");
       await assertPendingSourceAutomaticReadiness(tx, task, agentFiles.recheck, policy);
     }
-    const isolationSettings = await lockTaskLaunchIsolationSettings(tx, project.id);
     if (
       placementToken(prepared.metadataToken, project, policy) !== request.expectedSettingsToken ||
       (await taskLaunchPolicyRawMetadataToken(tx, task.id, request, previewServerSource, { helperAuxiliary, agentFiles: agentFiles.recheck })) !== prepared.rawMetadata

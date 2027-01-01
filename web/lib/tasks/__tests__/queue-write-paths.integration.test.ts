@@ -1716,36 +1716,85 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     }, 60_000,
   );
 
+  async function waitForBlockedWriters(tx: Db, count: number): Promise<void> {
+    await expect.poll(async () => {
+      const waiters = await tx.execute<{ n: number }>(sql`
+        WITH RECURSIVE blocked(pid) AS (
+          SELECT pg_backend_pid()
+          UNION
+          SELECT l.pid FROM pg_locks l JOIN blocked b ON b.pid = ANY(pg_blocking_pids(l.pid))
+          WHERE NOT l.granted
+        )
+        SELECT count(*)::int AS n FROM blocked WHERE pid <> pg_backend_pid()`);
+      return waiters.rows[0].n;
+    }, { timeout: 5_000 }).toBe(count);
+  }
+
   async function raceProjectWriters(
     projectId: string, taskId: string, start: readonly (() => Promise<string>)[],
   ): Promise<string[]> {
     const pending: Promise<string>[] = [];
     try {
-      await testDatabase.db.transaction(async (tx) => {
-        await tx.execute(sql`SELECT id FROM projects WHERE id=${projectId} FOR UPDATE`);
-        for (const writer of start) {
-          pending.push(writer());
-          await expect.poll(async () => {
-            const waiters = await tx.execute<{ n: number }>(sql`
-              WITH RECURSIVE blocked(pid) AS (
-                SELECT pg_backend_pid()
-                UNION
-                SELECT l.pid FROM pg_locks l JOIN blocked b ON b.pid = ANY(pg_blocking_pids(l.pid))
-                WHERE NOT l.granted
-              )
-              SELECT count(*)::int AS n FROM blocked WHERE pid <> pg_backend_pid()`);
-            return waiters.rows[0].n;
-          }, { timeout: 5_000 }).toBe(pending.length);
-        }
-        const task = await tx.execute(sql`SELECT id FROM tasks WHERE id=${taskId} AND launch_mode='auto'
-          FOR UPDATE SKIP LOCKED`);
-        expect(task.rows).toEqual([{ id: taskId }]);
+      await testDatabase.db.transaction(async (taskBarrier) => {
+        await testDatabase.db.transaction(async (projectBarrier) => {
+          await projectBarrier.execute(sql`SELECT id FROM projects WHERE id=${projectId} FOR UPDATE`);
+          for (const writer of start) {
+            pending.push(writer());
+            await waitForBlockedWriters(projectBarrier, pending.length);
+          }
+          const task = await taskBarrier.execute(sql`SELECT id FROM tasks WHERE id=${taskId} AND launch_mode='auto'
+            FOR UPDATE SKIP LOCKED`);
+          expect(task.rows).toEqual([{ id: taskId }]);
+        });
+        // Release the project first. Both writers must now wait behind the task owner.
+        await waitForBlockedWriters(taskBarrier, pending.length);
       });
     } finally {
       await Promise.allSettled(pending);
     }
     return Promise.all(pending);
   }
+
+  async function disableAutomaticLaunch(slug: string): Promise<string> {
+    const response = await patchSettings(sessionPatch(`${slug}/settings`, {
+      taskQueueSettings: { edgeDrain: true, allowAgentAutoLaunch: false },
+    }), { params: Promise.resolve({ slug }) });
+    expect(response.status, await response.text()).toBe(200);
+    return "disabled";
+  }
+
+  it.each([
+    [1, "enqueue"], [1, "settings"], [2, "enqueue"], [2, "settings"],
+  ] as const)("serializes V%i automatic enqueue with project opt-out, %s first", async (version, order) => {
+    const fixture = await seedAutomaticQueue();
+    const { projectId, slug } = fixture;
+    const { taskId } = await fixture.arm("Enqueue during project opt-out");
+    await using cleanup = new AsyncDisposableStack();
+    if (version === 2) await setUpV2(fixture, cleanup);
+    const enqueue = async (): Promise<string> => {
+      try {
+        const receipt = await enqueueQualifiedAutomaticTaskLaunch(testDatabase.db, taskId);
+        if (!receipt) throw new Error("Enqueue did not reach acceptance");
+        cleanup.defer(async () => {
+          if ("receipt" in receipt) return cancelV2(receipt.requestId);
+          await cancelInteractiveTaskLaunch(testDatabase.db, await interactiveTaskLaunchPrincipal(),
+            receipt.intentId, { expectedStateVersion: receipt.stateVersion }, randomUUID());
+        });
+        return "accepted";
+      } catch (error) {
+        if (isMaisterError(error) && error.details?.reason === "qualification_stale") return "revoked";
+        throw error;
+      }
+    };
+    const optOut = () => disableAutomaticLaunch(slug);
+    const result = await raceProjectWriters(projectId, taskId,
+      order === "enqueue" ? [enqueue, optOut] : [optOut, enqueue]);
+    expect(result).toEqual(order === "enqueue" ? ["accepted", "disabled"] : ["disabled", "revoked"]);
+    expect(await readTaskArmState(taskId)).toMatchObject({ launchMode: null, launchArmedAt: null });
+    const requests = await testDatabase.db.select({ version: fullSchema.taskLaunchRequests.policyVersion })
+      .from(fullSchema.taskLaunchRequests).where(eq(fullSchema.taskLaunchRequests.taskId, taskId));
+    expect(requests).toEqual(order === "enqueue" ? [{ version }] : []);
+  }, 60_000);
 
   it.each(["claim", "settings"] as const)("serializes a V2 claim with project opt-out, %s first", async (order) => {
     const fixture = await seedAutomaticQueue();
@@ -1762,13 +1811,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
         throw error;
       }
     };
-    const optOut = async () => {
-      const response = await patchSettings(sessionPatch(`${slug}/settings`, {
-        taskQueueSettings: { edgeDrain: true, allowAgentAutoLaunch: false },
-      }), { params: Promise.resolve({ slug }) });
-      expect(response.status, await response.text()).toBe(200);
-      return "disabled";
-    };
+    const optOut = () => disableAutomaticLaunch(slug);
     const result = await raceProjectWriters(projectId, taskId, order === "claim" ? [claim, optOut] : [optOut, claim]);
     expect(result).toEqual(order === "claim" ? ["claimed", "disabled"] : ["disabled", "revoked"]);
     await cancelV2(id);
