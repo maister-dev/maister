@@ -186,6 +186,8 @@ async function claimWorkspacePromotion(args: {
     }
 
     await ctx.authorize(liveRun.projectId, tx);
+    if (input.freshBranchName !== undefined)
+      throw new MaisterError("PRECONDITION", "Choose a local public branch in the Git panel");
     await assertNativeProjectPublication(() => tx, liveRun);
     assertNoLiveWorkbenchClaim(workspace);
 

@@ -37,6 +37,9 @@ export async function promoteRun(
   const executionDb = asExecutionDb(db);
   const run = await loadRun(executionDb, runId);
 
+  if (input.freshBranchName !== undefined && (run.runKind === "scratch" || !run.executionWitness?.predecessorHandoff))
+    throw new MaisterError("PRECONDITION", "A fresh publication name requires a correction Run");
+
   if (
     autonomousCompletionFromSnapshot(run.executionPolicy) ===
       "evidence_gated" &&

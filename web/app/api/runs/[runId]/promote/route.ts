@@ -14,6 +14,7 @@ import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { branchNameSchema } from "@/lib/git-ref-names";
 import { isJsonBodyTooLargeError, readBoundedJson } from "@/lib/http/bounded-json";
 import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
 import { promoteRun } from "@/lib/runs/promote";
@@ -33,6 +34,7 @@ const promoteBodySchema = z
     mode: z.enum(["local_merge", "rebase_merge", "pull_request"]).optional(),
     deliveryPolicyOverride: deliveryPolicyOverrideSchema.optional(),
     targetBranch: z.string().min(1).max(255).optional(),
+    freshBranchName: branchNameSchema.optional(),
     reviewedTargetCommit: z.string().min(7).max(64).optional(),
     reviewedSource: z
       .strictObject({

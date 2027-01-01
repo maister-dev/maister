@@ -243,6 +243,11 @@ source fingerprint, `reviewedTargetCommit` and `confirmExistingBranchUpdate`
 together. For an existing PR, the confirmation names that PR. Neither a branch
 update nor a PR update can bypass a changed integration target.
 
+If another writer takes an unpublished supervisor-owned correction's public
+branch, **Review** offers a new branch name. Confirm the new destination and
+commit before publishing the branch or opening a PR. Editing the name clears
+confirmation. An unresolved command keeps its original destination.
+
 For the latest primary project-agent Run in Review or Done, including a Run
 with an open PR on an in-flight task, authorized readers can open the
 [Return for corrections preview](../projects/task-detail.md) beside the delivery

@@ -519,14 +519,15 @@ export function scratchPromotionTarget(
 export { assertDedicatedPublicBranch } from "@/lib/workbench-git/publication";
 
 // ADR-181 D4 step 2 for a promotion: an existing publication on origin fixes
-// the name, else the project template renders it (a promotion never takes a
-// request). The name belongs to the WORKSPACE's run — a shared tree's branch is
+// the name. An unpublished addressed correction may request a dedicated name.
+// The name belongs to the WORKSPACE's run — a shared tree's branch is
 // the allocator's, whichever sibling promotes it.
 export async function publicBranchForPromotion(
   db: ExecutionDb,
   claim: Pick<FlowClaim, "run" | "workspace">,
   project: Project | null,
   remote = "origin",
+  requested: string | null = null,
 ): Promise<string> {
   if (!claim.workspace.branch) {
     throw new MaisterError(
@@ -562,7 +563,7 @@ export async function publicBranchForPromotion(
     runId: ownerRunId,
     executionWitness: owner?.executionWitness,
     remote,
-    requested: null,
+    requested,
     workspace: {
       branch: claim.workspace.branch,
       publishedBranch: claim.workspace.publishedBranch,

@@ -218,6 +218,7 @@ async function waitForBlockedPeer(tx: {
 
 async function reserveWorkspaceFixture(options?: {
   usePullRequestProvider?: true;
+  correctionOf?: string;
   fixture?: string;
   fixtureArgs?: string[];
   agent?: "codex";
@@ -258,6 +259,7 @@ async function reserveWorkspaceFixture(options?: {
         manifestLabel: "consensus graph",
       })
     : undefined;
+  const predecessorRunId = options?.correctionOf;
   const seeded = await seedGraphRun(
     database.db,
     options?.graph?.manifest ?? {
@@ -308,6 +310,23 @@ async function reserveWorkspaceFixture(options?: {
       executorId: options?.graph?.runnerId,
       flowRevision: true,
       run: { status: "Pending", createdByUserId: session.userId },
+      ...(predecessorRunId ? {
+        insertRun: async (run: typeof runs.$inferInsert) => {
+          await db.insert(runs).values({
+            ...run,
+            executionRole: "auxiliary",
+            executionWitness: {
+              version: 1, role: "auxiliary", targetKind: "flow", flowId: run.flowId ?? null,
+              attachmentId: null, targetRevision: 0, inputRevision: 1, attachmentDigest: null,
+              resultContractSha256: null, predecessorRunId,
+              predecessorHandoff: {
+                version: 1, kind: "return_for_corrections", predecessorRunId, verifiedSeedSha: base,
+                hitlRequestId: null, acceptedAnswerId: null, preservedSnapshotRef: null,
+              },
+            },
+          });
+        },
+      } : {}),
       ...(options?.graph && graphManifest
         ? {
             insertRun: async (run: typeof runs.$inferInsert) => {
@@ -3566,6 +3585,104 @@ it("IT-RPW-07 IT-EDGE-RPW-04 C-10 publishes and finalizes a host-owned Run throu
     workspaceRemoved: true,
     idempotent: true,
   });
+}, 60_000);
+
+it.each(["publish_branch", "pull_request"] as const)("reviews a fresh correction branch after a competing supervisor creation (%s)", async (strategy) => {
+  const { db, base, runId, readWorkspace, repository, supervisor: owner } = await prepareWorkspaceFixture({
+    correctionOf: randomUUID(), ...(strategy === "pull_request" ? { usePullRequestProvider: true } : {}),
+  });
+  const { executionWorkspaceId: handle } = await readWorkspace();
+
+  if (!handle || !root) throw new Error("The correction fixture has no checkout");
+  const checkout = privateCheckoutPath(owner, handle);
+
+  await writeFile(join(checkout, "README.md"), "new correction\n");
+  await git(checkout, "commit", "-am", "reviewed correction");
+  const head = await git(checkout, "rev-parse", "HEAD");
+  const deliveryPolicy = { strategy, push: "on_success", trigger: "manual", targetBranch: "main" } as const;
+
+  await db.transaction(async (tx) => {
+    await tx.update(runs).set({
+      status: "Review", reviewEnteredAt: new Date(),
+      deliveryPolicySnapshot: deliveryPolicy,
+    }).where(eq(runs.id, runId));
+    await releaseAssignmentForRun(tx, runId, "run_terminal");
+  });
+  startCanonicalProjectionWorker();
+  const { readAddressedReviewSource } = await import("@/lib/runs/review-source");
+  const { fingerprint } = await readAddressedReviewSource({
+    db, workspace: await readWorkspace(), signal: AbortSignal.timeout(15_000),
+  });
+  const { buildPromotionRequestBody } = await import("@/lib/runs/promotion-operation");
+  const { POST } = await import("@/app/api/runs/[runId]/promote/route");
+  const send = (freshBranchName?: string) => POST(
+    new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
+      method: "POST",
+      headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin, "content-type": "application/json" },
+      body: JSON.stringify(buildPromotionRequestBody({
+        reviewedSource: { head, fingerprint }, reviewedTargetCommit: strategy === "pull_request" ? base : null,
+        freshBranchName, deliveryPolicy, mode: strategy, targetBranch: "main",
+        reviewReady: true, canPromote: true, diffTruncated: false, legacyNeedsRelaunch: false,
+      })),
+    }),
+    { params: Promise.resolve({ runId }) },
+  );
+  const settle = retainedOperations.settleRetainedWorkspaceCommand;
+  let occupied = "";
+  const competing = vi.spyOn(retainedOperations, "settleRetainedWorkspaceCommand")
+    .mockImplementationOnce(async (...args) => {
+      const { targetRef } = args[1].payload.expected as { targetRef: string };
+
+      occupied = targetRef;
+      await git(repository, "update-ref", occupied, base);
+      return settle(...args);
+    });
+
+  try {
+    const refused = await send();
+
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ details: { reason: "fresh_branch_required" } });
+  } finally {
+    competing.mockRestore();
+  }
+  expect(await readWorkspace()).toMatchObject({ promotionState: "failed", publishedBranch: null });
+  expect(await git(repository, "rev-parse", occupied)).toBe(base);
+  expect((await send("review/../invalid")).status).toBe(400);
+  expect(await (await send("main")).json()).toMatchObject({ details: { reason: "protected_publication_target" } });
+  const secondName = "review/new-correction";
+  const release = Promise.withResolvers<void>();
+  const claimed = Promise.withResolvers<void>();
+  const blocked = vi.spyOn(retainedOperations, "settleRetainedWorkspaceCommand")
+    .mockImplementationOnce(async (...args) => {
+      claimed.resolve();
+      await release.promise;
+      return settle(...args);
+    });
+  const next = send(secondName);
+
+  try {
+    await Promise.race([claimed.promise, next.then((response) => {
+      throw new Error("Missing publication claim, HTTP " + response.status);
+    })]);
+    expect((await send("review/changed-during-claim")).status).toBe(409);
+    expect(blocked).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    blocked.mockRestore();
+  }
+  const result = await next;
+
+  expect(result.status, JSON.stringify(await result.json())).toBe(200);
+  expect(await git(repository, "rev-parse", occupied)).toBe(base);
+  expect(await git(repository, "rev-parse", "refs/heads/" + secondName)).toBe(head);
+  expect(await git(repository, "branch", "--list", "review/changed-during-claim")).toBe("");
+  expect(await readWorkspace()).toMatchObject({ promotionState: "done", publishedBranch: secondName });
+  expect((await send("review/changed-after-success")).status).toBe(409);
+  expect((await send(secondName)).status).toBe(200);
+  expect((await listCommandsForRun(db, runId)).filter(({ kind }) => kind === "workspace.publish")).toHaveLength(2);
+  if (strategy === "pull_request")
+    expect(await readFile(join(root, "pr-created"), "utf8")).toBe("created\n");
 }, 60_000);
 
 it.each(["publish_branch", "pull_request", "pull_request_missing_target"] as const)("confirms and replays an existing branch update on the owning supervisor (%s)", async (scenario) => {

@@ -18,6 +18,7 @@ export interface PromotionOperationInput {
   mode: PromotionMode;
   reviewedTargetCommit: string | null;
   reviewedSource?: ReviewedPromotionSource | null;
+  freshBranchName?: string;
   continuation?: ExistingBranchUpdateConfirmation;
   canPromote: boolean;
   reviewReady: boolean;
@@ -43,6 +44,7 @@ export interface PromotionRequestBody {
   deliveryPolicyOverride?: PromotionDeliveryPolicy;
   reviewedTargetCommit?: string;
   reviewedSource?: ReviewedPromotionSource;
+  freshBranchName?: string;
   confirmExistingBranchUpdate?: ExistingBranchUpdateConfirmation;
   allowTargetDrift?: true;
   autoFinalize?: true;
@@ -90,8 +92,11 @@ export function buildPromotionRequestBody(
         : {}),
     };
   }
-  if (input.mode === "publish_branch")
-    return input.reviewedSource ? { reviewedSource: input.reviewedSource } : {};
+  const source = {
+    ...(input.reviewedSource ? { reviewedSource: input.reviewedSource } : {}),
+    ...(input.freshBranchName ? { freshBranchName: input.freshBranchName } : {}),
+  };
+  if (input.mode === "publish_branch") return source;
 
   return {
     targetBranch: input.targetBranch as string,
@@ -102,7 +107,7 @@ export function buildPromotionRequestBody(
       targetBranch: input.targetBranch as string,
     },
     reviewedTargetCommit: input.reviewedTargetCommit as string,
-    ...(input.reviewedSource ? { reviewedSource: input.reviewedSource } : {}),
+    ...source,
     ...(allowTargetDrift ? { allowTargetDrift: true } : {}),
     ...(input.mode === "ai_rebase_merge" && input.autoFinalize
       ? { autoFinalize: true }

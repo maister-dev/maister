@@ -163,6 +163,9 @@ export function previousPayloadMatches(
     updateExisting,
   } = parsed.data;
 
+  if (input.freshBranchName !== undefined && expected.targetRef !== `refs/heads/${input.freshBranchName}`)
+    return false;
+
   if (updateExisting !== undefined) {
     return (
       expected.head === reviewed.head &&
@@ -387,6 +390,14 @@ export async function inspectAddressedPromotion(
   });
   const branchContinuation = branchContinuationResolved?.witness ?? null;
 
+  if (input.freshBranchName !== undefined && (
+    !publishesSource || branchContinuation || workspace.branchDelivery?.pendingCreation ||
+    (!replay && (workspace.publishedBranch || workspace.prUrl))
+  ))
+    throw new MaisterError("PRECONDITION", "Only an unpublished correction can choose a fresh branch", {
+      details: { reason: "public_name_fixed" },
+    });
+
   const integration =
     policy.strategy === "merge"
       ? "merge"
@@ -531,7 +542,14 @@ export async function inspectAddressedPromotion(
       },
     );
 
-  const pinned = branchDelivery ? workspace.branchDelivery?.target : null;
+  const pinned = branchDelivery || (pullRequest && run.executionWitness?.predecessorHandoff)
+    ? workspace.branchDelivery?.target : null;
+
+  if (pinned && input.freshBranchName !== undefined && pinned.remoteBranch !== input.freshBranchName)
+    throw new MaisterError("CONFLICT", "Another destination owns this publication", {
+      details: { reason: "public_name_fixed" },
+    });
+
   const remote = branchContinuation
     ? branchContinuation.published.remote
     : publishesSource
@@ -548,7 +566,7 @@ export async function inspectAddressedPromotion(
     ? branchContinuation.published.branch
     : publishesSource
       ? (pinned?.remoteBranch ??
-        (await publicBranchForPromotion(tx, base, project, remote)))
+        (await publicBranchForPromotion(tx, base, project, remote, input.freshBranchName)))
       : policy.targetBranch;
   const targetRef = `refs/heads/${remoteBranch}`;
 
@@ -829,7 +847,7 @@ export async function reserveAddressedPromotion(
             state: "claiming",
           }),
         })
-      : branchDelivery
+      : branchDelivery || (pullRequest && requiresNewPublication(run, workspace, remote, remoteBranch))
         ? { target, error: null }
         : undefined;
 
@@ -1215,8 +1233,10 @@ export async function publishAddressedDelivery(
   }
 
   if (
-    target && !claim.branchContinuation && claim.resolvedMode === "publish_branch" &&
+    target && !claim.branchContinuation &&
+    (claim.resolvedMode === "publish_branch" || claim.resolvedMode === "pull_request") &&
     request.data.expected.priorTarget === null &&
+    errorCode !== "EXECUTOR_UNAVAILABLE" &&
     (errorReason === "publication_refused" || errorReason === "target_ref_changed") &&
     requiresNewPublication(claim.run, claim.workspace, target.remote, target.remoteBranch)
   ) {

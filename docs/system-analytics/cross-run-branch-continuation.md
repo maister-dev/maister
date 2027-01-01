@@ -159,6 +159,10 @@ An unchanged promotion can retry against its own receipt. An already landed
 ref can be verified without another push. A definitive collision leaves no
 new ownership. After a verified alternate export, promotion checks that
 publication instead of retrying the occupied destination.
+For supervisor-owned corrections, a definitive creation refusal allows a
+reviewer to submit `freshBranchName` for the same Run. Web rechecks the
+reviewed source and dedicated destination, then reserves a new command
+with an absent-ref lease. A pending command only accepts its own destination.
 
 ### Interrupted publication
 

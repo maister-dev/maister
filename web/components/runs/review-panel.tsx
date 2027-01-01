@@ -14,6 +14,8 @@ import clsx from "clsx";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
+import { TextField } from "@/components/ui/text-field";
+import { branchNameSchema } from "@/lib/git-ref-names";
 import {
   DiffView,
   type PreparedFile,
@@ -226,12 +228,21 @@ export function ReviewPanel({
   const t = useTranslations("run");
   const tWorkbench = useTranslations("workbench");
   const tGit = useTranslations("workbenchGit.errors");
+  const tPublish = useTranslations("workbenchGit.publish");
   const tContinuation = useTranslations("workbenchGit.continuation");
   const router = useRouter();
   const [selectedMode, setMode] = useState<PromotionMode>(promotionMode);
   const mode = continuation ? promotionMode : selectedMode;
   const publishesBranch = promotionMode === "publish_branch";
+  const [freshName, setFreshName] = useState<{ runId: string; value: string } | null>(null);
+  const freshBranchName = freshName?.runId === runId && reviewedSource && !continuation &&
+    (publishesBranch || mode === "pull_request") ? freshName.value : undefined;
+  const nameError = freshBranchName === undefined ? null
+    : !branchNameSchema.safeParse(freshBranchName).success ? t("invalidFreshBranch")
+    : freshBranchName === targetBranch || freshBranchName === baseBranch
+      ? tGit("protected_publication_target") : null;
   const needsPushConsent =
+    freshBranchName !== undefined ||
     !!continuation ||
     (!!reviewedSource && !publishesBranch && deliveryPolicy.push === "never");
   const [approvedPush, setApprovedPush] = useState<string | null>(null);
@@ -242,9 +253,10 @@ export function ReviewPanel({
     reviewedTargetCommit,
     reviewedSource?.fingerprint,
     reviewedSource?.head,
+    freshBranchName,
     continuation,
   ]);
-  const awaitingConsent = needsPushConsent && approvedPush !== pushKey;
+  const awaitingConsent = needsPushConsent && (approvedPush !== pushKey || !!nameError);
   const [busy, setBusy] = useState(false);
   const [promotionSlow, setPromotionSlow] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -282,6 +294,7 @@ export function ReviewPanel({
     mode,
     reviewedTargetCommit,
     reviewedSource,
+    freshBranchName,
     continuation,
     canPromote,
     reviewReady: readinessReady,
@@ -368,6 +381,21 @@ export function ReviewPanel({
       } | null;
 
       const reason = data?.details?.reason;
+
+      if (reason === "fresh_branch_required" && reviewedSource && !continuation) {
+        setFreshName({ runId, value: "" });
+        setApprovedPush(null);
+        setError(tGit(reason));
+
+        return;
+      }
+
+      if (reason === "protected_publication_target" || reason === "public_name_fixed") {
+        setApprovedPush(null);
+        setError(tGit(reason));
+
+        return;
+      }
 
       if (reason === "workspace_protocol_unsupported") {
         setError(t("addressedDeliveryUnsupported"));
@@ -756,8 +784,26 @@ export function ReviewPanel({
             />
           ) : null}
 
+          {freshBranchName !== undefined ? (
+            <TextField
+              inputTestId="review-fresh-branch"
+              label={tPublish("name")}
+              value={freshBranchName}
+              maxLength={255}
+              isRequired
+              isDisabled={busy}
+              isInvalid={!!freshBranchName && !!nameError}
+              errorMessage={freshBranchName ? nameError : null}
+              onChange={(value) => {
+                setApprovedPush(null);
+                setFreshName({ runId, value });
+              }}
+            />
+          ) : null}
+
           {needsPushConsent ? (
             <CheckboxField
+              isDisabled={busy || !!nameError}
               isSelected={!awaitingConsent}
               testId="review-push-consent"
               onChange={(checked) => setApprovedPush(checked ? pushKey : null)}
@@ -777,6 +823,11 @@ export function ReviewPanel({
                       })
                     : null}
                 </>
+              ) : freshBranchName !== undefined ? (
+                nameError ? tPublish("reviewRequired") :
+                  t(mode === "pull_request" ? "addressedFreshPr" : "addressedFreshBranch", {
+                    branch: freshBranchName, head: reviewedSource?.head.slice(0, 12) ?? "", target: targetBranch ?? "",
+                  })
               ) : mode === "pull_request" ? (
                 t("addressedPushPr")
               ) : (

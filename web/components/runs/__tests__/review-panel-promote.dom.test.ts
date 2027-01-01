@@ -337,6 +337,41 @@ describe("Supervisor delivery from a local-only run", () => {
   };
 
   it.each(["publish_branch", "pull_request"] as const)(
+    "requires a newly confirmed public name after a refused addressed %s creation",
+    async (mode) => {
+      refuseWith({ code: "CONFLICT", details: { reason: "fresh_branch_required" } });
+      render(mode, { reviewedSource });
+      await promote();
+      const branch = byTestId("review-fresh-branch");
+      const consent = byTestId("review-push-consent")?.querySelector("input");
+
+      expect(document.body.textContent).toContain("workbenchGit.errors.fresh_branch_required");
+      if (!(branch instanceof HTMLInputElement) || !consent) throw new Error("Missing branch review");
+      const edit = async (value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(branch, value);
+        branch.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+      await edit("main");
+      await promote();
+      await edit("review/alternate");
+      await act(async () => consent.click());
+      await edit("review/final");
+      expect(consent.checked).toBe(false);
+      await promote();
+      expect(fetch).toHaveBeenCalledOnce();
+      await act(async () => consent.click());
+      await promote();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1]?.[1]?.body))).toMatchObject({
+        freshBranchName: "review/final", reviewedSource,
+        ...(mode === "pull_request" ? { reviewedTargetCommit: "deadbeefcafe0123" } : {}),
+      });
+      expect(consent.checked).toBe(false);
+    },
+  );
+
+  it.each(["publish_branch", "pull_request"] as const)(
     "binds addressed %s to fresh source and explicit existing-branch consent",
     async (mode) => {
       const continuation = {

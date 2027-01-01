@@ -71,6 +71,7 @@ export type PromoteRunInput = {
   mode?: LegacyPromotionMode;
   deliveryPolicyOverride?: DeliveryPolicyOverride;
   targetBranch?: string;
+  freshBranchName?: string;
   reviewedTargetCommit?: string;
   reviewedSource?: ReviewedPromotionSource;
   allowTargetDrift?: boolean;
