@@ -3,12 +3,16 @@ import "server-only";
 import type { ProjectRole } from "@/lib/db/schema";
 import type { Db } from "@/lib/execution-host/db";
 
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 
 import { projectRolesForActions } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure, isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
 import { runs, tasks } from "@/lib/db/schema";
-import { acceptedCorrectionSql, primaryAttemptOrder } from "@/lib/tasks/primary-execution";
+import {
+  acceptedCorrectionSql,
+  primaryAttemptOrder,
+  primaryExecutionFilterSql,
+} from "@/lib/tasks/primary-execution";
 
 export async function isLatestPrimaryRunForTask(
   db: Db,
@@ -22,7 +26,7 @@ export async function isLatestPrimaryRunForTask(
     .from(runs)
     .where(and(
       eq(runs.taskId, taskId),
-      sql`((${runs.executionRole} = 'primary' AND ${runs.primaryAttemptNumber} IS NOT NULL) OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
+      primaryExecutionFilterSql(),
     ))
     .orderBy(...primaryAttemptOrder)
     .limit(1);

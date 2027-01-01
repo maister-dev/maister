@@ -290,7 +290,7 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
         : "unknown";
 
       if (result === "rejected" || result === "unchanged") {
-        log.info({ remote, remoteBranch }, "[FIX:AA04] received definitive branch creation rejection");
+        log.info({ remote, remoteBranch }, "received definitive branch creation rejection");
         throw new GitPushRejectedError("The remote refused to create the reviewed branch", {
           cause: asError(err), canForce: false, retryHint: "Check the destination and choose a fresh branch name.",
         });

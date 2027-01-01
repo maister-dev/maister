@@ -7,6 +7,10 @@ import pino from "pino";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
+  assertClosingReferenceMatches,
+  closingReferenceForRun,
+} from "@/lib/tasks/external-source/service";
+import {
   getPrState,
   selectPrAdapter,
   type CreateOrUpdatePrArgs,
@@ -137,7 +141,9 @@ export async function preflightedPrAdapter(args: {
 /** Pin both the Git and provider reads to the publication the operator selected. */
 export async function createPublicationPullRequest(input: {
   adapter: PrAdapter;
-  request: CreateOrUpdatePrArgs;
+  request: Omit<CreateOrUpdatePrArgs, "beforeWrite">;
+  run: { id: string; taskId: string | null };
+  closingReference: string | null;
   database: ExecutionDb;
   workspaceId: string;
   worktreePath: string;
@@ -147,9 +153,28 @@ export async function createPublicationPullRequest(input: {
   authorize: () => Promise<void>;
 }): Promise<PrResult> {
   const { adapter, request, source } = input;
+  // Reuse leaves an existing PR untouched. Only creation applies generated text.
+  const confirmClosingReference = async (): Promise<void> => {
+    if (!input.closingReference) return;
+    assertClosingReferenceMatches(
+      input.closingReference,
+      await closingReferenceForRun(
+        input.database,
+        input.run,
+        input.project ?? {},
+      ),
+    );
+  };
 
   // Pre-ADR-257 publications have no source witness. A correction always requires one.
-  if (!source) return adapter.createOrUpdatePr(request);
+  if (!source)
+    return adapter.createOrUpdatePr({
+      ...request,
+      beforeWrite: async () => {
+        await input.authorize();
+        await confirmClosingReference();
+      },
+    });
   if (source.branch !== request.sourceBranch || source.remote !== request.remote) throw publicationMismatch();
   const revalidate = async (): Promise<void> => {
     const [local, published] = await Promise.all([
@@ -170,7 +195,12 @@ export async function createPublicationPullRequest(input: {
 
   await revalidate();
   const pr = await adapter.createOrUpdatePr({
-    ...request, expectedHead: source.head, beforeWrite: revalidate,
+    ...request,
+    expectedHead: source.head,
+    beforeWrite: async () => {
+      await revalidate();
+      await confirmClosingReference();
+    },
   });
 
   await revalidate();

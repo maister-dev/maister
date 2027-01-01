@@ -609,7 +609,7 @@ export async function exportWorkbenchBranch(
 
         if (review !== args.publicationReview) {
           log.warn({ runId, workspaceId: workspace.id, attemptId: claim.attemptId },
-            "[FIX:Y02] refused stale correction publication");
+            "refused stale correction publication");
           throw staleReview();
         }
       }

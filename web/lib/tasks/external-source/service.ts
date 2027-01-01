@@ -15,11 +15,14 @@ import { projects, runResults, runs, taskExternalSources, tasks } from "@/lib/db
 import { MaisterError } from "@/lib/errors";
 import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
 import { recordTaskActivity } from "@/lib/social/activity";
-import { evaluateAgentTaskResultEvidence } from "@/lib/tasks/completion-evidence";
+import {
+  evaluateAgentTaskResultEvidence,
+  ownsTaskTargetRevision,
+} from "@/lib/tasks/completion-evidence";
 import {
   acceptedCorrectionSql,
+  findCompetingOrdinaryReservation,
   getLatestPrimaryRun,
-  isPrimaryExecutionRun,
 } from "@/lib/tasks/primary-execution";
 
 const log = pino({
@@ -334,29 +337,46 @@ export async function closingReferenceForRun(
   const source = sources.get(run.taskId) ?? null;
 
   if (!source) return null;
-  const [snapshot] = await db
-    .select({
-      id: runs.id,
-      runKind: runs.runKind,
-      executionRole: runs.executionRole,
-      supersededByCorrection: acceptedCorrectionSql(),
-      deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
-      resultContract: runs.resultContract,
-    })
-    .from(runs)
-    .where(eq(runs.id, run.id));
-
-  if (!snapshot || snapshot.supersededByCorrection || !isPrimaryExecutionRun(snapshot)) {
-    return null;
-  }
-
   const latestPrimary = await getLatestPrimaryRun(run.taskId, db);
 
-  if (!latestPrimary || latestPrimary.id !== run.id) {
+  if (!latestPrimary || latestPrimary.id !== run.id) return null;
+  const [authority] = await db
+    .select({
+      targetRevision: tasks.targetRevision,
+      supersededByCorrection: acceptedCorrectionSql(),
+    })
+    .from(runs)
+    .innerJoin(tasks, eq(tasks.id, runs.taskId))
+    .where(and(eq(runs.id, run.id), eq(tasks.id, run.taskId)));
+
+  if (!authority || authority.supersededByCorrection) return null;
+  const ownsTarget = ownsTaskTargetRevision(
+    latestPrimary,
+    authority.targetRevision,
+  );
+
+  if (
+    !ownsTarget ||
+    (await findCompetingOrdinaryReservation(
+      db,
+      run.taskId,
+      latestPrimary.taskLaunchIntentId,
+    ))
+  ) {
+    log.debug(
+      {
+        runId: run.id,
+        taskId: run.taskId,
+        reason: ownsTarget
+          ? "competing_reservation"
+          : "target_revision_changed",
+      },
+      "[FIX] skipped obsolete issue closing reference",
+    );
     return null;
   }
 
-  if (snapshot.resultContract?.kind === "agent_task") {
+  if (latestPrimary.resultContract?.kind === "agent_task") {
     const [newestResult] = await db
       .select({
         revision: runResults.revision,
@@ -371,7 +391,7 @@ export async function closingReferenceForRun(
 
     const check = evaluateAgentTaskResultEvidence({
       id: run.id,
-      resultContract: snapshot.resultContract,
+      resultContract: latestPrimary.resultContract,
       newestResult: newestResult ?? null,
     });
 
@@ -383,6 +403,19 @@ export async function closingReferenceForRun(
   return githubClosingReference({
     source,
     projectGithubHost: projectGithubHost(project),
-    resolvesTask: snapshotResolvesTask(snapshot.deliveryPolicySnapshot),
+    resolvesTask: snapshotResolvesTask(latestPrimary.deliveryPolicySnapshot),
   });
+}
+
+export function assertClosingReferenceMatches(
+  expected: string,
+  current: string | null,
+): void {
+  if (expected !== current) {
+    throw new MaisterError(
+      "CONFLICT",
+      "The linked issue or task resolution changed. Refresh the pull request form.",
+      { details: { reason: "closing_reference_changed" } },
+    );
+  }
 }

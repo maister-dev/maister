@@ -17,7 +17,10 @@ import {
   assertTaskLaunchRecoveryTokenAuthority,
   taskLaunchTokenActorUserId,
 } from "./launch-token";
-import { lockTaskLaunchReservation } from "./launch-locks";
+import {
+  lockTaskLaunchProject,
+  lockTaskLaunchReservation,
+} from "./launch-locks";
 import { emitTaskLaunchChanged } from "./launch-events";
 import {
   taskLaunchHostSelection,
@@ -269,6 +272,7 @@ export function hostRestartTaskLaunchRecoveryAuthority(
     [recoveryAuthority]: true,
     actor: { type: "system", id: null },
     assert: async (db, projectId) => {
+      await lockTaskLaunchProject(db, projectId);
       const witness = await findHostRestartRecovery(db, {
         runId,
         assignmentId,
@@ -310,8 +314,16 @@ export async function prepareTaskLaunchRecovery(
   }
   if (!navigation.taskId || !navigation.projectId)
     return { kind: "unresumable" };
+  await lockTaskLaunchProject(db, navigation.projectId);
   await authority.assert(db, navigation.projectId);
   await lockTaskLaunchReservation(db, navigation.taskId);
+  // Canonical lock order: projects -> lockTaskLaunchReservation -> workspaces -> runs.
+  await db
+    .select({ id: workspaces.id })
+    .from(workspaces)
+    .where(eq(workspaces.runId, runId))
+    .orderBy(asc(workspaces.id))
+    .for("update");
   const [run] = await db
     .select()
     .from(runs)

@@ -34,12 +34,15 @@ import {
   projects,
   runs,
   scratchRuns,
+  taskExternalSources,
+  tasks,
   users,
   workspaces,
 } from "@/lib/db/schema";
 import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { promoteRun } from "@/lib/runs/promote";
 import { loadGitState } from "@/lib/workbench-git/read-model";
+import { openPullRequest } from "@/lib/workbench-git/service";
 import { operationalContractFixture } from "@/test-support/operational-agent";
 import { expectWebPostReceipt } from "@/test-support/web-api-contract";
 import {
@@ -64,10 +67,45 @@ import {
   workspaceRow,
 } from "@/test-support/workbench-git-seed";
 
+const remoteBranchHeadRef = vi.hoisted(() => ({
+  impl: null as
+    | null
+    | ((
+        ...args: Parameters<
+          typeof import("@/lib/worktree/remotes").remoteBranchHead
+        >
+      ) => ReturnType<
+        typeof import("@/lib/worktree/remotes").remoteBranchHead
+      >),
+  fn: vi.fn(
+    (
+      ...args: Parameters<
+        typeof import("@/lib/worktree/remotes").remoteBranchHead
+      >
+    ) => {
+      if (!remoteBranchHeadRef.impl) {
+        throw new Error("remoteBranchHead actual implementation not loaded");
+      }
+
+      return remoteBranchHeadRef.impl(...args);
+    },
+  ),
+}));
+
+vi.mock("@/lib/worktree/remotes", async (orig) => {
+  const actual = await orig<typeof import("@/lib/worktree/remotes")>();
+
+  remoteBranchHeadRef.impl = actual.remoteBranchHead;
+
+  return { ...actual, remoteBranchHead: remoteBranchHeadRef.fn };
+});
+
 vi.mock("@/lib/worktree", async (orig) => {
   const actual = await orig<typeof import("@/lib/worktree")>();
 
-  return { ...actual, remoteBranchHead: vi.fn(actual.remoteBranchHead) };
+  remoteBranchHeadRef.impl ??= actual.remoteBranchHead;
+
+  return { ...actual, remoteBranchHead: remoteBranchHeadRef.fn };
 });
 
 let db: StartedPostgresTestDb["db"];
@@ -480,6 +518,66 @@ describe("publish branch delivery", () => {
     expect(body).toMatchObject({ details: { reason: "json_body_too_large" } });
     expectWebPostReceipt("/api/runs/{runId}/export-branch", response, body);
     expect((await workspaceRow(db, run.workspaceId)).publishedBranch).toBeNull();
+  });
+
+  it("rechecks a generated closing reference after provider lookup for a retained failed Run", async () => {
+    const run = await seeded({ status: "Failed" });
+    const taskId = run.taskId;
+
+    if (!taskId) throw new Error("Expected a task-backed Run");
+    await commitFile(
+      run.worktree,
+      "retained.txt",
+      "retained",
+      "failed attempt",
+    );
+    await publish(run.runId);
+    await db
+      .update(projects)
+      .set({ provider: "github", repoUrl: "https://github.com/acme/app.git" })
+      .where(eq(projects.id, run.projectId));
+    await db.insert(taskExternalSources).values({
+      id: crypto.randomUUID(),
+      projectId: run.projectId,
+      taskId,
+      sourceKind: "github",
+      sourceInstance: "github.com",
+      scopeKey: "acme/app",
+      externalId: "42",
+      externalKey: "#42",
+      externalUrl: "https://github.com/acme/app/issues/42",
+      origin: "manual",
+      createdByActorType: "user",
+    });
+    const adapters = await import("@/lib/workbench-git/pull-request");
+    const preflight = vi
+      .spyOn(adapters, "preflightedPrAdapter")
+      .mockResolvedValue({
+        preflight: async () => undefined,
+        createOrUpdatePr: async (request) => {
+          expect(request.body).toContain("Closes acme/app#42");
+          await db
+            .update(tasks)
+            .set({ targetRevision: 1, targetSource: "explicit" })
+            .where(eq(tasks.id, taskId));
+          await request.beforeWrite?.();
+          throw new Error(
+            "A stale closing reference reached the provider write",
+          );
+        },
+      });
+
+    try {
+      await expect(
+        openPullRequest(run.runId, {}, { origin: "http://localhost" }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "closing_reference_changed" },
+      });
+      expect((await workspaceRow(db, run.workspaceId)).prUrl).toBeNull();
+    } finally {
+      preflight.mockRestore();
+    }
   });
 
   it("refuses a disallowed workbench PR target or strategy before provider preflight", async () => {
@@ -1381,8 +1479,73 @@ describe("publish under a public branch name", () => {
         { sessionUser: { id: "user-1" }, authorize: async () => undefined },
         db,
       );
-    return { provider, git, promote, runId, workspaceId, prior, candidate, remoteBranch, initialReview, confirmation, path, prUrl };
+    return {
+      provider,
+      git,
+      promote,
+      projectId: pred.projectId,
+      runId,
+      workspaceId,
+      prior,
+      candidate,
+      remoteBranch,
+      initialReview,
+      confirmation,
+      path,
+      prUrl,
+    };
   }
+
+  it("refuses a continuation when delivery policy changes during the final remote target read", async () => {
+    const {
+      provider,
+      git,
+      promote,
+      projectId,
+      workspaceId,
+      prior,
+      remoteBranch,
+    } = await preparePrContinuation();
+    const push = vi.spyOn(git, "pushBranch");
+    const readPr = vi
+      .spyOn(provider, "readRecordedPullRequest")
+      .mockImplementationOnce(async () => {
+        vi.mocked(remoteBranchHead).mockImplementationOnce(async (args) => {
+          expect(args.branch).toBe("main");
+          const head = await remoteBranchHeadRef.impl!(args);
+
+          await db
+            .update(projects)
+            .set({
+              deliveryPolicyRestrictions: { allowedStrategies: ["merge"] },
+            })
+            .where(eq(projects.id, projectId));
+          return head;
+        });
+        return {
+          state: "open",
+          headSha: prior,
+          baseRef: "refs/heads/main",
+          headRef: `refs/heads/${remoteBranch}`,
+          isCrossRepository: false,
+        };
+      });
+
+    try {
+      await expect(promote("pull_request")).rejects.toMatchObject({
+        details: { reason: "delivery_policy_restricted" },
+      });
+      expect(push).not.toHaveBeenCalled();
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
+      expect(
+        (await workspaceRow(db, workspaceId)).branchDelivery
+          ?.continuationReceipt ?? null,
+      ).toBeNull();
+    } finally {
+      push.mockRestore();
+      readPr.mockRestore();
+    }
+  });
 
   it("refuses to push a continuation with ignored nested edits", async () => {
     const { provider, git, promote, prior, remoteBranch, path } = await preparePrContinuation();

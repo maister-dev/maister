@@ -13,6 +13,8 @@ import {
   runs as runsTable,
   scratchRuns as scratchRunsTable,
   taskExternalSources as taskExternalSourcesTable,
+  taskLaunchIntents as taskLaunchIntentsTable,
+  taskLaunchRequests as taskLaunchRequestsTable,
   tasks as tasksTable,
   workspaces as workspacesTable,
 } from "@/lib/db/schema";
@@ -77,6 +79,8 @@ type Tables = {
   tasks: Row[];
   // ADR-207: the task's binding feeds the PR body's closing reference.
   task_external_sources: Row[];
+  task_launch_intents: Row[];
+  task_launch_requests: Row[];
 };
 
 function emptyTables(): Tables {
@@ -87,6 +91,8 @@ function emptyTables(): Tables {
     projects: [],
     tasks: [],
     task_external_sources: [],
+    task_launch_intents: [],
+    task_launch_requests: [],
   };
 }
 
@@ -99,6 +105,8 @@ function tableOf(t: unknown): keyof Tables {
   if (t === projectsTable) return "projects";
   if (t === tasksTable) return "tasks";
   if (t === taskExternalSourcesTable) return "task_external_sources";
+  if (t === taskLaunchIntentsTable) return "task_launch_intents";
+  if (t === taskLaunchRequestsTable) return "task_launch_requests";
   throw new Error("unknown table");
 }
 
@@ -295,7 +303,12 @@ function seedGithubFlowRun(
     currentStepId: "review-node",
     endedAt: null,
   });
-  dbState.tables.tasks.push({ id: "task-1", number: 5, title: "Ship it" });
+  dbState.tables.tasks.push({
+    id: "task-1",
+    number: 5,
+    title: "Ship it",
+    targetRevision: 0,
+  });
   dbState.tables.projects.push({
     id: "project-1",
     slug: "demo",

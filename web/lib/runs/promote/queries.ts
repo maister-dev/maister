@@ -171,7 +171,7 @@ export async function authorizePromotionEffect(
   await ctx.authorize(claim.run.projectId);
   log.debug(
     { runId: claim.run.id, attemptId: claim.attemptId, strategy: claim.policy.strategy },
-    "[FIX:R01] promotion effect authorized",
+    "promotion effect authorized",
   );
 }
 
@@ -186,7 +186,7 @@ export async function rejectFreshBranchPromotion(
   await markPromotionFailed(db, claim.workspace.id, claim.attemptId, { target: null, error: message });
   log.info({
     runId: claim.run.id, attemptId: claim.attemptId, commandId: claim.addressedCommand,
-  }, "[FIX:AB03] released refused branch creation");
+  }, "released refused branch creation");
   throw new MaisterError("CONFLICT", message, { cause, details: { reason: "fresh_branch_required" } });
 }
 

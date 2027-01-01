@@ -5,6 +5,7 @@ import type { Run } from "@/lib/db/schema";
 
 import pino from "pino";
 
+import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 import { isRetainedArchiveRef } from "../../../runtime/workspace-prepare";
 import type { projects, workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -60,42 +61,41 @@ export async function resolveReturnSeedCustody(args: {
 
   // F20: Delivered code requires an attributable merge/delivered commit SHA.
   // Never substitute `workspace.baseCommit`, which predates the Run's changes.
-  const observedMergedWithoutSha =
-    run.status === "Done" &&
-    workspace?.promotionState === "done" &&
-    workspace.prState === "merged" &&
-    !run.mergeCommitSha &&
-    !workspace.prMergeCommitSha;
-
   if (
     run.status === "Done" &&
     workspace?.promotionState === "done" &&
-    (run.mergeCommitSha || workspace.prMergeCommitSha)
+    (workspace.promotionMode === "rebase_merge" ||
+      workspace.prState === "merged" ||
+      run.mergeCommitSha ||
+      workspace.prMergeCommitSha)
   ) {
-    const deliveredSha = run.mergeCommitSha ?? workspace.prMergeCommitSha ?? null;
+    // Rebase can rewrite the checkout's commits on a temporary integration
+    // branch. For a PR, promotedHeadSha instead identifies the source head.
+    const rebased =
+      workspace.promotionMode === "rebase_merge" &&
+      workspace.prState !== "merged";
+    const deliveredSha = (rebased
+      ? run.promotedHeadSha
+      : run.mergeCommitSha ?? workspace.prMergeCommitSha)?.toLowerCase();
 
-    if (deliveredSha && /^[0-9a-f]{40,64}$/i.test(deliveredSha)) {
+    if (deliveredSha && GIT_OBJECT_ID.test(deliveredSha)) {
       return {
         seedKind: "delivered_base",
         seedReady: true,
-        verifiedSeedSha: deliveredSha.toLowerCase(),
+        verifiedSeedSha: deliveredSha,
         preservedSnapshotRef: null,
         blockers: [],
         hasDirtyWorktree: false,
       };
     }
-  }
-
-  if (observedMergedWithoutSha) {
-    // R10 / F20: Never fall back to pre-merge local worktree or archivedBranch
-    // when a merged PR lacks an attributable merge commit SHA.
     log.warn(
       {
         runId: run.id,
-        workspaceId: workspace?.id ?? null,
+        workspaceId: workspace.id,
+        promotionMode: workspace.promotionMode,
         reason: "delivered_commit_unattributable",
       },
-      "return seed custody refused: merged PR lacks attributable merge commit SHA",
+      "[FIX] return seed custody refused because the delivered commit is unavailable",
     );
 
     return {
@@ -128,7 +128,7 @@ export async function resolveReturnSeedCustody(args: {
         runId: run.id,
         workspaceId: workspace.id,
         code: isMaisterError(error) ? error.code : "workspace_status_unavailable",
-      }, "[FIX:B07] host-owned return seed could not be verified");
+      }, "host-owned return seed could not be verified");
 
       return {
         seedKind: workspace.removedAt ? "preserved_snapshot" : "verified_head",

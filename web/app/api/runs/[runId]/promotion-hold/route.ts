@@ -12,6 +12,7 @@ import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
 import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import type { ExecutionDbTransaction } from "@/lib/execution-host/db";
 import { evaluationParticipants, evaluationStudies, runs } from "@/lib/db/schema";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
@@ -69,7 +70,7 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   }
 
   log.error(
-    { runId, err: err instanceof Error ? err.message : String(err) },
+    { runId, ...queryErrorDiagnostics(err) },
     "run promotion-hold API error",
   );
 
@@ -158,10 +159,10 @@ export async function PUT(
     // schema or force body parsing via a validation error (mirrors settings PATCH).
     const user = await requireActiveSession();
 
+    assertInteractiveLaunchOrigin(req);
+
     const db = getDb();
     const projectId = await loadAndAuthorizeRunProjectId(db, runId, user.id);
-
-    assertInteractiveLaunchOrigin(req);
 
     let body: z.infer<typeof putBodySchema>;
 
@@ -171,10 +172,7 @@ export async function PUT(
       );
     } catch (err) {
       if (isMaisterError(err)) throw err;
-      throw new MaisterError(
-        "CONFIG",
-        `invalid PUT body: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new MaisterError("CONFIG", "Invalid promotion hold request");
     }
 
     // Idempotent: a re-PUT overwrites the reason but keeps source:'user'.
@@ -236,10 +234,10 @@ export async function DELETE(
   try {
     const user = await requireActiveSession();
 
+    assertInteractiveLaunchOrigin(req);
+
     const db = getDb();
     const projectId = await loadAndAuthorizeRunProjectId(db, runId, user.id);
-
-    assertInteractiveLaunchOrigin(req);
 
     // Clears a user/system/launch hold atomically under runs FOR UPDATE so an
     // evaluation_study hold cannot race into place between check and clear (S05).

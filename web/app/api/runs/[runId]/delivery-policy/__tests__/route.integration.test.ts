@@ -610,4 +610,25 @@ Ship cleanly.
       await rm(pkgRoot, { recursive: true, force: true });
     }
   });
+
+  it("enforces same-origin CSRF check before DB lookup (403 even for unknown run)", async () => {
+    sessionRef.value = { user: { id: fx.memberId } };
+    const { PATCH } = await import("../route");
+
+    for (const badOrigin of [null, "https://evil.example"]) {
+      const res = await PATCH(
+        new NextRequest("http://localhost/api/runs/missing-run/delivery-policy", {
+          method: "PATCH",
+          headers: {
+            "content-type": "application/json",
+            ...(badOrigin === null ? {} : { origin: badOrigin }),
+          },
+          body: JSON.stringify(partial),
+        }),
+        { params: Promise.resolve({ runId: randomUUID() }) },
+      );
+
+      expect(res.status).toBe(403);
+    }
+  });
 });

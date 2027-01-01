@@ -102,7 +102,7 @@ export async function loadApprovedReturnForCorrectionsPromptBlock(
       value: retained.value,
     }) !== returnContext.priorResultSha256) {
       log.warn({ runId: run.id, predecessorRunId: returnContext.predecessorRunId },
-        "[FIX:DAC-09] retained result no longer matches the accepted correction");
+        "retained result no longer matches the accepted correction");
       throw new MaisterError("CONFLICT", "The reviewed predecessor result changed or is unavailable", {
         details: { reason: "retained_result_changed" },
       });

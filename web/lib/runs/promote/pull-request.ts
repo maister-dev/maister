@@ -402,10 +402,12 @@ export async function promotePullRequestSideEffect(args: {
     });
 
     // A promotion opens a ready PR; a draft is the panel's Open PR choice.
-    const body = prBody(
-      claim,
-      await closingReferenceForRun(db, claim.run, project ?? {}),
+    const closingReference = await closingReferenceForRun(
+      db,
+      claim.run,
+      project ?? {},
     );
+    const body = prBody(claim, closingReference);
 
     if (claim.run.runKind === "scratch")
       await assertNativeProjectPublication(() => db, claim.run);
@@ -414,6 +416,7 @@ export async function promotePullRequestSideEffect(args: {
 
     const pr = await createPublicationPullRequest({
       adapter, source, authorize, project,
+      run: claim.run, closingReference,
       database: db, workspaceId: workspace.id, worktreePath,
       fence: { kind: "promotion", attemptId: claim.attemptId },
       request: {
@@ -624,7 +627,7 @@ export async function finalizePullRequest(args: {
     if (changedPr && ws.prUrl)
       log.info(
         { runId, previousPrNumber: ws.prNumber, prNumber: pr.number },
-        "[FIX:W08] tracking replacement pull request",
+        "tracking replacement pull request",
       );
     if (args.publication) {
       await recordPublished({

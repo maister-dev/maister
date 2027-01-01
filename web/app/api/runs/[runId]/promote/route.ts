@@ -101,6 +101,7 @@ export async function POST(
 
   try {
     const sessionUser = await requireActiveSession();
+    assertInteractiveLaunchOrigin(req);
     const auth = await authorizeProjectScratchRun(
       getDb(),
       runId,
@@ -113,7 +114,6 @@ export async function POST(
       throw unavailableScratchRun();
     }
 
-    assertInteractiveLaunchOrigin(req);
     // Parsed AFTER auth + visibility gates — unauthorized or unavailable runs
     // fail closed before body schema errors leak run existence.
     let body: PromoteBody;
@@ -125,10 +125,7 @@ export async function POST(
     } catch (err) {
       if (isMaisterError(err)) throw err;
       return errorResponse(
-        new MaisterError(
-          "CONFIG",
-          `invalid POST body: ${(err as Error).message}`,
-        ),
+        new MaisterError("CONFIG", "Invalid promote request"),
       );
     }
 

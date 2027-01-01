@@ -8,6 +8,10 @@ import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import { completeTaskFromConfirmedMerge } from "@/lib/services/task-completion";
+import {
+  primaryAttemptOrderSql,
+  primaryExecutionFilterSql,
+} from "@/lib/tasks/primary-execution";
 
 const log = pino({
   name: "reconcile-merged-completion",
@@ -50,15 +54,8 @@ export async function reconcileMergedTaskCompletion(
     JOIN LATERAL (
       SELECT r.id FROM runs r
       WHERE r.task_id = t.id
-        AND (
-          (r.execution_role = 'primary' AND r.primary_attempt_number IS NOT NULL)
-          OR (r.execution_role IS NULL AND r.run_kind = 'flow')
-        )
-      ORDER BY
-        CASE WHEN r.execution_role = 'primary' AND r.primary_attempt_number IS NOT NULL THEN 0 ELSE 1 END,
-        r.primary_attempt_number DESC NULLS LAST,
-        r.started_at DESC,
-        r.id DESC
+        AND ${primaryExecutionFilterSql("r")}
+      ORDER BY ${primaryAttemptOrderSql("r")}
       LIMIT 1
     ) newest ON true
     JOIN workspaces w ON w.run_id = newest.id

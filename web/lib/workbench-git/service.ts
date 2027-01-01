@@ -25,7 +25,10 @@ import {
   reviveWorktreeForWorkspace,
   type ReviveSource,
 } from "@/lib/runs/revive-worktree";
-import { closingReferenceForRun } from "@/lib/tasks/external-source/service";
+import {
+  assertClosingReferenceMatches,
+  closingReferenceForRun,
+} from "@/lib/tasks/external-source/service";
 import { WORKTREE_TTL_RUN_STATUSES } from "@/lib/runs/run-status-sets";
 import { worktreePresence } from "@/lib/workbench-git/presence";
 import {
@@ -743,13 +746,8 @@ export async function openPullRequest(
     await authorize();
     const closingReference = await closingReferenceForRun(git.db(), ctx.run, ctx.project);
 
-    if (input.closingReference !== undefined && input.closingReference !== closingReference) {
-      throw new MaisterError(
-        "CONFLICT",
-        "The linked issue or task resolution changed. Refresh the pull request form.",
-        { details: { reason: "closing_reference_changed" } },
-      );
-    }
+    if (input.closingReference !== undefined)
+      assertClosingReferenceMatches(input.closingReference, closingReference);
     const defaults = pullRequestDefaults({
       run: ctx.run,
       internalBranch: workspace.branch,
@@ -767,8 +765,18 @@ export async function openPullRequest(
       ? defaults.body
       : [input.body, input.closingReference].filter(Boolean).join("\n\n");
     const pr = await createPublicationPullRequest({
-      adapter, source, authorize, project: ctx.project,
-      database: git.db(), workspaceId: workspace.id, worktreePath: workspace.worktreePath,
+      adapter,
+      source,
+      authorize,
+      project: ctx.project,
+      run: ctx.run,
+      closingReference:
+        input.body === undefined
+          ? closingReference
+          : (input.closingReference ?? null),
+      database: git.db(),
+      workspaceId: workspace.id,
+      worktreePath: workspace.worktreePath,
       fence: { kind: "lifecycle", attemptId: claim.attemptId },
       request: {
         repoPath: workspace.parentRepoPath,

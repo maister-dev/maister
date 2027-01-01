@@ -11,6 +11,7 @@ import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { isTaskResolutionFrozen, lockOwningWorkspaceForUpdate } from "@/lib/runs/promote/workspace-lock";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { isJsonBodyTooLargeError, readBoundedJson } from "@/lib/http/bounded-json";
@@ -75,7 +76,7 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   }
 
   log.error(
-    { runId, err: err instanceof Error ? err.message : String(err) },
+    { runId, ...queryErrorDiagnostics(err) },
     "run delivery policy API error",
   );
 
@@ -171,6 +172,8 @@ export async function PATCH(
   try {
     const user = await requireActiveSession();
 
+    assertInteractiveLaunchOrigin(req);
+
     const db = getDb();
     const [row] = await db
       .select({
@@ -194,7 +197,6 @@ export async function PATCH(
       await requireProjectAction(row.projectId, "promoteRun");
     }
 
-    assertInteractiveLaunchOrigin(req);
     let body: z.infer<typeof patchBodySchema>;
 
     try {
@@ -203,10 +205,7 @@ export async function PATCH(
       );
     } catch (err) {
       if (isMaisterError(err)) throw err;
-      throw new MaisterError(
-        "CONFIG",
-        `invalid PATCH body: ${err instanceof Error ? err.message : String(err)}`,
-      );
+      throw new MaisterError("CONFIG", "Invalid delivery policy request");
     }
 
     if (body.action === "set_task_resolution") {

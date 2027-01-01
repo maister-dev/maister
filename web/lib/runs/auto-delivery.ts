@@ -403,12 +403,25 @@ export async function deliverRunIfAutoReady(
       "auto delivery settled",
     );
   } catch (err) {
+    const reason = isMaisterError(err)
+      ? String(err.details?.reason ?? err.code)
+      : "CRASH";
+
+    log.warn(
+      {
+        runId,
+        projectId,
+        strategy: run.deliveryPolicySnapshot.strategy,
+        code: isMaisterError(err) ? err.code : "CRASH",
+        reason,
+        errorType: err instanceof Error ? err.name : typeof err,
+      },
+      "auto delivery degraded to manual",
+    );
     await switchRunToManual({
       db,
       runId,
-      reason: isMaisterError(err)
-        ? String(err.details?.reason ?? err.code)
-        : "CRASH",
+      reason,
     });
   }
 }

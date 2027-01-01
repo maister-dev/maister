@@ -21,6 +21,8 @@ const log = pino({
   level: process.env.LOG_LEVEL ?? "info",
 });
 
+const NO_STORE_HEADERS = { "Cache-Control": "private, no-store" } as const;
+
 function safePreviewErrorDetails(
   details: Record<string, unknown> | undefined,
 ): Record<string, unknown> | undefined {
@@ -60,7 +62,7 @@ export async function POST(
           code: "CONFIG",
           message: `invalid body: ${parsed.error.issues.map((i) => i.message).join("; ")}`,
         },
-        { status: 422 },
+        { status: 422, headers: NO_STORE_HEADERS },
       );
     }
 
@@ -73,7 +75,7 @@ export async function POST(
 
     return NextResponse.json(preview, {
       status: 200,
-      headers: { "Cache-Control": "private, no-store" },
+      headers: NO_STORE_HEADERS,
     });
   } catch (err) {
     if (isMaisterError(err)) {
@@ -88,7 +90,7 @@ export async function POST(
           message: err.message,
           ...(details ? { details } : {}),
         },
-        { status: taskMutationStatus(err) },
+        { status: taskMutationStatus(err), headers: NO_STORE_HEADERS },
       );
     }
 
@@ -99,7 +101,7 @@ export async function POST(
 
     return NextResponse.json(
       { code: "CRASH", message: "internal error" },
-      { status: 500 },
+      { status: 500, headers: NO_STORE_HEADERS },
     );
   }
 }

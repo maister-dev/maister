@@ -18,6 +18,10 @@ import { admitsRecovery } from "./workspace-recovery-authority";
 import { admitsConversationCommand } from "./conversation-command-authority";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { assertDeliveryPolicyRestrictions } from "@/lib/runs/delivery-policy";
+import {
+  assertClosingReferenceMatches,
+  closingReferenceForRun,
+} from "@/lib/tasks/external-source/service";
 import { authorizedFlowPublication } from "@/lib/workbench-git/flow-publication-grant";
 import { claimedAfterNonDelivery, wasProvenUnsent } from "./outbound-command-continuity";
 import {
@@ -241,6 +245,14 @@ async function admitsWaitHeadObservation(
   return wait !== undefined;
 }
 
+// Both ledger-backed PR writers append a generated reference as the final
+// paragraph. Workbench's free-form human input never uses this command path.
+function generatedClosingReference(body: string): string | null {
+  const last = body.split("\n\n").at(-1);
+
+  return last?.startsWith("Closes ") ? last : null;
+}
+
 async function admitsWorkspacePublication(
   db: Db,
   input: AuthorityInput,
@@ -282,6 +294,8 @@ async function admitsWorkspacePublication(
   const [owner] = await db
     .select({
       attemptId: nodeAttempts.id,
+      taskId: runs.taskId,
+      provider: projects.provider,
       flowPublicationGrant: runs.flowPublicationGrant,
       flowRevisionId: runs.flowRevisionId,
       archivedAt: projects.archivedAt,
@@ -344,7 +358,21 @@ async function admitsWorkspacePublication(
       ),
     );
 
-  return claim !== undefined;
+  if (!claim) return false;
+  const closingReference =
+    command.action === "open_pr"
+      ? generatedClosingReference(command.body)
+      : null;
+
+  return (
+    !closingReference ||
+    closingReference ===
+      (await closingReferenceForRun(
+        db,
+        { id: input.assignment.runId, taskId: owner.taskId },
+        owner,
+      ))
+  );
 }
 
 async function admitsRetainedObject(
@@ -722,6 +750,7 @@ export async function admitsCommandEffect(
       .select({
         id: workspaces.id,
         actor: workspaces.promotionOwnerUserId,
+        taskId: runs.taskId,
         hasBranchContinuation: sql<boolean>`(${workspaces.branchDelivery}->>'continuationWitness') IS NOT NULL`,
         projectId: runs.projectId,
         status: runs.status,
@@ -758,11 +787,27 @@ export async function admitsCommandEffect(
           "promoteRun", "readRepoFiles",
         ]))) return false;
         const [project] = await tx.select({
+          provider: projects.provider,
+          repoUrl: projects.repoUrl,
           mainBranch: projects.mainBranch,
           restrictions: projects.deliveryPolicyRestrictions,
         }).from(projects).where(eq(projects.id, projectId));
 
         if (!project) return false;
+        const expected =
+          publication.pullRequest &&
+          generatedClosingReference(publication.pullRequest.body);
+
+        if (expected) {
+          assertClosingReferenceMatches(
+            expected,
+            await closingReferenceForRun(
+              tx,
+              { id: command.runId, taskId: claim.taskId },
+              project,
+            ),
+          );
+        }
         if (!project.restrictions) return true;
         // The launch snapshot cannot establish a reviewed override. A legacy
         // command without that evidence must not acquire a new restricted effect.

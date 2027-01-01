@@ -104,7 +104,7 @@ export async function verifyHostOwnedAttemptSeed(
       log.warn({
         workspaceId: ws.id, hostId: host.id,
         code: isMaisterError(error) ? error.code : "revision_unavailable",
-      }, "[FIX:DAC-09] candidate ref could not prove successor seed custody");
+      }, "candidate ref could not prove successor seed custody");
       if (isMaisterError(error) && error.code === "ACP_PROTOCOL") throw error;
     }
   }

@@ -1,8 +1,18 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
+import type {
+  DeliveryObligation,
+  StoredDeliveryPolicy,
+} from "@/lib/runs/delivery-policy";
 import type { BranchContinuationWitnessV1 } from "@/lib/workbench-git/branch-continuation";
+import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
+import type {
+  ContinuationPolicy,
+  ReturnExistingBranchOption,
+} from "./return-branch-heads";
+import type { ReturnFeedbackReference } from "./return-feedback";
+import type { AgentTaskReturnSeedKind } from "./return-seed";
 
 import { and, desc, eq } from "drizzle-orm";
 import pino from "pino";
@@ -11,35 +21,48 @@ import { z } from "zod";
 import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { resolveEffectiveProjectAgentProfile } from "@/lib/agents/project-instance-profile";
 import { retryDigest } from "@/lib/agents/retry-digest";
-import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import {
   agentProjectLinks,
   projects,
-  type Run,
-  runPublications,
   runResults,
   runs,
   tasks,
   workspaces,
 } from "@/lib/db/schema";
-import { isMaisterError, MaisterError } from "@/lib/errors";
-import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
-import { findActiveLocalHost, getHostById } from "@/lib/execution-host/hosts";
-import { readAddressedWorkspacePublicationTarget, resolveAddressedWorkspaceRevision } from "@/lib/execution-host/workspace-preparation";
-import { lockProjectReadGrant, lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { MaisterError } from "@/lib/errors";
 import { REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH } from "@/lib/review-comments/feedback-packet";
-import { MAX_FEEDBACK_IDS, previewCorrectionFeedback, type ReturnFeedbackReference } from "./return-feedback";
 import { computeRetainedResultDigest } from "@/lib/run-results/retained-result-digest";
-import { snapshotDeliveryObligation, type DeliveryObligation, type StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
-import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
+import { snapshotDeliveryObligation } from "@/lib/runs/delivery-policy";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
-import { loadTaskAgentAttachmentAdditionalMcpRefs, taskAgentAttachmentDigest } from "./agent-attachment-digest";
+import {
+  loadTaskAgentAttachmentAdditionalMcpRefs,
+  taskAgentAttachmentDigest,
+} from "./agent-attachment-digest";
 import { evaluateAttachmentTaskEligibility } from "./execution-target";
 import { taskLaunchHandoffSettingsPreview } from "./launch-intent";
 import { findCompetingOrdinaryReservation } from "./primary-execution";
-import { captureBranchContinuationWitness } from "./launch-continuation";
-import { isLatestPrimaryRunForTask } from "./return-eligibility";
-import { resolveReturnSeedCustody, type AgentTaskReturnSeedKind } from "./return-seed";
+import {
+  assertCurrentReturnSource,
+  authorizeAgentTaskReturnAccess,
+  authorizeReturnInTx,
+} from "./return-access";
+import {
+  continuationDelivery,
+  resolveReturnBranchContinuation,
+} from "./return-branch-heads";
+import { MAX_FEEDBACK_IDS, previewCorrectionFeedback } from "./return-feedback";
+import { resolveReturnSeedCustody } from "./return-seed";
+
+export {
+  assertCurrentReturnSource,
+  authorizeAgentTaskReturnAccess,
+  authorizeReturnInTx,
+} from "./return-access";
+export {
+  continuationDelivery,
+  observeRemoteBranchContinuationHeads,
+  type ReturnExistingBranchOption,
+} from "./return-branch-heads";
 
 const log = pino({
   name: "task-return-for-corrections",
@@ -59,19 +82,6 @@ export const returnPreviewBodySchema = z
     continueExistingBranch: z.boolean().optional(),
   })
   .strict();
-
-export type ReturnExistingBranchOption = Readonly<{
-  eligible: boolean;
-  remote: string;
-  remoteBranch: string;
-  prNumber: number | null;
-  prUrl: string | null;
-  baseBranch: string | null;
-  priorHeadSha: string | null;
-  unavailableReason: string | null;
-}>;
-
-type ContinuationPolicy = StoredDeliveryPolicy & { targetBranch: string };
 
 export type AgentTaskReturnPreview = Readonly<{
   runId: string;
@@ -115,177 +125,6 @@ export type AgentTaskReturnPreview = Readonly<{
   branchContinuation?: BranchContinuationWitnessV1 | null;
 }>;
 
-// Only a verified continuation pins a destination. Fresh corrections resolve
-// the current task, attachment and project layers at preview and acceptance.
-export function continuationDelivery(policy: ContinuationPolicy | undefined) {
-  return policy ? { targetBranch: policy.targetBranch, deliveryPolicy: policy } : {};
-}
-
-export async function observeRemoteBranchContinuationHeads(
-  db: Db,
-  args: {
-    project: typeof projects.$inferSelect;
-    workspace: typeof workspaces.$inferSelect;
-    publishedBranch: string;
-    targetBranch: string;
-  },
-): Promise<{
-  observedRemoteHead?: string;
-  expectedTargetCommit?: string;
-}> {
-  const { project, workspace, publishedBranch, targetBranch } = args;
-
-  if (
-    project.sourceKind !== "remote" &&
-    workspace.ownershipKind !== "host_owned"
-  ) {
-    return {};
-  }
-
-  let observedRemoteHead: string | undefined;
-  let expectedTargetCommit: string | undefined;
-
-  if (
-    workspace.ownershipKind === "host_owned" &&
-    !workspace.removedAt &&
-    workspace.executionWorkspaceId
-  ) {
-    try {
-      const targetObs = await readAddressedWorkspacePublicationTarget(
-        db,
-        workspace,
-        {
-          remoteId: project.id,
-          targetRef: `refs/heads/${publishedBranch}`,
-        },
-      );
-
-      if (targetObs.priorTarget) {
-        observedRemoteHead = targetObs.priorTarget;
-      }
-    } catch (error) {
-      log.debug(
-        {
-          projectId: project.id,
-          workspaceId: workspace.id,
-          code: isMaisterError(error) ? error.code : "workspace_probe_failed",
-        },
-        "addressed workspace publication target probe fell back to host ref resolution",
-      );
-    }
-  }
-
-  const hostId = workspace.executionHostId ?? project.defaultExecutionHostId;
-  const host = hostId
-    ? await getHostById(db, hostId)
-    : await findActiveLocalHost(db);
-
-  if (host) {
-    const transport = transportForExecutionHost(host);
-
-    if (!observedRemoteHead) {
-      try {
-        const remoteObs = await resolveAddressedWorkspaceRevision(
-          project.id,
-          publishedBranch,
-          undefined,
-          transport,
-        );
-
-        observedRemoteHead = remoteObs.commit;
-      } catch (error) {
-        log.warn(
-          {
-            projectId: project.id,
-            hostId: host.id,
-            code: isMaisterError(error) ? error.code : "remote_head_unavailable",
-          },
-          "existing-branch published head unavailable",
-        );
-      }
-    }
-
-    try {
-      const targetObs = await resolveAddressedWorkspaceRevision(
-        project.id,
-        targetBranch,
-        undefined,
-        transport,
-      );
-
-      expectedTargetCommit = targetObs.commit;
-    } catch (error) {
-      log.warn({
-        projectId: project.id,
-        hostId: host.id,
-        code: isMaisterError(error) ? error.code : "target_unavailable",
-      }, "[FIX:B04] existing-branch integration target unavailable");
-    }
-  }
-
-  return {
-    ...(observedRemoteHead ? { observedRemoteHead } : {}),
-    ...(expectedTargetCommit ? { expectedTargetCommit } : {}),
-  };
-}
-
-function unavailableReturnRun(): MaisterError {
-  return new MaisterError("PRECONDITION", "Run not found", {
-    details: { reason: "run_unavailable" },
-  });
-}
-
-export async function authorizeReturnInTx(
-  tx: Db,
-  principal: InteractiveTaskLaunchPrincipal,
-  projectId: string,
-  runId: string,
-): Promise<void> {
-  if (!await lockProjectWriteGrant(tx, projectId, principal.userId, ["editTask", "launchRun", "readRepoFiles"])) {
-    if (!await lockProjectReadGrant(tx, projectId, principal.userId)) throw unavailableReturnRun();
-    throw new MaisterError("UNAUTHORIZED", "Correction permissions are no longer available");
-  }
-  await authorizeRunKnowledgeDisclosure(tx, { kind: "user", userId: principal.userId }, runId);
-}
-
-/** Preflight the target before accepting input and recheck it on service entry. */
-export async function authorizeAgentTaskReturnAccess(
-  db: Db,
-  principal: InteractiveTaskLaunchPrincipal,
-  runId: string,
-): Promise<Pick<Run, "id" | "taskId" | "status"> & { projectId: string }> {
-  assertInteractiveTaskLaunchPrincipal(principal);
-  const [run] = await db
-    .select({
-      id: runs.id,
-      projectId: runs.projectId,
-      taskId: runs.taskId,
-      status: runs.status,
-      runKind: runs.runKind,
-    })
-    .from(runs)
-    .where(sharedRunById(runId));
-  const projectId = run?.projectId;
-
-  if (!projectId) throw unavailableReturnRun();
-  if (run.runKind === "scratch")
-    await assertScratchRunVisibleForActor(db, runId, principal.userId);
-
-  await db.transaction((tx) => authorizeReturnInTx(tx, principal, projectId, runId));
-
-  return { id: run.id, taskId: run.taskId, status: run.status, projectId };
-}
-
-export async function assertCurrentReturnSource(db: Db, taskId: string, runId: string): Promise<void> {
-  if (!(await isLatestPrimaryRunForTask(db, taskId, runId))) {
-    throw new MaisterError(
-      "CONFLICT",
-      "Only the latest primary run for a task can be returned for corrections",
-      { details: { reason: "not_latest_primary_run" } },
-    );
-  }
-}
-
 /**
  * ADR-255 / ADR-256 (P8/T40 / DAC-07): build an authorized, bounded, read-only
  * return-for-corrections preview without mutating state, launching, pushing,
@@ -317,10 +156,15 @@ export async function previewAgentTaskReturn(
     );
   }
 
-  const { projectId } = await authorizeAgentTaskReturnAccess(db, principal, input.runId);
-  const [run] = await db.select().from(runs).where(
-    and(sharedRunById(input.runId), eq(runs.projectId, projectId)),
+  const { projectId } = await authorizeAgentTaskReturnAccess(
+    db,
+    principal,
+    input.runId,
   );
+  const [run] = await db
+    .select()
+    .from(runs)
+    .where(and(sharedRunById(input.runId), eq(runs.projectId, projectId)));
 
   if (!run || !run.projectId || !run.taskId) {
     throw new MaisterError("PRECONDITION", "Run not found for return preview", {
@@ -408,7 +252,10 @@ export async function previewAgentTaskReturn(
     blockers.push("promotion_in_progress");
   }
 
-  if (workspace?.lifecycleOperationState === "claiming" || workspace?.gitRecoveryClaim) {
+  if (
+    workspace?.lifecycleOperationState === "claiming" ||
+    workspace?.gitRecoveryClaim
+  ) {
     blockers.push("seed_unpreserved");
   }
 
@@ -462,8 +309,12 @@ export async function previewAgentTaskReturn(
 
   blockers.push(...seed.blockers);
 
-  const { availableComments, selectedReferences, instructions, formattedFeedback } =
-    await previewCorrectionFeedback(db, run.id, task.id, parsed.data);
+  const {
+    availableComments,
+    selectedReferences,
+    instructions,
+    formattedFeedback,
+  } = await previewCorrectionFeedback(db, run.id, task.id, parsed.data);
 
   const deliverySnapshot =
     run.deliveryPolicySnapshot &&
@@ -475,142 +326,61 @@ export async function previewAgentTaskReturn(
     typeof deliverySnapshot.targetBranch === "string"
       ? deliverySnapshot.targetBranch
       : (task.targetBranch ?? project.mainBranch);
-  let branchContinuation: BranchContinuationWitnessV1 | null = null;
-  let existingBranchOption: ReturnExistingBranchOption | null = null;
 
-  if (obligation === "code_delivery" && workspace) {
-    const [latestPub] = await db
-      .select({
-        remoteName: runPublications.remoteName,
-        headRef: runPublications.headRef,
-        baseRef: runPublications.baseRef,
-        prNumber: runPublications.prNumber,
-        prUrl: runPublications.prUrl,
-      })
-      .from(runPublications)
-      .where(
-        and(
-          eq(runPublications.runId, run.id),
-          eq(runPublications.phase, "observed"),
-        ),
-      )
-      .orderBy(desc(runPublications.generation))
-      .limit(1);
+  const branchResolution = await resolveReturnBranchContinuation(db, {
+    project,
+    run,
+    workspace,
+    obligation,
+    priorTarget,
+    continueExistingBranch: parsed.data.continueExistingBranch,
+  });
+  const branchContinuation = branchResolution.branchContinuation;
+  let existingBranchOption = branchResolution.existingBranchOption;
 
-    const publishedRemote =
-      latestPub?.remoteName ?? workspace.publishedRemote ?? null;
-    const publishedBranch =
-      latestPub?.headRef.replace(/^refs\/heads\//, "") ??
-      workspace.publishedBranch ??
-      null;
-    const hasPublishedBranch = Boolean(
-      publishedRemote &&
-        publishedBranch &&
-        (latestPub || workspace.publishedAt),
-    );
-
-    if (hasPublishedBranch && publishedRemote && publishedBranch) {
-      // Review may have opened the PR against a different target from launch.
-      // Probe and continue the recorded publication against that exact base.
-      const targetBranch =
-        latestPub?.baseRef.replace(/^refs\/heads\//, "") ??
-        workspace.targetBranch ??
-        priorTarget;
-      const hostObs = await observeRemoteBranchContinuationHeads(db, {
-        project,
-        workspace,
-        publishedBranch,
-        targetBranch,
-      });
-
-      if (parsed.data.continueExistingBranch === true) {
-        branchContinuation = await captureBranchContinuationWitness(db, {
-          projectId: project.id,
-          predecessorRunId: run.id,
-          localBranch: `maister/return-preview-${run.id.slice(0, 8)}`,
-          localDetached: false,
-          logicalRunId: run.id,
-          targetBranch,
-          ...hostObs,
-        });
-        existingBranchOption = {
-          eligible: true,
-          remote: branchContinuation.published.remote,
-          remoteBranch: branchContinuation.published.branch,
-          prNumber: branchContinuation.predecessor.pr?.number ?? null,
-          prUrl: branchContinuation.predecessor.pr?.url ?? null,
-          baseBranch:
-            branchContinuation.predecessor.pr?.baseBranch ??
-            branchContinuation.target.branch,
-          priorHeadSha: branchContinuation.preparation.commitSha,
-          unavailableReason: null,
-        };
-      } else {
-        try {
-          const probe = await captureBranchContinuationWitness(db, {
-            projectId: project.id,
-            predecessorRunId: run.id,
-            localBranch: `maister/return-preview-${run.id.slice(0, 8)}`,
-            localDetached: false,
-            logicalRunId: run.id,
-            targetBranch,
-            ...hostObs,
-          });
-
-          existingBranchOption = {
-            eligible: true,
-            remote: probe.published.remote,
-            remoteBranch: probe.published.branch,
-            prNumber: probe.predecessor.pr?.number ?? null,
-            prUrl: probe.predecessor.pr?.url ?? null,
-            baseBranch:
-              probe.predecessor.pr?.baseBranch ?? probe.target.branch,
-            priorHeadSha: probe.preparation.commitSha,
-            unavailableReason: null,
-          };
-        } catch (error) {
-          const reason =
-            isMaisterError(error) && typeof error.details?.reason === "string"
-              ? error.details.reason
-              : "existing_branch_unavailable";
-
-          existingBranchOption = {
-            eligible: false,
-            remote: publishedRemote,
-            remoteBranch: publishedBranch,
-            prNumber: latestPub?.prNumber ?? workspace.prNumber ?? null,
-            prUrl: latestPub?.prUrl ?? workspace.prUrl ?? null,
-            baseBranch: targetBranch,
-            priorHeadSha: null,
-            unavailableReason: reason,
-          };
-        }
-      }
-    }
-  }
   const effectiveSeedSha =
     branchContinuation?.preparation.commitSha ?? seed.verifiedSeedSha;
   // A branch update cannot silently replace an unverified or different private snapshot.
   const hasPreservationReceipt = Boolean(
-    workspace?.archivedBranch || workspace?.archivedCommit ||
-    workspace?.preservationOutcome === "snapshot_created",
+    workspace?.archivedBranch ||
+      workspace?.archivedCommit ||
+      workspace?.preservationOutcome === "snapshot_created",
   );
-  const privateHead = seed.seedKind === "verified_head" || seed.seedKind === "preserved_snapshot"
-    ? seed.verifiedSeedSha : null;
+  const privateHead =
+    seed.seedKind === "verified_head" || seed.seedKind === "preserved_snapshot"
+      ? seed.verifiedSeedSha
+      : null;
   const privateSeedConflicts = (published: string): boolean =>
     (hasPreservationReceipt && seed.seedKind !== "preserved_snapshot") ||
-    ((hasPreservationReceipt || privateHead !== null) && privateHead?.toLowerCase() !== published.toLowerCase());
+    ((hasPreservationReceipt || privateHead !== null) &&
+      privateHead?.toLowerCase() !== published.toLowerCase());
 
-  if (existingBranchOption?.priorHeadSha && privateSeedConflicts(existingBranchOption.priorHeadSha)) {
-    existingBranchOption = { ...existingBranchOption, eligible: false, unavailableReason: "seed_unpreserved" };
+  if (
+    existingBranchOption?.priorHeadSha &&
+    privateSeedConflicts(existingBranchOption.priorHeadSha)
+  ) {
+    existingBranchOption = {
+      ...existingBranchOption,
+      eligible: false,
+      unavailableReason: "seed_unpreserved",
+    };
   }
-  if (branchContinuation && privateSeedConflicts(branchContinuation.preparation.commitSha)) {
-    log.warn({ runId: run.id, taskId: task.id, seedKind: seed.seedKind }, "[FIX:V05] private correction seed differs from publication");
+  if (
+    branchContinuation &&
+    privateSeedConflicts(branchContinuation.preparation.commitSha)
+  ) {
+    log.warn(
+      { runId: run.id, taskId: task.id, seedKind: seed.seedKind },
+      "private correction seed differs from publication",
+    );
     blockers.push("seed_unpreserved");
   }
-  const canUsePublishedSeed = branchContinuation !== null &&
-    !hasPreservationReceipt && workspace?.removedAt != null &&
-    seed.blockers.length === 1 && seed.blockers[0] === "seed_unpreserved";
+  const canUsePublishedSeed =
+    branchContinuation !== null &&
+    !hasPreservationReceipt &&
+    workspace?.removedAt != null &&
+    seed.blockers.length === 1 &&
+    seed.blockers[0] === "seed_unpreserved";
 
   const missingSeed = blockers.indexOf("seed_unpreserved");
 
@@ -618,17 +388,18 @@ export async function previewAgentTaskReturn(
   const effectiveSeedReady = seed.seedReady || canUsePublishedSeed;
 
   // Compute current effective configuration fingerprint & fresh settings token.
-  const handoffDeliveryPolicy: ContinuationPolicy | undefined = branchContinuation
-    ? {
-        strategy: branchContinuation.predecessor.pr
-          ? "pull_request"
-          : "publish_branch",
-        push:
-          workspace?.ownershipKind === "host_owned" ? "on_success" : "never",
-        trigger: "manual",
-        targetBranch: branchContinuation.target.branch,
-      }
-    : undefined;
+  const handoffDeliveryPolicy: ContinuationPolicy | undefined =
+    branchContinuation
+      ? {
+          strategy: branchContinuation.predecessor.pr
+            ? "pull_request"
+            : "publish_branch",
+          push:
+            workspace?.ownershipKind === "host_owned" ? "on_success" : "never",
+          trigger: "manual",
+          targetBranch: branchContinuation.target.branch,
+        }
+      : undefined;
 
   const [additionalMcpRefs, effectiveProfile, handoffPreview] =
     await Promise.all([
@@ -637,20 +408,29 @@ export async function previewAgentTaskReturn(
         projectId: project.id,
         agentId: link.agentId,
       }),
-      taskLaunchHandoffSettingsPreview(db, task.id, {
-        agentId: link.agentId,
-        relaunchOfRunId: run.id,
-        ...(effectiveSeedSha ? { baseCommit: effectiveSeedSha } : {}),
-        ...continuationDelivery(handoffDeliveryPolicy),
-      }, branchContinuation),
+      taskLaunchHandoffSettingsPreview(
+        db,
+        task.id,
+        {
+          agentId: link.agentId,
+          relaunchOfRunId: run.id,
+          ...(effectiveSeedSha ? { baseCommit: effectiveSeedSha } : {}),
+          ...continuationDelivery(handoffDeliveryPolicy),
+        },
+        branchContinuation,
+      ),
     ]);
 
   const { settingsToken, baseBranch, deliveryPolicy } = handoffPreview;
 
   if (!baseBranch || !deliveryPolicy?.targetBranch) {
-    throw new MaisterError("PRECONDITION", "Correction requires a resolved agent delivery policy", {
-      details: { reason: "target_ineligible" },
-    });
+    throw new MaisterError(
+      "PRECONDITION",
+      "Correction requires a resolved agent delivery policy",
+      {
+        details: { reason: "target_ineligible" },
+      },
+    );
   }
   const successorObligation = snapshotDeliveryObligation(deliveryPolicy);
   const destination = {
@@ -727,7 +507,9 @@ export async function previewAgentTaskReturn(
     "return-for-corrections preview built",
   );
   // Host observation and feedback reads can outlive the initial project grant.
-  await db.transaction((tx) => authorizeReturnInTx(tx, principal, project.id, run.id));
+  await db.transaction((tx) =>
+    authorizeReturnInTx(tx, principal, project.id, run.id),
+  );
 
   return {
     runId: run.id,

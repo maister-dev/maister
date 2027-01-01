@@ -310,7 +310,7 @@ async function reconcileEarlierPublication(
   });
   log.info({
     workspaceId: args.workspaceId, previousAttemptId: pending.attemptId, attemptId: args.fence.attemptId,
-  }, "[FIX:Z03] reconciled earlier publication before reviewing a newer checkout");
+  }, "reconciled earlier publication before reviewing a newer checkout");
   throw new MaisterError("CONFLICT", "Previous publication verified. Review the current commit before publishing again", {
     details: { reason: "review_source_changed" },
   });

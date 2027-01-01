@@ -119,10 +119,13 @@ import {
   runWaits,
   runSyncAttempts,
   runSessions,
+  taskExternalSources,
+  tasks,
   workspaces,
 } from "@/lib/db/schema";
 import { closeDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
+import { resolveReturnSeedCustody } from "@/lib/tasks/return-seed";
 import * as orchestratorCascade from "@/lib/workbench-lifecycle/orchestrator-cascade";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { insertHistoricalPlatformRunner } from "@/test-support/historical-platform-runners";
@@ -3929,9 +3932,10 @@ printf '%s' '${state(head)}' > ../../pr-state.json
   });
 }, 60_000);
 
-it("C-10 integrates the reviewed source to the exact canonical target and replays that result", async () => {
+it.each(["merge", "rebase_merge"] as const)("C-10 integrates the reviewed source to the exact canonical target and replays that result (%s)", async (strategy) => {
   const {
     db,
+    projectId,
     repository,
     runId,
     readWorkspace,
@@ -3941,6 +3945,13 @@ it("C-10 integrates the reviewed source to the exact canonical target and replay
 
   if (!handle) throw new Error("The integration fixture has no checkout");
   const checkout = privateCheckoutPath(owningHost, handle);
+
+  // The target advances independently after the supervisor prepared its checkout.
+  if (strategy === "rebase_merge") {
+    await writeFile(join(repository, "upstream.txt"), "upstream change\n");
+    await git(repository, "add", "upstream.txt");
+    await git(repository, "commit", "-m", "advance the canonical target");
+  }
   const target = await git(repository, "rev-parse", "refs/heads/main");
   const before = await git(
     repository,
@@ -3962,8 +3973,11 @@ it("C-10 integrates the reviewed source to the exact canonical target and replay
       .set({
         status: "Review",
         reviewEnteredAt: new Date(),
+        ...(strategy === "rebase_merge" ? {
+          runKind: "agent" as const, agentKind: "code_delivery" as const, agentWorkspace: "worktree" as const,
+        } : {}),
         deliveryPolicySnapshot: {
-          strategy: "merge",
+          strategy,
           push: "on_success",
           trigger: "manual",
           targetBranch: "main",
@@ -4009,11 +4023,39 @@ it("C-10 integrates the reviewed source to the exact canonical target and replay
     );
   const observed = await git(repository, "rev-parse", "refs/heads/main");
 
-  expect(receipt).toMatchObject({ mode: "merge", commit: observed });
+  expect(receipt).toMatchObject({ mode: strategy, commit: observed });
   expect(await git(repository, "show", "-s", "--format=%P", observed)).toBe(
-    `${target} ${source}`,
+    strategy === "merge" ? `${target} ${source}` : target,
   );
   expect(await git(checkout, "rev-parse", "HEAD")).toBe(source);
+  if (strategy === "rebase_merge") {
+    const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+    const [project] = await db
+      .select()
+      .from(projects)
+      .where(eq(projects.id, projectId));
+
+    expect(observed).not.toBe(source);
+    expect(run).toMatchObject({
+      status: "Done",
+      mergeCommitSha: null,
+      promotedHeadSha: observed,
+    });
+    expect(
+      await resolveReturnSeedCustody({
+        db,
+        run,
+        project,
+        workspace: await readWorkspace(),
+        obligation: "code_delivery",
+        hasValidResult: true,
+      }),
+    ).toMatchObject({
+      seedKind: "delivered_base",
+      verifiedSeedSha: observed,
+      seedReady: true,
+    });
+  }
   expect(await (await submit(target)).json()).toEqual(receipt);
   expect(
     await git(repository, "reflog", "show", "--format=%H", "refs/heads/main"),
@@ -4106,6 +4148,59 @@ it("C-10 opens an addressed PR through Review and replays the persisted delivery
   } finally {
     delayed.mockRestore();
     await db.update(projects).set({ deliveryPolicyRestrictions: null }).where(eq(projects.id, projectId));
+  }
+  const [run] = await db
+    .select({ taskId: runs.taskId })
+    .from(runs)
+    .where(eq(runs.id, runId));
+  const taskId = run.taskId;
+
+  if (!taskId) throw new Error("The PR fixture has no task");
+  await db
+    .update(projects)
+    .set({
+      provider: "github",
+      repoUrl: "ssh://git@github.com/stage-c-fixture/repo.git",
+    })
+    .where(eq(projects.id, projectId));
+  await db.insert(taskExternalSources).values({
+    id: randomUUID(),
+    projectId,
+    taskId,
+    sourceKind: "github",
+    sourceInstance: "github.com",
+    scopeKey: "stage-c-fixture/repo",
+    externalId: "42",
+    externalKey: "#42",
+    externalUrl: "https://github.com/stage-c-fixture/repo/issues/42",
+    origin: "manual",
+    createdByActorType: "user",
+  });
+  const reassigned = vi
+    .spyOn(retainedOperations, "settleRetainedWorkspaceCommand")
+    .mockImplementationOnce(async (...args) => {
+      expect(args[1].payload.pullRequest).toMatchObject({
+        body: expect.stringContaining("Closes stage-c-fixture/repo#42"),
+      });
+      await db
+        .update(tasks)
+        .set({ targetRevision: 1, targetSource: "explicit" })
+        .where(eq(tasks.id, taskId));
+      return settle(...args);
+    });
+
+  try {
+    const refused = await submit(base);
+
+    expect(await refused.json()).toMatchObject({
+      details: { reason: "closing_reference_changed" },
+    });
+    expect(await readWorkspace()).toMatchObject({ promotionState: "failed" });
+    await expect(stat(join(root, "pr-created"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
+  } finally {
+    reassigned.mockRestore();
   }
   const response = await submit(base);
   const receipt = await response.json();

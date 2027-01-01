@@ -32,6 +32,43 @@ const baseProject = {
 } as never;
 
 describe("resolveReturnSeedCustody (F20)", () => {
+  it("blocks corrections from an old archive when a rebase lacks a valid delivered commit", async () => {
+    const inspect = (promotedHeadSha: string | null) =>
+      resolveReturnSeedCustody({
+        db: {} as Db,
+        project: baseProject,
+        run: {
+          id: "run-rebase",
+          status: "Done",
+          agentWorkspace: "worktree",
+          mergeCommitSha: null,
+          promotedHeadSha,
+        } as never,
+        workspace: {
+          id: "ws-rebase",
+          ownershipKind: "host_owned",
+          promotionMode: "rebase_merge",
+          promotionState: "done",
+          prState: null,
+          prMergeCommitSha: null,
+          removedAt: new Date(),
+          archivedBranch: "refs/heads/maister/archive/pre-rebase",
+          archivedCommit: "a".repeat(40),
+        } as never,
+        obligation: "code_delivery",
+        hasValidResult: true,
+      });
+
+    for (const missing of [null, "b".repeat(41)]) {
+      expect(await inspect(missing)).toMatchObject({
+        seedKind: "delivered_base",
+        seedReady: false,
+        verifiedSeedSha: null,
+        blockers: ["delivered_commit_unattributable"],
+      });
+    }
+  });
+
   it("never substitutes workspace.baseCommit when a merged PR lacks an attributable merge SHA", async () => {
     const res = await resolveReturnSeedCustody({
       db: {} as Db,
@@ -76,6 +113,7 @@ describe("resolveReturnSeedCustody (F20)", () => {
         status: "Done",
         agentWorkspace: "worktree",
         mergeCommitSha: null,
+        promotedHeadSha: "2".repeat(40),
       } as never,
       workspace: {
         id: "ws-1b",

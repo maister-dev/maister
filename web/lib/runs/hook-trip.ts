@@ -224,7 +224,7 @@ export async function escalateHookTrip(
   } catch (err) {
     if (claim && isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE") {
       log.warn({ runId, checkpointCommandId: claim.owner.checkpointCommandId },
-        "[FIX:Z05] retained guardrail checkpoint for delivery");
+        "retained guardrail checkpoint for delivery");
 
       return { escalated: false };
     }
@@ -258,7 +258,7 @@ export async function publishHookTrip(
     } catch (error) {
       if (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE") throw error;
       log.warn({ runId, checkpointCommandId: owner.checkpointCommandId },
-        "[FIX:Z05] retained guardrail checkpoint for workspace verification");
+        "retained guardrail checkpoint for workspace verification");
 
       return { escalated: false };
     }

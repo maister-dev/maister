@@ -260,6 +260,27 @@ beforeEach(() => {
 });
 
 describe("POST /api/runs/[runId]/promote", () => {
+  it("enforces same-origin CSRF check before run lookup (403 even on unknown run)", async () => {
+    for (const badOrigin of [null, "https://evil.example"]) {
+      const req = new NextRequest(
+        new Request("http://localhost/api/runs/missing-run/promote", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(badOrigin === null ? {} : { origin: badOrigin }),
+          },
+          body: JSON.stringify({ mode: "local_merge" }),
+        }),
+      );
+      const res = await POST(req, {
+        params: Promise.resolve({ runId: "missing-run" }),
+      });
+
+      expect(res.status).toBe(403);
+      expect(requireProjectAction).not.toHaveBeenCalled();
+    }
+  });
+
   it("rechecks promoteRun when access changes after claim, before the merge", async () => {
     const runId = seedScratchRun({ runKind: "flow" });
     vi.mocked(findTargetMergeByRunId).mockImplementationOnce(async () => {

@@ -3,6 +3,7 @@ import "server-only";
 import type { Db } from "@/lib/execution-host/db";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type { PredecessorHandoffWitness } from "./execution-witness-types";
+import type { TransferPredecessorTaskLaunchResult } from "./launch-handoff";
 import type { TaskLaunchReturnContext } from "./launch-types";
 
 import { eq, sql } from "drizzle-orm";
@@ -14,21 +15,22 @@ import { retryDigest } from "@/lib/agents/retry-digest";
 import { projects, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH } from "@/lib/review-comments/feedback-packet";
-import { MAX_FEEDBACK_IDS, verifySelectedFeedbackInTx } from "./return-feedback";
 import { snapshotDeliveryObligation } from "@/lib/runs/delivery-policy";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
-import { captureBranchContinuationWitness } from "./launch-continuation";
-import { transferPredecessorTaskLaunchReservation, type TransferPredecessorTaskLaunchResult } from "./launch-handoff";
-import { prepareInteractiveTaskLaunchHandoff } from "./launch-intent";
+import { transferPredecessorTaskLaunchReservation } from "./launch-handoff";
 import { withHandoffReplay } from "./launch-handoff-replay";
+import { prepareInteractiveTaskLaunchHandoff } from "./launch-intent";
 import {
   assertCurrentReturnSource,
   authorizeAgentTaskReturnAccess,
   authorizeReturnInTx,
+} from "./return-access";
+import {
   continuationDelivery,
-  observeRemoteBranchContinuationHeads,
-  previewAgentTaskReturn,
-} from "./return-preview";
+  verifySubmittedBranchContinuation,
+} from "./return-branch-heads";
+import { MAX_FEEDBACK_IDS, verifySelectedFeedbackInTx } from "./return-feedback";
+import { previewAgentTaskReturn } from "./return-preview";
 import { resolveReturnSeedCustody } from "./return-seed";
 
 const log = pino({
@@ -103,9 +105,14 @@ export async function submitAgentTaskReturn(
   });
   // Check idempotent replay first so retrying an already-committed requestKey
   // succeeds cleanly even after the task transitioned Done -> InFlight!
-  const predecessorRow = await authorizeAgentTaskReturnAccess(db, principal, input.runId);
+  const predecessorRow = await authorizeAgentTaskReturnAccess(
+    db,
+    principal,
+    input.runId,
+  );
   const projectId = predecessorRow.projectId;
-  const authorize = (tx: Db) => authorizeReturnInTx(tx, principal, projectId, input.runId);
+  const authorize = (tx: Db) =>
+    authorizeReturnInTx(tx, principal, projectId, input.runId);
 
   if (!predecessorRow.taskId) {
     throw new MaisterError("PRECONDITION", "Run not found for return", {
@@ -113,254 +120,256 @@ export async function submitAgentTaskReturn(
     });
   }
 
-  return withHandoffReplay(db, {
-    principal,
-    projectId,
-    runId: input.runId,
-    taskId: predecessorRow.taskId,
-    requestKey,
-    authorize,
-    matches: (prior) => prior.settingsSnapshot.version === 2 &&
-      prior.settingsSnapshot.returnContext?.submissionDigest === submissionDigest,
-  }, async () => {
-    // A completed snapshot can clear its claim while the host is being probed.
-    // Bind this observation to one workspace row version until settlement.
-    const [observed] = await db.select({ workspace: workspaces, version: sql<string>`xmin::text` })
-      .from(workspaces).where(eq(workspaces.runId, input.runId));
-    const preview = await previewAgentTaskReturn(db, principal, {
+  return withHandoffReplay(
+    db,
+    {
+      principal,
+      projectId,
       runId: input.runId,
-      feedbackCommentIds: parsed.data.feedbackCommentIds,
-      instructions: parsed.data.instructions,
-      continueExistingBranch: parsed.data.continueExistingBranch,
-    });
+      taskId: predecessorRow.taskId,
+      requestKey,
+      authorize,
+      matches: (prior) =>
+        prior.settingsSnapshot.version === 2 &&
+        prior.settingsSnapshot.returnContext?.submissionDigest ===
+          submissionDigest,
+    },
+    async () => {
+      // A completed snapshot can clear its claim while the host is being probed.
+      // Bind this observation to one workspace row version until settlement.
+      const [observed] = await db
+        .select({ workspace: workspaces, version: sql<string>`xmin::text` })
+        .from(workspaces)
+        .where(eq(workspaces.runId, input.runId));
+      const preview = await previewAgentTaskReturn(db, principal, {
+        runId: input.runId,
+        feedbackCommentIds: parsed.data.feedbackCommentIds,
+        instructions: parsed.data.instructions,
+        continueExistingBranch: parsed.data.continueExistingBranch,
+      });
 
-    if (preview.reopenRequired && parsed.data.reopenCompletedTask !== true) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "Explicit confirmation is required to reopen a completed task",
-        { details: { reason: "reopen_confirmation_required" } },
-      );
-    }
+      if (preview.reopenRequired && parsed.data.reopenCompletedTask !== true) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "Explicit confirmation is required to reopen a completed task",
+          { details: { reason: "reopen_confirmation_required" } },
+        );
+      }
 
-    if (
-      preview.taskRevision !== parsed.data.expectedTaskRevision ||
-      preview.targetRevision !== parsed.data.expectedTargetRevision ||
-      preview.previewDigest !== parsed.data.expectedPreviewDigest
-    ) {
-      log.warn(
+      if (
+        preview.taskRevision !== parsed.data.expectedTaskRevision ||
+        preview.targetRevision !== parsed.data.expectedTargetRevision ||
+        preview.previewDigest !== parsed.data.expectedPreviewDigest
+      ) {
+        log.warn(
+          {
+            runId: preview.runId,
+            taskId: preview.taskId,
+            expectedPreviewDigest: parsed.data.expectedPreviewDigest,
+            actualPreviewDigest: preview.previewDigest,
+          },
+          "return-for-corrections rejected: preview evidence changed",
+        );
+        throw new MaisterError(
+          "CONFLICT",
+          "Reviewed feedback, seed, or configuration changed after preview; reload and confirm again",
+          { details: { reason: "return_preview_changed" } },
+        );
+      }
+
+      if (!preview.seedReady) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "Cannot return work until unpublished changes are preserved",
+          {
+            details: {
+              reason: preview.blockers[0] ?? "seed_unpreserved",
+              blockers: [...preview.blockers],
+            },
+          },
+        );
+      }
+
+      const feedbackIds = preview.feedbackReferences.map((r) => r.id);
+      const predecessorHandoff: PredecessorHandoffWitness = {
+        version: 1,
+        kind: "return_for_corrections",
+        predecessorRunId: preview.runId,
+        hitlRequestId: null,
+        acceptedAnswerId: null,
+        verifiedSeedSha: preview.verifiedSeedSha,
+        preservedSnapshotRef: preview.preservedSnapshotRef,
+        ...(feedbackIds.length > 0 ? { feedbackIds } : {}),
+        ...(preview.reopenRequired ? { reopenedCompletedTask: true } : {}),
+      };
+
+      const returnContext: TaskLaunchReturnContext = {
+        version: 1,
+        predecessorRunId: preview.runId,
+        seedKind: preview.seedKind,
+        verifiedSeedSha: preview.verifiedSeedSha,
+        preservedSnapshotRef: preview.preservedSnapshotRef,
+        priorResultRevision: preview.priorResultRevision,
+        priorResultSha256: preview.priorResultSha256,
+        feedbackReferences: preview.feedbackReferences.map((r) => ({
+          id: r.id,
+          kind: r.kind,
+          updatedAt: r.updatedAt,
+          contentSha256: r.contentSha256,
+        })),
+        formattedFeedback: preview.formattedFeedback,
+        instructions: preview.instructions,
+        previewDigest: preview.previewDigest,
+        submissionDigest,
+        reopenedCompletedTask: preview.reopenRequired,
+        ...(preview.branchContinuation
+          ? { branchContinuation: preview.branchContinuation }
+          : {}),
+      };
+
+      const [predecessorRun] = await db
+        .select()
+        .from(runs)
+        .where(sharedRunById(preview.runId));
+
+      if (!predecessorRun) {
+        throw new MaisterError("CONFLICT", "Predecessor run vanished", {
+          details: { reason: "run_not_found" },
+        });
+      }
+
+      const prepared = await prepareInteractiveTaskLaunchHandoff(
+        db,
+        principal,
         {
-          runId: preview.runId,
           taskId: preview.taskId,
-          expectedPreviewDigest: parsed.data.expectedPreviewDigest,
-          actualPreviewDigest: preview.previewDigest,
+          expectedTaskRevision: preview.taskRevision,
+          expectedTargetRevision: preview.targetRevision,
+          expectedSettingsToken: preview.settingsToken,
+          agentId: preview.agentId,
+          relaunchOfRunId: preview.runId,
+          ...(preview.verifiedSeedSha
+            ? { baseCommit: preview.verifiedSeedSha }
+            : {}),
+          ...continuationDelivery(preview.handoffDeliveryPolicy),
         },
-        "return-for-corrections rejected: preview evidence changed",
+        requestKey,
+        undefined,
+        predecessorRun,
+        predecessorHandoff,
+        returnContext,
       );
-      throw new MaisterError(
-        "CONFLICT",
-        "Reviewed feedback, seed, or configuration changed after preview; reload and confirm again",
-        { details: { reason: "return_preview_changed" } },
-      );
-    }
 
-    if (!preview.seedReady) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "Cannot return work until unpublished changes are preserved",
-        {
-          details: {
-            reason: preview.blockers[0] ?? "seed_unpreserved",
-            blockers: [...preview.blockers],
+      const result = await transferPredecessorTaskLaunchReservation(db, {
+        prepared,
+        predecessorRunId: preview.runId,
+        allowedPredecessorStatuses: ["Review", "Done"],
+        handoffCause: "return_for_corrections",
+        abandonReason: "returned_for_corrections",
+        reopenCompletedTask: preview.reopenRequired,
+        verifySeed:
+          observed &&
+          (preview.preservedSnapshotRef || preview.branchContinuation)
+            ? async () => {
+                const [project] = await db
+                  .select()
+                  .from(projects)
+                  .where(eq(projects.id, projectId));
+
+                if (!project) {
+                  throw new MaisterError(
+                    "UNAUTHORIZED",
+                    "Project unavailable for corrections",
+                  );
+                }
+
+                if (preview.preservedSnapshotRef) {
+                  const current = await resolveReturnSeedCustody({
+                    db,
+                    project,
+                    run: predecessorRun,
+                    workspace: observed.workspace,
+                    obligation: snapshotDeliveryObligation(
+                      predecessorRun.deliveryPolicySnapshot,
+                    ),
+                    hasValidResult: preview.priorResultRevision !== null,
+                  });
+
+                  if (
+                    !current.seedReady ||
+                    current.verifiedSeedSha !== preview.verifiedSeedSha ||
+                    current.preservedSnapshotRef !==
+                      preview.preservedSnapshotRef
+                  ) {
+                    throw new MaisterError(
+                      "CONFLICT",
+                      "Correction seed changed during handoff. Review it again.",
+                      { details: { reason: "return_preview_changed" } },
+                    );
+                  }
+                }
+
+                if (preview.branchContinuation) {
+                  await verifySubmittedBranchContinuation(db, {
+                    project,
+                    predecessorRunId: predecessorRun.id,
+                    workspace: observed.workspace,
+                    expectedContinuation: preview.branchContinuation,
+                    expectedSeedSha: preview.verifiedSeedSha,
+                  });
+                }
+              }
+            : undefined,
+        hooks: {
+          authorize,
+          beforeSettlement: async (tx, ctx) => {
+            // An intervening correction can be cancelled before binding. It
+            // still supersedes this Run despite no active reservation remaining.
+            await assertCurrentReturnSource(tx, preview.taskId, preview.runId);
+            await verifySelectedFeedbackInTx(
+              tx,
+              preview.runId,
+              preview.taskId,
+              preview.feedbackReferences,
+            );
+            const [ws] = await tx
+              .select({ promotionState: workspaces.promotionState })
+              .from(workspaces)
+              .where(eq(workspaces.runId, ctx.predecessor.id));
+
+            if (ws?.promotionState === "claiming") {
+              throw new MaisterError(
+                "CONFLICT",
+                "Cannot return while promotion is in progress",
+                { details: { reason: "promotion_in_progress" } },
+              );
+            }
+            if (ctx.workspaceVersion !== (observed?.version ?? null)) {
+              throw new MaisterError(
+                "CONFLICT",
+                "Workspace changed during handoff. Review the seed again.",
+                { details: { reason: "return_preview_changed" } },
+              );
+            }
           },
         },
-      );
-    }
-
-    const feedbackIds = preview.feedbackReferences.map((r) => r.id);
-    const predecessorHandoff: PredecessorHandoffWitness = {
-      version: 1,
-      kind: "return_for_corrections",
-      predecessorRunId: preview.runId,
-      hitlRequestId: null,
-      acceptedAnswerId: null,
-      verifiedSeedSha: preview.verifiedSeedSha,
-      preservedSnapshotRef: preview.preservedSnapshotRef,
-      ...(feedbackIds.length > 0 ? { feedbackIds } : {}),
-      ...(preview.reopenRequired ? { reopenedCompletedTask: true } : {}),
-    };
-
-    const returnContext: TaskLaunchReturnContext = {
-      version: 1,
-      predecessorRunId: preview.runId,
-      seedKind: preview.seedKind,
-      verifiedSeedSha: preview.verifiedSeedSha,
-      preservedSnapshotRef: preview.preservedSnapshotRef,
-      priorResultRevision: preview.priorResultRevision,
-      priorResultSha256: preview.priorResultSha256,
-      feedbackReferences: preview.feedbackReferences.map((r) => ({
-        id: r.id,
-        kind: r.kind,
-        updatedAt: r.updatedAt,
-        contentSha256: r.contentSha256,
-      })),
-      formattedFeedback: preview.formattedFeedback,
-      instructions: preview.instructions,
-      previewDigest: preview.previewDigest,
-      submissionDigest,
-      reopenedCompletedTask: preview.reopenRequired,
-      ...(preview.branchContinuation
-        ? { branchContinuation: preview.branchContinuation }
-        : {}),
-    };
-
-    const [predecessorRun] = await db
-      .select()
-      .from(runs)
-      .where(sharedRunById(preview.runId));
-
-    if (!predecessorRun) {
-      throw new MaisterError("CONFLICT", "Predecessor run vanished", {
-        details: { reason: "run_not_found" },
       });
-    }
 
-    const prepared = await prepareInteractiveTaskLaunchHandoff(
-      db,
-      principal,
-      {
-        taskId: preview.taskId,
-        expectedTaskRevision: preview.taskRevision,
-        expectedTargetRevision: preview.targetRevision,
-        expectedSettingsToken: preview.settingsToken,
-        agentId: preview.agentId,
-        relaunchOfRunId: preview.runId,
-        ...(preview.verifiedSeedSha
-          ? { baseCommit: preview.verifiedSeedSha }
-          : {}),
-        ...continuationDelivery(preview.handoffDeliveryPolicy),
-      },
-      requestKey,
-      undefined,
-      predecessorRun,
-      predecessorHandoff,
-      returnContext,
-    );
-
-    const result = await transferPredecessorTaskLaunchReservation(db, {
-      prepared,
-      predecessorRunId: preview.runId,
-      allowedPredecessorStatuses: ["Review", "Done"],
-      handoffCause: "return_for_corrections",
-      abandonReason: "returned_for_corrections",
-      reopenCompletedTask: preview.reopenRequired,
-      verifySeed: observed && (preview.preservedSnapshotRef || preview.branchContinuation) ? async () => {
-        const [project] = await db.select().from(projects).where(eq(projects.id, projectId));
-
-        if (!project) throw new MaisterError("UNAUTHORIZED", "Project unavailable for corrections");
-
-        if (preview.preservedSnapshotRef) {
-          const current = await resolveReturnSeedCustody({
-            db,
-            project,
-            run: predecessorRun,
-            workspace: observed.workspace,
-            obligation: snapshotDeliveryObligation(predecessorRun.deliveryPolicySnapshot),
-            hasValidResult: preview.priorResultRevision !== null,
-          });
-
-          if (!current.seedReady || current.verifiedSeedSha !== preview.verifiedSeedSha ||
-            current.preservedSnapshotRef !== preview.preservedSnapshotRef) {
-            throw new MaisterError("CONFLICT", "Correction seed changed during handoff. Review it again.", {
-              details: { reason: "return_preview_changed" },
-            });
-          }
-        }
-
-        if (preview.branchContinuation) {
-          const expectedContinuation = preview.branchContinuation;
-          const hostObs = await observeRemoteBranchContinuationHeads(db, {
-            project,
-            workspace: observed.workspace,
-            publishedBranch: expectedContinuation.published.branch,
-            targetBranch: expectedContinuation.target.branch,
-          });
-          let currentContinuation;
-
-          try {
-            currentContinuation = await captureBranchContinuationWitness(db, {
-              projectId: project.id,
-              predecessorRunId: predecessorRun.id,
-              localBranch: `maister/return-preview-${predecessorRun.id.slice(0, 8)}`,
-              localDetached: false,
-              logicalRunId: predecessorRun.id,
-              targetBranch: expectedContinuation.target.branch,
-              ...hostObs,
-            });
-          } catch (cause) {
-            throw new MaisterError(
-              "CONFLICT",
-              "Published branch continuation changed during handoff. Review it again.",
-              { cause, details: { reason: "return_preview_changed" } },
-            );
-          }
-
-          if (
-            currentContinuation.witnessDigest !== expectedContinuation.witnessDigest ||
-            currentContinuation.preparation.commitSha !== preview.verifiedSeedSha
-          ) {
-            throw new MaisterError(
-              "CONFLICT",
-              "Published branch continuation changed during handoff. Review it again.",
-              { details: { reason: "return_preview_changed" } },
-            );
-          }
-        }
-      } : undefined,
-      hooks: {
-        authorize,
-        beforeSettlement: async (tx, ctx) => {
-          // An intervening correction can be cancelled before binding. It
-          // still supersedes this Run despite no active reservation remaining.
-          await assertCurrentReturnSource(tx, preview.taskId, preview.runId);
-          await verifySelectedFeedbackInTx(
-            tx,
-            preview.runId,
-            preview.taskId,
-            preview.feedbackReferences,
-          );
-          const [ws] = await tx.select({ promotionState: workspaces.promotionState })
-            .from(workspaces).where(eq(workspaces.runId, ctx.predecessor.id));
-
-          if (ws?.promotionState === "claiming") {
-            throw new MaisterError(
-              "CONFLICT",
-              "Cannot return while promotion is in progress",
-              { details: { reason: "promotion_in_progress" } },
-            );
-          }
-          if (ctx.workspaceVersion !== (observed?.version ?? null)) {
-            throw new MaisterError("CONFLICT", "Workspace changed during handoff. Review the seed again.", {
-              details: { reason: "return_preview_changed" },
-            });
-          }
+      log.info(
+        {
+          taskId: preview.taskId,
+          projectId: preview.projectId,
+          predecessorRunId: preview.runId,
+          successorIntentId: result.receipt.intentId,
+          actorUserId: principal.userId,
+          feedbackCount: feedbackIds.length,
+          reopenedCompletedTask: preview.reopenRequired,
+          outcome: result.kind,
         },
-      },
-    });
+        "return-for-corrections handoff completed",
+      );
 
-    log.info(
-      {
-        taskId: preview.taskId,
-        projectId: preview.projectId,
-        predecessorRunId: preview.runId,
-        successorIntentId: result.receipt.intentId,
-        actorUserId: principal.userId,
-        feedbackCount: feedbackIds.length,
-        reopenedCompletedTask: preview.reopenRequired,
-        outcome: result.kind,
-      },
-      "return-for-corrections handoff completed",
-    );
-
-    return result;
-  });
+      return result;
+    },
+  );
 }

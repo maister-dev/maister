@@ -339,7 +339,7 @@ export async function previewCorrectionFeedback(
 
   if (bytes > FORMATTED_FEEDBACK_MAX_BYTES) {
     log.warn({ runId, taskId, bytes, selectedCount: selectedReferences.length },
-      "[FIX:N04] selected feedback would exceed the correction prompt budget");
+      "selected feedback would exceed the correction prompt budget");
     throw new MaisterError("CONFIG", "Shorten the instructions or select fewer comments to fit 16 KiB", {
       details: { reason: "feedback_too_large" },
     });

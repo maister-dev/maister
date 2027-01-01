@@ -309,6 +309,31 @@ describe("PUT/DELETE promotion-hold", () => {
     });
   });
 
+  it("enforces same-origin CSRF check on PUT and DELETE before run lookup (403 on unknown run)", async () => {
+    for (const badOrigin of [null, "https://evil.example"]) {
+      const headers: Record<string, string> =
+        badOrigin === null ? {} : { origin: badOrigin };
+      const putRes = await holdRoute.PUT(
+        new NextRequest("http://x", {
+          method: "PUT",
+          headers,
+          body: "{}",
+        }),
+        { params: Promise.resolve({ runId: randomUUID() }) },
+      );
+      const delRes = await holdRoute.DELETE(
+        new NextRequest("http://x", {
+          method: "DELETE",
+          headers,
+        }),
+        { params: Promise.resolve({ runId: randomUUID() }) },
+      );
+
+      expect(putRes.status).toBe(403);
+      expect(delRes.status).toBe(403);
+    }
+  });
+
   it("unauthenticated PUT with an invalid body → 401, never 422 (auth precedes body parse)", async () => {
     const runId = await seedRun();
 

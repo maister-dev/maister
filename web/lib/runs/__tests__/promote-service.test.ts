@@ -141,6 +141,18 @@ vi.mock("@/lib/webhooks/outbox", () => ({
   emitWebhookEvent: (...args: unknown[]) => emitWebhookEventMock(...args),
 }));
 
+const pushBranchMock = vi.hoisted(() => vi.fn(async () => undefined));
+
+vi.mock("@/lib/worktree/remotes", async (orig) => {
+  const actual = await orig<typeof import("@/lib/worktree/remotes")>();
+
+  return {
+    ...actual,
+    GitPushRejectedError: actual.GitPushRejectedError,
+    pushBranch: pushBranchMock,
+  };
+});
+
 vi.mock("@/lib/worktree", async () => ({
   // The REAL class: its `super("CONFLICT")` is the entire defect under test, and
   // `isMaisterError` is an `instanceof` check — a look-alike stub declared here
@@ -163,7 +175,7 @@ vi.mock("@/lib/worktree", async () => ({
   findTargetMergeByRunId: vi.fn(async () => null),
   promoteLocalMerge: vi.fn(async () => "merged00"),
   promoteRebaseMerge: vi.fn(async () => "rebased00"),
-  pushBranch: vi.fn(async () => undefined),
+  pushBranch: pushBranchMock,
   resolveBaseCommit: vi.fn(async () => "tip00000"),
   resolveBaseRef: vi.fn(async () => "base0000"),
 }));
