@@ -137,6 +137,15 @@ it("IT-PAR-01 freezes ten tasks with twenty distinct settled Runs across paging,
       const valid = await preview();
 
       expect(valid.selectionDigest).toMatch(/^[a-f0-9]{64}$/u);
+      expect(valid.profileComparisons).toEqual(
+        pairs.map((pair) => ({
+          ...pair,
+          definition: "unknown",
+          persona: "unknown",
+          runner: "unknown",
+          model: "unknown",
+        })),
+      );
       expect(valid.sources.map((s) => s.runId).sort()).toEqual(
         pairs.map((p) => p.runId).sort(),
       );
@@ -381,10 +390,8 @@ it("IT-PAR-02 requires independent findings and the contrary case, collapses rep
   await withSelectedHostCase(
     "reflection_findings",
     async ({ database, root }) => {
-      const { db, pool, scope, pairs, actor, receipt } = await startComparison(
-        database,
-        root,
-      );
+      const { db, pool, scope, pairs, actor, receipt, fake } =
+        await startComparison(database, root);
       const load = () =>
         db.transaction((tx) => buildAuthorizedPrompt(tx, receipt.turnId));
       const { packet, prompt } = await load();
@@ -433,6 +440,15 @@ it("IT-PAR-02 requires independent findings and the contrary case, collapses rep
       const single = { ...scope, pairs: [pairs[0]] };
       const checked = await previewConversation(db, actor, question(single));
 
+      expect(checked.profileComparisons).toEqual([
+        {
+          ...pairs[0],
+          definition: "changed",
+          persona: "changed",
+          runner: "changed",
+          model: "changed",
+        },
+      ]);
       expect(checked.limitations).toContain("no_demonstrated_recurrence");
       expect(
         validateAnswer(JSON.stringify(complete), single, packet.sources)
@@ -449,10 +465,20 @@ it("IT-PAR-02 requires independent findings and the contrary case, collapses rep
       await expect(
         db.transaction((tx) => reflectionContext(tx, actor, scope, incomplete)),
       ).rejects.toMatchObject(hidden);
-      await pool.query(
-        'UPDATE runs SET knowledge_access=\'{"schemaVersion":1,"state":"unknown","generation":1,"restrictions":[]}\' WHERE id=$1',
-        [contrary.runId],
+      const diagnostics = fake.transport.diagnostics.bind(fake.transport);
+
+      vi.spyOn(fake.transport, "diagnostics").mockImplementationOnce(
+        async (opts) => {
+          await pool.query(
+            'UPDATE runs SET knowledge_access=\'{"schemaVersion":1,"state":"unknown","generation":1,"restrictions":[]}\' WHERE id=$1',
+            [contrary.runId],
+          );
+          return diagnostics(opts);
+        },
       );
+      await expect(
+        previewConversation(db, actor, question(scope)),
+      ).rejects.toMatchObject(hidden);
       await expect(load()).rejects.toMatchObject(hidden);
       expect(
         (await pool.query("SELECT id FROM execution_commands")).rows,

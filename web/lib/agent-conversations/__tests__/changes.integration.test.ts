@@ -3,11 +3,14 @@ import { randomUUID } from "node:crypto";
 import { expect, it, vi, beforeEach, afterEach } from "vitest";
 
 import { seedReviewableTurn } from "@/test-support/conversation-changes";
-import { raceBehindLock } from "@/test-support/conversation-concurrency";
+import { seedPromotionSource } from "@/test-support/conversation-promotion";
+import { raceBehindLock } from "@/test-support/fault-barriers";
+import { startMainAndBrainPostgresTestDb } from "@/test-support/pg-container";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 import { commitConversationWrite } from "@/test-support/project-agent-conversation";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { decideVaultProposal } from "@/lib/agent-memory-vault/review";
+import { resetBrainSchemaProbe } from "@/lib/brain/guard";
 import { getProposalReviewDetail } from "@/lib/queries/inbox-review-actions";
 import {
   listProposalReviews,
@@ -22,6 +25,7 @@ beforeEach(() => {
   vi.stubEnv("AUTH_SECRET", randomUUID());
 });
 afterEach(() => {
+  resetBrainSchemaProbe();
   vi.unstubAllEnvs();
 });
 
@@ -35,6 +39,54 @@ function deploymentLesson(sourceHandles: string[]) {
     body: "Verify the release manifest before deployment.",
   };
 }
+
+it("IT-PAI-05 permits promotion from a discussion of exactly the approved memory revision", async () => {
+  await withSelectedHostCase(
+    "promotion_memory",
+    async ({ database }) => {
+      const seed = await seedReviewableTurn(database);
+      const { db } = seed;
+      const { intent, wording } = await seedPromotionSource(database, seed);
+      const { noteId, revisionId } = intent.base;
+      const owner = await seed.openThread({
+        kind: "memory",
+        noteId,
+        revisionId,
+      });
+      const sourceHandles = ["E1"];
+
+      for (const destination of ["brain", "knowledge_add"] as const) {
+        const selected = { ...intent, sourceHandles, destination };
+        const preview = await previewProjectAgentChange(db, owner, selected);
+
+        expect(preview).toMatchObject({
+          after: wording,
+          transferableSources: [{ kind: "memory", revision: revisionId }],
+        });
+        const result = await confirmProjectAgentChange(
+          db,
+          owner,
+          randomUUID(),
+          {
+            intent: selected,
+            proof: preview.proof,
+          },
+        );
+
+        expect(result.receipt).toMatchObject({ destination, state: "pending" });
+      }
+      const other = await seedPromotionSource(database, seed, "other.md");
+
+      await expect(
+        previewProjectAgentChange(db, owner, {
+          ...other.intent,
+          sourceHandles,
+        }),
+      ).rejects.toMatchObject({ details: { reason: "source_not_exportable" } });
+    },
+    startMainAndBrainPostgresTestDb,
+  );
+}, 120_000);
 
 it("IT-EDGE-PAI-03 retains native decisions and conceals inaccessible review history when the private Run pair is deleted", async () => {
   await withSelectedHostCase("change_origin_delete", async ({ database }) => {

@@ -59,6 +59,7 @@ import {
   removeProjectMember,
 } from "@/test-support/librarian-seed";
 import { startMainPostgresTestDbTemplate } from "@/test-support/pg-container";
+import { pinCompletionAgents } from "@/test-support/agent-completion";
 import { seedAgentPublication } from "@/test-support/project-agent-publication";
 import { expectWebApiContract } from "@/test-support/web-api-contract";
 
@@ -1047,6 +1048,8 @@ it("IT-AWH-02 filters each PR reopening by its own timestamp and gates discussio
     });
   await reopen("2100-01-01T00:00:00.000Z");
   const detail = () => getProjectAgentWork(db, request);
+  expect((await detail()).attempts.items[0].canDiscuss).toBe(false);
+  await pinCompletionAgents(database, projectId);
   const initial = await detail();
 
   expect(initial.attempts.items[0].canDiscuss).toBe(true);

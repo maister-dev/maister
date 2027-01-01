@@ -122,7 +122,10 @@ it("IT-EDGE-PAC-01 hides private Runs and their memory behind generic discovery,
 
       const adminConflict = async (): Promise<unknown> => {
         const response = await deleteRunner(
-          new NextRequest("http://localhost/", { method: "DELETE" }),
+          new NextRequest("http://localhost/api/admin/acp-runners/" + runnerId, {
+            method: "DELETE",
+            headers: { host: "localhost", origin: "http://localhost" },
+          }),
           {
             params: Promise.resolve({ runnerId }),
           },

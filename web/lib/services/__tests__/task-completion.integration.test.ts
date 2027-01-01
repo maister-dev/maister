@@ -31,6 +31,7 @@ import {
 import { expectWebApiContract } from "@/test-support/web-api-contract";
 import {
   agentCompletionFixture,
+  pinCompletionAgents,
   seedCompletedAgentAttempt,
 } from "@/test-support/agent-completion";
 import { insertAssignedTask } from "@/test-support/assigned-task";
@@ -1398,6 +1399,7 @@ describe("T38 — non-code report obligation & exact-revision human acceptance (
         contract,
       } = await completion.seedAgentCompletionProject();
       const taskId = randomUUID();
+      await pinCompletionAgents(testDatabase, projectId);
       const isPr = promotionMode === "pull_request";
 
       await insertAssignedTask(testDatabase.db, {

@@ -313,7 +313,7 @@ it("IT-PAC-06 a private historical answer leaves the task, prior Run, sibling HI
         .parse(await (await fetch(stockSupervisor.url + "/health")).json());
       const { hostKey } = health.host;
 
-      delete request.payload.isolationIntent;
+      expect(request.payload).toHaveProperty("isolationIntent");
       const refused = await fetch(stockSupervisor.url + "/sessions", {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -323,8 +323,13 @@ it("IT-PAC-06 a private historical answer leaves the task, prior Run, sibling HI
         }),
       });
 
-      expect(refused.ok).toBe(false);
-      expect(await refused.text()).toContain("isolation_unavailable");
+      expect(refused.status).toBe(409);
+      const refusal = (await refused.json()) as Record<string, unknown>;
+
+      expect(refusal).toMatchObject({
+        code: "PRECONDITION",
+        details: expect.objectContaining({ reason: "isolation_unavailable" }),
+      });
       expect(await readFile(stockSupervisor.logFile, "utf8")).not.toContain(
         sentinel,
       );

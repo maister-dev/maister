@@ -12,7 +12,7 @@ import {
   seedConversationAdmission,
 } from "@/test-support/conversation-admission";
 import { seedOfflineAgentProject } from "@/test-support/offline-agent-admission";
-import { raceBehindLock } from "@/test-support/conversation-concurrency";
+import { raceBehindLock } from "@/test-support/fault-barriers";
 import { poll } from "@/test-support/durable-workers-ledger";
 import { declareCurrentTestDatabaseWriter } from "@/test-support/pg-container";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";

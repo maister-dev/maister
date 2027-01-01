@@ -23,7 +23,10 @@ import {
 import { sendConversation } from "./intake";
 import { retrySourceContention } from "./retry-contention";
 
-const log = pino({ name: "conversation-route" });
+const log = pino({
+  name: "conversation-route",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 const noQuery = z.strictObject({});
 
 export type ThreadPath = ProjectAgentParams & { conversationId: string };

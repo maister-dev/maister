@@ -2,7 +2,7 @@ import type { ContextManifest } from "../inputs";
 import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 
 import { expect, it, vi } from "vitest";
 
@@ -184,6 +184,7 @@ it("IT-PAC-02 previews the exact profile without writes, binds source and policy
         conversationId: null,
         expectedVersion: null,
         retryOfTurnId: null,
+        profileComparisons: [],
         selectionDigest: null,
         requestEnvelope: {
           kind: "new",
@@ -254,9 +255,28 @@ it("IT-PAC-02 previews the exact profile without writes, binds source and policy
 
       await expect(preview()).rejects.toMatchObject(denied);
       await pool.query(
-        "UPDATE agent_project_links SET runner_override_id=null WHERE id=$1",
+        "UPDATE agent_project_links SET runner_override_id=null, config='{}', prompt_override=null WHERE id=$1",
         [link.id],
       );
+      await pool.query(
+        "UPDATE package_installs SET manifest=$1 WHERE id=$2",
+        [{ spec: { compat: { engine_min: "3.19.0" } } }, task.packageInstallId],
+      );
+      for (const name of ["developer", "developer-complex", "designer"]) {
+        const fixture = new URL(
+          `../../../test-support/fixtures/project-team/maister-agents/${name}.md`,
+          import.meta.url,
+        );
+
+        await writeFile(source, await readFile(fixture));
+        await expect(preview()).resolves.toMatchObject({
+          summary: { tools: [] },
+          profile: {
+            selectedSkillPins: [], mcpTargets: [], packageMcpRefs: [],
+            sharedMcps: [], additionalMcpRefs: [], nativeSubagentPolicy: "forbidden",
+          },
+        });
+      }
       await writeFile(
         source,
         definition.replace(

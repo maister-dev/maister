@@ -9,7 +9,17 @@ import {
   emitDomainEvent,
   emitSpecialistAssignmentChange,
 } from "@/lib/domain-events/outbox";
+import { RUN_ISOLATION_CHANGED } from "@/lib/execution-isolation/run-projection-contract";
+import { publishRunIsolationChanged } from "@/lib/execution-isolation/run-projection-events";
 import { insertPersonalTarget } from "@/lib/notifications/subscriptions";
+import {
+  notifyAutonomousDecisionChanged,
+  notifyContinuationAttentionChanged,
+  notifyNodeQuestionChanged,
+  notifyOutputRepairChanged,
+  notifyRunIsolationChanged,
+  notifyWaitChanged,
+} from "@/lib/runs/peek-wake";
 import { issueUserAccessToken } from "@/lib/tokens/issue";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { seedLocalHost } from "@/test-support/execution-host-seed";
@@ -368,6 +378,69 @@ it("keeps private Run changes and cascade purges off shared channels and referen
       WHERE kind IN ('run.done','specialist.assignment_changed')`)
         ).rows,
       ).toEqual([{ run_id: ordinary }]);
+
+      const emitRunSignals = async (targetRunId: string) => {
+        await notifyContinuationAttentionChanged(db, targetRunId);
+        await notifyRunIsolationChanged(db, targetRunId);
+        await notifyNodeQuestionChanged(db, targetRunId);
+        await notifyWaitChanged(db, targetRunId);
+        await notifyAutonomousDecisionChanged(db, targetRunId);
+        await notifyOutputRepairChanged(db, targetRunId);
+        await publishRunIsolationChanged(
+          db,
+          targetRunId,
+          randomUUID(),
+          "applied",
+        );
+      };
+
+      await emitRunSignals(runId);
+      expect
+        .soft(await take(), "private Run peek-wake and isolation signals")
+        .toEqual([]);
+      expect(
+        (
+          await pool.query(
+            `SELECT id FROM execution_events
+             WHERE run_id=$1 AND event_type=$2`,
+            [runId, RUN_ISOLATION_CHANGED],
+          )
+        ).rows,
+      ).toEqual([]);
+      expect(
+        (
+          await pool.query(
+            `SELECT consumer_name FROM execution_event_consumers WHERE run_id=$1`,
+            [runId],
+          )
+        ).rows,
+      ).toEqual([]);
+
+      await emitRunSignals(ordinary);
+      const sharedSignals = await take();
+
+      expect(sharedSignals).toEqual(
+        expect.arrayContaining([
+          peek("agent_continuation_episodes"),
+          peek("hitl_requests"),
+          peek("run_waits"),
+          peek("run_autonomous_decisions"),
+          peek("node_attempts"),
+          {
+            channel: "maister_run_inspector",
+            body: { kind: "isolation", runId: ordinary, sharedRoot: null },
+          },
+        ]),
+      );
+      expect(
+        (
+          await pool.query(
+            `SELECT event_type FROM execution_events
+             WHERE run_id=$1 AND event_type=$2`,
+            [ordinary, RUN_ISOLATION_CHANGED],
+          )
+        ).rows,
+      ).toEqual([{ event_type: RUN_ISOLATION_CHANGED }]);
 
       for (const target of [ordinary, runId]) {
         await pool.query(

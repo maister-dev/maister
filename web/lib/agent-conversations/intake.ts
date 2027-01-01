@@ -1,9 +1,10 @@
 import "server-only";
 
 import type { ConversationActor } from "./access";
-import type { ConversationEnvelope } from "./inputs";
+import type { ContextManifest, ConversationEnvelope } from "./inputs";
 import type { EvidencePacket } from "./packet";
 import type {
+  ConversationProfile,
   ConversationProfileActor,
   ConversationPreviewBinding,
 } from "./profile";
@@ -20,6 +21,7 @@ import pino from "pino";
 import { requireConversationReader } from "./access";
 import { readAuthorizedThread } from "./citations";
 import { assembleTurnContext } from "./context";
+import { compareAuthorizedRunProfiles } from "./execution-evidence";
 import { conversationRefusal } from "./http-errors";
 import { conversationEnvelope, taskExceptionId } from "./inputs";
 import {
@@ -121,6 +123,7 @@ async function resolveDraft(
   actor: ConversationProfileActor,
   intent: ConversationPreviewRequest,
   ambientDefault: boolean | null,
+  retained?: ContextManifest,
 ): Promise<Draft> {
   const thread =
     intent.kind === "new" ? null : await threadPosition(tx, actor, intent);
@@ -143,21 +146,79 @@ async function resolveDraft(
     actor,
     envelope,
     thread?.prior ?? { history: [], packets: new Map() },
-    undefined,
+    retained,
     ambientDefault,
   );
   return { envelope, position: thread?.position ?? null, packet };
 }
 
-function bindPreview(
-  actor: ConversationProfileActor,
+async function preflight(
+  db: Db,
+  viewer: ConversationActor,
   intent: ConversationPreviewRequest,
-  draft: Draft,
-  profileDigest: string,
-): ConversationPreviewBinding {
-  return {
+  options?: Readonly<{ allowProvision?: boolean }>,
+) {
+  const actor = await activeActor(db, viewer);
+  const profile = await resolveConversationProfile(db, actor);
+  const draft = await db.transaction((tx) =>
+    resolveDraft(tx, actor, intent, profile.knowledge.ambientMemoryEnabled),
+  );
+  const ready = await requireConversationReadiness(db, profile, options);
+  return { actor, profile, ready, manifest: draft.packet.manifest };
+}
+
+/** Host diagnostics may outlive a grant, attachment or profile. Never hold locks across that call. */
+async function lockProfile(
+  tx: ExecutionDbTransaction,
+  actor: ConversationProfileActor,
+): Promise<ConversationProfile> {
+  // Reacquire sources non-blockingly before a detach can invert the link / Run lock order.
+  const project = await tx.execute(
+    sql`SELECT id FROM projects WHERE id=${actor.projectId} AND archived_at IS NULL FOR SHARE`,
+  );
+  if (!project.rows.length)
+    throw conversationRefusal("conversation_resource_not_found");
+  const member = await tx.execute(
+    sql`SELECT 1 FROM project_members WHERE project_id=${actor.projectId} AND user_id=${actor.userId} FOR SHARE`,
+  );
+  if (!member.rows.length)
+    throw conversationRefusal("conversation_resource_not_found");
+  await tx.execute(
+    sql`SELECT id FROM users WHERE id=${actor.userId} FOR SHARE`,
+  );
+  await requireConversationReader(tx, actor);
+  await tx.execute(
+    sql`SELECT id FROM agents WHERE id=${actor.agentId} FOR SHARE`,
+  );
+  return captureConversationProfile(tx, actor);
+}
+
+async function reviewDraft(
+  tx: ExecutionDbTransaction,
+  { actor, profile, ready }: Awaited<ReturnType<typeof preflight>>,
+  locked: ConversationProfile,
+  intent: ConversationPreviewRequest,
+  retained?: ContextManifest,
+) {
+  const draft = await resolveDraft(
+    tx,
+    actor,
+    intent,
+    locked.knowledge.ambientMemoryEnabled,
+    retained,
+  );
+
+  // A denied source takes precedence over a stale profile or proof.
+  if (locked.profileDigest !== profile.profileDigest)
+    throw conversationRefusal("preview_mismatch");
+  const binding: ConversationPreviewBinding = {
     ...actor,
-    profileDigest,
+    profileDigest: ready.profileDigest,
+    profileComparisons: await compareAuthorizedRunProfiles(
+      tx,
+      locked,
+      draft.packet.manifest,
+    ),
     conversationId: draft.position?.conversationId ?? null,
     expectedVersion: intent.kind === "new" ? null : intent.expectedVersion,
     retryOfTurnId: draft.position?.retryOfTurnRunId ?? null,
@@ -165,21 +226,8 @@ function bindPreview(
     contextManifest: draft.packet.manifest,
     selectionDigest: reflectionSelectionDigest(actor, draft.envelope.scope),
   };
-}
 
-async function preflight(
-  db: Db,
-  viewer: ConversationActor,
-  intent: ConversationPreviewRequest,
-) {
-  const actor = await activeActor(db, viewer);
-  const profile = await resolveConversationProfile(db, actor);
-  const draft = await db.transaction((tx) =>
-    resolveDraft(tx, actor, intent, profile.knowledge.ambientMemoryEnabled),
-  );
-  const ready = await requireConversationReadiness(db, profile);
-  const binding = bindPreview(actor, intent, draft, ready.profileDigest);
-  return { actor, profile, ready, binding, draft };
+  return { draft, binding };
 }
 
 export async function previewConversation(
@@ -187,21 +235,42 @@ export async function previewConversation(
   viewer: ConversationActor,
   intent: ConversationPreviewRequest,
 ) {
-  const { binding, draft, profile } = await retrySourceContention(() =>
-    preflight(db, viewer, intent),
-  );
-  const { sources } = draft.packet;
+  return retrySourceContention(async () => {
+    const reviewed = await preflight(db, viewer, intent, {
+      allowProvision: false,
+    });
+    const { actor, manifest } = reviewed;
+    return db.transaction(async (tx) => {
+      const profile = await lockProfile(tx, actor);
+      const { draft, binding } = await reviewDraft(
+        tx,
+        reviewed,
+        profile,
+        intent,
+        manifest,
+      );
+      const { sources } = draft.packet;
+      log.debug(
+        {
+          operation: intent.kind,
+          comparisons: binding.profileComparisons.length,
+        },
+        "[FIX] Revalidated private preview after host diagnostics",
+      );
 
-  return {
-    ...signConversationPreview(binding),
-    profile: profile.summary,
-    ...(taskExceptionId(draft.envelope.scope)
-      ? { taskException: true as const }
-      : {}),
-    selectionDigest: binding.selectionDigest,
-    sources: sources.map(sourceSummary),
-    limitations: sourceLimitations(draft.envelope.scope, sources),
-  };
+      return {
+        ...signConversationPreview(binding),
+        profile: profile.summary,
+        profileComparisons: binding.profileComparisons,
+        ...(taskExceptionId(draft.envelope.scope)
+          ? { taskException: true as const }
+          : {}),
+        selectionDigest: binding.selectionDigest,
+        sources: sources.map(sourceSummary),
+        limitations: sourceLimitations(draft.envelope.scope, sources),
+      };
+    });
+  });
 }
 
 async function replay(
@@ -271,7 +340,7 @@ async function commitSend(
   key: string,
   digest: string,
 ) {
-  const { actor, profile, ready } = reviewed;
+  const { actor, ready } = reviewed;
   const { intent } = request;
   const lockKey = retryDigest([
     actor.userId,
@@ -286,41 +355,14 @@ async function commitSend(
   const duplicate = await replay(tx, actor, key, digest, intent);
   if (duplicate) return duplicate;
 
-  // Reacquire sources non-blockingly before a detach can invert the link / Run lock order.
-  const project = await tx.execute(
-    sql`SELECT id FROM projects WHERE id=${actor.projectId} AND archived_at IS NULL FOR SHARE`,
-  );
-  if (!project.rows.length)
-    throw conversationRefusal("conversation_resource_not_found");
-  const member = await tx.execute(
-    sql`SELECT 1 FROM project_members WHERE project_id=${actor.projectId} AND user_id=${actor.userId} FOR SHARE`,
-  );
-  if (!member.rows.length)
-    throw conversationRefusal("conversation_resource_not_found");
-  await tx.execute(
-    sql`SELECT id FROM users WHERE id=${actor.userId} FOR SHARE`,
-  );
-  await requireConversationReader(tx, actor);
-  await tx.execute(
-    sql`SELECT id FROM agents WHERE id=${actor.agentId} FOR SHARE`,
-  );
-  const locked = await captureConversationProfile(tx, actor);
-  if (locked.profileDigest !== profile.profileDigest)
-    throw conversationRefusal("preview_mismatch");
+  const locked = await lockProfile(tx, actor);
   if (intent.kind !== "new")
     await tx.execute(sql`SELECT id FROM project_agent_conversations
     WHERE id=${intent.conversationId} AND owner_user_id=${actor.userId} AND project_id=${actor.projectId}
       AND source_agent_id=${actor.agentId} FOR UPDATE`);
-  const draft = await resolveDraft(
-    tx,
-    actor,
-    intent,
-    locked.knowledge.ambientMemoryEnabled,
-  );
-  verifyConversationPreview(
-    request.proof,
-    bindPreview(actor, intent, draft, ready.profileDigest),
-  );
+  const { draft, binding } = await reviewDraft(tx, reviewed, locked, intent);
+
+  verifyConversationPreview(request.proof, binding);
   const { activity, profile: persona, configuration, resolution } = locked;
   const input: PrivateTurnAdmission = {
     ownerUserId: actor.userId,

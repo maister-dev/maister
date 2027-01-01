@@ -30,6 +30,7 @@ describe("project agent conversation profile preview proofs and comparison", () 
       expectedVersion: null,
       retryOfTurnId: null,
       selectionDigest: null,
+      profileComparisons: [],
       requestEnvelope: {
         kind: "new",
         version: 1,
@@ -84,6 +85,18 @@ describe("project agent conversation profile preview proofs and comparison", () 
     assertMismatch({ userId: randomUUID() });
     assertMismatch({ agentLinkId: randomUUID() });
     assertMismatch({ profileDigest: "b".repeat(64) });
+    assertMismatch({
+      profileComparisons: [
+        {
+          taskId: randomUUID(),
+          runId: randomUUID(),
+          definition: "same",
+          persona: "changed",
+          runner: "unknown",
+          model: "unknown",
+        },
+      ],
+    });
     assertMismatch({ conversationId: randomUUID(), expectedVersion: "2" });
     assertMismatch({
       contextManifest: {

@@ -6,6 +6,7 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { and, eq, inArray } from "drizzle-orm";
 
+import { conversationDefinitionRefusal } from "@/lib/agents/discussion-eligibility";
 import { projectAgentDefinitionReader } from "@/lib/agents/effective";
 import { getProjectAgentsView } from "@/lib/agents/project-links";
 import { listMentionCandidateAgents } from "@/lib/agents/summonability";
@@ -112,7 +113,8 @@ async function taskPageAgents(
     const id = String(row.agent.id);
 
     try {
-      const { parsed } = await readPin(id);
+      const effective = await readPin(id);
+      const { parsed } = effective;
 
       const option: TaskManualAgentOption = {
         id,
@@ -122,7 +124,11 @@ async function taskPageAgents(
         workspace: parsed.workspace,
       };
 
-      return { option, manual: parsed.triggers.includes("manual") };
+      return {
+        option,
+        manual: parsed.triggers.includes("manual"),
+        discussable: row.agent.kind === "code_delivery" && conversationDefinitionRefusal(effective) === null,
+      };
     } catch (error) {
       // An unreadable pin remains manageable in project settings, but cannot launch.
       if (isMaisterError(error) && ["PRECONDITION", "CONFIG"].includes(error.code)) return null;
@@ -133,7 +139,7 @@ async function taskPageAgents(
   return {
     manualAgents: options.flatMap((row) => row?.manual ? [row.option] : []),
     discussionCandidates: options.flatMap((row) =>
-      row?.option.kind === "code_delivery" ? [row.option.id] : [],
+      row?.discussable ? [row.option.id] : [],
     ),
   };
 }

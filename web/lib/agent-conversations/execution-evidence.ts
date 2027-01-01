@@ -1,5 +1,10 @@
 import "server-only";
 
+import type { ContextManifest } from "./inputs";
+import type {
+  ConversationProfile,
+  ConversationProfileComparison,
+} from "./profile";
 import type { EvidenceAnchor, EvidenceItem } from "./source";
 import type { ExecutionDbTransaction } from "@/lib/execution-host/db";
 
@@ -7,6 +12,7 @@ import { sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { conversationRefusal } from "./http-errors";
+import { compareConversationProfile } from "./profile";
 
 import { retainedProjectAgentProfile } from "@/lib/agents/project-instance-profile";
 import { isMaisterError } from "@/lib/errors";
@@ -34,6 +40,69 @@ type LaunchRow = {
   configuredModel: string | null;
   packageInstallId: string;
 };
+
+const retainedRunner = sql`
+  LEFT JOIN run_sessions s ON s.run_id=r.id AND s.session_name='default'
+  LEFT JOIN LATERAL (
+    SELECT elem->'runnerSnapshot' AS snapshot,elem->>'runnerId' AS runner_id
+    FROM jsonb_array_elements(i.settings_snapshot->'sessions') elem
+    WHERE elem->>'sessionName'='default' LIMIT 1
+  ) cfg ON true`;
+
+/** Only accept anchors from this transaction's authorized packet, including inherited citations. */
+export async function compareAuthorizedRunProfiles(
+  tx: ExecutionDbTransaction,
+  current: ConversationProfile,
+  manifest: ContextManifest,
+): Promise<ConversationProfileComparison[]> {
+  const anchors = new Map<string, string>();
+  for (const { taskId, runId } of manifest.sources) {
+    if (taskId && runId && !anchors.has(runId)) anchors.set(runId, taskId);
+  }
+  if (!anchors.size) return [];
+  const { projectId, agentId } = current;
+  const { rows } = await tx.execute<{
+    id: string;
+    activity: unknown;
+    profile: unknown;
+    runnerId: string | null;
+    configuredModel: string | null;
+  }>(sql`
+    SELECT r.id,r.agent_activity_snapshot AS activity,r.project_agent_profile AS profile,
+      COALESCE(s.runner_snapshot->>'id',cfg.snapshot->>'id',cfg.runner_id) AS "runnerId",
+      COALESCE(s.runner_snapshot->>'model',cfg.snapshot->>'model') AS "configuredModel"
+    FROM runs r
+    LEFT JOIN task_launch_intents i ON i.id=r.task_launch_intent_id AND i.original_run_id=r.id
+      AND i.project_id=r.project_id AND i.task_id=r.task_id
+    ${retainedRunner}
+    WHERE r.project_id=${projectId} AND r.source_agent_id=${agentId}
+      AND r.agent_conversation_id IS NULL AND r.id IN ${[...anchors.keys()]}`);
+  const byId = new Map(rows.map((row) => [row.id, row]));
+
+  return [...anchors].map(([runId, taskId]) => {
+    const row = byId.get(runId);
+    if (!row) throw conversationRefusal("conversation_resource_not_found");
+    const { data: activity } = activitySchema.safeParse(row.activity);
+    const retained = activity?.agentId === agentId ? activity : null;
+    const persona = retained
+      ? retainedProjectAgentProfile(row.profile, {
+          projectId,
+          agentId,
+          packageInstallId: retained.packageInstallId,
+        })
+      : null;
+    return {
+      taskId,
+      runId,
+      ...compareConversationProfile(current, {
+        definitionSha256: retained?.definitionSha256 ?? null,
+        promptSha256: persona?.promptSha256 ?? null,
+        runnerId: row.runnerId,
+        configuredModel: row.configuredModel,
+      }),
+    };
+  });
+}
 
 async function originalInput(
   tx: ExecutionDbTransaction,
@@ -74,11 +143,7 @@ export async function executionEvidence(
       COALESCE(s.runner_snapshot->>'adapter',cfg.snapshot->>'adapter') AS runner,
       COALESCE(s.runner_snapshot->>'model',cfg.snapshot->>'model') AS "configuredModel"
     FROM runs r JOIN task_launch_intents i ON i.id=r.task_launch_intent_id AND i.original_run_id=r.id
-    LEFT JOIN run_sessions s ON s.run_id=r.id AND s.session_name='default'
-    LEFT JOIN LATERAL (
-       SELECT elem->'runnerSnapshot' AS snapshot FROM jsonb_array_elements(i.settings_snapshot->'sessions') elem
-       WHERE elem->>'sessionName'='default' LIMIT 1
-    ) cfg ON true
+    ${retainedRunner}
     WHERE r.id=${anchor.runId} AND r.project_id=${anchor.projectId} AND r.task_id=${anchor.taskId}`);
   if (!launch) throw conversationRefusal("conversation_resource_not_found");
   const activity = activitySchema.safeParse(launch.activity);

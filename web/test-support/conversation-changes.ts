@@ -1,6 +1,7 @@
 import type { StartedPostgresTestDb } from "./pg-container";
 import type { Db } from "@/lib/execution-host/db";
 import type { ChangeOwner } from "@/lib/agent-conversations/change-contract";
+import type { ConversationScope } from "@/lib/agent-conversations/inputs";
 
 import { randomUUID } from "node:crypto";
 
@@ -13,6 +14,8 @@ export async function seedHistoricalThread(database: StartedPostgresTestDb) {
     await import("@/test-support/project-agent-conversation");
   const { assembleCompletedEvidence } =
     await import("@/lib/agent-conversations/evidence");
+  const { selectedKnowledge } =
+    await import("@/lib/agent-conversations/knowledge-context");
   const { insertPrivateTurn } = await import("@/lib/agent-conversations/store");
   const anchor = await seedCompletedAgentAttempt(database);
   const { projectId, agentId, userId, taskId, runId } = anchor;
@@ -46,7 +49,18 @@ export async function seedHistoricalThread(database: StartedPostgresTestDb) {
 
   if (!result) throw new Error("Expected a retained result");
   const actor = { userId, projectId, agentId };
-  const openThread = async (): Promise<ChangeOwner> => {
+  const openThread = async (
+    memory?: Extract<ConversationScope, { kind: "memory" }>,
+  ): Promise<ChangeOwner> => {
+    const context = memory
+      ? await db.transaction((tx) =>
+          selectedKnowledge(
+            tx,
+            { ...actor, agentLinkId: fixture.linkId },
+            memory,
+          ),
+        )
+      : { manifest };
     const { conversationId, runId: turnId } = await db.transaction((tx) =>
       insertPrivateTurn(tx, {
         ownerUserId: userId,
@@ -68,10 +82,10 @@ export async function seedHistoricalThread(database: StartedPostgresTestDb) {
           version: 1,
           kind: "new",
           question: "PRIVATE reason?",
-          scope: { kind: "completed_attempt", taskId, runId },
+          scope: memory ?? { kind: "completed_attempt", taskId, runId },
           references: [],
         },
-        manifest,
+        manifest: context.manifest,
       }),
     );
 

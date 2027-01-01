@@ -9,6 +9,7 @@ import {
   createDbNotificationClient,
   registerDbShutdown,
 } from "@/lib/db/client";
+import { MaisterError } from "@/lib/errors";
 
 const log = pino({ name: "conversation-wake" });
 const id = z.string().min(1);
@@ -96,9 +97,17 @@ export async function subscribeConversationWake(
   try {
     await listener.ready;
     if (hub.current !== listener)
-      throw new Error("Conversation wake interrupted during setup");
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "Conversation wake interrupted during setup",
+        { details: { reason: "execution_host_unavailable" } },
+      );
   } catch (error) {
-    await listener.close();
+    try {
+      await listener.close();
+    } catch {
+      log.warn({ reason: "close_failed" }, "Private wake listener closed");
+    }
     throw error;
   }
   return async () => {

@@ -7,7 +7,7 @@ import { NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
-import { readAuthorizedThread, requireOwnedThread } from "./citations";
+import { readAuthorizedThread } from "./citations";
 import { conversationRefusal } from "./http-errors";
 import { readConversationQuery } from "./http-input";
 import { attachmentState } from "./projection";
@@ -83,6 +83,16 @@ export async function openConversationStream(
   let demanded = false;
   let closed = false;
   let dispose: (() => Promise<void>) | undefined;
+  let disposePromise: Promise<void> | undefined;
+  const releaseWake = (): Promise<void> => {
+    const release = dispose;
+    dispose = undefined;
+    if (!release) return disposePromise ?? Promise.resolve();
+    disposePromise = release().catch(() => {
+      log.warn({ reason: "unsubscribe_failed" }, "Private stream closed");
+    });
+    return disposePromise;
+  };
   const close = () => {
     if (closed) return;
     closed = true;
@@ -96,9 +106,7 @@ export async function openConversationStream(
     } catch {
       /* stream already closed or errored */
     } finally {
-      void dispose?.().catch(() =>
-        log.warn({ reason: "unsubscribe_failed" }, "Private stream closed"),
-      );
+      void releaseWake();
     }
   };
   const restartQuietTimer = () => {
@@ -163,8 +171,9 @@ export async function openConversationStream(
     changed = true;
     if (demanded) void refresh();
   };
-  // Verify reader authority before allocating a PostgreSQL LISTEN subscription.
-  await requireOwnedThread(db, owner);
+  // Authorize the full conversation dependency closure BEFORE cursor parsing or
+  // allocating a PostgreSQL LISTEN handle (EDGE-PAC-04 / PAC-10).
+  await snapshot(db, owner);
   cursor = parseCursor(request);
   dispose = await subscribeConversationWake({
     owner,
@@ -176,8 +185,7 @@ export async function openConversationStream(
   });
   let initialVersion: bigint;
   try {
-    // Subscribe before reading the initial snapshot so commits racing the
-    // handshake schedule a re-read.
+    // Re-read after subscribing so commits racing the handshake are not missed.
     const initial = await snapshot(db, owner);
     initialVersion = initial.version;
     attachment = initial.state;
@@ -216,6 +224,7 @@ export async function openConversationStream(
     });
   } catch (error) {
     close();
+    await releaseWake();
     throw error;
   }
 }

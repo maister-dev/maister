@@ -18,7 +18,7 @@ import { reserveConversationWorkspace } from "@/lib/execution-host/workspace-pre
 import * as retained from "@/lib/execution-host/workspace-retained-operation";
 import { claimLifecycleOperation } from "@/lib/workbench-lifecycle/claims";
 import { seedConversationAdmission } from "@/test-support/conversation-admission";
-import { raceBehindLock } from "@/test-support/conversation-concurrency";
+import { raceBehindLock } from "@/test-support/fault-barriers";
 import { completeConversationWorkspace } from "@/test-support/project-agent-conversation-host";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 

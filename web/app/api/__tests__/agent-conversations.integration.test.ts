@@ -1,6 +1,8 @@
+import type { Pool } from "pg";
 import type { DelegationSeedCtx } from "@/test-support/delegation-seed";
 import type { PostgresTestDbTemplate } from "@/test-support/pg-container";
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -11,10 +13,12 @@ import { encode, getToken } from "next-auth/jwt";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi, onTestFinished } from "vitest";
 
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
 import { insertActivePrincipal } from "@/test-support/active-principal";
 import { insertAssignedTask } from "@/test-support/assigned-task";
 import { seedAgent, startDelegationCase } from "@/test-support/delegation-seed";
+import { raceBehindLock } from "@/test-support/fault-barriers";
 import {
   addProjectMember,
   removeProjectMember,
@@ -26,64 +30,98 @@ const origin = "http://localhost:3100";
 const secret = randomUUID();
 let template: PostgresTestDbTemplate;
 let currentDb: DelegationSeedCtx["db"];
-let requestHeaders: Headers;
-let authBarrier: (() => Promise<void>) | undefined;
+const requestHeadersStore = new AsyncLocalStorage<Headers>();
 let search: typeof import("@/app/api/projects/[slug]/agents/[agentId]/work/search/route").POST;
 let detail: typeof import("@/app/api/projects/[slug]/agents/[agentId]/work/[taskId]/route").GET;
+
+function bindRoute<TReq extends Request, TContext, TRes extends Response>(
+  handler: (req: TReq, context: TContext) => Promise<TRes>,
+): (req: TReq, context: TContext) => Promise<TRes> {
+  return (req, context) =>
+    requestHeadersStore.run(req.headers, () => handler(req, context));
+}
 
 vi.mock("@/lib/db/client", async (original) => ({
   ...(await original<typeof import("@/lib/db/client")>()),
   getDb: () => currentDb,
 }));
 
-// Supply the cookie at the Auth.js boundary without a running Next request.
+// Supply per-request headers via AsyncLocalStorage at the Auth.js boundary so
+// concurrent requests with distinct cookies never overwrite each other.
 // Keep the real JWT decoder, account and project membership checks.
 vi.mock("@/auth", () => ({
   auth: async () => {
-    const headers = new Headers({ cookie: requestHeaders.get("cookie") ?? "" });
-
-    await authBarrier?.();
+    const headers = new Headers({
+      cookie: requestHeadersStore.getStore()?.get("cookie") ?? "",
+    });
     const user = await getToken({ req: { headers }, secret });
 
     return user ? { user } : null;
   },
 }));
 
-// Concurrent dynamic imports can bypass Vitest's Auth.js module double. Start
-// both JWT decoders at the same barrier so each handler races on its own DB connection.
-async function simultaneousRequests(send: () => Promise<Response>) {
-  const first = Promise.withResolvers<void>();
-  const second = Promise.withResolvers<void>();
+// Guard against Vitest's concurrent dynamic import("@/auth") race falling
+// through to real web/auth.ts -> next-auth/lib/env.js.
+vi.mock("next-auth", () => ({
+  default: () => ({
+    auth: async () => {
+      const headers = new Headers({
+        cookie: requestHeadersStore.getStore()?.get("cookie") ?? "",
+      });
+      const user = await getToken({ req: { headers }, secret });
 
-  authBarrier = () => {
-    first.resolve();
-    authBarrier = async () => second.resolve();
+      return user ? { user } : null;
+    },
+    signIn: vi.fn(),
+    signOut: vi.fn(),
+    handlers: {},
+  }),
+}));
 
-    return second.promise;
-  };
-  try {
-    const a = send();
+/** Synchronize both HTTP change confirmations behind the real PostgreSQL advisory lock. */
+async function raceConfirmBehindLock(
+  pool: Pool,
+  turnId: string,
+  key: string,
+  submit: () => Promise<Response>,
+): Promise<[Response, Response]> {
+  const operationKey = retryDigest([
+    "maister.project-agent-conversation.change.v1",
+    turnId,
+    key,
+  ]);
+  const settled = await raceBehindLock(
+    pool,
+    "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+    [operationKey],
+    [submit, submit],
+  );
+  const responses = settled.map((result) => {
+    if (result.status !== "fulfilled") throw result.reason;
 
-    await Promise.race([first.promise, a]);
-    const b = send().finally(() => second.resolve());
+    return result.value;
+  });
 
-    return await Promise.all([a, b]);
-  } finally {
-    second.resolve();
-    authBarrier = undefined;
-  }
+  return [responses[0]!, responses[1]!];
 }
 
 beforeAll(async () => {
   vi.stubEnv("AUTH_URL", origin);
   vi.stubEnv("AUTH_SECRET", secret);
   vi.stubEnv("MAISTER_AUTH_LOCAL_ENABLED", "true");
-  ({ POST: search } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/work/search/route"));
-  ({ GET: detail } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/work/[taskId]/route"));
+  search = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/work/search/route")
+    ).POST,
+  );
+  detail = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/work/[taskId]/route")
+    ).GET,
+  );
   template = await startMainAndBrainPostgresTestDbTemplate({
     databaseName: "agent_conversation_http",
+    poolMax: 8,
   });
 }, 180_000);
 
@@ -107,11 +145,7 @@ function request(
   path: string,
   init: ConstructorParameters<typeof NextRequest>[1],
 ): NextRequest {
-  const req = new NextRequest(new URL(path, origin), init);
-
-  requestHeaders = req.headers;
-
-  return req;
+  return new NextRequest(new URL(path, origin), init);
 }
 
 async function expectJson(
@@ -454,7 +488,10 @@ async function privateWireCase() {
   vi.stubEnv("MAISTER_AUTH_LOCAL_ENABLED", "true");
   const { seedConversationAdmission } =
     await import("@/test-support/conversation-admission");
-  const { actor, taskId } = await seedConversationAdmission(database, root);
+  const { actor, taskId, fake } = await seedConversationAdmission(
+    database,
+    root,
+  );
   const {
     rows: [{ slug }],
   } = await database.pool.query<{ slug: string }>(
@@ -477,10 +514,16 @@ async function privateWireCase() {
     scope: { kind: "general" },
     references: [],
   };
-  const { POST: preview } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/preview/route");
-  const { POST: create } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/route");
+  const preview = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/preview/route")
+    ).POST,
+  );
+  const create = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/route")
+    ).POST,
+  );
   const post = (
     path: string,
     body: unknown,
@@ -516,10 +559,15 @@ async function privateWireCase() {
   const { conversationId, turnId } = receipt;
   const owner = { ...params, conversationId };
   const url = "/" + conversationId;
-  const { GET: get, PATCH: patch } =
+  const threadRoute =
     await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/route");
-  const { GET: sse } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/stream/route");
+  const get = bindRoute(threadRoute.GET);
+  const patch = bindRoute(threadRoute.PATCH);
+  const sse = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/stream/route")
+    ).GET,
+  );
   const thread = { params: Promise.resolve(owner) };
   const open = (
     query = "",
@@ -537,6 +585,7 @@ async function privateWireCase() {
   return {
     actor,
     taskId,
+    fake,
     database,
     receipt,
     owner,
@@ -558,6 +607,40 @@ async function privateWireCase() {
     open,
   };
 }
+
+it("IT-PAC-02 withholds stale previews on profile drift or membership loss during diagnostics", async () => {
+  const { preview, post, subject, context, fake, database, actor, taskId } =
+    await privateWireCase();
+  const diagnostics = fake.transport.diagnostics.bind(fake.transport);
+
+  const review = () =>
+    preview(
+      post("/preview", { ...subject, scope: { kind: "task", taskId } }),
+      context,
+    );
+
+  vi.spyOn(fake.transport, "diagnostics")
+    .mockImplementationOnce(async (opts) => {
+      await database.pool.query(
+        "UPDATE agent_project_links SET link_revision=link_revision+1 WHERE id=$1",
+        [actor.agentLinkId],
+      );
+
+      return diagnostics(opts);
+    })
+    .mockImplementationOnce(async (opts) => {
+      await database.pool.query(
+        "DELETE FROM project_members WHERE project_id=$1 AND user_id=$2",
+        [actor.projectId, actor.userId],
+      );
+
+      return diagnostics(opts);
+    });
+  await expectRefusal(await review(), 409, "CONFLICT", "preview_mismatch");
+  const revoked = await hiddenResponse(await review());
+
+  expect(revoked).toEqual(await hiddenResponse(await review()));
+});
 
 it("IT-PAI-01 binds a task exception to the reviewed scope and echoes it only on the protected turn", async () => {
   const {
@@ -659,12 +742,21 @@ it("IT-PAC-10 authorizes and validates each private handler before changing or r
     create,
     open,
   } = await privateWireCase();
-  const { POST: append } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/route");
-  const { POST: find } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/search/route");
-  const { GET: source } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/sources/[handle]/route");
+  const append = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/route")
+    ).POST,
+  );
+  const find = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/search/route")
+    ).POST,
+  );
+  const source = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/sources/[handle]/route")
+    ).GET,
+  );
   const read = (suffix = "", path = owner) =>
     get(request(basePath + url + suffix, { headers }), {
       params: Promise.resolve(path),
@@ -770,8 +862,11 @@ it("IT-PAC-10 authorizes and validates each private handler before changing or r
     "CONFLICT",
     "active_turn_exists",
   );
-  const { POST: cancel } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/cancel/route");
+  const cancel = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/cancel/route")
+    ).POST,
+  );
   const target = { params: Promise.resolve({ ...owner, turnId }) };
   const stopped = (await expectJson(
     await cancel(
@@ -1031,14 +1126,26 @@ it("IT-EDGE-PAC-04 withholds answered history, search, source and replay after a
   } = await seedHistoricalThread(database);
 
   expect(sources.some((source) => source.kind === "human_answer")).toBe(true);
-  const { GET: history } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/route");
-  const { GET: source } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/sources/[handle]/route");
-  const { POST: search } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/search/route");
-  const { GET: stream } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/stream/route");
+  const history = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/route")
+    ).GET,
+  );
+  const source = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/sources/[handle]/route")
+    ).GET,
+  );
+  const search = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/search/route")
+    ).POST,
+  );
+  const stream = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/stream/route")
+    ).GET,
+  );
   const { slug } = anchor.primary;
   const path =
     "/api/projects/" +
@@ -1115,6 +1222,32 @@ it("IT-EDGE-PAC-04 withholds answered history, search, source and replay after a
 
     expect(await hiddenResponse(await cite())).toEqual(hidden);
     expect(await hiddenResponse(await open())).toEqual(hidden);
+    const streamWake = await import("@/lib/agent-conversations/stream-wake");
+    const subscribeSpy = vi.spyOn(streamWake, "subscribeConversationWake");
+
+    try {
+      const missingId = randomUUID();
+      const revokedInvalid = await stream(
+        request(url + "/stream?lastEventId=invalid", { headers }),
+        { params: Promise.resolve(owner) },
+      );
+      const missingInvalid = await stream(
+        request(path + "/" + missingId + "/stream?lastEventId=invalid", {
+          headers,
+        }),
+        { params: Promise.resolve({ slug, agentId, conversationId: missingId }) },
+      );
+
+      const hiddenRevokedInvalid = await hiddenResponse(revokedInvalid);
+
+      expect(hiddenRevokedInvalid).toEqual(
+        await hiddenResponse(missingInvalid),
+      );
+      expect(hiddenRevokedInvalid).toEqual(hidden);
+      expect(subscribeSpy).not.toHaveBeenCalled();
+    } finally {
+      subscribeSpy.mockRestore();
+    }
     expect(
       await expectJson(await lookup(), 200, "ProjectAgentConversationPage"),
     ).toEqual({ items: [], nextCursor: null, limitation: null });
@@ -1156,10 +1289,16 @@ async function changeWireCase() {
     origin,
     "content-type": "application/json",
   };
-  const { POST: previewRoute } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/changes/preview/route");
-  const { POST: confirmRoute } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/changes/confirm/route");
+  const previewRoute = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/changes/preview/route")
+    ).POST,
+  );
+  const confirmRoute = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/changes/confirm/route")
+    ).POST,
+  );
   const preview = (intent: unknown) =>
     previewRoute(
       request(url + "preview", {
@@ -1184,8 +1323,11 @@ async function changeWireCase() {
 
 it("IT-PAI-01 IT-EDGE-PAI-03 authenticates change previews and confirmation replays on the wire", async () => {
   const { database, seed, preview, confirm } = await changeWireCase();
-  const { GET: note } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/memory/notes/route");
+  const note = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/memory/notes/route")
+    ).GET,
+  );
 
   await database.pool.query(
     "ALTER TABLE agent_memory_vaults ADD CONSTRAINT forbid_provisioning CHECK(false)",
@@ -1316,12 +1458,21 @@ it("IT-PAC-07 separates personal threads, search cursors and appended turns even
     role: "member",
   });
   const otherCookie = await sessionCookie(other.id);
-  const { POST: find } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/search/route");
-  const { POST: append } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/route");
-  const { POST: cancel } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/cancel/route");
+  const find = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/search/route")
+    ).POST,
+  );
+  const append = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/route")
+    ).POST,
+  );
+  const cancel = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/turns/[turnId]/cancel/route")
+    ).POST,
+  );
   const read = (cookie: string) =>
     get(request(basePath + url, { headers: { cookie } }), thread);
   const query = (cookie: string, filter: object) =>
@@ -1391,8 +1542,11 @@ it("IT-PAC-07 separates personal threads, search cursors and appended turns even
     nextCursor: null,
   });
   const hidden = await hiddenResponse(await read(otherCookie));
-  const { GET: stream } =
-    await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/stream/route");
+  const stream = bindRoute(
+    (
+      await import("@/app/api/projects/[slug]/agents/[agentId]/conversations/[conversationId]/stream/route")
+    ).GET,
+  );
   const listener = await import("@/lib/agent-conversations/stream-wake");
   const subscribe = vi.spyOn(listener, "subscribeConversationWake");
 
@@ -1739,7 +1893,12 @@ it("IT-EDGE-PAI-03 binds prompt confirmation and its private receipt atomically 
   await pool.query(
     "ALTER TABLE project_agent_conversation_change_receipts DROP CONSTRAINT fail_after_override",
   );
-  const [response, concurrent] = await simultaneousRequests(submit);
+  const [response, concurrent] = await raceConfirmBehindLock(
+    pool,
+    seed.owner.turnId,
+    key,
+    submit,
+  );
   const receipt = await expectJson(
     response,
     200,
@@ -1850,7 +2009,12 @@ it("IT-PAI-05 IT-EDGE-PAI-03 binds exact vault promotion to one HTTP receipt and
   await pool.query(
     "ALTER TABLE project_agent_conversation_change_receipts DROP CONSTRAINT fail_promotion",
   );
-  const pair = await simultaneousRequests(submit);
+  const pair = await raceConfirmBehindLock(
+    pool,
+    seed.owner.turnId,
+    key,
+    submit,
+  );
   const receipt = (await expectJson(
     pair[0],
     200,
@@ -1919,4 +2083,38 @@ it("IT-PAI-05 IT-EDGE-PAI-03 binds exact vault promotion to one HTTP receipt and
       )
     ).rows,
   ).toEqual([{ status: "pending", published_record_id: null }]);
+}, 120_000);
+
+it("POST .../preview returns 422 purpose_isolation_unavailable on an unqualified host without mutating execution_hosts", async () => {
+  const { database, preview, post, subject, context } = await privateWireCase();
+  const { pool } = database;
+
+  await pool.query(
+    `UPDATE execution_hosts
+        SET capabilities = jsonb_set(
+          jsonb_set(capabilities, '{isolation,driver}', '"darwin_seatbelt"'::jsonb),
+          '{isolation,os}',
+          '"darwin"'::jsonb
+        )`,
+  );
+  const beforeHosts = (
+    await pool.query(
+      "SELECT id, readiness, capabilities, updated_at FROM execution_hosts ORDER BY id",
+    )
+  ).rows;
+
+  await expectRefusal(
+    await preview(post("/preview", subject), context),
+    422,
+    "PRECONDITION",
+    "purpose_isolation_unavailable",
+  );
+
+  const afterHosts = (
+    await pool.query(
+      "SELECT id, readiness, capabilities, updated_at FROM execution_hosts ORDER BY id",
+    )
+  ).rows;
+
+  expect(afterHosts).toEqual(beforeHosts);
 }, 120_000);

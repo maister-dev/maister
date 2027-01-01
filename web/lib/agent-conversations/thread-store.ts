@@ -5,7 +5,7 @@ import type { ThreadOwner } from "./citations";
 import type { ProjectAgentConversationSummary } from "./projection";
 import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 
-import { and, asc, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
@@ -179,7 +179,10 @@ export async function searchConversations(
               boundary,
             ),
           )
-          .orderBy(desc(threads.updatedAt), desc(threads.id))
+          .orderBy(
+            sql`${threads.updatedAt} DESC NULLS LAST`,
+            sql`${threads.id} DESC NULLS LAST`,
+          )
           .limit(WORK_BATCH_SIZE + 1)
           .for("share");
         const page = rows.slice(0, WORK_BATCH_SIZE);

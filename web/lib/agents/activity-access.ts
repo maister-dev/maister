@@ -13,6 +13,7 @@ import type { SQL } from "drizzle-orm";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
+import { hasConversationDefinition } from "./discussion-eligibility";
 import { readBindingImpact, type BindingReview } from "./binding-review";
 
 import {
@@ -499,7 +500,8 @@ export async function getAgentActivityDetail(
     canReadDefinition: access.canReadDefinition,
     canEditSettings: access.canEditSettings,
     canRetry: access.canRetry,
-    canDiscuss: access.canDiscuss,
+    canDiscuss: access.canDiscuss &&
+      (await hasConversationDefinition(access.db, access.projectId, access.agentId)),
     activity,
   };
 }

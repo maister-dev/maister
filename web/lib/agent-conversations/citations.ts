@@ -47,19 +47,6 @@ export function ownedThreads(actor: ConversationActor) {
   );
 }
 
-export async function requireOwnedThread(
-  db: Db,
-  owner: ThreadOwner,
-): Promise<void> {
-  await requireConversationReader(db, owner);
-  const [thread] = await db
-    .select({ id: threads.id })
-    .from(threads)
-    .where(and(ownedThreads(owner), eq(threads.id, owner.conversationId)))
-    .limit(1);
-  if (!thread) return hidden();
-}
-
 export async function readAuthorizedThread(
   tx: ExecutionDbTransaction,
   owner: ThreadOwner,

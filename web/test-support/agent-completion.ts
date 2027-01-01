@@ -8,6 +8,7 @@ import type {
 import type { StartedPostgresTestDb } from "./pg-container";
 
 import { createHash, randomUUID } from "node:crypto";
+import { fileURLToPath } from "node:url";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import * as schema from "@/lib/db/schema";
@@ -20,6 +21,26 @@ import { completeTask } from "@/lib/services/task-completion";
 
 import { insertAssignedTask } from "./assigned-task";
 import { insertBoundPrimaryAgentRun } from "./primary-agent-run";
+
+/** Only scenarios offering a new discussion require a current, readable project pin. */
+export async function pinCompletionAgents(
+  { pool }: Pick<StartedPostgresTestDb, "pool">,
+  projectId: string,
+): Promise<void> {
+  const installId = randomUUID();
+  const name = `team-${projectId.slice(0, 8)}`;
+  const directory = fileURLToPath(new URL("./fixtures/project-team", import.meta.url));
+
+  await pool.query(
+    `INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status)
+     VALUES($1,'local',$2,'v1.0.0','fixture-revision','{"spec":{"compat":{"engine_min":"3.19.0"}}}','fixture',$3,'Installed','trusted')`,
+    [installId, name, directory],
+  );
+  await pool.query(
+    "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,$4)",
+    [randomUUID(), projectId, installId, name],
+  );
+}
 
 /** Preserve the actual launch, result and human acceptance relationships in the caller's database. */
 export function agentCompletionFixture(
@@ -78,7 +99,7 @@ export function agentCompletionFixture(
     const slug = `dad09-${projectId.slice(0, 8)}`;
     const memberId = randomUUID();
     const runnerId = randomUUID();
-    const worktreeAgentId = `team-${projectId.slice(0, 8)}:dev`;
+    const worktreeAgentId = `team-${projectId.slice(0, 8)}:developer`;
     const reportAgentId = `team-${projectId.slice(0, 8)}:designer`;
     const worktreeLinkId = randomUUID();
     const reportLinkId = randomUUID();
@@ -111,7 +132,7 @@ export function agentCompletionFixture(
     await testDatabase.pool.query(
       `INSERT INTO "agents" ("id", "package_name", "version_label", "origin", "name", "description", "workspace", "kind", "mode", "triggers", "risk_tier", "source_path", "enabled")
        VALUES
-         ($1, $3, 'v1.0.0', 'git', 'Developer', 'Code delivery', 'worktree', 'code_delivery', 'session', '["manual"]'::jsonb, 'workspace_write', '/tmp/dev.md', true),
+         ($1, $3, 'v1.0.0', 'git', 'Developer', 'Code delivery', 'worktree', 'code_delivery', 'session', '["manual"]'::jsonb, 'workspace_write', '/tmp/developer.md', true),
          ($2, $3, 'v1.0.0', 'git', 'Designer', 'Spec report', 'repo_read', 'code_delivery', 'session', '["manual"]'::jsonb, 'read_only', '/tmp/designer.md', true)`,
       [worktreeAgentId, reportAgentId, `team-${projectId.slice(0, 8)}`],
     );

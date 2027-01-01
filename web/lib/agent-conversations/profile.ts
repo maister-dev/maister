@@ -22,6 +22,7 @@ import {
 import { conversationRefusal } from "./http-errors";
 
 import { loadRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
+import { conversationDefinitionRefusal } from "@/lib/agents/discussion-eligibility";
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import {
   loadAgentContext,
@@ -96,6 +97,7 @@ export type ConversationPreviewBinding = Readonly<
     retryOfTurnId: string | null;
     requestEnvelope: ConversationEnvelope;
     contextManifest: ContextManifest;
+    profileComparisons: readonly ConversationProfileComparison[];
     selectionDigest: string | null;
     profileDigest: string;
   }
@@ -158,23 +160,14 @@ function validateIdentity(
   actor: ConversationProfileActor,
 ): void {
   const { agent, link, effective } = context;
-  const parsed = effective.parsed;
 
   if (link.id !== actor.agentLinkId)
     throw conversationRefusal("attachment_changed");
-  if (
-    agent.kind !== "code_delivery" ||
-    parsed.kind !== "code_delivery" ||
-    parsed.mode !== "session" ||
-    parsed.flow !== null
-  )
+  if (agent.kind !== "code_delivery")
     throw conversationRefusal("unsupported_agent_kind");
-  if (
-    !effective.resolvedRevision ||
-    effective.requestedPlatformMcp ||
-    parsed.capabilityProfile?.mcps?.length
-  )
-    throw conversationRefusal("profile_unqualified");
+  const refusal = conversationDefinitionRefusal(effective);
+
+  if (refusal) throw conversationRefusal(refusal);
 }
 
 /** Project the persona and revision while dropping all executable task grants. */
@@ -388,6 +381,10 @@ export function compareConversationProfile(
   };
 }
 
+export type ConversationProfileComparison = Readonly<
+  { taskId: string; runId: string } & ReturnType<typeof compareConversationProfile>
+>;
+
 /** Safe in a read-only transaction. No vault, ambient search, Run, session or placement provisioning. */
 export async function resolveConversationProfile(
   db: Db,
@@ -442,17 +439,33 @@ export async function captureConversationProfile(
 export async function requireConversationReadiness(
   db: Db,
   resolved: ConversationProfile,
+  options?: Readonly<{ allowProvision?: boolean }>,
 ) {
+  const allowProvision = options?.allowProvision ?? true;
   let host = await findActiveLocalHost(db);
 
   if (
+    allowProvision &&
     configuredSelectedExecutionEndpoint() !== null &&
     (!host ||
       host.readiness !== "ready" ||
       !usesHostWorkspacePreparation(host) ||
-      readQualifiedIsolationCapability(host, null)?.capability.driver !== "linux_bwrap")
+      readQualifiedIsolationCapability(host, null)?.capability.driver !==
+        "linux_bwrap")
   ) {
-    await ensurePrimaryExecutionDataPlane({ db, refreshDirectRunners: false });
+    try {
+      await ensurePrimaryExecutionDataPlane({ db, refreshDirectRunners: false });
+    } catch (error) {
+      log.warn(
+        {
+          reason: "execution_host_unavailable",
+          code: isMaisterError(error) ? error.code : undefined,
+          errorType: error instanceof Error ? error.name : typeof error,
+        },
+        "Conversation execution data plane unavailable",
+      );
+      throw conversationRefusal("execution_host_unavailable");
+    }
     host = await findActiveLocalHost(db);
   }
   if (
@@ -464,15 +477,49 @@ export async function requireConversationReadiness(
     !(await previewDirectHostIds(db, resolved.projectId)).includes(host.id)
   )
     throw conversationRefusal("execution_host_unavailable");
-  await requireConversationHostIsolation(
-    db,
-    host.id,
-    resolved.resolution.isolationDecision,
-  );
-  const diagnostics = await defaultTransport().diagnostics({
-    refresh: true,
-    conversationV1: true,
-  });
+  try {
+    await requireConversationHostIsolation(
+      db,
+      host.id,
+      resolved.resolution.isolationDecision,
+    );
+  } catch (error) {
+    if (isMaisterError(error) && error.code === "PRECONDITION") {
+      log.warn(
+        { reason: "purpose_isolation_unavailable", code: error.code },
+        "Conversation host isolation unavailable",
+      );
+      throw conversationRefusal("purpose_isolation_unavailable");
+    }
+    if (isMaisterError(error) && error.code === "EXECUTOR_UNAVAILABLE") {
+      log.warn(
+        { reason: "execution_host_unavailable", code: error.code },
+        "Conversation host isolation check unavailable",
+      );
+      throw conversationRefusal("execution_host_unavailable");
+    }
+    throw error;
+  }
+  let diagnostics: Awaited<
+    ReturnType<ReturnType<typeof defaultTransport>["diagnostics"]>
+  >;
+
+  try {
+    diagnostics = await defaultTransport().diagnostics({
+      refresh: true,
+      conversationV1: true,
+    });
+  } catch (error) {
+    log.warn(
+      {
+        reason: "execution_host_unavailable",
+        code: isMaisterError(error) ? error.code : undefined,
+        errorType: error instanceof Error ? error.name : typeof error,
+      },
+      "Conversation host diagnostics unavailable",
+    );
+    throw conversationRefusal("execution_host_unavailable");
+  }
 
   if (diagnostics.kind !== "ready")
     throw conversationRefusal("execution_host_unavailable");

@@ -17,6 +17,7 @@ import { isDeepStrictEqual } from "node:util";
 import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { concealUnavailable } from "./access";
 import { reviewedNotePath } from "./change-contract";
 import { assertChangeOriginAvailable } from "./change-origin";
 import { conversationRefusal } from "./http-errors";
@@ -26,6 +27,7 @@ import {
   reviewedVaultPrincipalPrefix,
 } from "@/lib/agent-memory-vault/project-access";
 import {
+  authorizePromotionNote,
   parseMemoryPromotion,
   promoteMemoryInTransaction,
 } from "@/lib/agent-memory-vault/promotion";
@@ -85,10 +87,12 @@ async function approvedWording(
   access: VaultAccess,
   revision: VaultRevision,
 ): Promise<string> {
-  if (!(await access.canRead(tx, revision))) {
-    log.warn({ reason: "source_unavailable" }, "Withheld promotion source");
-    throw conversationRefusal("conversation_resource_not_found");
-  }
+  const witness = await authorizePromotionNote(
+    tx,
+    access,
+    { kind: "user", userId: ctx.userId },
+    revision,
+  ).catch(concealUnavailable);
   if (!revision.operationId) throw conversationRefusal("source_not_exportable");
   const [approval] = await tx
     .select({ id: proposals.id, principal: operations.principalKey })
@@ -112,6 +116,8 @@ async function approvedWording(
     });
   }
   for (const restriction of ctx.restrictions) {
+    // A discussion opened from this note also carries the destination's own witness.
+    if (isDeepStrictEqual(restriction, witness)) continue;
     if (
       restriction.kind === "project_context" &&
       revision.sourceProjectIds.includes(restriction.projectId)
@@ -121,8 +127,13 @@ async function approvedWording(
       !revision.sourceRestrictions.some((source) =>
         isDeepStrictEqual(source, restriction),
       )
-    )
+    ) {
+      log.warn(
+        { reason: "source_not_exportable", kind: restriction.kind },
+        "[FIX] Withheld promotion with an uncovered source",
+      );
       throw conversationRefusal("source_not_exportable");
+    }
   }
   const wording = await readVaultPayload(tx, revision);
   if (

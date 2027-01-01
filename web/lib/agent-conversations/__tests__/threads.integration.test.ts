@@ -25,7 +25,7 @@ import {
   conversationDiagnostics,
   seedConversationAdmission,
 } from "@/test-support/conversation-admission";
-import { raceBehindLock } from "@/test-support/conversation-concurrency";
+import { raceBehindLock } from "@/test-support/fault-barriers";
 import { startMainAndBrainPostgresTestDb } from "@/test-support/pg-container";
 import { resolveConversationProfile } from "../profile";
 import { applyVaultMutation } from "@/lib/agent-memory-vault/store";
