@@ -1548,6 +1548,66 @@ describe("MCP stdio wire contract", () => {
     }
   });
 
+  it.each(["personal-assistant", "project-integration"])("enforces binding actions in compiled %s discovery and calls", async (toolset) => {
+    const peer = await connectClient({ token: "owner", toolset });
+
+    try {
+      const { tools } = await peer.listTools();
+      const validator = new AjvJsonSchemaValidator();
+      const name = "agent_binding_preview";
+      const preview = tools.find((tool) => tool.name === name);
+      const update = tools.find((tool) => tool.name === "agent_update");
+
+      if (!preview || !update) throw new Error("Missing agent binding tools");
+      const validate = validator.getValidator(preview.inputSchema);
+      const validateUpdate = validator.getValidator(update.inputSchema);
+      const target = { slug: "demo", agentId: "team:dev" };
+      const installRevision = "install";
+      const pinned = { installRevision, linkId: "link", expectedRevision: 1, schedulesRevision: 0 };
+      const attach = { installRevision, action: "attach", enabled: false };
+      const change = { ...pinned, action: "update", runnerOverrideId: null };
+      const detach = { ...pinned, action: "detach", clearAssignedTasks: true };
+      const command = { ...target, ...pinned, operationKey: "update:1", impactDigest: "a".repeat(64) };
+      const before = requests.length;
+
+      for (const body of [
+        { installRevision, action: "attach" },
+        { ...attach, runnerOverrideId: null },
+        { ...attach, linkId: "link" },
+        { ...attach, clearAssignedTasks: false },
+        { ...pinned, action: "update" },
+        { ...change, clearAssignedTasks: true },
+        { ...detach, enabled: false },
+        { ...detach, configuration: [] },
+        { ...detach, toolAuthorityOverride: null },
+        ...["linkId", "expectedRevision", "schedulesRevision"].flatMap((field) =>
+          [change, detach].map((input) => Object.fromEntries(Object.entries(input).filter(([key]) => key !== field))),
+        ),
+      ]) {
+        const args = { ...target, ...body };
+
+        expect.soft(validate(args).valid, JSON.stringify(body)).toBe(false);
+        expect.soft((await peer.callTool({ name, arguments: args })).isError, JSON.stringify(body)).toBe(true);
+      }
+      expect.soft(validateUpdate(command).valid).toBe(false);
+      expect.soft((await peer.callTool({ name: "agent_update", arguments: command })).isError).toBe(true);
+      expect(requests).toHaveLength(before);
+      expect(validateUpdate({ ...command, runnerOverrideId: null }).valid).toBe(true);
+      for (const body of [attach, change, detach]) {
+        const args = { ...target, ...body };
+
+        expect(validate(args).valid, JSON.stringify(body)).toBe(true);
+        expect((await peer.callTool({ name, arguments: args })).isError).not.toBe(true);
+        expect(requests.at(-1)).toMatchObject({
+          method: "POST", url: "/api/v1/ext/projects/demo/agents/team%3Adev/binding/preview", profile: toolset,
+        });
+        expect(requests.at(-1)?.body).toEqual(body);
+      }
+    } finally {
+      await closeClient(peer);
+    }
+  });
+
   it("keeps statement-only creation and attach-only edits restricted to the native Librarian", async () => {
     const native = await connectClient({ token: "native", toolset: "librarian" });
     try {

@@ -53,7 +53,25 @@ const settings={
 };
 const pins={linkId:id,expectedRevision:z.number().int().positive(),schedulesRevision:z.number().int().nonnegative()};
 const operationKey=z.string().regex(/^[A-Za-z0-9._:-]{8,128}$/);
-const mutation={installRevision:id,impactDigest:z.string().regex(/^[0-9a-f]{64}$/),operationKey};
+const mutation={impactDigest:z.string().regex(/^[0-9a-f]{64}$/),operationKey};
+const binding = agent.extend({ installRevision: id });
+const attach = binding.extend({ ...settings, runnerOverrideId: id.optional(), enabled: z.boolean() });
+const update = binding.extend({ ...pins, ...settings });
+const detach = binding.extend({ ...pins, clearAssignedTasks: z.boolean().optional() });
+const changed = update.refine((value) =>
+  Object.entries(value).some(([key, entry]) => Object.hasOwn(settings, key) && entry !== undefined),
+);
+const requiresChange = { anyOf: Object.keys(settings).map((key) => ({ required: [key] })) };
+const bindingPreview = z.discriminatedUnion("action", [
+  attach.extend({ action: z.literal("attach") }),
+  changed.safeExtend({ action: z.literal("update") }).meta(requiresChange),
+  detach.extend({ action: z.literal("detach") }),
+]);
+// Keep top-level fields for numeric argument normalization and clients that enumerate properties.
+const previewFields = update.partial({ linkId: true, expectedRevision: true, schedulesRevision: true }).extend({
+  clearAssignedTasks: detach.shape.clearAssignedTasks,
+  action: z.enum(bindingPreview.options.map((arm) => arm.shape.action.value)),
+});
 const selection=agent.extend({
   effectiveRevision:id,input:z.array(setting).max(100).optional(),
   taskId:id.optional(),intent:id.optional(),schemaVersion:z.number().int().min(1).optional(),
@@ -90,14 +108,10 @@ const schemas={
   agent_retry:z.strictObject({runId:locator,attemptId:id,retrySelector:z.string().min(1).max(512),operationKey}),
   agent_preflight:selection,
   agent_launch:selection.extend({operationKey}),
-  agent_binding_preview:agent.extend(pins).partial({linkId:true,expectedRevision:true,schedulesRevision:true}).extend({
-    ...settings,
-    clearAssignedTasks:z.boolean().optional(),
-    action:z.enum(["attach","update","detach"]),installRevision:id,
-  }),
-  agent_attach:agent.extend({...mutation,...settings,runnerOverrideId:id.optional(),enabled:z.boolean(),expectedAbsent:z.literal(true)}),
-  agent_update:agent.extend({...mutation,...pins,...settings}),
-  agent_detach:agent.extend({...mutation,...pins,clearAssignedTasks:z.boolean().optional()}),
+  agent_binding_preview: bindingPreview,
+  agent_attach: attach.extend({ ...mutation, expectedAbsent: z.literal(true) }),
+  agent_update: changed.safeExtend(mutation).meta(requiresChange),
+  agent_detach: detach.extend(mutation),
   agent_list:project.extend(page),
   agent_get:agent,
 };
@@ -113,7 +127,11 @@ function spec(name:AgentTool,description:string):ToolSpec {
     description,annotations:{readOnlyHint:false},
     inputSchema:{type:"object",oneOf:eventArms.map(arm=>z.toJSONSchema(arm,{target:"draft-7"}))},
   };
-  const inputSchema=z.toJSONSchema(schemas[name],{target:"draft-7"}) as ToolSpec["inputSchema"];
+  const fields = name === "agent_binding_preview" ? previewFields : schemas[name];
+  const inputSchema=z.toJSONSchema(fields,{target:"draft-7"}) as ToolSpec["inputSchema"];
+  if (name === "agent_binding_preview") {
+    inputSchema.oneOf = z.toJSONSchema(bindingPreview, { target: "draft-7" }).oneOf;
+  }
   if(name==="agent_update" || name==="agent_binding_preview"){
     // Keep string bounds at the property level so null still clears an override.
     inputSchema.properties!.runnerOverrideId={type:["string","null"],minLength:1,maxLength:256};
@@ -123,7 +141,7 @@ function spec(name:AgentTool,description:string):ToolSpec {
   }
   return {
     description,inputSchema,
-    annotations:{readOnlyHint:!('operationKey' in schemas[name].shape)},
+    annotations:{readOnlyHint:!('operationKey' in fields.shape)},
   };
 }
 
@@ -134,7 +152,7 @@ export const agentToolSpecs={
   agent_retry:spec("agent_retry","Retry an eligible attempt with its Run ID and current retrySelector. Reuse operationKey after uncertainty. Open the Web project for protected task retries."),
   agent_preflight:spec("agent_preflight","Check an installed agent against effectiveRevision. For automatic task launch, supply taskId, intent automatic, schemaVersion 1 or 2 and the task revision."),
   agent_launch:spec("agent_launch","Submit the preflighted agent with a stable operationKey. Use the returned Run or task intent to follow progress. Follow a Web handoff when a human choice is required."),
-  agent_binding_preview:spec("agent_binding_preview","Review a proposed attach (supply enabled), update or detach (supply linkId and both revisions). Use its digest as impactDigest with exactly the reviewed fields."),
+  agent_binding_preview:spec("agent_binding_preview","Review an attach with enabled, an update with at least one changed setting, or a detach with optional clearAssignedTasks. Update and detach require linkId and both revisions. Use the digest as impactDigest with exactly the reviewed fields."),
   agent_attach:spec("agent_attach","Attach a reviewed installed agent once. Set expectedAbsent to true. Reuse operationKey for retries."),
   agent_update:spec("agent_update","Apply reviewed participation, concurrency, runner, capability, delivery or non-secret configuration changes. Reuse operationKey for retries."),
   agent_detach:spec("agent_detach","Review affected tasks and active owners before detaching a binding and its schedules. Supply the reviewed impact digest and revisions. Reuse operationKey for retries."),

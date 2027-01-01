@@ -464,6 +464,52 @@ test("external agent catalog and binding inputs allow null overrides and validat
   }
 });
 
+test("external binding previews require the same pins and settings as the reviewed action", () => {
+  const external = readContract("../docs/api/external/operations.openapi.yaml");
+  const preview = schemaValidator(external, "binding-preview", "AssistantBindingPreview");
+  const mutation = {
+    attach: schemaValidator(external, "binding-attach", "AssistantAgentBinding"),
+    update: schemaValidator(external, "binding-update", "AssistantAgentChange"),
+    detach: schemaValidator(external, "binding-detach", "AssistantBindingDetach"),
+  };
+  const installRevision = "install";
+  const pinned = { installRevision, linkId: "link", expectedRevision: 1, schedulesRevision: 0 };
+  const impactDigest = "a".repeat(64);
+  const changes = {
+    enabled: false, runnerOverrideId: null, taskParticipation: "manual", maxConcurrentRuns: null,
+    selectedSkillPins: null, toolAuthorityOverride: null, nativeSubagentPolicy: "inherited",
+    deliveryPolicyOverride: null, configuration: [],
+  };
+
+  function check(action, body, accepted) {
+    const command = { ...body, impactDigest, ...(action === "attach" && { expectedAbsent: true }) };
+    const input = { action, ...body };
+
+    assert.equal(preview(input), accepted, JSON.stringify(input));
+    assert.equal(mutation[action](command), accepted, JSON.stringify(command));
+  }
+
+  check("attach", { installRevision, enabled: false }, true);
+  check("attach", { installRevision }, false);
+  check("attach", { installRevision, enabled: true, runnerOverrideId: null }, false);
+  check("attach", { installRevision, enabled: true, clearAssignedTasks: false }, false);
+  check("update", pinned, false);
+  check("update", { ...pinned, enabled: false, clearAssignedTasks: true }, false);
+  check("detach", pinned, true);
+  check("detach", { ...pinned, clearAssignedTasks: false }, true);
+  for (const [field, value] of Object.entries(changes)) {
+    check("update", { ...pinned, [field]: value }, true);
+    check("detach", { ...pinned, [field]: value }, false);
+  }
+  for (const field of ["linkId", "expectedRevision", "schedulesRevision"]) {
+    const { [field]: value, ...missingPin } = pinned;
+
+    check("attach", { installRevision, enabled: false, [field]: value }, false);
+    check("update", { ...missingPin, enabled: true }, false);
+    check("detach", missingPin, false);
+  }
+});
+
 test("external questions keep legacy triage separate from assigned continuations", () => {
   const external = readContract("../docs/api/external/operations.openapi.yaml");
   const validate = schemaValidator(draft7Schema(external), "task-ask", "ExtHumanAskBody");
