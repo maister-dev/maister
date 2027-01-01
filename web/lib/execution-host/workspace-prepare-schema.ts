@@ -350,6 +350,7 @@ export const WorkspaceChangeSummarySchema = z.strictObject({
       headRef: z.string().max(1024).regex(/^(?:HEAD|refs\/heads\/[^\s\0]+)$/u).optional(),
       tree: gitObject,
       indexDigest: digest,
+      nestedDigest: digest.nullable().optional(),
     })
     .optional(),
   files: z.array(WorkspaceGitReviewFileSchema),

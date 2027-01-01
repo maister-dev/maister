@@ -4,13 +4,17 @@ import type { WorkspaceRestartState } from "../../../runtime/workspace-prepare";
 import type { Db } from "@/lib/execution-host/db";
 
 import { createHash } from "node:crypto";
-import { constants } from "node:fs";
-import { lstat, open, readdir, readlink, realpath } from "node:fs/promises";
+import { lstat, realpath } from "node:fs/promises";
 import path from "node:path";
 
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import {
+  digestWritableEntries,
+  normalizeAndValidateRelativePath,
+  type LocalWorktreeDigestLimits,
+} from "../../../runtime/writable-checkpoint";
 import { executionAssignments, hitlRequests, runs, workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { readAddressedWorkspaceChangeSummary } from "@/lib/execution-host/workspace-preparation";
@@ -70,69 +74,19 @@ export type ParkedWritableWorktreeSnapshot = Readonly<{
   executionHostId: string;
 }>;
 
-export type LocalWorktreeDigestLimits = Readonly<{
-  maxFileBytes?: number;
-  maxTotalBytes?: number;
-  maxEntries?: number;
-  maxDurationMs?: number;
-}>;
-
-export const WRITABLE_RESUME_DEFAULT_MAX_FILE_BYTES = 32 * 1024 * 1024;
-export const WRITABLE_RESUME_DEFAULT_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
-export const WRITABLE_RESUME_DEFAULT_MAX_ENTRIES = 20_000;
-export const WRITABLE_RESUME_DEFAULT_MAX_DURATION_MS = 20_000;
-const READ_CHUNK_BYTES = 64 * 1024;
+export {
+  WRITABLE_RESUME_DEFAULT_MAX_DURATION_MS,
+  WRITABLE_RESUME_DEFAULT_MAX_ENTRIES,
+  WRITABLE_RESUME_DEFAULT_MAX_FILE_BYTES,
+  WRITABLE_RESUME_DEFAULT_MAX_TOTAL_BYTES,
+  type LocalWorktreeDigestLimits,
+} from "../../../runtime/writable-checkpoint";
 
 const GIT_PROBE_OPTIONS = {
   timeout: 30_000,
   maxBuffer: 16 * 1024 * 1024,
   env: { ...process.env, LC_ALL: "C", GIT_OPTIONAL_LOCKS: "0" },
 } as const;
-
-function normalizeAndValidateRelativePath(rawRelPath: string): string {
-  const trimmed = rawRelPath.replace(/\/+$/u, "");
-
-  if (
-    trimmed.length === 0 ||
-    trimmed.includes("\0") ||
-    trimmed.startsWith("/") ||
-    path.isAbsolute(trimmed)
-  ) {
-    throw new MaisterError(
-      "PRECONDITION",
-      "Writable checkpoint encountered an invalid relative path",
-      { details: { reason: "writable_resume_invalid_path" } },
-    );
-  }
-
-  const segments = trimmed.split("/");
-
-  if (
-    segments.some(
-      (segment) =>
-        segment.length === 0 ||
-        segment === "." ||
-        segment === ".." ||
-        segment.includes("\\"),
-    )
-  ) {
-    throw new MaisterError(
-      "PRECONDITION",
-      "Writable checkpoint encountered a path traversal segment",
-      { details: { reason: "writable_resume_invalid_path" } },
-    );
-  }
-
-  return trimmed;
-}
-
-function isWithinRoot(rootReal: string, candidate: string): boolean {
-  const rel = path.relative(rootReal, candidate);
-
-  return (
-    rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
-  );
-}
 
 function parsePorcelainZPaths(stdout: string): string[] {
   const tokens = stdout.split("\0");
@@ -177,17 +131,7 @@ export async function computeLocalWorktreeStateDigest(
   headSha: string;
   statusDigest: string;
 }> {
-  const maxFileBytes =
-    limits?.maxFileBytes ?? WRITABLE_RESUME_DEFAULT_MAX_FILE_BYTES;
-  const maxTotalBytes =
-    limits?.maxTotalBytes ?? WRITABLE_RESUME_DEFAULT_MAX_TOTAL_BYTES;
-  const maxEntries =
-    limits?.maxEntries ?? WRITABLE_RESUME_DEFAULT_MAX_ENTRIES;
-  const maxDurationMs =
-    limits?.maxDurationMs ?? WRITABLE_RESUME_DEFAULT_MAX_DURATION_MS;
   const startedAt = performance.now();
-  const deadline = startedAt + maxDurationMs;
-
   const candidateRoot = path.resolve(cwd);
   const rootStat = await lstat(candidateRoot);
 
@@ -225,318 +169,17 @@ export async function computeLocalWorktreeStateDigest(
     GIT_PROBE_OPTIONS,
   );
 
-  const hash = createHash("sha256");
+  const statusDigest = await digestWritableEntries({
+    rootReal,
+    paths: parsePorcelainZPaths(statusRes.stdout),
+    prefix: ["head\0", headSha, "\0status\0", statusRes.stdout, "\0index\0", indexRes.stdout],
+    startedAt,
+    limits,
+    readNestedGit: async (root, args) =>
+      (await executeReviewedRepositoryGit(root, args, GIT_PROBE_OPTIONS)).stdout,
+  });
 
-  hash.update("head\0");
-  hash.update(headSha);
-  hash.update("\0status\0");
-  hash.update(statusRes.stdout);
-  hash.update("\0index\0");
-  hash.update(indexRes.stdout);
-
-  const { O_RDONLY, O_NOFOLLOW = 0, O_NONBLOCK = 0 } = constants;
-  const openFlags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
-  let totalBytes = 0;
-  let entryCount = 0;
-  let sharedBuffer: Buffer | null = null;
-
-  const checkBounds = (entries = entryCount): void => {
-    if (performance.now() >= deadline) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "Writable checkpoint snapshot exceeded time limit",
-        {
-          details: {
-            reason: "writable_resume_snapshot_limit",
-            limitAxis: "time",
-          },
-        },
-      );
-    }
-    if (entries > maxEntries) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "Writable checkpoint snapshot exceeded entry limit",
-        {
-          details: {
-            reason: "writable_resume_snapshot_limit",
-            limitAxis: "entries",
-          },
-        },
-      );
-    }
-    if (totalBytes > maxTotalBytes) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "Writable checkpoint snapshot exceeded byte limit",
-        {
-          details: {
-            reason: "writable_resume_snapshot_limit",
-            limitAxis: "total_bytes",
-          },
-        },
-      );
-    }
-  };
-
-  const hashEntry = async (relPath: string): Promise<void> => {
-    entryCount += 1;
-    checkBounds();
-
-    const absPath = path.join(rootReal, ...relPath.split("/"));
-
-    if (!isWithinRoot(rootReal, absPath)) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "Writable checkpoint path escaped worktree root",
-        { details: { reason: "writable_resume_invalid_path" } },
-      );
-    }
-
-    hash.update("\0path\0");
-    hash.update(relPath);
-    hash.update("\0");
-
-    let st: Awaited<ReturnType<typeof lstat>>;
-
-    try {
-      st = await lstat(absPath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
-        hash.update("missing\0");
-
-        return;
-      }
-      throw error;
-    }
-
-    const mode = st.mode & 0o777;
-
-    if (st.isSymbolicLink()) {
-      const target = await readlink(absPath, { encoding: "buffer" });
-
-      totalBytes += target.byteLength;
-      checkBounds();
-      hash.update("symlink\0");
-      hash.update(String(mode));
-      hash.update("\0");
-      hash.update(target);
-
-      return;
-    }
-
-    if (st.isFile()) {
-      if (st.size > maxFileBytes) {
-        throw new MaisterError(
-          "PRECONDITION",
-          "Dirty file exceeds writable checkpoint byte limit",
-          {
-            details: {
-              reason: "writable_resume_snapshot_limit",
-              limitAxis: "file_bytes",
-            },
-          },
-        );
-      }
-      if (totalBytes + st.size > maxTotalBytes) {
-        throw new MaisterError(
-          "PRECONDITION",
-          "Writable checkpoint snapshot exceeded total byte limit",
-          {
-            details: {
-              reason: "writable_resume_snapshot_limit",
-              limitAxis: "total_bytes",
-            },
-          },
-        );
-      }
-
-      const handle = await open(absPath, openFlags);
-      let primaryError: unknown;
-
-      try {
-        const opened = await handle.stat();
-
-        if (
-          !opened.isFile() ||
-          opened.ino !== st.ino ||
-          opened.dev !== st.dev ||
-          opened.size !== st.size
-        ) {
-          throw new MaisterError(
-            "PRECONDITION",
-            "Dirty file changed while snapshotting writable checkpoint",
-            { details: { reason: "writable_resume_snapshot_race" } },
-          );
-        }
-
-        const fileHash = createHash("sha256");
-        const buffer = (sharedBuffer ??= Buffer.alloc(READ_CHUNK_BYTES));
-        let count = 0;
-
-        for (;;) {
-          checkBounds();
-          const { bytesRead } = await handle.read(buffer, 0, buffer.length, null);
-
-          if (bytesRead === 0) break;
-          count += bytesRead;
-          totalBytes += bytesRead;
-          if (count > st.size) {
-            throw new MaisterError(
-              "PRECONDITION",
-              "Dirty file grew while snapshotting writable checkpoint",
-              { details: { reason: "writable_resume_snapshot_race" } },
-            );
-          }
-          if (count > maxFileBytes) {
-            throw new MaisterError(
-              "PRECONDITION",
-              "Dirty file exceeds writable checkpoint byte limit",
-              {
-                details: {
-                  reason: "writable_resume_snapshot_limit",
-                  limitAxis: "file_bytes",
-                },
-              },
-            );
-          }
-          checkBounds();
-          fileHash.update(buffer.subarray(0, bytesRead));
-        }
-
-        const closed = await handle.stat();
-
-        if (
-          count !== st.size ||
-          closed.size !== st.size ||
-          closed.mtimeMs !== st.mtimeMs
-        ) {
-          throw new MaisterError(
-            "PRECONDITION",
-            "Dirty file changed before writable checkpoint snapshot finished",
-            { details: { reason: "writable_resume_snapshot_race" } },
-          );
-        }
-
-        hash.update("file\0");
-        hash.update(String(mode));
-        hash.update("\0");
-        hash.update(String(count));
-        hash.update("\0");
-        hash.update(fileHash.digest("hex"));
-      } catch (err) {
-        primaryError = err;
-        throw err;
-      } finally {
-        try {
-          await handle.close();
-        } catch (closeErr) {
-          if (primaryError === undefined) throw closeErr;
-        }
-      }
-
-      return;
-    }
-
-    if (st.isDirectory()) {
-      const dirReal = await realpath(absPath);
-
-      if (dirReal !== absPath || !isWithinRoot(rootReal, dirReal)) {
-        throw new MaisterError(
-          "PRECONDITION",
-          "Directory escaped writable checkpoint root via symlink race",
-          { details: { reason: "writable_resume_symlink_race" } },
-        );
-      }
-      hash.update("dir\0");
-      hash.update(String(mode));
-      hash.update("\0");
-
-      const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-      const children = (await readdir(absPath, { encoding: "buffer" })).map((name) => {
-        try {
-          return decoder.decode(name);
-        } catch (cause) {
-          throw new MaisterError("PRECONDITION", "Cannot represent nested writable checkout path", {
-            cause, details: { reason: "unsupported_checkout" },
-          });
-        }
-      }).sort();
-
-      if (children.includes(".git")) {
-        const dotGitPath = path.join(absPath, ".git");
-        const dotGitStat = await lstat(dotGitPath);
-
-        // Submodules / linked worktrees store their gitdir outside the working
-        // directory via a `.git` file; probe HEAD and index so HEAD/staging
-        // mutations inside the submodule change statusDigest deterministically.
-        if (dotGitStat.isFile()) {
-          let nestedHead = "unborn";
-
-          try {
-            const nestedHeadRes = await executeRepositoryGit(
-              absPath,
-              ["-c", "core.fsmonitor=false", "rev-parse", "--verify", "HEAD"],
-              GIT_PROBE_OPTIONS,
-            );
-
-            nestedHead = nestedHeadRes.stdout.trim();
-          } catch {
-            // Unborn nested repository without commits yet.
-          }
-          const nestedIndexRes = await executeReviewedRepositoryGit(
-            absPath,
-            ["-c", "core.fsmonitor=false", "ls-files", "-s", "-z"],
-            GIT_PROBE_OPTIONS,
-          );
-
-          hash.update("nested-git\0");
-          hash.update(nestedHead);
-          hash.update("\0");
-          hash.update(nestedIndexRes.stdout);
-          hash.update("\0");
-        }
-      }
-
-      for (const child of children) {
-        if (
-          child.length === 0 ||
-          child === "." ||
-          child === ".." ||
-          child.includes("/") ||
-          child.includes("\0")
-        ) {
-          throw new MaisterError(
-            "PRECONDITION",
-            "Writable checkpoint encountered an invalid directory entry name",
-            { details: { reason: "writable_resume_invalid_path" } },
-          );
-        }
-        await hashEntry(`${relPath}/${child}`);
-      }
-
-      return;
-    }
-
-    throw new MaisterError(
-      "PRECONDITION",
-      "Special file cannot be snapshotted for writable checkpoint",
-      { details: { reason: "writable_resume_special_file" } },
-    );
-  };
-
-  const dirtyPaths = parsePorcelainZPaths(statusRes.stdout);
-
-  // Refuse an oversized porcelain list before walking thousands of entries.
-  checkBounds(dirtyPaths.length);
-  for (const relPath of dirtyPaths) {
-    await hashEntry(relPath);
-  }
-
-  return {
-    headSha,
-    statusDigest: hash.digest("hex"),
-  };
+  return { headSha, statusDigest };
 }
 
 export function parseParkedWritableWorktreeSnapshot(
@@ -586,9 +229,14 @@ export function parseParkedWritableWorktreeSnapshot(
   };
 }
 
-export function hostWorktreeDigest({ head, tree, indexDigest }: WorkspaceRestartState): string {
+export function hostWorktreeDigest({ head, tree, indexDigest, nestedDigest }: WorkspaceRestartState): string {
+  if (nestedDigest === undefined)
+    throw new MaisterError("PRECONDITION", "The host cannot verify nested checkout content", {
+      details: { reason: "unsupported_checkout" },
+    });
+  // Preserve earlier snapshots only when the current tree has no gitlinks.
   return createHash("sha256")
-    .update(JSON.stringify({ head, tree, indexDigest }))
+    .update(JSON.stringify({ head, tree, indexDigest, ...(nestedDigest !== null && { nestedDigest }) }))
     .digest("hex");
 }
 

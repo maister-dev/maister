@@ -29,6 +29,7 @@ import { WORKSPACE_CONTEXT_INPUT } from "../../../runtime/workspace-context-inpu
 import { WORKSPACE_TEMPLATE_CONTEXT_NAME, workspaceEvidenceDigest, type WorkspacePublicationObservation } from "../../../runtime/workspace-prepare";
 import type {
   PreparedWorkspace,
+  WorkspaceChangeSummary,
   WorkspacePrepareInput,
   WorkspacePrepareReceipt,
 } from "../../../runtime/workspace-prepare";
@@ -1107,6 +1108,60 @@ function git(cwd: string, ...args: string[]): string {
     { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
   ).trim();
 }
+
+it("checks nested worktree content and reports bounded summaries on the owning supervisor", async () => {
+  const root = await createRuntimeRoot("stage-c-nested-checkpoint-");
+  const repository = join(root, "source");
+  git(root, "init", "-b", "main", repository);
+  await writeFile(join(repository, "input.txt"), "base\n");
+  git(repository, "add", "input.txt");
+  git(repository, "commit", "-m", "base");
+  const commit = git(repository, "rev-parse", "HEAD");
+  vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repository }));
+  const host = await bootTestHost({ runtimeRoot: root });
+  const prepared = await prepareAndRead(host, {
+    mode: "ownWorktree", repositoryId: "fixture", commit, inputDigest: "b".repeat(64),
+  });
+  if (prepared.phase !== "completed") throw new Error("fixture owns no checkout");
+  const { handle, generation } = prepared.result.workspace;
+  const checkout = host.hostState.getWorkspace(handle)?.realPath;
+  if (!checkout) throw new Error("fixture checkout was not retained");
+  const current = () => addressedRequest(host,
+    `/v1/workspaces/${handle}/change-summary?generation=${generation}&fingerprint=current`);
+  const observe = async () => {
+    const response = await current();
+    expect(response.status).toBe(200);
+    const { restart } = await response.json() as WorkspaceChangeSummary;
+    if (!restart) throw new Error("No restart fingerprint");
+
+    return restart;
+  };
+
+  expect((await observe()).nestedDigest).toBeNull();
+  const nested = "nested-данные";
+  git(checkout, "-c", "protocol.file.allow=always", "submodule", "add", repository, nested);
+  git(checkout, "commit", "-m", "add nested checkout");
+  git(checkout, "config", `submodule.${nested}.ignore`, "dirty");
+  const file = join(checkout, nested, "input.txt");
+  await writeFile(file, "first edit");
+  const first = await observe();
+  expect(first.nestedDigest).toMatch(/^[a-f0-9]{64}$/);
+  expect(await observe()).toEqual(first);
+  await writeFile(file, "other edit");
+  const second = await observe();
+  expect(second).toMatchObject({ head: first.head, tree: first.tree, indexDigest: first.indexDigest });
+  expect(second.nestedDigest).not.toEqual(first.nestedDigest);
+  await writeFile(file, "first edit");
+  expect(await observe()).toEqual(first);
+  await Promise.all(Array.from({ length: 260 }, (_, i) =>
+    writeFile(join(checkout, i + "-" + "a".repeat(218)), "file")));
+  const oversized = await current();
+  expect(oversized.status).toBe(409);
+  expect(await oversized.json()).toMatchObject({
+    code: "PRECONDITION", details: { reason: "workspace_diff_too_large" },
+  });
+  await host.stop();
+});
 
 it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacing later work on replay", async () => {
   const root = await createRuntimeRoot("stage-c-git-checkpoint-");

@@ -13,6 +13,7 @@ import type { RuntimeObjectRegistry } from "./runtime-objects";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 
+import { isMaisterError } from "../../runtime/maister-error";
 import {
   WORKSPACE_REVIEW_MAX_BYTES,
   WORKSPACE_REVIEW_OBJECT_NAME,
@@ -52,7 +53,7 @@ function diffRefusal(): SupervisorError {
 function oversizedDiff(): SupervisorError {
   return new SupervisorError(
     "PRECONDITION",
-    "The workspace diff exceeds the 64 KiB review limit",
+    "The workspace Git listing, nested checkout or review exceeds the configured size limit",
     {
       details: { reason: "workspace_diff_too_large" },
     },
@@ -152,8 +153,9 @@ async function readVerifiedWorkspaceDiff<T>(
     )
       throw error;
     if (
-      (error as NodeJS.ErrnoException).code ===
-      "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+      (error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ||
+      (isMaisterError(error) && error.details?.reason === "writable_resume_snapshot_limit" &&
+        error.details.limitAxis !== "time")
     )
       throw oversizedDiff();
     throw diffRefusal();
@@ -228,7 +230,8 @@ export async function readWorkspaceChangeSummary(
           verified.head !== restart.head ||
           verified.headRef !== restart.headRef ||
           verified.tree !== restart.tree ||
-          verified.indexDigest !== restart.indexDigest
+          verified.indexDigest !== restart.indexDigest ||
+          verified.nestedDigest !== restart.nestedDigest
         )
           throw diffRefusal();
       }

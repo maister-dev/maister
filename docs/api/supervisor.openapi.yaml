@@ -843,6 +843,11 @@ paths:
                         description: Symbolic branch or HEAD for a detached checkout. An assigned primary worktree requires this proof on activation and the same branch on resume.
                       tree: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
                       indexDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      nestedDigest:
+                        type: string
+                        pattern: '^[a-f0-9]{64}$'
+                        nullable: true
+                        description: Current fingerprint of working content under Git links. Null certifies no Git links. Omission cannot authorize writable Resume.
         "400": { description: Invalid handle or query. }
         "404": { description: No retained workspace on this host. }
         "409": { description: "Workspace generation, Git range or size limit check failed." }

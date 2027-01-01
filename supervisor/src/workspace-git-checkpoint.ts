@@ -13,6 +13,11 @@ import type { HostState, WorkspaceRow } from "./host-state";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 
+import { isMaisterError } from "../../runtime/maister-error";
+import {
+  digestWritableEntries,
+  normalizeAndValidateRelativePath,
+} from "../../runtime/writable-checkpoint";
 import { overwritesIgnoredPath } from "../../runtime/workspace-restart";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import {
@@ -163,7 +168,7 @@ export async function inspectOwnedRestart(
     "--verify",
     snapshot + "^",
   ]);
-  return inspectOwnedGitState(owned, checkpointHead, snapshot);
+  return inspectRestartTrees(owned, checkpointHead, snapshot);
 }
 
 async function readIndexDigest(git: readonly string[]): Promise<string> {
@@ -175,6 +180,50 @@ async function readIndexDigest(git: readonly string[]): Promise<string> {
 }
 
 export async function inspectOwnedGitState(
+  owned: Pick<OwnedGit, "workspace" | "git">,
+  checkpointHead: string,
+  snapshot: string,
+): Promise<WorkspaceRestartState> {
+  const state = await inspectRestartTrees(owned, checkpointHead, snapshot);
+  const startedAt = performance.now();
+  // Use the captured tree, not just the live index. Git also records untracked
+  // embedded repositories as gitlinks when staging into the temporary index.
+  const listing = await executeWorkspaceGitBytes(
+    [...owned.git, "ls-tree", "-r", "-z", state.tree],
+    { maxBuffer: GIT_LISTING_MAX_BUFFER },
+  );
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  try {
+    // Default ls-tree -z emits raw names after the first tab. A custom
+    // %(path) format can still quote non-ASCII names even with -z.
+    const paths = decoder.decode(listing).split("\0")
+      .filter((entry) => entry.startsWith("160000 commit "))
+      .map((entry) => normalizeAndValidateRelativePath(entry.slice(entry.indexOf("\t") + 1)));
+    const nestedDigest = paths.length === 0 ? null : await digestWritableEntries({
+      rootReal: owned.workspace.realPath,
+      paths,
+      prefix: ["nested-worktrees-v1\0"],
+      startedAt,
+      readNestedGit: async (cwd, args) => decoder.decode(await executeWorkspaceGitBytes(
+        ["--no-optional-locks", "--no-replace-objects", "-C", cwd, ...args],
+        { maxBuffer: GIT_LISTING_MAX_BUFFER },
+      )),
+    });
+
+    return { ...state, nestedDigest };
+  } catch (error) {
+    // An unrepresentable tree can still support non-resuming dispositions.
+    if ((error as NodeJS.ErrnoException).code === "ERR_ENCODING_INVALID_ENCODED_DATA" ||
+      (isMaisterError(error) && (
+        error.details?.reason === "unsupported_checkout" ||
+        error.details?.reason === "writable_resume_invalid_path" ||
+        error.details?.reason === "writable_resume_special_file"
+      ))) return state;
+    throw error;
+  }
+}
+
+async function inspectRestartTrees(
   owned: Pick<OwnedGit, "workspace" | "git">,
   checkpointHead: string,
   snapshot: string,
@@ -402,7 +451,7 @@ async function resolveOwnedDirt(
     choice === "commit" && expectedTree !== result.baseTree
       ? snapshot
       : expectedHead;
-  const state = await inspectOwnedGitState(owned, expectedHead, expectedHead);
+  const state = await inspectRestartTrees(owned, expectedHead, expectedHead);
   const clean = async () =>
     (await executeWorkspaceGit([
       ...git,
@@ -736,7 +785,7 @@ export async function restoreOwnedWorkspace(
   }
   if (restart) await preserveRestart(input, owned, request, snapshot);
   const chatState = chat
-    ? await inspectOwnedGitState(owned, base, snapshot)
+    ? await inspectRestartTrees(owned, base, snapshot)
     : null;
   input.assertOwner();
   try {

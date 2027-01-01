@@ -127,6 +127,8 @@ export type WorkspaceRestartState = Readonly<{
   headRef?: string;
   tree: string;
   indexDigest: string;
+  /** Current working bytes under gitlinks. Null certifies no gitlinks, omission supplies no proof. */
+  nestedDigest?: string | null;
 }>;
 export type WorkspaceReviewFingerprint = Readonly<{
   generation: number;

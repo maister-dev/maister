@@ -22,6 +22,12 @@ retry with the same per-turn key and payload continues activation. A changed
 payload conflicts. Activation revokes the agent token, so it cannot read or
 replay the receipt afterwards.
 
+For a host-owned checkout, the supervisor's current fingerprint includes
+`nestedDigest` over files and Git state inside nested checkouts. An explicit
+null certifies that the tree has no Git links. A missing field from an
+older supervisor permits recording an answer but cannot authorize Resume.
+Web checks this evidence again before starting the resumed session.
+
 For a writable checkout, a bounded Git listing that exceeds 16 MiB on Web
 records `git_listing_bytes`. The supervisor's `workspace_diff_too_large`
 refusal records `host_summary_bytes`. Either limit activates the question

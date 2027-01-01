@@ -204,7 +204,7 @@ export function verifyHostWorktreeState(
   { observedCommit, headState }: { observedCommit: string | null; headState: WorkspaceStatus["headState"] },
 ): string {
   if (
-    !restart ||
+    !restart || restart.nestedDigest === undefined ||
     (observedCommit &&
       observedCommit !== restart.head)
   ) {

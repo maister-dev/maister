@@ -2849,7 +2849,70 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
     }
   });
 
-  it.each(["file_bytes", "total_bytes", "entries", "git_listing_bytes", "host_summary_bytes"] as const)(
+  async function hostQuestionWorkspace(ctx: Awaited<ReturnType<typeof seedLiveAssignedSession>>) {
+    const { runId } = ctx.seeded;
+    const handle = "ws_" + randomUUID().replaceAll("-", "");
+    const head = ctx.workspace!.baseCommit!;
+    const headRef = `refs/heads/${ctx.workspace!.branch}`;
+
+    await db.update(schema.workspaces).set({
+      ownershipKind: "host_owned", worktreePath: null, parentRepoPath: null,
+      executionHostId: ctx.hostId, preparationAssignmentId: ctx.assignmentId,
+      executionWorkspaceId: handle, workspaceGeneration: 1, workspaceInputDigest: "a".repeat(64),
+    }).where(eq(schema.workspaces.runId, runId));
+
+    return {
+      runId, handle, generation: 1, baseCommit: head, files: [],
+      restart: { head, checkpointHead: head, headRef, tree: "b".repeat(40), indexDigest: "c".repeat(64) },
+    };
+  }
+
+  it("blocks the resumed prompt when only the supervisor's nested worktree digest changes", async () => {
+    const ctx = await seedLiveAssignedSession({});
+    const { runId, projectId } = ctx.seeded;
+    const readSummary = vi.spyOn(workspacePreparation, "readAddressedWorkspaceChangeSummary");
+    const readStatus = vi.spyOn(workspacePreparation, "readAddressedWorkspaceStatus");
+
+    try {
+      const summary = await hostQuestionWorkspace(ctx);
+      readStatus.mockResolvedValue({
+        headState: "branch", workingTree: "dirty",
+        workspace: { handle: summary.handle, generation: 1, mode: "ownWorktree", observedCommit: summary.baseCommit },
+      });
+      readSummary.mockResolvedValueOnce({ ...summary, restart: { ...summary.restart, nestedDigest: "d".repeat(64) } })
+        .mockResolvedValue({ ...summary, restart: { ...summary.restart, nestedDigest: "e".repeat(64) } });
+      const { hitlRequestId } = await createOrActivateAgentQuestion({
+        ...input(ctx.seeded), continuationVersion: 1, requestKey: "host-nested", continuationDisposition: "resume",
+      }, { db, executionHosts: ctx.hosts });
+      await settlePausedPrompt(ctx);
+      await respondToHitl({
+        runId, hitlRequestId, body: { response: { target: "production" }, chosenDisposition: "resume" },
+      }, { kind: "user", userId: ctx.launchFix.userId, label: "Admin", preauthorizedProjectId: projectId },
+      { db, executionHosts: ctx.hosts });
+      const claim = await claimAgentResumeSlot(db, runId, ctx.hosts);
+      if (claim.outcome !== "claimed" || !claim.assignmentId) throw new Error("Resume not claimed");
+      const [turn] = await db.select().from(schema.agentTurns)
+        .where(eq(schema.agentTurns.executionAssignmentId, claim.assignmentId));
+
+      await startAgentSession(runId, {
+        db, executionHosts: ctx.hosts, assignmentId: claim.assignmentId, agentTurnId: turn.id,
+      });
+      const [hitl] = await db.select().from(schema.hitlRequests).where(eq(schema.hitlRequests.id, hitlRequestId));
+      expect(hitl).toMatchObject({
+        continuationOutcome: "refused", continuationReason: "resumed_worktree_dirty_bytes_changed",
+      });
+      expect(await db.select().from(schema.executionCommands).where(and(
+        eq(schema.executionCommands.executionAssignmentId, claim.assignmentId),
+        inArray(schema.executionCommands.kind, ["session.create", "session.prompt"]),
+      ))).toEqual([]);
+    } finally {
+      readSummary.mockRestore();
+      readStatus.mockRestore();
+      await ctx.cleanup();
+    }
+  });
+
+  it.each(["file_bytes", "total_bytes", "entries", "git_listing_bytes", "host_summary_bytes", "representation"] as const)(
     "keeps a bounded checkout answerable without granting writable resume (%s)", async (axis) => {
       const ctx = await seedLiveAssignedSession({});
       const { runId, projectId } = ctx.seeded;
@@ -2864,13 +2927,11 @@ describe("agent-question lifecycle (ADR-136, integration)", () => {
       }, { db, executionHosts: ctx.hosts });
       try {
         await writeFile(retained, "keep this work");
-        if (axis === "host_summary_bytes") {
-          await db.update(schema.workspaces).set({
-            ownershipKind: "host_owned", worktreePath: null, parentRepoPath: null,
-            executionHostId: ctx.hostId, preparationAssignmentId: ctx.assignmentId,
-            executionWorkspaceId: "ws_" + randomUUID().replaceAll("-", ""),
-            workspaceGeneration: 1, workspaceInputDigest: "a".repeat(64),
-          }).where(eq(schema.workspaces.runId, runId));
+        if (axis === "representation") {
+          // Older hosts supply parent tree and index identity only.
+          readSummary.mockResolvedValueOnce(await hostQuestionWorkspace(ctx));
+        } else if (axis === "host_summary_bytes") {
+          await hostQuestionWorkspace(ctx);
           readSummary.mockRejectedValueOnce(new MaisterError("EXECUTOR_UNAVAILABLE", "Host offline", {
             details: { reason: "host_channel_unavailable" },
           })).mockRejectedValueOnce(new MaisterError("PRECONDITION", "Oversized workspace summary", {

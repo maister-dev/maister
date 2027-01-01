@@ -21,7 +21,7 @@ const head = "a".repeat(40);
 const tree = "b".repeat(40);
 const indexDigest = "c".repeat(64);
 const headRef = "refs/heads/maister/run-1";
-const restart = { checkpointHead: head, head, headRef, tree, indexDigest };
+const restart = { checkpointHead: head, head, headRef, tree, indexDigest, nestedDigest: null };
 const snapshot: ParkedWritableWorktreeSnapshot = {
   version: 1,
   capturedAt: "2026-12-30T10:00:00.000Z",
@@ -57,6 +57,9 @@ describe("writable checkpoint evidence (F13)", () => {
     const other = "d".repeat(40);
 
     expect(() => verifyHostWorktreeState(snapshot, undefined, status)).toThrow(missing);
+    expect(() => verifyHostWorktreeState(snapshot, { ...restart, nestedDigest: undefined }, status)).toThrow(missing);
+    expect(() => verifyHostWorktreeState(snapshot, { ...restart, nestedDigest: "f".repeat(64) }, status))
+      .toThrow(refusal("resumed_worktree_dirty_bytes_changed"));
     expect(() => verifyHostWorktreeState(snapshot, restart, { ...status, observedCommit: other })).toThrow(missing);
     expect(() => verifyHostWorktreeState(snapshot, { ...restart, head: other }, { ...status, observedCommit: other }))
       .toThrow(changed);

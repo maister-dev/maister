@@ -433,6 +433,9 @@ definitions:
             description: Symbolic branch or HEAD for a detached checkout. Older hosts can omit this field. An assigned primary worktree requires the exact branch identity to checkpoint and resume.
           tree: { $ref: "#/definitions/GitObjectId" }
           indexDigest: { $ref: "#/definitions/Digest" }
+          nestedDigest:
+            anyOf: [{ $ref: "#/definitions/Digest" }, { type: "null" }]
+            description: Current fingerprint of working content under Git links. Null certifies no Git links. Omission cannot authorize writable Resume.
   ReviewFingerprintQuery:
     type: object
     additionalProperties: false

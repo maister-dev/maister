@@ -534,16 +534,28 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ],
         [
           "computeLocalWorktreeStateDigest",
+          "../runtime/writable-checkpoint.ts#digestWritableEntries",
+          "wrapper",
+        ],
+      ],
+    ),
+    ...classified(
+      "../runtime/writable-checkpoint.ts",
+      "repository-worktree",
+      "Hash bounded working-tree bytes on the owning host, including nested checkouts",
+      [
+        [
+          "digestWritableEntries",
           "node:fs.constants.O_NOFOLLOW",
           "unresolved",
         ],
         [
-          "computeLocalWorktreeStateDigest",
+          "digestWritableEntries",
           "node:fs.constants.O_NONBLOCK",
           "unresolved",
         ],
         [
-          "computeLocalWorktreeStateDigest",
+          "digestWritableEntries",
           "node:fs.constants.O_RDONLY",
           "unresolved",
         ],
@@ -3470,6 +3482,8 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
       "repository-worktree",
       "git/worktree operations the manager keeps until the Stage C repository cut",
       [
+        ["hasGitEntry", "node:fs/promises.lstat", "stat"],
+        ["strictStatus", "node:fs/promises.readdir", "list"],
         [
           "writeRescueRef",
           "lib/worktree/git-exec.ts#withTempIndexCopy",
@@ -4059,6 +4073,9 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
     ["assertSafeSelectedSkillDirectory", false],
     ["listAvailableProjectPackageSkills", false],
     ["resolveAgentSelectedSkills", false],
+  ]),
+  ...wrappers("../runtime/writable-checkpoint.ts", "repository-worktree", [
+    ["digestWritableEntries", true],
   ]),
   ...wrappers("lib/agents/writable-resume-snapshot.ts", "repository-worktree", [
     ["captureAssignedQuestionCheckpoint", false],
@@ -4795,6 +4812,10 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ...wrappers("lib/worktree/diff.ts", "repository-worktree", [
     ["diffWorkingTree", false],
     ["diffWorkingTreeChangeStats", false],
+  ]),
+  ...wrappers("lib/worktree/working-tree.ts", "repository-worktree", [
+    ["snapshotDirtyWorktree", false],
+    ["statusPorcelain", false],
   ]),
   ...wrappers("lib/worktree/preview.ts", "repository-worktree", [
     ["readLocalCommittedWorkspace", false],
