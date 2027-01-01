@@ -432,6 +432,38 @@ test("web and external attachment grants agree with the agent authority rules", 
   }
 });
 
+test("external agent catalog and binding inputs allow null overrides and validate non-null settings", () => {
+  const external = readContract("../docs/api/external/operations.openapi.yaml");
+  const binding = { installRevision: "install", linkId: "link", expectedRevision: 1, schedulesRevision: 0 };
+  const impactDigest = "a".repeat(64);
+  const view = {
+    agentId: "team:dev", name: "Developer", sourceRevision: "source", installed: true, attached: true,
+    installRevision: binding.installRevision, effectiveRevision: "effective", linkId: binding.linkId,
+    linkRevision: binding.expectedRevision, schedulesRevision: binding.schedulesRevision,
+    enabled: true, triggers: [], inputs: [], configuration: [], placement: "ready", allowedActions: [], blockers: [],
+    taskParticipation: "off", maxConcurrentRuns: null, selectedSkillPins: null, nativeSubagentPolicy: "inherited",
+    taskAssignmentEligibility: { eligible: true, canParticipate: false, blockers: [] },
+  };
+
+  for (const [component, base] of [
+    ["AssistantAgentView", view],
+    ["AssistantAgentBinding", { installRevision: binding.installRevision, impactDigest, expectedAbsent: true, enabled: true }],
+    ["AssistantAgentChange", { ...binding, impactDigest }],
+    ["AssistantBindingPreview", { ...binding, action: "update" }],
+  ]) {
+    const valid = schemaValidator(external, "agent-overrides", component);
+
+    assertValidExample(valid, { ...base, toolAuthorityOverride: null, deliveryPolicyOverride: null });
+    assertValidExample(valid, {
+      ...base,
+      toolAuthorityOverride: { allowedTools: ["Read"], strictEnforcement: true },
+      deliveryPolicyOverride: { strategy: "pull_request", targetBranch: null },
+    });
+    assert.equal(valid({ ...base, toolAuthorityOverride: { allowedTools: [] } }), false, component);
+    assert.equal(valid({ ...base, deliveryPolicyOverride: { strategy: "unknown" } }), false, component);
+  }
+});
+
 test("external questions keep legacy triage separate from assigned continuations", () => {
   const external = readContract("../docs/api/external/operations.openapi.yaml");
   const validate = schemaValidator(draft7Schema(external), "task-ask", "ExtHumanAskBody");

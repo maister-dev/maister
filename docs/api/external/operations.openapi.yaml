@@ -16300,13 +16300,15 @@ components:
           maxItems: 255
           nullable: true
           items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
-        toolAuthorityOverride:
-          allOf: [{ $ref: "#/components/schemas/AssistantAgentToolAuthorityOverride" }]
-          nullable: true
+        toolAuthorityOverride: &nullableAgentAuthority
+          oneOf:
+            - { $ref: "#/components/schemas/AssistantAgentToolAuthorityOverride" }
+            - { type: object, nullable: true, enum: [null] }
         nativeSubagentPolicy: { type: string, enum: [inherited, allowed, forbidden] }
-        deliveryPolicyOverride:
-          allOf: [{ $ref: "#/components/schemas/AssistantAgentDeliveryPolicyOverride" }]
-          nullable: true
+        deliveryPolicyOverride: &nullableAgentDelivery
+          oneOf:
+            - { $ref: "#/components/schemas/AssistantAgentDeliveryPolicyOverride" }
+            - { type: object, nullable: true, enum: [null] }
         taskAssignmentEligibility: { $ref: "#/components/schemas/AttachmentTaskEligibilitySummary" }
         enabled: { type: boolean }
         runnerId: { type: string, minLength: 1, maxLength: 256 }
@@ -16334,13 +16336,9 @@ components:
           maxItems: 255
           nullable: true
           items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
-        toolAuthorityOverride:
-          allOf: [{ $ref: "#/components/schemas/AssistantAgentToolAuthorityOverride" }]
-          nullable: true
+        toolAuthorityOverride: *nullableAgentAuthority
         nativeSubagentPolicy: { type: string, enum: [inherited, allowed, forbidden] }
-        deliveryPolicyOverride:
-          allOf: [{ $ref: "#/components/schemas/AssistantAgentDeliveryPolicyOverride" }]
-          nullable: true
+        deliveryPolicyOverride: *nullableAgentDelivery
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
     AssistantAgentChange:
       type: object
@@ -16360,13 +16358,9 @@ components:
           maxItems: 255
           nullable: true
           items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
-        toolAuthorityOverride:
-          allOf: [{ $ref: "#/components/schemas/AssistantAgentToolAuthorityOverride" }]
-          nullable: true
+        toolAuthorityOverride: *nullableAgentAuthority
         nativeSubagentPolicy: { type: string, enum: [inherited, allowed, forbidden] }
-        deliveryPolicyOverride:
-          allOf: [{ $ref: "#/components/schemas/AssistantAgentDeliveryPolicyOverride" }]
-          nullable: true
+        deliveryPolicyOverride: *nullableAgentDelivery
         enabled: { type: boolean }
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
     AssistantAgentSelectedSkillPin:
@@ -17019,13 +17013,9 @@ components:
           maxItems: 255
           nullable: true
           items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
-        toolAuthorityOverride:
-          allOf: [{ $ref: "#/components/schemas/AssistantAgentToolAuthorityOverride" }]
-          nullable: true
+        toolAuthorityOverride: *nullableAgentAuthority
         nativeSubagentPolicy: { type: string, enum: [inherited, allowed, forbidden] }
-        deliveryPolicyOverride:
-          allOf: [{ $ref: "#/components/schemas/AssistantAgentDeliveryPolicyOverride" }]
-          nullable: true
+        deliveryPolicyOverride: *nullableAgentDelivery
         clearAssignedTasks: { type: boolean }
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
     AssistantSpaceImpact:
