@@ -1,3 +1,34 @@
+export const NATIVE_SUBAGENT_POLICIES = [
+  "inherited",
+  "allowed",
+  "forbidden",
+] as const;
+
+export const DELIVERY_POLICY_STRATEGIES = [
+  "merge",
+  "rebase_merge",
+  "pull_request",
+  "ai_rebase_merge",
+  "publish_branch",
+] as const;
+
+export const DELIVERY_POLICY_PUSH_MODES = ["never", "on_success"] as const;
+
+export const DELIVERY_POLICY_TRIGGERS = ["manual", "auto_on_ready"] as const;
+
+export const TASK_PARTICIPATION_MODES = [
+  "off",
+  "manual",
+  "automatic",
+] as const;
+
+export const AGENT_CAPABILITY_REF_PATTERN =
+  /^(?!\.$)(?!.*\.\.)[A-Za-z0-9._-]+$/;
+export const AGENT_TOOL_NAME_PATTERN = /^[A-Za-z0-9_.:/-]+$/;
+export const AGENT_SKILL_TREE_DIGEST_PATTERN = /^[a-f0-9]{64}$/;
+export const AGENT_AUTHORITY_MAX_MCPS = 64;
+export const AGENT_AUTHORITY_MAX_TOOLS = 128;
+
 /** Attachment grants. Empty MCP lists deny all servers. Isolation ceilings have separate semantics. */
 export function agentAuthorityInputError(override: Readonly<{
   allowedTools?: readonly string[];

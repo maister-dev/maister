@@ -111,6 +111,15 @@ it("IT-EDGE-PAC-02 negotiates only the latest isolated ACP proof across independ
     const version = vi
       .spyOn(launcher, "conversationAdapterPackageVersion")
       .mockReturnValue("0.109.1");
+    const runtime = vi
+      .spyOn(launcher, "conversationRuntime")
+      .mockReturnValue({
+        parent: "/sys/fs/cgroup/maister/workloads",
+        adapter: "/run/maister/node_modules/claude-agent-acp/dist/lib.js",
+        modules: "/run/maister/node_modules",
+        executable: "/run/maister/node_modules/claude-agent-sdk/claude",
+        node: process.execPath,
+      });
     const platform = vi.spyOn(os, "platform").mockReturnValue("linux");
 
     vi.spyOn(launcher, "conversationIsolationCapability").mockImplementation(
@@ -277,6 +286,16 @@ it("IT-EDGE-PAC-02 negotiates only the latest isolated ACP proof across independ
     version.mockReturnValue("0.109.2");
     expect((await diagnostics("1"))?.conversationV1).toBeUndefined();
     version.mockReturnValue("0.109.1");
+    runtime.mockImplementationOnce(() => {
+      throw new Error("bwrap missing");
+    });
+    expect((await diagnostics("1"))?.conversationV1).toBeUndefined();
+    runtime.mockImplementationOnce(() => {
+      throw new Error("bwrap missing");
+    });
+    await expect(assertConversationSmokeReady(request)).rejects.toMatchObject({
+      code: "EXECUTOR_UNAVAILABLE",
+    });
 
     escape = true;
     expect(

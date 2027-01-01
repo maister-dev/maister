@@ -16,10 +16,10 @@ export async function POST(
   { params }: { params: Promise<{ slug: string; number: string }> },
 ): Promise<NextResponse> {
   try {
-    await requireActiveSession();
+    const user = await requireActiveSession();
     assertInteractiveLaunchOrigin(request);
     const { slug, number: taskId } = await params;
-    const access = await requireTaskQualificationAccess(slug, taskId);
+    const access = await requireTaskQualificationAccess(slug, taskId, user);
     const raw = await readBoundedJson(request, 65_536);
 
     const parsed = taskQualificationWriteSchema.safeParse(raw);

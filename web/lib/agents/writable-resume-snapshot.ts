@@ -16,6 +16,7 @@ import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 
 import {
   digestWritableEntries,
+  WRITABLE_RESUME_DEFAULT_MAX_DURATION_MS,
   writableCheckpointPaths,
   type LocalWorktreeDigestLimits,
 } from "../../../runtime/writable-checkpoint";
@@ -225,16 +226,26 @@ function unavailableCheckpoint(runId: string, reason: string, cause?: unknown): 
 
 /** Probe on both capture and resume. A host can be downgraded while a Run is parked. */
 export async function readHostWritableState(db: Db, ws: RetainedWorkspaceRead): Promise<WorkspaceRestartState> {
-  // Older hosts reject unknown selectors. Keep discovery and capture under one deadline.
-  const signal = AbortSignal.timeout(10_000);
-  const current = await readAddressedWorkspaceChangeSummary(db, ws, { fingerprint: "current" }, signal);
+  // Older hosts reject unknown selectors. Keep fast discovery separate from
+  // bounded writable-byte hashing so the caller never aborts mid-digest.
+  const current = await readAddressedWorkspaceChangeSummary(
+    db,
+    ws,
+    { fingerprint: "current" },
+    AbortSignal.timeout(10_000),
+  );
 
   if (!current.restart) unavailableCheckpoint(ws.runId, "host_checkpoint_incomplete");
   if (!current.restart.headRef || current.writableFingerprintVersion !== 1)
     throw new MaisterError("PRECONDITION", "The host lacks writable checkout fingerprint support", {
       details: { reason: "unsupported_checkout" },
     });
-  const { restart } = await readAddressedWorkspaceChangeSummary(db, ws, { fingerprint: "writable" }, signal);
+  const { restart } = await readAddressedWorkspaceChangeSummary(
+    db,
+    ws,
+    { fingerprint: "writable" },
+    AbortSignal.timeout(WRITABLE_RESUME_DEFAULT_MAX_DURATION_MS + 10_000),
+  );
 
   if (!restart) unavailableCheckpoint(ws.runId, "host_checkpoint_incomplete");
   if (restart.head !== current.restart.head || restart.headRef !== current.restart.headRef ||

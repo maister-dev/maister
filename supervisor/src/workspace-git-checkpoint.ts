@@ -184,8 +184,8 @@ export async function inspectOwnedGitState(
   owned: Pick<OwnedGit, "workspace" | "git">,
   checkpointHead: string,
   snapshot: string,
+  startedAt = performance.now(),
 ): Promise<WorkspaceRestartState> {
-  const startedAt = performance.now();
   const state = await inspectRestartTrees(owned, checkpointHead, snapshot);
   // Git clean filters can collapse distinct bytes into the same tree. Discover
   // ordinary dirty paths without asking Git to walk nested checkouts. The

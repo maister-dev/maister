@@ -18,6 +18,7 @@ import { MaisterError } from "../maister-error.ts";
 import {
   digestWritableEntries,
   normalizeAndValidateRelativePath,
+  writableCheckpointPaths,
 } from "../writable-checkpoint.ts";
 
 const exec = promisify(execFile);
@@ -452,8 +453,11 @@ test("digestWritableEntries confines nested .git pointers and commondir and maps
       startedAt: performance.now(),
       allowedNestedGitRoots: [root, allowedModules],
       allowedCommonGitDirs: [root, commonGitDir],
-      readNestedGit: async (_cwd, args) =>
-        args.includes("rev-parse") ? `${"a".repeat(40)}\n` : "100644 deadbeef 0\tf.txt\0",
+      readNestedGit: async (_cwd, args) => {
+        if (args.includes("rev-parse")) return `${"a".repeat(40)}\n`;
+        if (args.includes("ls-files")) return "100644 deadbeef 0\tf.txt\0";
+        return "";
+      },
     });
     const okDigest2 = await digestWritableEntries({
       rootReal: root,
@@ -462,8 +466,11 @@ test("digestWritableEntries confines nested .git pointers and commondir and maps
       startedAt: performance.now(),
       allowedNestedGitRoots: [root, allowedModules],
       allowedCommonGitDirs: [root, commonGitDir],
-      readNestedGit: async (_cwd, args) =>
-        args.includes("rev-parse") ? `${"b".repeat(40)}\n` : "100644 deadbeef 0\tf.txt\0",
+      readNestedGit: async (_cwd, args) => {
+        if (args.includes("rev-parse")) return `${"b".repeat(40)}\n`;
+        if (args.includes("ls-files")) return "100644 deadbeef 0\tf.txt\0";
+        return "";
+      },
     });
 
     assert.equal(okDigest1.length, 64);
@@ -510,5 +517,140 @@ test("digestWritableEntries confines nested .git pointers and commondir and maps
     await rm(root, { recursive: true, force: true });
     await rm(commonGitDir, { recursive: true, force: true });
     await rm(outsideGitDir, { recursive: true, force: true });
+  }
+});
+
+test("writableCheckpointPaths rejects malformed gitlink ls-files lines without a tab separator", () => {
+  assert.throws(
+    () => writableCheckpointPaths("", `160000 ${"a".repeat(40)} 0 no-tab-here\0`),
+    expectPreconditionReason("writable_resume_invalid_path"),
+  );
+});
+
+test("clean submodule skips large gitignored trees while dirty submodule files change the digest", async () => {
+  const root = await makeTempDir("maister-wt-submodule-bounded-");
+  const commonGitDir = await makeTempDir("maister-wt-submodule-common-");
+  const subModuleGitDir = path.join(commonGitDir, "modules", "sub");
+
+  try {
+    await mkdir(subModuleGitDir, { recursive: true });
+    await writeFile(path.join(subModuleGitDir, "HEAD"), "ref: refs/heads/main\n", "utf8");
+    await mkdir(path.join(root, "sub", "node_modules", "huge-pkg"), { recursive: true });
+    await writeFile(path.join(root, "sub", ".git"), `gitdir: ${subModuleGitDir}\n`, "utf8");
+    await writeFile(path.join(root, "sub", "tracked.txt"), "clean-tracked-bytes\n", "utf8");
+    // Write 12 gitignored files > tight maxEntries=6 and > tight maxTotalBytes=1024
+    for (let i = 0; i < 12; i += 1) {
+      await writeFile(
+        path.join(root, "sub", "node_modules", "huge-pkg", `file-${i}.bin`),
+        Buffer.alloc(512, i),
+      );
+    }
+
+    const cleanDigest = await digestWritableEntries({
+      rootReal: root,
+      paths: ["sub"],
+      prefix: ["p\0"],
+      startedAt: performance.now(),
+      limits: { maxEntries: 6, maxFileBytes: 1024, maxTotalBytes: 1024, maxDurationMs: 5000 },
+      allowedNestedGitRoots: [root, path.join(commonGitDir, "modules")],
+      allowedCommonGitDirs: [root, commonGitDir],
+      readNestedGit: async (_cwd, args) => {
+        if (args.includes("rev-parse")) return `${"1".repeat(40)}\n`;
+        if (args.includes("ls-files")) return "100644 deadbeef 0\ttracked.txt\0";
+        return "";
+      },
+    });
+    assert.equal(cleanDigest.length, 64);
+
+    // Introducing a dirty untracked file inside the submodule is hashed and alters the digest.
+    await writeFile(path.join(root, "sub", "dirty.txt"), "v1\n", "utf8");
+    const dirtyV1 = await digestWritableEntries({
+      rootReal: root,
+      paths: ["sub"],
+      prefix: ["p\0"],
+      startedAt: performance.now(),
+      limits: { maxEntries: 6, maxFileBytes: 1024, maxTotalBytes: 1024, maxDurationMs: 5000 },
+      allowedNestedGitRoots: [root, path.join(commonGitDir, "modules")],
+      allowedCommonGitDirs: [root, commonGitDir],
+      readNestedGit: async (_cwd, args) => {
+        if (args.includes("rev-parse")) return `${"1".repeat(40)}\n`;
+        if (args.includes("ls-files")) return "100644 deadbeef 0\ttracked.txt\0";
+        return "?? dirty.txt\0";
+      },
+    });
+    await writeFile(path.join(root, "sub", "dirty.txt"), "v2\n", "utf8");
+    const dirtyV2 = await digestWritableEntries({
+      rootReal: root,
+      paths: ["sub"],
+      prefix: ["p\0"],
+      startedAt: performance.now(),
+      limits: { maxEntries: 6, maxFileBytes: 1024, maxTotalBytes: 1024, maxDurationMs: 5000 },
+      allowedNestedGitRoots: [root, path.join(commonGitDir, "modules")],
+      allowedCommonGitDirs: [root, commonGitDir],
+      readNestedGit: async (_cwd, args) => {
+        if (args.includes("rev-parse")) return `${"1".repeat(40)}\n`;
+        if (args.includes("ls-files")) return "100644 deadbeef 0\ttracked.txt\0";
+        return "?? dirty.txt\0";
+      },
+    });
+
+    assert.notEqual(cleanDigest, dirtyV1);
+    assert.notEqual(dirtyV1, dirtyV2);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await rm(commonGitDir, { recursive: true, force: true });
+  }
+});
+
+test("standalone nested .git directory skips .git/objects and hashes nested HEAD, index, and dirty files", async () => {
+  const root = await makeTempDir("maister-wt-nested-gitdir-");
+
+  try {
+    const nested = path.join(root, "vendor-repo");
+    const objectsDir = path.join(nested, ".git", "objects", "aa");
+
+    await mkdir(objectsDir, { recursive: true });
+    await writeFile(path.join(nested, ".git", "HEAD"), "ref: refs/heads/main\n", "utf8");
+    // Populate .git/objects with more files than tight maxEntries=6 to prove objects are never walked.
+    for (let i = 0; i < 12; i += 1) {
+      await writeFile(path.join(objectsDir, `obj-${i}`), Buffer.alloc(512, i));
+    }
+    await writeFile(path.join(nested, "note.txt"), "initial\n", "utf8");
+
+    const digest1 = await digestWritableEntries({
+      rootReal: root,
+      paths: ["vendor-repo"],
+      prefix: ["p\0"],
+      startedAt: performance.now(),
+      limits: { maxEntries: 6, maxFileBytes: 1024, maxTotalBytes: 1024, maxDurationMs: 5000 },
+      allowedNestedGitRoots: [root],
+      allowedCommonGitDirs: [root],
+      readNestedGit: async (_cwd, args) => {
+        if (args.includes("rev-parse")) return `${"c".repeat(40)}\n`;
+        if (args.includes("ls-files")) return "";
+        return "?? note.txt\0";
+      },
+    });
+
+    await writeFile(path.join(nested, "note.txt"), "modified\n", "utf8");
+    const digest2 = await digestWritableEntries({
+      rootReal: root,
+      paths: ["vendor-repo"],
+      prefix: ["p\0"],
+      startedAt: performance.now(),
+      limits: { maxEntries: 6, maxFileBytes: 1024, maxTotalBytes: 1024, maxDurationMs: 5000 },
+      allowedNestedGitRoots: [root],
+      allowedCommonGitDirs: [root],
+      readNestedGit: async (_cwd, args) => {
+        if (args.includes("rev-parse")) return `${"c".repeat(40)}\n`;
+        if (args.includes("ls-files")) return "";
+        return "?? note.txt\0";
+      },
+    });
+
+    assert.equal(digest1.length, 64);
+    assert.notEqual(digest1, digest2);
+  } finally {
+    await rm(root, { recursive: true, force: true });
   }
 });

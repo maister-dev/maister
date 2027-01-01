@@ -28,8 +28,8 @@ import { OUTBOUND_RECEIPT_UNPROVEN, wasProvenUnsent } from "./outbound-command-c
 import {
   assertWorkspaceIsolationReceiptPeer,
   assertWorkspaceReceipt,
-  retainedWorkspaceWorkloadRequest,
-} from "./workspace-prepare-delivery";
+} from "./workspace-prepare-receipts";
+import { retainedWorkspaceWorkloadRequest } from "./workspace-prepare-requests";
 
 import { executionCommands, executionHosts, executionIsolationBindings as bindings, runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";

@@ -324,6 +324,7 @@ describe("maister-conversation-adapter.cjs and proxy cross-platform unit tests",
       serveThrows?: boolean;
       extraHostPath?: string;
       children?: Array<{ args: string[]; parent?: number; executable?: string }>;
+      childReadError?: string;
     }) {
       const files = new Map<string, string>();
       const stdin = new PassThrough();
@@ -389,6 +390,11 @@ describe("maister-conversation-adapter.cjs and proxy cross-platform unit tests",
           }
           const child = opts.children?.[Number(p.split("/")[2]) - 2];
 
+          if (child && opts.childReadError && p.endsWith("/status")) {
+            throw Object.assign(new Error(opts.childReadError), {
+              code: opts.childReadError,
+            });
+          }
           if (child && p.endsWith("/status")) return "PPid:\t" + (child.parent ?? 1);
           if (child && p.endsWith("/cmdline"))
             return [header.executable, ...child.args, ""].join("\0");
@@ -576,6 +582,21 @@ describe("maister-conversation-adapter.cjs and proxy cross-platform unit tests",
 
       expect(monitored.exitCode).toBeNull();
     }
+    // Race where a child exits between readdir(/proc) and reading /proc/<pid> raises ESRCH on Linux.
+    const exitedChild = await runAdapterInSandbox({
+      authPayload: validAuth,
+      children: [sdk],
+      childReadError: "ESRCH",
+    });
+
+    expect(exitedChild.exitCode).toBeNull();
+    const deniedRead = await runAdapterInSandbox({
+      authPayload: validAuth,
+      children: [sdk],
+      childReadError: "EACCES",
+    });
+
+    expect(deniedRead.exitCode).toBe(125);
     for (const children of [
       [sdk, sdk], [auth, scoped], [sdk, auth, scoped], [{ args: ["auth", "status"] }],
       [sdk, { ...auth, parent: 2 }],

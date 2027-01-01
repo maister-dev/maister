@@ -20,8 +20,11 @@ vi.mock("next-intl", () => ({
   useLocale: () => "en",
   useTranslations:
     (namespace: string) =>
-    (key: string, params?: { summary?: string; runner?: string }): string =>
-      `${namespace}.${key}${params?.summary ? " " + params.summary : ""}${params?.runner ? " " + params.runner : ""}`,
+    (
+      key: string,
+      params?: { summary?: string; runner?: string; value?: string },
+    ): string =>
+      `${namespace}.${key}${params?.summary ? " " + params.summary : ""}${params?.runner ? " " + params.runner : ""}${params?.value ? " " + params.value : ""}`,
 }));
 
 import { AttachEditModal } from "@/components/board/panels/agents-attach-edit-modal";
@@ -831,5 +834,36 @@ describe("AttachEditModal (M39 instance policy controls)", () => {
     expect(unknownOpt.textContent).toContain(
       "agentsAttach.blockerReason_runner_unavailable",
     );
+  });
+
+  it("localizes recommended autoApply and onBudgetBreach inherit option labels instead of interpolating raw enum keys", async () => {
+    const baseRow = buildRow({ configSchema: null });
+
+    render({
+      ...baseRow,
+      agent: {
+        ...baseRow.agent,
+        recommended: {
+          executionPolicy: {
+            autoApply: "permissions",
+            onBudgetBreach: "terminate_restorable",
+          },
+        },
+      },
+    });
+
+    const autoApplyLabels = await selectLabels("agentsAttach.autoApply");
+
+    expect(autoApplyLabels).toContain(
+      "agentsAttach.autoApplyInherit (agentsAttach.autoApplyPermissions)",
+    );
+    expect(autoApplyLabels.join(" ")).not.toContain("(permissions)");
+
+    const budgetLabels = await selectLabels("agentsAttach.onBudgetBreach");
+
+    expect(budgetLabels).toContain(
+      "agentsAttach.budgetInherit (agentsAttach.budgetTerminateRestorable)",
+    );
+    expect(budgetLabels.join(" ")).not.toContain("terminate_restorable");
   });
 });

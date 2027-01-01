@@ -10,6 +10,7 @@ import { CheckCircleIcon, DocumentTextIcon } from "@heroicons/react/24/outline";
 
 import { TaskCompleteAction } from "@/components/social/task-complete-action";
 import { ConversationEntry } from "@/components/agents/conversation-entry";
+import { runChangesHref } from "@/lib/runs/run-query-state";
 import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
 import {
   conversationBase,
@@ -92,6 +93,7 @@ function ResultDiscussion({
           base={conversationBase(slug, run.sourceAgentId)}
           id={`task-result-discuss-${run.id}`}
           scope={{ kind: runDiscussionKind(run), taskId, runId: run.id }}
+          scopeLabels={{ runLabel: run.id.slice(0, 8) }}
         />
       ) : null}
     </>
@@ -266,7 +268,7 @@ export function TaskResultCard({
               />
               <Link
                 className="font-mono text-[11px] font-semibold text-amber hover:underline"
-                href={`/runs/${resolvingRun.id}?tab=changes`}
+                href={runChangesHref(`/runs/${resolvingRun.id}`)}
               >
                 {labels.openChanges}
               </Link>

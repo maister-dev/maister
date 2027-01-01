@@ -184,15 +184,21 @@ export function AttachSelectedSkillsSection({
               const slugConflict = !selected && pinnedSlugSet.has(skill.slug);
 
               return (
-                <CheckboxField
-                  key={key}
-                  disabled={busy || slugConflict}
-                  isSelected={selected}
-                  testId={`agent-skill-pin-${key}`}
-                  onChange={(checked) => toggleSkillPin(skill, checked)}
-                >
-                  {key}
-                </CheckboxField>
+                <div key={key} className="flex flex-col gap-0.5">
+                  <CheckboxField
+                    disabled={busy || slugConflict}
+                    isSelected={selected}
+                    testId={`agent-skill-pin-${key}`}
+                    onChange={(checked) => toggleSkillPin(skill, checked)}
+                  >
+                    {key}
+                  </CheckboxField>
+                  {slugConflict ? (
+                    <span className="pl-6 font-mono text-[10.5px] text-mute">
+                      {t("selectedSkillsSlugConflict", { slug: skill.slug })}
+                    </span>
+                  ) : null}
+                </div>
               );
             })}
           </div>

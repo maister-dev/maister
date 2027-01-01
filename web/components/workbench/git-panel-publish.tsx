@@ -310,31 +310,38 @@ export function GitPublishSection({
           })}
         </p>
       ) : (
-        <div className="flex flex-wrap gap-2">
-          <Button
-            size="sm"
-            variant="primary"
-            data-testid="git-panel-continuation-confirm"
-            disabled={busy !== null || !reviewKey}
-            type="button"
-            onClick={() => {
-              setContinuationResetNotice(false);
-              setConfirmedReview(reviewKey);
-            }}
-          >
-            <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
-            {retryUpdate
-              ? t("continuation.retryUpdate")
-              : retryVerification
-                ? t("continuation.retryVerification")
-                : continuation.originalPr
-                  ? t("continuation.confirmPrAction", {
-                      number: continuation.originalPr.number,
-                    })
-                  : t("continuation.confirmBranchAction", {
-                      branch: continuation.remoteBranch,
-                    })}
-          </Button>
+        <div className="flex flex-col gap-1.5">
+          <div className="flex flex-wrap gap-2">
+            <Button
+              size="sm"
+              variant="primary"
+              data-testid="git-panel-continuation-confirm"
+              disabled={busy !== null || !reviewKey}
+              type="button"
+              onClick={() => {
+                setContinuationResetNotice(false);
+                setConfirmedReview(reviewKey);
+              }}
+            >
+              <ArrowUpTrayIcon aria-hidden="true" className="h-3.5 w-3.5" />
+              {retryUpdate
+                ? t("continuation.retryUpdate")
+                : retryVerification
+                  ? t("continuation.retryVerification")
+                  : continuation.originalPr
+                    ? t("continuation.confirmPrAction", {
+                        number: continuation.originalPr.number,
+                      })
+                    : t("continuation.confirmBranchAction", {
+                        branch: continuation.remoteBranch,
+                      })}
+            </Button>
+          </div>
+          {!reviewKey && busy === null ? (
+            <p className="m-0 font-mono text-[10.5px] text-mute">
+              {t("continuation.needsCleanReview")}
+            </p>
+          ) : null}
         </div>
       )}
       {confirmedReview && confirmedReview === reviewKey ? (

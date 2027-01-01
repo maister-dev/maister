@@ -473,6 +473,20 @@ async function prepareSkillHome(
   if (existing) {
     if (existing.isSymbolicLink() || !existing.isDirectory())
       throw skillViewIntegrityFailure();
+    if (adapter.suffix !== "") {
+      const homeEntries = await readdir(home);
+
+      if (homeEntries.length !== 1 || homeEntries[0] !== adapter.suffix) {
+        log.error(
+          {
+            reason: "package_skill_view_integrity",
+            entries: homeEntries,
+          },
+          "package-skill-home-digest-refusal",
+        );
+        throw skillViewIntegrityFailure();
+      }
+    }
     const configStat = await lstat(config).catch(() => null);
     if (
       !configStat ||

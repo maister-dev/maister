@@ -14,8 +14,9 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 export async function requireTaskQualificationAccess(
   slug: string,
   taskId: string,
+  authenticatedUser?: Awaited<ReturnType<typeof requireActiveSession>>,
 ): Promise<{ db: Db; projectId: string; taskId: string; userId: string }> {
-  const user = await requireActiveSession();
+  const user = authenticatedUser ?? (await requireActiveSession());
   const db = getDb();
   const [project] = await db
     .select({ id: projects.id })

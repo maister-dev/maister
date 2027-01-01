@@ -1,14 +1,17 @@
 import { z } from "zod";
 
+import {
+  AGENT_AUTHORITY_MAX_MCPS,
+  AGENT_AUTHORITY_MAX_TOOLS,
+  AGENT_SKILL_TREE_DIGEST_PATTERN,
+  AGENT_TOOL_NAME_PATTERN,
+  NATIVE_SUBAGENT_POLICIES,
+} from "../../../runtime/agent-tool-authority";
 import { ADDRESSED_PACKAGE_SKILL_SLUG } from "../../../runtime/package-skill-tree";
 import { WORKSPACE_INPUT_MAX_FILES } from "../../../runtime/workspace-input-policy";
 import { capabilityRefIdSchema } from "@/lib/config.schema";
 
-export const NATIVE_SUBAGENT_POLICIES = [
-  "inherited",
-  "allowed",
-  "forbidden",
-] as const;
+export { NATIVE_SUBAGENT_POLICIES };
 
 export type NativeSubagentPolicy = (typeof NATIVE_SUBAGENT_POLICIES)[number];
 
@@ -22,7 +25,7 @@ export const agentSelectedSkillPinSchema = z
     resolvedRevision: z.string().min(1).max(128),
     bundleId: capabilityRefIdSchema,
     slug: z.string().min(1).max(128).regex(ADDRESSED_PACKAGE_SKILL_SLUG),
-    treeDigest: z.string().regex(/^[a-f0-9]{64}$/),
+    treeDigest: z.string().regex(AGENT_SKILL_TREE_DIGEST_PATTERN),
   })
   .strict();
 
@@ -62,13 +65,13 @@ const toolNameSchema = z
   .string()
   .min(1)
   .max(128)
-  .regex(/^[A-Za-z0-9_.:/-]+$/);
+  .regex(AGENT_TOOL_NAME_PATTERN);
 
 export const agentToolAuthorityOverrideSchema = z
   .object({
     withheldOptionalMcps: z
       .array(capabilityRefIdSchema)
-      .max(64)
+      .max(AGENT_AUTHORITY_MAX_MCPS)
       .refine(
         (refs) => new Set(refs).size === refs.length,
         "withheldOptionalMcps entries must be unique",
@@ -76,7 +79,7 @@ export const agentToolAuthorityOverrideSchema = z
       .optional(),
     allowedTools: z
       .array(toolNameSchema)
-      .max(128)
+      .max(AGENT_AUTHORITY_MAX_TOOLS)
       .refine(
         (tools) => new Set(tools).size === tools.length,
         "allowedTools entries must be unique",
@@ -84,7 +87,7 @@ export const agentToolAuthorityOverrideSchema = z
       .optional(),
     allowedMcpServers: z
       .array(capabilityRefIdSchema)
-      .max(64)
+      .max(AGENT_AUTHORITY_MAX_MCPS)
       .refine(
         (servers) => new Set(servers).size === servers.length,
         "allowedMcpServers entries must be unique",

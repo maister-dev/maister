@@ -40,7 +40,7 @@ function ColoredDiff({ diff }: { diff: string }): ReactElement {
   );
 }
 
-export function ReviewPanel({
+export function ChangeReviewPanel({
   value,
   base,
   context,

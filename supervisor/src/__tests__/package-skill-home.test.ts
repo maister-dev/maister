@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { packageSkillTreeDigest } from "../../../runtime/package-skill-tree";
 import {
@@ -384,6 +384,59 @@ describe("package-skill-home hardening", () => {
       }
     } finally {
       await chmod(lockedDir, 0o700).catch(() => {});
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects unexpected sibling entries directly inside a suffixed adapter home on reuse (gemini)", async () => {
+    const root = await realpath(
+      await mkdtemp(path.join(tmpdir(), "maister-psh-gemini-home-")),
+    );
+    const fakeHome = path.join(root, "home");
+
+    await mkdir(fakeHome, { recursive: true });
+    vi.stubEnv("HOME", fakeHome);
+
+    try {
+      const fixture = await createAddressedFixture(root);
+      const request: StartSessionRequest = {
+        ...fixture.request,
+        executor: { agent: "gemini", model: "gemini-2.5-pro" },
+      };
+      const env = await preparePackageSkillHome(request, fixture.workspace);
+      const geminiHome = env.GEMINI_CLI_HOME!;
+
+      // Clean reuse with only `.gemini` in GEMINI_CLI_HOME succeeds.
+      await expect(
+        preparePackageSkillHome(request, fixture.workspace),
+      ).resolves.toEqual(env);
+
+      // Unexpected sibling file directly under GEMINI_CLI_HOME must be rejected.
+      const rogueFile = path.join(geminiHome, ".bashrc");
+
+      await writeFile(rogueFile, "export PWNED=1\n", "utf8");
+      await expect(
+        preparePackageSkillHome(request, fixture.workspace),
+      ).rejects.toMatchObject(INTEGRITY_FAILURE);
+      await rm(rogueFile, { force: true });
+
+      // Unexpected sibling symlink directly under GEMINI_CLI_HOME must be rejected.
+      const outside = path.join(root, "outside-target");
+      const rogueLink = path.join(geminiHome, "escape");
+
+      await writeFile(outside, "data", "utf8");
+      await symlink(outside, rogueLink);
+      await expect(
+        preparePackageSkillHome(request, fixture.workspace),
+      ).rejects.toMatchObject(INTEGRITY_FAILURE);
+      await unlink(rogueLink);
+
+      // After cleanup, reuse succeeds again.
+      await expect(
+        preparePackageSkillHome(request, fixture.workspace),
+      ).resolves.toEqual(env);
+    } finally {
+      vi.unstubAllEnvs();
       await rm(root, { recursive: true, force: true });
     }
   });

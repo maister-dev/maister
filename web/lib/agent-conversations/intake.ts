@@ -392,6 +392,7 @@ async function commitSend(
   await assertConversationProfileCurrent(tx, actor, {
     turnRunId: created.runId,
     manifest: input.manifest,
+    lockedProfile: locked,
   });
   if (draft.position) await advanceConversation(tx, created.conversationId);
   const receipt = await turnReceipt(tx, created.runId);

@@ -18,7 +18,9 @@ import {
 } from "react";
 
 import { Button } from "@/components/ui/button";
+import { useEscapeWithin } from "@/components/use-escape-within";
 import { readApiErrorBody, type ApiErrorBody } from "@/lib/api-error";
+import { REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH } from "@/lib/review-comments/limits";
 
 import { TaskReturnDialogBody } from "./task-return-dialog-body";
 import { createRequestKey, refusalMessage } from "./task-return-helpers";
@@ -68,7 +70,8 @@ function RunReturnAction({ runId, labels }: TaskReturnProps): ReactElement {
   }
 
   const currentInputKey = keyFor(continueExistingBranch);
-  const invalidInstructions = instructions.length > 10_000;
+  const invalidInstructions =
+    instructions.length > REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH;
 
   function requestPreview(continueBranch: boolean): void {
     setError(null);
@@ -200,6 +203,7 @@ function RunReturnAction({ runId, labels }: TaskReturnProps): ReactElement {
       setInstructions("");
       setSelectedIds([]);
       setContinueExistingBranch(false);
+      buttonRef.current?.focus();
       startTransition(() => router.refresh());
     } catch {
       setError(labels.errorSubmit);
@@ -223,6 +227,8 @@ function RunReturnAction({ runId, labels }: TaskReturnProps): ReactElement {
     !submitting &&
     (!preview?.reopenRequired || reopenConfirmed);
 
+  const dialogRef = useEscapeWithin<HTMLDivElement>(closePanel);
+
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -242,17 +248,10 @@ function RunReturnAction({ runId, labels }: TaskReturnProps): ReactElement {
 
               return;
             }
-            setSelectedIds([]);
-            setInstructions("");
             setContinueExistingBranch(false);
             setError(null);
             setConfirmedDigest(null);
-            setLoadingPreview(true);
-            setRequest({
-              runId,
-              key: JSON.stringify([runId, [], false]),
-              body: "{}",
-            });
+            requestPreview(false);
           }}
         >
           <ArrowUturnLeftIcon aria-hidden="true" className="h-3.5 w-3.5" />
@@ -270,20 +269,14 @@ function RunReturnAction({ runId, labels }: TaskReturnProps): ReactElement {
       </div>
 
       {open ? (
-        // eslint-disable-next-line jsx-a11y-x/no-noninteractive-element-interactions -- Keep Escape from dismissing the enclosing drawer.
         <div
+          ref={dialogRef}
           aria-busy={loadingPreview || submitting}
           aria-label={labels.dialogTitle}
           className="flex flex-col gap-3 rounded-lg border border-line bg-paper p-3 text-[12px] text-ink shadow-sm"
           data-testid="task-return-dialog"
           id={panelId}
           role="region"
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.stopPropagation();
-              closePanel();
-            }
-          }}
         >
           <TaskReturnDialogBody
             canSubmit={canSubmit}

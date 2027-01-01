@@ -130,7 +130,17 @@ export function TaskCardEditModal({
     card.revision !== liveCard.revision ||
     card.targetRevision !== liveCard.targetRevision;
   const isStale = hasServerRevisionDrift || staleConflict;
-  const hasEditedText = title !== card.title || prompt !== card.prompt;
+  const hasUnsavedChanges =
+    title !== card.title ||
+    prompt !== card.prompt ||
+    flowId !== (card.flowId ?? "") ||
+    assignedAgentLinkId !== (card.assignedAgentLinkId ?? "") ||
+    runnerId !== (card.runnerId ?? "") ||
+    baseBranch !== (card.baseBranch ?? "") ||
+    targetBranch !== (card.targetBranch ?? "") ||
+    promotionMode !== (card.promotionMode ?? "") ||
+    priority !== card.priority ||
+    execPreset !== (card.executionPolicy?.preset ?? "");
 
   function openEditor(): void {
     hydrateFromCard(liveCard);
@@ -145,7 +155,7 @@ export function TaskCardEditModal({
 
       return;
     }
-    if (hasEditedText && !forceDiscard) {
+    if (hasUnsavedChanges && !forceDiscard) {
       setConfirmReloadDiscard(true);
 
       return;

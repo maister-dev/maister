@@ -14,7 +14,8 @@ import {
   loadTaskSemanticInput,
   taskLaunchEffectivePrompt,
 } from "./launch-input";
-import { prepareInteractiveTaskLaunchHandoff, taskLaunchHandoffSettingsToken } from "./launch-intent";
+import { prepareInteractiveTaskLaunchHandoff } from "./launch-intent-prepare";
+import { taskLaunchHandoffSettingsToken } from "./launch-intent-settings";
 
 import {
   flows,

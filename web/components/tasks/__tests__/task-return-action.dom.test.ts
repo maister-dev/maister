@@ -415,4 +415,81 @@ describe("TaskReturnAction existing-branch continuation UI (F21)", () => {
       reopenCompletedTask: true,
     });
   });
+
+  it("intercepts Escape via native keydown, restores focus on Escape and submit, and preserves draft instructions across reopen", async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(makePreview()))
+      .mockResolvedValueOnce(Response.json(makePreview()))
+      .mockResolvedValueOnce(Response.json({ kind: "transferred" }, { status: 201 }));
+
+    vi.stubGlobal("fetch", fetchMock);
+
+    const host = document.createElement("div");
+    const root = createRoot(host);
+
+    roots.push(root);
+    document.body.appendChild(host);
+
+    await act(async () => {
+      root.render(createElement(TaskReturnAction, { runId: "run-1", labels }));
+    });
+
+    const trigger = host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-return-action"]',
+    )!;
+
+    await act(async () => {
+      trigger.click();
+    });
+
+    const textarea = host.querySelector<HTMLTextAreaElement>(
+      '[data-testid="task-return-instructions"]',
+    )!;
+    const setter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      "value",
+    )?.set;
+
+    await act(async () => {
+      textarea.focus();
+      setter?.call(textarea, "Keep this draft across dismiss");
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    // Escape closes the dialog, marks defaultPrevented, and restores focus to trigger.
+    const esc = new KeyboardEvent("keydown", {
+      key: "Escape",
+      bubbles: true,
+      cancelable: true,
+    });
+
+    await act(async () => {
+      textarea.dispatchEvent(esc);
+    });
+    expect(esc.defaultPrevented).toBe(true);
+    expect(host.querySelector('[data-testid="task-return-dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    // Reopening for the same run preserves the typed draft instructions.
+    await act(async () => {
+      trigger.click();
+    });
+    expect(
+      host.querySelector<HTMLTextAreaElement>(
+        '[data-testid="task-return-instructions"]',
+      )?.value,
+    ).toBe("Keep this draft across dismiss");
+
+    // Successful submit closes the dialog and restores focus to the trigger button.
+    const confirmBtn = host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-return-confirm"]',
+    )!;
+
+    await act(async () => {
+      confirmBtn.click();
+    });
+    expect(host.querySelector('[data-testid="task-return-dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
 });

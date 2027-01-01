@@ -33,6 +33,7 @@ import { taskApiPath } from "./task-card-editing-helpers";
 export function TaskInlineEditableField({
   slug,
   taskNumber,
+  expectedRevision,
   field,
   value,
   canEdit,
@@ -50,16 +51,26 @@ export function TaskInlineEditableField({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const shouldRestoreFocus = useRef(false);
 
   useEffect(() => {
-    if (!editing) return;
-    inputRef.current?.focus();
-    inputRef.current?.select();
+    if (editing) {
+      inputRef.current?.focus();
+      inputRef.current?.select();
+
+      return;
+    }
+    if (shouldRestoreFocus.current) {
+      shouldRestoreFocus.current = false;
+      triggerRef.current?.focus();
+    }
   }, [editing]);
 
   function cancel(): void {
     setDraft(value);
     setError(null);
+    shouldRestoreFocus.current = true;
     setEditing(false);
   }
 
@@ -75,7 +86,10 @@ export function TaskInlineEditableField({
     setError(null);
     setBusy(true);
 
-    const body = field === "title" ? { title: trimmed } : { prompt: trimmed };
+    const body = {
+      ...(field === "title" ? { title: trimmed } : { prompt: trimmed }),
+      ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+    };
 
     try {
       const res = await fetch(taskApiPath(slug, taskNumber), {
@@ -90,6 +104,7 @@ export function TaskInlineEditableField({
         return;
       }
 
+      shouldRestoreFocus.current = true;
       setEditing(false);
       startTransition(() => router.refresh());
     } catch {
@@ -209,9 +224,10 @@ export function TaskInlineEditableField({
       <div className="min-w-0 flex-1">{content}</div>
       {canEdit ? (
         <Button
+          ref={triggerRef}
           isIconOnly
           aria-label={editLabel}
-          className="mt-px flex-none opacity-0 group-hover/edit:opacity-100 focus:opacity-100"
+          className="mt-px flex-none [@media(hover:hover)]:opacity-0 [@media(hover:hover)]:group-hover/edit:opacity-100 focus:opacity-100"
           size="sm"
           type="button"
           variant="secondary"

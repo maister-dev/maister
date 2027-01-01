@@ -6870,6 +6870,7 @@
       "verified": "Updated {ref} to {head}",
       "conflictBanner": "Remote branch moved (expected {expected}, observed {observed}). Inspect the branch before retrying; history was not rewritten.",
       "pushedUnverifiedPr": "Remote branch moved to {head}, but original PR verification did not complete. Completion claims remain withheld.",
+      "needsCleanReview": "Commit or clean local changes and ensure the run is in Review before confirming the branch update.",
       "refreshedNotice": "Branch or target state updated during refresh. Review the latest commits and confirm again."
     },
     "syncAttempt": {
@@ -8164,6 +8165,8 @@
     "selectedSkillsRemap": "Remap to current release",
     "selectedSkillsDriftNotice": "Pinned skill drift detected: {skills}. Remap or restore package defaults before launching.",
     "selectedSkillsNoneAvailable": "No ready catalog skills available from attached packages.",
+    "selectedSkillsSlugConflict": "Disabled because another selected pin already uses the slug \"{slug}\".",
+    "saveInvalidHint": "Resolve validation errors in the sections above before saving.",
     "selectedSkillsEffectivePreview": "Effective skills ({mode}): {skills}",
     "toolAuthoritySection": "Tool & MCP authority",
     "toolAuthorityReset": "Reset to inherited",
@@ -8219,6 +8222,7 @@
     "deliveryTriggerLabel": "Delivery trigger",
     "deliveryTargetBranchLabel": "Target branch override",
     "deliveryPolicyBlocked": "This delivery policy is unavailable for the agent. Check the strategy, target and project restrictions.",
+    "deliveryPolicyRestrictionsHint": "Disabled options are restricted by project delivery settings.",
     "deliveryPolicyClear": "Clear saved Git policy",
     "deliveryPolicyReport": "Report only. A person reviews and accepts the result. This agent won’t publish Git changes.",
     "deliveryPolicyEffectivePreview": "Effective delivery ({origin}): {summary}",
@@ -9361,6 +9365,7 @@
     "type": "Change",
     "selectAction": "Choose a change",
     "noExportableSources": "No exportable sources are available for this turn. Private messages, transcripts, and tool activity cannot be exported.",
+    "completeFieldsHint": "Choose a change type and fill in all required fields to preview.",
     "receiptId": "Receipt ID",
     "action": {
       "vault_create": "Create a memory note",
@@ -9719,7 +9724,8 @@
       "preview": "Preview question",
       "send": "Send question",
       "recover": "Check submission",
-      "cancelUncertain": "Edit draft",
+      "cancelUncertain": "Discard retry & edit draft",
+      "compareUtcNote": "UTC window (start inclusive, end exclusive)",
       "startNew": "Start new conversation",
       "live": "Live",
       "reconnecting": "Reconnecting…",

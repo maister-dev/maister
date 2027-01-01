@@ -64,7 +64,7 @@ function onWorkPage(base: string): boolean {
   const path = window.location.pathname.replace(/%3a/gi, ":");
 
   return (
-    path === base.replaceAll("%3A", ":") && (tab === null || tab === "work")
+    path === base.replace(/%3a/gi, ":") && (tab === null || tab === "work")
   );
 }
 

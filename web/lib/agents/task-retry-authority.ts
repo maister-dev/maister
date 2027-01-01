@@ -20,7 +20,7 @@ import {
   loadTaskSemanticInput,
   taskLaunchEffectivePrompt,
 } from "@/lib/tasks/launch-input";
-import { serverTaskLaunchRequest } from "@/lib/tasks/launch-intent";
+import { serverTaskLaunchRequest } from "@/lib/tasks/launch-intent-settings";
 import { resolveServerAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
 import { createTaskLaunchServerSource } from "@/lib/tasks/launch-server-source";
 

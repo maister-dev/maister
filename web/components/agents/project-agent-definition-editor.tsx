@@ -286,6 +286,7 @@ export function ProjectAgentDefinitionEditor({
             }
             isPending={saving}
             size="sm"
+            variant="primary"
             onPress={() => void save()}
           >
             {t("instanceSave")}

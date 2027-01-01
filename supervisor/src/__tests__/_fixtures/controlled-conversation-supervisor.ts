@@ -151,6 +151,15 @@ export async function startControlledConversationSupervisor(options?: {
     : vi
         .spyOn(conversationScope, "conversationAdapterPackageVersion")
         .mockReturnValue(adapterVersion);
+  const runtimeSpy = options?.bindScopeLauncher
+    ? null
+    : vi.spyOn(conversationScope, "conversationRuntime").mockReturnValue({
+        parent: "/sys/fs/cgroup/maister/workloads",
+        adapter: "/run/maister/node_modules/claude-agent-acp/dist/lib.js",
+        modules: "/run/maister/node_modules",
+        executable: "/run/maister/node_modules/claude-agent-sdk/claude",
+        node: process.execPath,
+      });
 
   let hostRef: BootedHost | null = null;
   const makeCapability = () => {
@@ -325,6 +334,7 @@ export async function startControlledConversationSupervisor(options?: {
         options?.bindScopeLauncher?.(null);
         platformSpy.mockRestore();
         versionSpy?.mockRestore();
+        runtimeSpy?.mockRestore();
         launcherSpy?.mockRestore();
         if (ownsRoot) await cleanupRuntimeRoot(runtimeRoot);
       }

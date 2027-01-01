@@ -498,9 +498,10 @@ export function TaskAgentLaunchControl({
                 />
                 <Button
                   disabled={createDisabled}
+                  isPending={intent.busy}
                   size="sm"
                   type="button"
-                  variant="secondary"
+                  variant="primary"
                   onClick={() => void launch()}
                 >
                   {t("createRun")}

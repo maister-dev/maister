@@ -190,6 +190,7 @@ export function TaskDetailHeader({
         <TaskInlineEditableField
           canEdit={canAct}
           className="min-w-0"
+          expectedRevision={detail.task.revision}
           field="title"
           slug={slug}
           taskNumber={detail.task.number}

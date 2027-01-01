@@ -232,6 +232,7 @@ export function TaskRunsHistorySection({
                             taskId: discussionTaskId,
                             runId: run.id,
                           }}
+                          scopeLabels={{ runLabel: run.id.slice(0, 8) }}
                         />
                       ) : null}
                     </div>

@@ -349,6 +349,7 @@ export function RunHeader({
                   taskId: agentHistory.discussion.taskId,
                   runId,
                 }}
+                scopeLabels={{ runLabel: title }}
               />
             ) : null}
           </div>

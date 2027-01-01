@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { SelectField } from "@/components/ui/select-field";
 import { readApiError } from "@/lib/api-error";
+import { randomClientId } from "@/lib/client-crypto";
 import { TaskAgentLaunchControl } from "@/components/agents/task-agent-launch-control";
 
 export interface TaskAgentActionsLabels {
@@ -46,14 +47,7 @@ export interface TaskAgentActionsProps {
 }
 
 function generateIdempotencyKey(): string {
-  if (
-    typeof crypto !== "undefined" &&
-    typeof crypto.randomUUID === "function"
-  ) {
-    return crypto.randomUUID();
-  }
-
-  return `triage-${Date.now()}-${Math.random().toString(36).slice(2, 12)}`;
+  return randomClientId();
 }
 
 // M34 (ADR-089 D11/D13) + ADR-255 (F15): manual task-bound agent launch + the

@@ -2,7 +2,21 @@ import type { ToolSpec } from "./specs/types";
 
 import { z } from "zod";
 
-import { agentAuthorityInputError } from "../../runtime/agent-tool-authority";
+import {
+  AGENT_AUTHORITY_MAX_MCPS,
+  AGENT_AUTHORITY_MAX_TOOLS,
+  AGENT_CAPABILITY_REF_PATTERN,
+  AGENT_SKILL_TREE_DIGEST_PATTERN,
+  AGENT_TOOL_NAME_PATTERN,
+  agentAuthorityInputError,
+  DELIVERY_POLICY_PUSH_MODES,
+  DELIVERY_POLICY_STRATEGIES,
+  DELIVERY_POLICY_TRIGGERS,
+  NATIVE_SUBAGENT_POLICIES,
+  TASK_PARTICIPATION_MODES,
+} from "../../runtime/agent-tool-authority";
+import { ADDRESSED_PACKAGE_SKILL_SLUG } from "../../runtime/package-skill-tree";
+import { WORKSPACE_INPUT_MAX_FILES } from "../../runtime/workspace-input-policy";
 import { encodePathSegment } from "./path-segment";
 import { eventWebhookPath } from "./rest";
 
@@ -17,17 +31,17 @@ const skillPin=z.strictObject({
   attachmentId:z.string().min(1).max(128),
   packageInstallId:z.string().min(1).max(128),
   resolvedRevision:z.string().min(1).max(128),
-  bundleId:z.string().min(1).max(128).regex(/^(?!\.$)(?!.*\.\.)[A-Za-z0-9._-]+$/),
-  slug:z.string().min(1).max(128).regex(/^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/),
-  treeDigest:z.string().regex(/^[a-f0-9]{64}$/),
+  bundleId:z.string().min(1).max(128).regex(AGENT_CAPABILITY_REF_PATTERN),
+  slug:z.string().min(1).max(128).regex(ADDRESSED_PACKAGE_SKILL_SLUG),
+  treeDigest:z.string().regex(AGENT_SKILL_TREE_DIGEST_PATTERN),
 });
-const capabilityRef=z.string().min(1).max(128).regex(/^(?!\.$)(?!.*\.\.)[A-Za-z0-9._-]+$/);
+const capabilityRef=z.string().min(1).max(128).regex(AGENT_CAPABILITY_REF_PATTERN);
 const uniqueEntries=(entries:string[]):boolean=>new Set(entries).size===entries.length;
 const authorityLists = { anyOf: [{ required: ["allowedTools"] }, { required: ["allowedMcpServers"] }] };
 const toolAuthorityOverride=z.strictObject({
-  withheldOptionalMcps:z.array(capabilityRef).max(64).refine(uniqueEntries).meta({ uniqueItems: true }).optional(),
-  allowedTools:z.array(z.string().min(1).max(128).regex(/^[A-Za-z0-9_.:/-]+$/)).min(1).max(128).refine(uniqueEntries).meta({ uniqueItems: true }).optional(),
-  allowedMcpServers:z.array(capabilityRef).max(64).refine(uniqueEntries).meta({ uniqueItems: true }).optional(),
+  withheldOptionalMcps:z.array(capabilityRef).max(AGENT_AUTHORITY_MAX_MCPS).refine(uniqueEntries).meta({ uniqueItems: true }).optional(),
+  allowedTools:z.array(z.string().min(1).max(128).regex(AGENT_TOOL_NAME_PATTERN)).min(1).max(AGENT_AUTHORITY_MAX_TOOLS).refine(uniqueEntries).meta({ uniqueItems: true }).optional(),
+  allowedMcpServers:z.array(capabilityRef).max(AGENT_AUTHORITY_MAX_MCPS).refine(uniqueEntries).meta({ uniqueItems: true }).optional(),
   strictEnforcement:z.boolean().optional(),
 }).refine((value) => !agentAuthorityInputError(value)).meta({
   if: authorityLists,
@@ -35,19 +49,19 @@ const toolAuthorityOverride=z.strictObject({
   else: { properties: { strictEnforcement: { const: false } } },
 });
 const deliveryPolicyOverride=z.strictObject({
-  strategy:z.enum(["merge","rebase_merge","pull_request","ai_rebase_merge","publish_branch"]).optional(),
-  push:z.enum(["never","on_success"]).optional(),
-  trigger:z.enum(["manual","auto_on_ready"]).optional(),
+  strategy:z.enum(DELIVERY_POLICY_STRATEGIES).optional(),
+  push:z.enum(DELIVERY_POLICY_PUSH_MODES).optional(),
+  trigger:z.enum(DELIVERY_POLICY_TRIGGERS).optional(),
   targetBranch:z.string().min(1).max(255).nullable().optional(),
 });
 const settings={
   enabled:z.boolean().optional(),
   runnerOverrideId:id.nullable().optional(),
-  taskParticipation:z.enum(["off","manual","automatic"]).optional(),
+  taskParticipation:z.enum(TASK_PARTICIPATION_MODES).optional(),
   maxConcurrentRuns:z.number().int().min(1).max(2_147_483_647).nullable().optional(),
-  selectedSkillPins:z.array(skillPin).max(255).nullable().optional(),
+  selectedSkillPins:z.array(skillPin).max(WORKSPACE_INPUT_MAX_FILES).nullable().optional(),
   toolAuthorityOverride:toolAuthorityOverride.nullable().optional(),
-  nativeSubagentPolicy:z.enum(["inherited","allowed","forbidden"]).optional(),
+  nativeSubagentPolicy:z.enum(NATIVE_SUBAGENT_POLICIES).optional(),
   deliveryPolicyOverride:deliveryPolicyOverride.nullable().optional(),
   configuration:z.array(setting).max(100).optional(),
 };

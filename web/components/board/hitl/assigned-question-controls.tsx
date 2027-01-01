@@ -89,7 +89,7 @@ export function AssignedQuestionDispositionPicker({
               data-disposition={option}
               value={option}
             >
-              <Radio.Control className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-[1.5px] border-line bg-paper group-data-[selected=true]:border-amber group-data-[selected=true]:bg-amber">
+              <Radio.Control className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border-[1.5px] border-line bg-paper group-data-[focus-visible=true]:ring-2 group-data-[focus-visible=true]:ring-amber group-data-[selected=true]:border-amber group-data-[selected=true]:bg-amber">
                 <Radio.Indicator className="h-2 w-2 rounded-full bg-on-amber" />
               </Radio.Control>
               <Radio.Content className="min-w-0">
@@ -108,6 +108,17 @@ export function AssignedQuestionDispositionPicker({
   );
 }
 
+function formatAnswerValue(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean")
+    return String(value);
+  if (Array.isArray(value))
+    return value.map((item) => formatAnswerValue(item)).join(", ");
+  if (value === null || value === undefined) return "—";
+
+  return JSON.stringify(value);
+}
+
 function formatSavedResponse(
   storedResponse: HitlStoredResponse | null,
   displayedAskResponse?: { answers: Record<string, unknown> },
@@ -116,7 +127,9 @@ function formatSavedResponse(
     displayedAskResponse &&
     Object.keys(displayedAskResponse.answers).length
   ) {
-    return JSON.stringify(displayedAskResponse.answers, null, 2);
+    return Object.entries(displayedAskResponse.answers)
+      .map(([key, value]) => `${key}: ${formatAnswerValue(value)}`)
+      .join("\n");
   }
   if (!storedResponse) return null;
   if ("response" in storedResponse) {

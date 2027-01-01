@@ -211,6 +211,7 @@ export async function readWorkspaceChangeSummary(
     state,
     query,
     async (workspace, git, baseCommit) => {
+      const writableStartedAt = performance.now();
       const inspect = () => {
         switch (query.fingerprint) {
           case "restart":
@@ -218,7 +219,12 @@ export async function readWorkspaceChangeSummary(
           case "current":
             return inspectRestartTrees({ workspace, git }, baseCommit, baseCommit);
           case "writable":
-            return inspectOwnedGitState({ workspace, git }, baseCommit, baseCommit);
+            return inspectOwnedGitState(
+              { workspace, git },
+              baseCommit,
+              baseCommit,
+              writableStartedAt,
+            );
           default:
             return null;
         }

@@ -233,7 +233,10 @@ export function TaskReturnDialogBody({
                     )
                     .replace(
                       "{baseBranch}",
-                      () => preview.existingBranchOption!.baseBranch ?? "main",
+                      () =>
+                        preview.existingBranchOption!.baseBranch ??
+                        preview.destination.targetBranch ??
+                        "—",
                     )}
                   {preview.existingBranchOption.priorHeadSha
                     ? ` (${preview.existingBranchOption.priorHeadSha.slice(0, 8)})`

@@ -564,6 +564,23 @@ export const filesystemOwnershipInventory: readonly FilesystemOwnershipEntry[] =
         ["hashEntry", "node:fs/promises.open", "open"],
         ["hashEntry", "node:fs/promises.realpath", "stat"],
         ["hashEntry", "node:fs/promises.readdir", "list"],
+        [
+          "hashEntry",
+          "../runtime/writable-checkpoint-git.ts#inspectConfinedNestedGit",
+          "wrapper",
+        ],
+      ],
+    ),
+    ...classified(
+      "../runtime/writable-checkpoint-git.ts",
+      "repository-worktree",
+      "Validate confined nested .git pointers and commondirs while snapshotting writable checkouts",
+      [
+        ["readBoundedSmallTextFile", "node:fs/promises.open", "open"],
+        ["validateNestedCommonDir", "node:fs/promises.lstat", "stat"],
+        ["validateNestedCommonDir", "node:fs/promises.realpath", "stat"],
+        ["inspectConfinedNestedGit", "node:fs/promises.realpath", "stat"],
+        ["inspectConfinedNestedGit", "node:fs/promises.lstat", "stat"],
       ],
     ),
     ...classified(
@@ -4081,6 +4098,9 @@ export const filesystemWrapperInventory: readonly FilesystemWrapperEntry[] = [
   ]),
   ...wrappers("../runtime/writable-checkpoint.ts", "repository-worktree", [
     ["digestWritableEntries", true],
+  ]),
+  ...wrappers("../runtime/writable-checkpoint-git.ts", "repository-worktree", [
+    ["inspectConfinedNestedGit", true],
   ]),
   ...wrappers("lib/agents/writable-resume-snapshot.ts", "repository-worktree", [
     ["captureAssignedQuestionCheckpoint", false],

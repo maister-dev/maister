@@ -1,19 +1,14 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import type { TaskLaunchExecutionWitness } from "./execution-witness-types";
 import type {
   LaunchAcceptanceAuthority,
   PreparedTaskLaunch,
   VerifiedTaskLaunchSource,
 } from "./launch-intent-authority";
-import type { TaskIsolationWitness } from "./launch-isolation-capture";
 import type { TaskLaunchRequest } from "./launch-schema";
 import type { TaskLaunchServerSource } from "./launch-server-source";
-import type {
-  TaskLaunchReceipt,
-  TaskLaunchSettingsV2Snapshot,
-} from "./launch-types";
+import type { TaskLaunchReceipt } from "./launch-types";
 
 import { randomUUID } from "node:crypto";
 
@@ -25,674 +20,58 @@ import { recordTaskAgentTriggerIntentAccepted } from "@/lib/agents/task-trigger-
 import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import {
   projects,
-  runs,
   taskLaunchIntents,
   taskLaunchRequests,
   tasks,
 } from "@/lib/db/schema";
-import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { taskIsolationCapture } from "@/lib/execution-host/operation-demand";
-import { resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
-import { AGENT_TASK_CONTRACT_SHA256 } from "@/lib/run-results/agent-task-schema";
-import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
-import { assertAddressedScratchBaseVisible } from "@/lib/scratch-runs/project-git-visibility";
-import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
-import { getOpenRelationBlockers } from "@/lib/social/relations";
-import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
-import { explicitTaskTargetChange } from "./execution-target";
-import { assertAutomaticRequestKey } from "./launch-automatic";
-import { captureTaskLaunchRelaunchSource } from "./launch-continuation";
 import { emitTaskLaunchChanged } from "./launch-events";
+import { loadTaskSemanticInput } from "./launch-input";
 import {
-  assertLegacyTaskLaunchPlacement,
-  assertProtectedFlowLaunchAuthority,
   launchAuthority,
-  launchPreparation,
-  needsAtomicSource,
   schedulerTaskLaunchAuthority,
   scopedTask,
   serverTaskLaunchAuthority,
   sessionTaskLaunchAuthority,
-  sourceHandoffAuthority,
   tokenTaskLaunchAuthority,
 } from "./launch-intent-authority";
 import {
+  buildExecutionWitnessInTx,
+  persistLaunchRequestEnvelopeInTx,
+} from "./launch-intent-envelope";
+import {
   acquireTaskLaunchKeyLock,
-  assertAutomaticArmAvailable,
-  assertNoOrdinaryReservationConflict,
   commitTaskLaunchReplay,
   replayTaskLaunch,
 } from "./launch-intent-locks";
 import { prepareTaskLaunchRequest } from "./launch-intent-prepare";
 import {
-  assertProtectedTaskLaunchPlacement,
   bindTaskLaunchSettingsBase,
-  handoffPlacement,
   resolvePreparedSettingsForAuthority,
 } from "./launch-intent-settings";
-import { loadTaskSemanticInput } from "./launch-input";
-import { lockTaskLaunchIsolationSettings } from "./launch-isolation";
-import { lockedTaskIsolationWitness } from "./launch-isolation-capture";
+import {
+  applyInlineFlowTaskConfigUpdate,
+  validateLockedTaskGates,
+  validatePreparedLaunchGuards,
+  verifyIsolationCaptureInTx,
+  verifyPlacementAndSourceInTx,
+} from "./launch-intent-tx-guards";
 import {
   lockTaskLaunchProject,
   lockTaskLaunchReservation,
 } from "./launch-locks";
-import {
-  pendingLaunchEnvelope,
-  placementToken,
-} from "./launch-placement-policy";
-import {
-  taskLaunchReceipt,
-  taskLaunchSettingsDigest,
-} from "./launch-receipt";
+import { taskLaunchReceipt, taskLaunchSettingsDigest } from "./launch-receipt";
 import { launchRequestRole } from "./launch-role";
-import {
-  assertStoredTaskLaunchServerSource,
-  isPrimaryFlowServerSourceKind,
-} from "./launch-server-source";
-import {
-  assertLaunchSourceHostCurrent,
-  launchRequiresRepositorySource,
-} from "./launch-source-authority";
-import {
-  buildTaskLaunchExecutionWitness,
-  projectFlowLaunchTarget,
-  resolveAssignedTaskLaunchSelection,
-} from "./launch-target-assignment";
+import { resolveAssignedTaskLaunchSelection } from "./launch-target-assignment";
 import { storedTaskLaunchTokenPrincipal } from "./launch-token";
 
 const log = pino({
   name: "task-launch-intent",
   level: process.env.LOG_LEVEL ?? "info",
 });
-
-async function validatePreparedLaunchGuards(
-  tx: Db,
-  prepared: PreparedTaskLaunch,
-) {
-  if (
-    prepared[launchPreparation] !== true ||
-    prepared.authority[launchAuthority] !== true
-  ) {
-    throw launchRefusal("launch_manual_authority_required", "PRECONDITION");
-  }
-  if (
-    prepared.authority[sourceHandoffAuthority] &&
-    !prepared.authority.serverSource &&
-    !prepared.authority.predecessorHandoff
-  ) {
-    throw launchRefusal("launch_handoff_source_required", "PRECONDITION");
-  }
-  const { authority, request, projectId, resolved } = prepared;
-
-  if (authority.serverSource) {
-    await assertStoredTaskLaunchServerSource(
-      tx,
-      authority.serverSource.snapshot,
-    );
-  }
-  if (resolved.flowPublicationRequired && !resolved.flowPublicationGrant) {
-    throw launchRefusal("flow_publication_grant_required", "PRECONDITION");
-  }
-  if (
-    (resolved.flowPublicationGrant || resolved.autonomousCompletionGrant) &&
-    authority.principalKind !== "session_user"
-  ) {
-    throw launchRefusal("flow_publication_session_required", "PRECONDITION");
-  }
-  await authority.assert(tx, projectId, [
-    "launchRun",
-    ...(resolved.flowPublicationGrant ? ["promoteRun" as const] : []),
-    ...(requiresLaunchUnattended(resolved.executionPolicy)
-      ? ["launchUnattended" as const]
-      : []),
-    ...(request.flowRunnerDraft?.slots ? ["editSettings" as const] : []),
-  ]);
-
-  // Isolation takes the project share. Settings writers disarm tasks under that project lock.
-  const isolationSettings = await lockTaskLaunchIsolationSettings(tx, projectId);
-
-  if (request.relaunchOfRunId && authority.reservationLane === "ordinary") {
-    await tx
-      .select({ id: runs.id })
-      .from(runs)
-      .where(eq(runs.id, request.relaunchOfRunId))
-      .for("update");
-    await captureTaskLaunchRelaunchSource(tx, {
-      sourceRunId: request.relaunchOfRunId,
-      projectId,
-      taskId: request.taskId,
-    });
-  }
-
-  return isolationSettings;
-}
-
-async function validateLockedTaskGates(
-  tx: Db,
-  locked: typeof tasks.$inferSelect,
-  prepared: PreparedTaskLaunch,
-): Promise<void> {
-  const { authority, request, requestKey } = prepared;
-
-  if (authority.reservationLane === "ordinary") {
-    await assertNoOrdinaryReservationConflict(
-      tx,
-      locked.id,
-      prepared.verifiedSource?.requestId,
-    );
-  }
-  if (
-    authority.principalKind === "system" &&
-    authority.principalId === "scheduler" &&
-    requestKey.startsWith("qualification:")
-  ) {
-    assertAutomaticRequestKey(locked, requestKey, authority.schedulerClaim);
-  }
-  if (
-    (prepared.verifiedSource?.qualificationId &&
-      locked.currentQualificationId !==
-        prepared.verifiedSource.qualificationId) ||
-    (prepared.verifiedSource?.attemptNumber !== undefined &&
-      locked.attemptNumber !== prepared.verifiedSource.attemptNumber)
-  ) {
-    throw launchRefusal("qualification_stale", "PRECONDITION");
-  }
-  if (locked.revision !== request.expectedTaskRevision) {
-    throw launchRefusal("launch_input_changed");
-  }
-  if (
-    authority.basisKind === "automatic" &&
-    authority.operation !== "retry" &&
-    !authority.serverSource &&
-    !prepared.verifiedSource
-  ) {
-    await assertAutomaticArmAvailable(tx, locked.id, authority.replacesIntentId);
-  }
-  if (
-    authority.basisKind !== "manual" &&
-    ["Done", "Abandoned"].includes(locked.status)
-  ) {
-    throw launchRefusal("target_terminal", "PRECONDITION");
-  }
-  if (locked.queuePaused) throw launchRefusal("queue_paused", "PRECONDITION");
-  if ((await countOpenBlockingClarifications(locked.id, tx)) > 0) {
-    throw launchRefusal("clarification_pending", "PRECONDITION");
-  }
-  if ((await getOpenRelationBlockers([locked.id], tx)).get(locked.id)?.length) {
-    throw launchRefusal("blocked", "PRECONDITION");
-  }
-}
-
-async function verifyPlacementAndSourceInTx(
-  tx: Db,
-  locked: typeof tasks.$inferSelect,
-  beforeConfiguration: Awaited<ReturnType<typeof scopedTask>>,
-  prepared: PreparedTaskLaunch,
-): Promise<void> {
-  const { authority, request, projectId, resolved } = prepared;
-
-  if (!prepared.verifiedSource && authority.reservationLane === "ordinary") {
-    await assertLegacyTaskLaunchPlacement(
-      tx,
-      beforeConfiguration.project,
-      request.executionHostId,
-    );
-  }
-  const placement = prepared.verifiedSource
-    ? null
-    : await resolveTaskLaunchPlacement(
-        tx,
-        beforeConfiguration.project,
-        request.executionHostId,
-        resolved.kind === "agent"
-          ? resolved.agentSnapshot?.sharedRoot?.address?.hostId
-          : undefined,
-      );
-
-  if (retryDigest(placement) !== retryDigest(prepared.placement)) {
-    throw launchRefusal("launch_settings_changed");
-  }
-  if (
-    prepared.verifiedSource &&
-    prepared.verifiedSource.sourceRevision !==
-      beforeConfiguration.project.executionHostSourceRevision.toString()
-  ) {
-    throw launchRefusal("launch_workspace_changed", "PRECONDITION");
-  }
-  if (!prepared.verifiedSource) return;
-
-  if (needsAtomicSource(authority)) {
-    const policy = await handoffPlacement(
-      tx,
-      beforeConfiguration.project,
-      locked.id,
-      request,
-    );
-
-    if (
-      !policy ||
-      placementToken(
-        prepared.verifiedSource.metadataToken,
-        beforeConfiguration.project,
-        policy,
-      ) !== request.expectedSettingsToken
-    ) {
-      throw launchRefusal("launch_settings_changed");
-    }
-  }
-  await assertLaunchSourceHostCurrent(
-    tx,
-    projectId,
-    prepared.verifiedSource.sourceHost,
-    {
-      requiresRepositorySource: launchRequiresRepositorySource(
-        resolved.workspace,
-        authority.basisKind,
-        locked.qualificationMode,
-      ),
-    },
-  );
-  if (
-    resolved.workspace !== "none" &&
-    !resolved.agentSnapshot?.sharedRoot?.address
-  ) {
-    for (const baseBranch of new Set([
-      resolved.baseBranch,
-      resolved.targetBranch,
-    ])) {
-      await assertAddressedScratchBaseVisible({
-        db: tx,
-        projectId,
-        viewerUserId: null,
-        baseBranch,
-      });
-    }
-  }
-}
-
-async function applyInlineFlowTaskConfigUpdate(
-  tx: Db,
-  locked: typeof tasks.$inferSelect,
-  beforeConfiguration: Awaited<ReturnType<typeof scopedTask>>,
-  prepared: PreparedTaskLaunch,
-): Promise<typeof tasks.$inferSelect> {
-  const { authority, request, resolved } = prepared;
-  const { flowId: persistedFlowId, targetRevision: nextTargetRevision } =
-    projectFlowLaunchTarget(
-      locked,
-      beforeConfiguration.project.mainBranch,
-      request,
-      resolved.flowId,
-    );
-  const configuration = {
-    flowId: persistedFlowId,
-    runnerId: request.runnerId ?? locked.runnerId,
-    baseBranch: request.baseBranch ?? locked.baseBranch,
-    targetBranch: request.targetBranch ?? locked.targetBranch,
-  };
-  const previousConfiguration = {
-    flowId: locked.flowId,
-    runnerId: locked.runnerId,
-    baseBranch: locked.baseBranch,
-    targetBranch: locked.targetBranch,
-  };
-
-  if (
-    resolved.kind !== "flow" ||
-    authority.serverSource ||
-    authority.reservationLane !== "ordinary" ||
-    retryDigest(configuration) === retryDigest(previousConfiguration)
-  ) {
-    return locked;
-  }
-
-  await authority.assert(tx, locked.projectId, ["launchRun", "editTask"]);
-  const flowAssigned = persistedFlowId !== locked.flowId;
-  const [launchTask] = await tx
-    .update(tasks)
-    .set({
-      ...configuration,
-      ...(flowAssigned ? explicitTaskTargetChange(locked, nextTargetRevision) : {}),
-      revision: locked.revision + 1,
-    })
-    .where(eq(tasks.id, locked.id))
-    .returning();
-
-  if (flowAssigned && persistedFlowId !== null) {
-    log.info(
-      {
-        projectId: locked.projectId,
-        taskId: locked.id,
-        previousTargetRevision: locked.targetRevision,
-        nextTargetRevision,
-        previousLaunchMode: locked.launchMode,
-      },
-      "[FIX:assignment] Inline Flow reassignment invalidated prior launch authorization",
-    );
-    await recordTaskActivity(tx, {
-      taskId: locked.id,
-      projectId: locked.projectId,
-      actor:
-        authority.actorUserId !== null
-          ? actorForUserId(authority.actorUserId)
-          : { type: "system", id: null },
-      eventKind: "execution_target_changed",
-      payload: {
-        previousTarget: locked.flowId
-          ? { kind: "flow", flowId: locked.flowId }
-          : { kind: "unassigned" },
-        nextTarget: { kind: "flow", flowId: persistedFlowId },
-        previousTargetRevision: locked.targetRevision,
-        nextTargetRevision,
-        targetSource: "explicit",
-        viaLegacyFlowId: true,
-      },
-    });
-  }
-
-  return launchTask;
-}
-
-async function verifyIsolationCaptureInTx(
-  tx: Db,
-  isolationSettings: Awaited<ReturnType<typeof lockTaskLaunchIsolationSettings>>,
-  settings: TaskLaunchSettingsV2Snapshot,
-  prepared: PreparedTaskLaunch,
-): Promise<{
-  optionalMirrorWitness: TaskIsolationWitness | null;
-  intentIsolationCaptureVersion: number | null;
-}> {
-  const { authority, projectId } = prepared;
-  const expectedIsolation = prepared.verifiedSource?.isolation;
-  let capture: ReturnType<typeof taskIsolationCapture>;
-  let optionalMirrorWitness: TaskIsolationWitness | null = null;
-  let intentIsolationCaptureVersion: number | null =
-    expectedIsolation?.version ?? null;
-
-  if (prepared.verifiedSource) {
-    capture = taskIsolationCapture(expectedIsolation?.version, settings);
-    if (
-      capture === null ||
-      (!expectedIsolation &&
-        (settings.isolationWorkspaceDecision !== undefined ||
-          settings.sessions.some(
-            ({ isolationDecision }) => isolationDecision !== undefined,
-          )))
-    ) {
-      throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
-    }
-    const currentWitness = lockedTaskIsolationWitness(
-      isolationSettings,
-      capture ?? null,
-    );
-
-    if (
-      retryDigest(currentWitness ?? null) !==
-      retryDigest(expectedIsolation ?? null)
-    ) {
-      throw launchRefusal("launch_settings_changed");
-    }
-  } else if (isolationSettings.admissionState === "prepare") {
-    if (
-      settings.isolationWorkspaceDecision !== undefined ||
-      settings.sessions.some(
-        ({ isolationDecision }) => isolationDecision !== undefined,
-      )
-    ) {
-      throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
-    }
-    capture = undefined;
-  } else {
-    // V1 task launch in active/drain: support only optional (required: false)
-    // isolation decisions via a mirrored policy_version = 1 request envelope.
-    capture = taskIsolationCapture(1, settings);
-    if (
-      !capture ||
-      capture.slots.some(({ required }) => required) ||
-      capture.workspace?.required
-    ) {
-      throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
-    }
-    const witness = lockedTaskIsolationWitness(isolationSettings, capture);
-
-    if (!witness) throw launchRefusal("launch_settings_changed");
-    optionalMirrorWitness = witness;
-    intentIsolationCaptureVersion = witness.version;
-  }
-
-  if (
-    capture?.slots.some(({ required }) => required) ||
-    capture?.workspace?.required
-  ) {
-    if (
-      authority.principalKind !== "session_user" ||
-      authority.launchSource !== "api" ||
-      !prepared.verifiedSource?.placement
-    ) {
-      throw launchRefusal("launch_isolation_unavailable", "PRECONDITION");
-    }
-    if (settings.kind === "flow") assertProtectedFlowLaunchAuthority(authority);
-    await assertProtectedTaskLaunchPlacement(
-      tx,
-      projectId,
-      settings,
-      prepared.verifiedSource,
-    );
-  }
-
-  return { optionalMirrorWitness, intentIsolationCaptureVersion };
-}
-
-function buildExecutionWitnessInTx(
-  launchTask: typeof tasks.$inferSelect,
-  settings: TaskLaunchSettingsV2Snapshot,
-  lockedTarget: Awaited<ReturnType<typeof resolveAssignedTaskLaunchSelection>>,
-  prepared: PreparedTaskLaunch,
-): TaskLaunchExecutionWitness | null {
-  const { authority, request } = prepared;
-
-  // The 0552 reservation and all its descendants retain one immutable
-  // null witness. It can never authorize a newly assigned primary agent.
-  if (prepared.verifiedSource?.reservationFormat === "legacy") {
-    if (
-      lockedTarget.isAssignedPrimaryAgent ||
-      request.expectedTargetRevision !== undefined
-    ) {
-      throw launchRefusal("assignment_changed");
-    }
-
-    return null;
-  }
-  if (settings.kind === "agent") {
-    const attachmentId =
-      lockedTarget.assignedLink?.id ?? settings.agentSnapshot?.linkId ?? null;
-    const attachmentDigest = settings.agentSnapshot?.attachmentDigest ?? null;
-
-    if (!attachmentId) return null;
-
-    return buildTaskLaunchExecutionWitness({
-      role: lockedTarget.isAssignedPrimaryAgent ? "primary" : "auxiliary",
-      task: launchTask,
-      targetKind: "agent",
-      flowId: null,
-      attachmentId,
-      attachmentDigest,
-      resultContractSha256: lockedTarget.isAssignedPrimaryAgent
-        ? AGENT_TASK_CONTRACT_SHA256
-        : null,
-      predecessorRunId: request.relaunchOfRunId ?? null,
-      predecessorHandoff: authority.predecessorHandoff ?? null,
-    });
-  }
-
-  const serverSourceKind = authority.serverSource?.snapshot.kind ?? null;
-
-  if (authority.helperAuxiliary || serverSourceKind === "agent_trigger") {
-    return buildTaskLaunchExecutionWitness({
-      role: "auxiliary",
-      task: launchTask,
-      targetKind: "flow",
-      flowId: settings.flowId,
-      attachmentId: null,
-      attachmentDigest: null,
-      resultContractSha256: null,
-      predecessorRunId: request.relaunchOfRunId ?? null,
-      predecessorHandoff: authority.predecessorHandoff ?? null,
-    });
-  }
-
-  const allowsPrimaryFlowStamp =
-    serverSourceKind === null ||
-    isPrimaryFlowServerSourceKind(serverSourceKind);
-
-  // Manual concurrent Flows own their distinct allocated attempt too (ADR-119).
-  // The lane controls reservation exclusion, not execution identity.
-  if (allowsPrimaryFlowStamp) {
-    return buildTaskLaunchExecutionWitness({
-      role: "primary",
-      task: launchTask,
-      targetKind: "flow",
-      flowId: settings.flowId,
-      attachmentId: null,
-      attachmentDigest: null,
-      resultContractSha256: null,
-      predecessorRunId: request.relaunchOfRunId ?? null,
-      predecessorHandoff: authority.predecessorHandoff ?? null,
-    });
-  }
-
-  return null;
-}
-
-async function persistLaunchRequestEnvelopeInTx(
-  tx: Db,
-  intentId: string,
-  locked: typeof tasks.$inferSelect,
-  beforeConfiguration: Awaited<ReturnType<typeof scopedTask>>,
-  settings: TaskLaunchSettingsV2Snapshot,
-  executionWitness: TaskLaunchExecutionWitness | null,
-  prepared: PreparedTaskLaunch,
-  optionalMirrorWitness: TaskIsolationWitness | null,
-): Promise<void> {
-  const { authority, requestKey, request, payloadDigest, projectId, baseCommit } =
-    prepared;
-  const expectedIsolation = prepared.verifiedSource?.isolation;
-
-  if (prepared.verifiedSource) {
-    const witness = prepared.verifiedSource;
-
-    await declareStageDPlacementWriter(tx);
-    if (needsAtomicSource(authority)) {
-      const policy = witness.placement;
-
-      if (!policy) throw launchRefusal("launch_policy_requires_v2");
-      const envelope = await pendingLaunchEnvelope(tx, policy, {
-        id: intentId,
-        projectId,
-        taskId: locked.id,
-        principalKind: authority.principalKind,
-        principalId: authority.principalId,
-        operation: authority.operation,
-        requestKey,
-        payloadDigest,
-        reservationLane: authority.reservationLane,
-        isolationCaptureVersion: witness.isolation?.version ?? null,
-        executionWitness,
-        requestWitness: {
-          request,
-          requestedRef:
-            authority.returnContext?.branchContinuation?.published.branch ??
-            settings.baseBranch,
-          sourceRevision: witness.sourceRevision,
-          preferenceRevision:
-            beforeConfiguration.project.executionHostPreferenceRevision,
-          metadataToken: witness.metadataToken,
-          ...(witness.isolation ? { isolation: witness.isolation } : {}),
-        },
-      });
-      const [created] = await tx
-        .insert(taskLaunchRequests)
-        .values(envelope)
-        .onConflictDoNothing()
-        .returning({ id: taskLaunchRequests.id });
-
-      if (!created) throw launchRefusal("launch_request_key_conflict");
-      log.debug(
-        {
-          projectId,
-          intentId,
-          taskId: locked.id,
-          hostId: witness.sourceHost.hostId,
-        },
-        "handoff source verified",
-      );
-    }
-    const [envelope] = await tx
-      .update(taskLaunchRequests)
-      .set({
-        state: "accepted",
-        stateVersion: witness.stateVersion + 1n,
-        sourceWitness: {
-          commit: baseCommit,
-          sourceRevision: witness.sourceRevision,
-          ...witness.sourceHost,
-        },
-      })
-      .where(
-        and(
-          eq(taskLaunchRequests.id, witness.requestId),
-          eq(taskLaunchRequests.policyVersion, 2),
-          eq(taskLaunchRequests.stateVersion, witness.stateVersion),
-          eq(taskLaunchRequests.state, "pending_source"),
-          eq(taskLaunchRequests.payloadDigest, payloadDigest),
-          sql`${taskLaunchRequests.requestWitness}->>'metadataToken' = ${witness.metadataToken}`,
-          expectedIsolation
-            ? and(
-                eq(
-                  taskLaunchRequests.isolationCaptureVersion,
-                  expectedIsolation.version,
-                ),
-                sql`${taskLaunchRequests.requestWitness}->'isolation' = ${JSON.stringify(expectedIsolation)}::jsonb`,
-              )
-            : sql`${taskLaunchRequests.isolationCaptureVersion} IS NULL AND ${taskLaunchRequests.requestWitness}->'isolation' IS NULL`,
-          sql`(${taskLaunchRequests.policyKind} = 'anyEligible' OR ${taskLaunchRequests.policyHostId} = ${witness.sourceHost.hostId})`,
-          sql`${taskLaunchRequests.sourceDeadline} > statement_timestamp()`,
-        ),
-      )
-      .returning({ executionWitness: taskLaunchRequests.executionWitness });
-
-    if (!envelope) throw launchRefusal("launch_request_state_changed");
-    if (retryDigest(envelope.executionWitness) !== retryDigest(executionWitness)) {
-      throw launchRefusal("launch_settings_changed");
-    }
-  } else if (optionalMirrorWitness) {
-    await tx.insert(taskLaunchRequests).values({
-      id: intentId,
-      projectId: locked.projectId,
-      taskId: locked.id,
-      principalKind: authority.principalKind,
-      principalId: authority.principalId,
-      operation: authority.operation,
-      requestKey,
-      payloadDigest,
-      state: "accepted",
-      reservationLane: authority.reservationLane,
-      stateVersion: 1n,
-      policyVersion: 1,
-      policyKind: null,
-      policyHostId: null,
-      requestedAt: sql`clock_timestamp()`,
-      isolationCaptureVersion: optionalMirrorWitness.version,
-      requestWitness: { isolation: optionalMirrorWitness },
-      executionWitness,
-    });
-  }
-}
 
 /** DB-only application; the caller may include old-request cancellation in this transaction. */
 export async function commitPreparedTaskLaunch(

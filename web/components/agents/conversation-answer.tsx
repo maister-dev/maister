@@ -97,12 +97,14 @@ function SourceView({
   onUnavailable,
   model,
   focusId,
+  openInNewTab = false,
 }: {
   endpoint: string;
   citation: Citation;
   onUnavailable: () => void;
   model: string | null;
   focusId: string;
+  openInNewTab?: boolean;
 }): ReactElement {
   const t = useTranslations("agentActivity.conversation");
   const activity = useTranslations("agentActivity");
@@ -201,12 +203,18 @@ function SourceView({
           className="underline"
           href={href}
           prefetch={false}
-          onNavigate={() => {
-            window.history.replaceState(
-              { ...window.history.state, conversationFocus: focusId },
-              "",
-            );
-          }}
+          rel={openInNewTab ? "noopener noreferrer" : undefined}
+          target={openInNewTab ? "_blank" : undefined}
+          onNavigate={
+            openInNewTab
+              ? undefined
+              : () => {
+                  window.history.replaceState(
+                    { ...window.history.state, conversationFocus: focusId },
+                    "",
+                  );
+                }
+          }
         >
           {t("openSource")}
         </Link>
@@ -250,10 +258,12 @@ export function SourceButton({
   context,
   citation,
   position,
+  openInNewTab = false,
 }: {
   context: SourceContext;
   citation: Citation;
   position?: string;
+  openInNewTab?: boolean;
 }): ReactElement {
   const t = useTranslations("agentActivity.conversation");
   const [opened, setOpened] = useState(false);
@@ -287,6 +297,7 @@ export function SourceButton({
             endpoint={context.endpoint}
             focusId={focusId}
             model={context.model}
+            openInNewTab={openInNewTab}
             onUnavailable={context.onUnavailable}
           />
         </ModalSurface>

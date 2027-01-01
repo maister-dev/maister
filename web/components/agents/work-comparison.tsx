@@ -11,7 +11,7 @@ import { CheckboxField } from "@/components/ui/checkbox-field";
 import { LocalTime } from "@/components/ui/local-time";
 import { TextField } from "@/components/ui/text-field";
 
-import { isUuid } from "./conversation-composer";
+import { compactId } from "./conversation-composer";
 import { ConversationEntry } from "./conversation-entry";
 
 type Scope = Extract<ConversationScope, { kind: "comparison" }>;
@@ -107,6 +107,7 @@ export function PickAttempt({
   attempt: Selection;
 }): ReactElement | null {
   const t = useTranslations("agentActivity.conversation.compare");
+  const tConversation = useTranslations("agentActivity.conversation");
   const { selection, set, remove } = comparison;
 
   if (!selection) return null;
@@ -149,6 +150,7 @@ export function CompareWork({
   onUnavailable: () => void;
 }): ReactElement {
   const t = useTranslations("agentActivity.conversation.compare");
+  const tConversation = useTranslations("agentActivity.conversation");
   const { selection, set, remove } = comparison;
 
   if (!selection)
@@ -194,6 +196,9 @@ export function CompareWork({
           {t("close")}
         </Button>
       </div>
+      <p className="m-0 text-xs text-mute">
+        {tConversation("compareUtcNote")}
+      </p>
       {Number.isFinite(Date.parse(from + "Z")) &&
       Number.isFinite(Date.parse(to + "Z")) ? (
         <p
@@ -217,14 +222,10 @@ export function CompareWork({
               <span className="text-xs text-ink-2">{item.runLabel}</span>
             ) : null}
             <code
-              className={
-                isUuid(item.runId)
-                  ? "inline-block max-w-[9ch] truncate align-bottom font-mono text-xs text-mute"
-                  : "wrap-anywhere font-mono text-xs text-mute"
-              }
+              className="wrap-anywhere font-mono text-xs text-mute"
               title={item.runId}
             >
-              {item.runId}
+              {compactId(item.runId)}
             </code>
             {!inRange(selection, item.launchedAt) ? (
               <span>{t("excluded")}</span>

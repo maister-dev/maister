@@ -239,9 +239,10 @@ async function supersedeActivePredecessorInTx(
  * intent (ADR-256, T18a / T19 / T41).
  *
  * Canonical lock order inside one transaction:
- *   scheduler lock -> request-key advisory lock -> task reservation lock
+ *   scheduler lock -> request-key advisory lock -> `projects` -> task reservation lock
  *   -> retained workspace -> predecessor `runs` -> sorted `execution_assignments`
- *   -> predecessor `task_launch_intents` -> question -> project grants -> `tasks`.
+ *   -> predecessor `task_launch_intents` -> question -> project grants -> `tasks`
+ *   -> isolation settings.
  *
  * Any error before or after settlement rolls back the entire transaction,
  * preserving predecessor ownership and saved answers with zero orphan
@@ -417,12 +418,14 @@ async function claimHandoff(
     }
     // Admission reads the runner catalog FOR SHARE. Contention must release
     // the scheduler and invalidate the checkout observation before settlement.
-    // Keep the short timeout through the commit for later FK and writer locks.
     if (guarded) {
       waitForRows = async (owner) => {
         await lockTaskLaunchIsolationSettings(owner, projectId);
       };
       await waitForRows(tx);
+      // All guarded pre-settlement locks are held; reset lock_timeout so
+      // post-lock settlement mutations never inherit the 1ms guard timeout.
+      await tx.execute(sql`SET LOCAL lock_timeout = '0'`);
     }
     await declareStageDPlacementWriter(tx);
 

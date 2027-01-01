@@ -675,6 +675,7 @@ function MemoryView({
                   noteId,
                   revisionId: discussionRevision,
                 }}
+                scopeLabels={path ? { runLabel: path } : undefined}
               />
             ) : null}
             {page?.kind === "note" && !revision && promotionTargets.length ? (

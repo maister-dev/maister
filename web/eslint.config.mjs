@@ -530,6 +530,12 @@ export default defineConfig([
       "lib/scheduler/attachment-capacity.ts",
       "lib/scheduler/attachment-capacity-sql.ts",
       "lib/scheduler/attachment-capacity-resolve.ts",
+      "lib/execution-host/workspace-prepare-requests.ts",
+      "lib/tasks/launch-intent-apply.ts",
+      "lib/tasks/launch-intent-envelope.ts",
+      "lib/tasks/launch-intent-tx-guards.ts",
+      "lib/agents/project-link-mutations.ts",
+      "lib/agents/project-link-update.ts",
       "lib/workbench-git/branch-continuation.ts",
     ],
 
@@ -657,6 +663,10 @@ export default defineConfig([
       "lib/execution-host/prompt-evidence.ts",
       "lib/execution-host/prompt-output.ts",
       "lib/execution-host/runtime-objects.ts",
+      "lib/execution-host/workspace-prepare-recovery.ts",
+      "lib/execution-host/workspace-prepare-capacity.ts",
+      "lib/execution-host/workspace-prepare-dispatch.ts",
+      "lib/execution-host/workspace-prepare-receipts.ts",
       "lib/flows/graph/prompt-owner.ts",
       "lib/flows/graph/prompt-permission.ts",
       "lib/flows/graph/runner-graph.ts",
@@ -674,6 +684,23 @@ export default defineConfig([
       "import-x/no-cycle": [
         "error",
         {
+          ignoreExternal: true,
+          allowUnsafeDynamicCyclicDependency: true,
+        },
+      ],
+    },
+  },
+  {
+    files: [
+      "lib/scheduler/promotion-choose.ts",
+      "lib/scheduler/promotion-choose-c1-c3.ts",
+      "lib/scheduler/promotion-choose-c2.ts",
+    ],
+    rules: {
+      "import-x/no-cycle": [
+        "error",
+        {
+          maxDepth: 8,
           ignoreExternal: true,
           allowUnsafeDynamicCyclicDependency: true,
         },

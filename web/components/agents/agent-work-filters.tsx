@@ -98,6 +98,7 @@ export function AgentWorkFilters({
           maxLength={256}
           name="query"
           size="sm"
+          onClear={() => apply({ ...filters, query: undefined })}
         />
         <SelectField
           className="w-full sm:w-48"

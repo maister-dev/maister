@@ -1,6 +1,8 @@
 import type { ApiErrorBody } from "@/lib/api-error";
 import type { DeliveryPolicyStrategy } from "@/lib/runs/delivery-policy";
 
+import { randomClientId } from "@/lib/client-crypto";
+
 export type TaskReturnActionLabels = {
   refreshPreview: string;
   refreshRequired: string;
@@ -104,14 +106,7 @@ export type ReturnPreviewResponse = {
 };
 
 export function createRequestKey(): string {
-  if (
-    typeof crypto !== "undefined" &&
-    typeof crypto.randomUUID === "function"
-  ) {
-    return crypto.randomUUID();
-  }
-
-  return `ret-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return randomClientId();
 }
 
 export function deliveryEffect(

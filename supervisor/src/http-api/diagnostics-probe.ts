@@ -283,9 +283,18 @@ export async function currentConversationSmoke(
 
   if (!latest || latest.adapterVersion !== evidence.adapterVersion) return null;
 
-  return latest.status !== "ok" || freshConversationSmoke(latest, new Date())
-    ? latest
-    : { ...latest, status: "stale" };
+  if (latest.status === "ok") {
+    if (!freshConversationSmoke(latest, new Date())) {
+      return { ...latest, status: "stale" };
+    }
+    try {
+      conversationScope.conversationRuntime();
+    } catch {
+      return null;
+    }
+  }
+
+  return latest;
 }
 
 /** Do not mutate the shared diagnostics snapshot or cache a private receipt in it. */

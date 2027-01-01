@@ -78,7 +78,7 @@ function guardChildren(executable, settings, procFs = fs) {
       }
     } catch (error) {
       // A short-lived probe may have exited between listing and observation.
-      if (error.code !== "ENOENT") throw error;
+      if (error.code !== "ENOENT" && error.code !== "ESRCH") throw error;
     }
   }
 }

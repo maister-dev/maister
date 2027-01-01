@@ -307,6 +307,11 @@ export function AttachEditModal({
       closeLabel={tBuilder("modal.closeLabel")}
       footer={
         <div className="flex w-full flex-wrap items-center justify-end gap-2">
+          {!valid && !busy ? (
+            <p className="m-0 mr-auto text-xs text-danger" role="status">
+              {t("saveInvalidHint")}
+            </p>
+          ) : null}
           <Button
             disabled={busy}
             size="sm"

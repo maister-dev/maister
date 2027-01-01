@@ -14,7 +14,11 @@ import { StatusChip, type StatusChipTone } from "@/components/ui/status-chip";
 
 import { AgentConversationChanges } from "./agent-conversation-changes";
 import { ConversationAnswer, SourceButton } from "./conversation-answer";
-import { ConversationComposer, ScopeLabel } from "./conversation-composer";
+import {
+  compactId,
+  ConversationComposer,
+  ScopeLabel,
+} from "./conversation-composer";
 import { EvidenceLabel } from "./conversation-evidence-label";
 import { conversationCommand } from "./conversation-request";
 
@@ -167,8 +171,15 @@ export function ConversationTurnView({
           {t("context")}
         </summary>
         <p>
-          {profile.agentId} · {profile.definitionRevision} · {profile.runnerId}{" "}
-          · {t("configured")} · {profile.model}
+          {[
+            profile.agentId,
+            profile.definitionRevision,
+            profile.runnerId,
+            t("configured"),
+            profile.model,
+          ]
+            .filter(Boolean)
+            .join(" · ")}
         </p>
         <ul>
           {turn.sources.map((source) => (
@@ -178,7 +189,15 @@ export function ConversationTurnView({
                 context={context}
               />{" "}
               · {t(`source.${source.kind}`)} ·{" "}
-              <EvidenceLabel token={source.label} /> {source.revision}
+              <EvidenceLabel token={source.label} />
+              {source.revision ? (
+                <>
+                  {" "}
+                  <code title={source.revision}>
+                    {compactId(source.revision)}
+                  </code>
+                </>
+              ) : null}
             </li>
           ))}
         </ul>

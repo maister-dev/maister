@@ -636,6 +636,20 @@ export async function publishOwnedWorkspace(
       "The checkout has a newer operation fence or a live writer",
     );
 
+  if (!replaying) {
+    const postClaimCheckout = await inspectWorkspace(state, handle, generation);
+    if (postClaimCheckout?.workspace.observedCommit !== expected.head)
+      throw publicationRefused(
+        "head_changed",
+        "The retained checkout is no longer at its approved HEAD",
+      );
+    if (postClaimCheckout.workingTree !== "clean")
+      throw publicationRefused(
+        "workspace_rejected",
+        "The retained checkout contains unpublished changes",
+      );
+  }
+
   if (candidate === expected.priorTarget) {
     const confirmedPr = await verifyUpdatedPullRequest(candidate);
     return observedPublication(request, candidate, confirmedPr);
@@ -660,14 +674,30 @@ export async function publishOwnedWorkspace(
       `${candidate}:${expected.targetRef}`,
     ]);
   } catch (cause) {
-    // A competing create invalidates the absent-ref lease. Its exact
-    // rejection is conclusive even if the competitor used the same commit.
+    // A competing create or lease mismatch produces a conclusive porcelain
+    // rejection even if another writer pushed the same commit.
     const { stdout } = cause as { stdout?: unknown };
     const result = Buffer.isBuffer(stdout)
       ? readPublicationPushResult(stdout.toString("utf8"), candidate, expected.targetRef)
       : "unknown";
     if (expected.priorTarget === null && (result === "rejected" || result === "unchanged"))
       throw publicationRefused("publication_refused", "Git refused to create the reviewed branch");
+    if (result === "rejected") {
+      const observedAfterRejection = await observeWorkspaceTarget(
+        source,
+        expected.targetRef,
+        git,
+      ).catch(() => undefined);
+      if (observedAfterRejection === expected.priorTarget)
+        throw publicationRefused(
+          "publication_refused",
+          "The approved remote rejected the publication",
+        );
+      throw publicationRefused(
+        replaying ? "publication_refused" : "target_ref_changed",
+        "The approved remote branch advanced before publication",
+      );
+    }
 
     // A transport failure may have landed. Reconcile only the pinned command.
     const confirmed = await observeWorkspaceTarget(source, expected.targetRef, git).catch((readError: unknown) => {
@@ -694,8 +724,6 @@ export async function publishOwnedWorkspace(
       );
       return observedPublication(request, confirmed, confirmedPr);
     }
-    if (confirmed === expected.priorTarget && result === "rejected")
-      throw publicationRefused("publication_refused", "The approved remote rejected the publication");
     logger?.error(
       {
         runId,

@@ -548,9 +548,13 @@ export async function requireConversationReadiness(
 export async function assertConversationProfileCurrent(
   tx: ExecutionDbTransaction,
   actor: ConversationProfileActor,
-  input: { turnRunId: string; manifest: ContextManifest },
+  input: {
+    turnRunId: string;
+    manifest: ContextManifest;
+    lockedProfile?: ConversationProfile;
+  },
 ): Promise<ConversationProfile> {
-  const { turnRunId, manifest } = input;
+  const { turnRunId, manifest, lockedProfile } = input;
   const [frozen] = await tx
     .select({
       activity: runs.agentActivitySnapshot,
@@ -593,7 +597,7 @@ export async function assertConversationProfileCurrent(
     .for("share");
 
   if (!frozen) throw conversationRefusal("conversation_resource_not_found");
-  const current = await captureConversationProfile(tx, actor);
+  const current = lockedProfile ?? (await captureConversationProfile(tx, actor));
   const { resolution } = current;
 
   if (

@@ -743,3 +743,114 @@ it("Step 35: refreshes on 409 conflict, guards edited draft reload, preserves Fl
     vi.unstubAllGlobals();
   }
 });
+
+it("prompts discard confirmation on Reload latest when non-text fields (priority) were edited", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url.startsWith("/api/runs/launch-options?")) {
+        return Response.json({
+          flows: [{ id: "flow-1", name: "Default Flow", enabled: true }],
+          taskAgents: [],
+          runners: [
+            {
+              id: "runner-1",
+              adapter: "claude",
+              capabilityAgent: "claude",
+              model: "sonnet",
+              readinessStatus: "Ready",
+              enabled: true,
+            },
+          ],
+          selectedRunnerId: "runner-1",
+          defaultBaseBranch: "main",
+          defaultTargetBranch: "main",
+          deliveryPolicyDefault: {
+            strategy: "merge",
+            push: "never",
+            trigger: "manual",
+            targetBranch: "main",
+          },
+          executionPolicyDefault: { preset: "supervised" },
+          branches: ["main"],
+        });
+      }
+      throw new Error(`Unexpected fetch ${url}`);
+    }),
+  );
+
+  const baseCard: TaskEditableTarget = {
+    ...task,
+    revision: 2,
+    targetRevision: 1,
+    flowId: "flow-1",
+    assignedAgentLinkId: null,
+    runnerId: "runner-1",
+    priority: "normal",
+  };
+  const host = document.createElement("div");
+  const root = createRoot(host);
+
+  document.body.append(host);
+  try {
+    act(() =>
+      root.render(
+        createElement(TaskCardEditModal, {
+          card: baseCard,
+          slug: "maister",
+          canEdit: true,
+          relationCandidates: [],
+        }),
+      ),
+    );
+    const opener = host.querySelector<HTMLButtonElement>(
+      '[data-testid="task-card-edit-trigger"]',
+    )!;
+
+    await act(async () => opener.click());
+
+    // Change only priority (leave title and prompt untouched).
+    const priorityTrigger = [
+      ...document.querySelectorAll<HTMLButtonElement>(
+        'button[aria-haspopup="listbox"]',
+      ),
+    ].find((button) =>
+      (button.getAttribute("aria-labelledby") ?? "")
+        .split(/\s+/u)
+        .some((id) => document.getElementById(id)?.textContent === "board.editPriorityLabel"),
+    )!;
+
+    await act(async () => priorityTrigger.click());
+    await act(async () =>
+      document
+        .querySelector<HTMLElement>('[role="option"][data-key="v:high"]')!
+        .click(),
+    );
+
+    // Server revision advances -> Reload latest MUST prompt confirmation rather than silently discarding priority edit.
+    await act(async () =>
+      root.render(
+        createElement(TaskCardEditModal, {
+          card: { ...baseCard, revision: 3 },
+          slug: "maister",
+          canEdit: true,
+          relationCandidates: [],
+        }),
+      ),
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="task-edit-reload-latest"]',
+        )!
+        .click(),
+    );
+    expect(
+      document.querySelector('[data-testid="task-edit-reload-confirm-banner"]'),
+    ).not.toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.unstubAllGlobals();
+  }
+});

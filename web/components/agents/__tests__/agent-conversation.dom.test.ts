@@ -1267,3 +1267,151 @@ it("restores a private search page for the same viewer only and discards it on r
   expect(document.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe("");
   expect(history.state).not.toHaveProperty("maisterAgentConversations");
 });
+
+it("invalidates a stale follow-up preview immediately when position.expectedVersion advances", async () => {
+  const positionV1 = { conversationId: "private", expectedVersion: "2" };
+  const positionV2 = { conversationId: "private", expectedVersion: "3" };
+
+  fetchMock.mockResolvedValueOnce(Response.json(preview));
+  await act(async () =>
+    root.render(
+      createElement(ConversationComposer, {
+        base,
+        scope,
+        position: positionV1,
+        onSent: vi.fn(),
+      }),
+    ),
+  );
+  await type("Follow up question");
+  await click("conversation-preview");
+  expect(
+    document.querySelector('[data-testid="conversation-review"]'),
+  ).not.toBeNull();
+  expect(
+    document.querySelector('[data-testid="conversation-send"]'),
+  ).not.toBeNull();
+
+  // Advancing expectedVersion invalidates the preview without clearing the typed draft.
+  await act(async () =>
+    root.render(
+      createElement(ConversationComposer, {
+        base,
+        scope,
+        position: positionV2,
+        onSent: vi.fn(),
+      }),
+    ),
+  );
+  expect(
+    document.querySelector('[data-testid="conversation-review"]'),
+  ).toBeNull();
+  expect(
+    document.querySelector('[data-testid="conversation-send"]'),
+  ).toBeNull();
+  expect(
+    document.querySelector('[data-testid="conversation-preview"]'),
+  ).not.toBeNull();
+  expect(document.querySelector("textarea")?.value).toBe("Follow up question");
+});
+
+it("retains an uncertain change confirmation across dismiss and reopen and replays the exact idempotency key", async () => {
+  const initial = detail("2", "answered");
+  const thread = {
+    ...initial,
+    turns: {
+      ...initial.turns,
+      items: [{ ...initial.turns.items[0], actions: ["preview_change"] }],
+    },
+  };
+  const intent = {
+    action: "vault_create",
+    path: "release.md",
+    base: null,
+    body: "Verify releases.",
+    rationale: "Avoid drift.",
+    sourceHandles: ["E1"],
+  };
+  const proposed = {
+    ...preview,
+    intent,
+    transferableSources: [source],
+    before: null,
+    after: intent.body,
+    destination: "vault",
+    audience: "project_agent_memory",
+    limitations: [],
+  };
+
+  fetchMock
+    .mockResolvedValueOnce(Response.json(thread))
+    .mockResolvedValueOnce(Response.json(proposed))
+    .mockRejectedValueOnce(new TypeError("network drop"))
+    .mockResolvedValueOnce(
+      Response.json({
+        id: "proposal-replayed",
+        destination: "vault",
+        state: "pending",
+        revision: null,
+      }),
+    );
+
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  await click("conversation-change-open");
+  const actionTrigger = document.querySelector<HTMLButtonElement>(
+    '[data-testid="conversation-change-action"] [aria-haspopup="listbox"]',
+  )!;
+
+  await act(async () => actionTrigger.click());
+  await act(async () =>
+    document
+      .querySelector<HTMLElement>('[role="option"][data-key="v:vault_create"]')!
+      .click(),
+  );
+  for (const [id, value] of [
+    ["path", intent.path],
+    ["body", intent.body],
+    ["rationale", intent.rationale],
+  ]) {
+    const control = document.querySelector<
+      HTMLInputElement | HTMLTextAreaElement
+    >(`[data-testid="conversation-change-${id}"] :is(textarea,input)`)!;
+
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(control),
+        "value",
+      )!.set!.call(control, value);
+      control.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+  await click("conversation-change-preview");
+  await click("conversation-change-confirm");
+
+  // Dismiss while uncertain -> opener switches to "retry", reopen retains the exact confirm key and body.
+  await click("conversation-change-dismiss");
+  expect(
+    document.querySelector('[data-testid="conversation-change-open"]')
+      ?.textContent,
+  ).toBe("retry");
+  await click("conversation-change-open");
+  expect(
+    document.querySelector('[data-testid="conversation-change-confirm"]')
+      ?.textContent,
+  ).toBe("retry");
+  await click("conversation-change-confirm");
+
+  const confirms = fetchMock.mock.calls.filter(([url]) =>
+    String(url).endsWith("changes/confirm"),
+  );
+
+  expect(confirms).toHaveLength(2);
+  expect(new Headers(confirms[1][1]?.headers).get("Idempotency-Key")).toBe(
+    new Headers(confirms[0][1]?.headers).get("Idempotency-Key"),
+  );
+  expect(confirms[1][1]?.body).toBe(confirms[0][1]?.body);
+});

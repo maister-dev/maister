@@ -3,7 +3,11 @@ import { constants } from "node:fs";
 import { lstat, open, readdir, readlink, realpath } from "node:fs/promises";
 import path from "node:path";
 
-import { isMaisterError, MaisterError } from "./maister-error.ts";
+import { MaisterError } from "./maister-error.ts";
+import {
+  inspectConfinedNestedGit,
+  isWithinRoot,
+} from "./writable-checkpoint-git.ts";
 
 export type LocalWorktreeDigestLimits = Readonly<{
   maxFileBytes?: number;
@@ -17,7 +21,6 @@ export const WRITABLE_RESUME_DEFAULT_MAX_TOTAL_BYTES = 128 * 1024 * 1024;
 export const WRITABLE_RESUME_DEFAULT_MAX_ENTRIES = 20_000;
 export const WRITABLE_RESUME_DEFAULT_MAX_DURATION_MS = 20_000;
 const READ_CHUNK_BYTES = 64 * 1024;
-const DOT_GIT_FILE_MAX_BYTES = 4096;
 
 export function normalizeAndValidateRelativePath(rawRelPath: string): string {
   const trimmed = rawRelPath.replace(/\/+$/u, "");
@@ -86,45 +89,21 @@ export function writableCheckpointPaths(porcelain: string, listing: string): str
   // Even --ignore-submodules=none can miss a grandchild hidden by the
   // child's Git settings. The first tab in ls-files -s -z or ls-tree -r -z starts the raw path.
   for (const entry of listing.split("\0")) {
-    if (entry.startsWith("160000 "))
-      paths.add(normalizeAndValidateRelativePath(entry.slice(entry.indexOf("\t") + 1)));
-  }
+    if (entry.startsWith("160000 ")) {
+      const tab = entry.indexOf("\t");
 
-  return [...paths].sort();
-}
-
-function isWithinRoot(rootReal: string, candidate: string): boolean {
-  const rel = path.relative(rootReal, candidate);
-
-  return (
-    rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
-  );
-}
-
-function isWithinAnyRoot(
-  roots: readonly string[],
-  candidate: string,
-): boolean {
-  return roots.some((root) => isWithinRoot(root, candidate));
-}
-
-function isPreservedNestedGitError(cause: unknown): boolean {
-  if (isMaisterError(cause)) return true;
-  if (typeof cause !== "object" || cause === null) return false;
-  if ("name" in cause && cause.name === "GitExecutionTimeout") return true;
-  if ("code" in cause) {
-    const code = cause.code;
-
-    if (
-      code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ||
-      code === "ETIMEDOUT" ||
-      code === "ABORT_ERR"
-    ) {
-      return true;
+      if (tab === -1) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "Writable checkpoint encountered a malformed gitlink entry",
+          { details: { reason: "writable_resume_invalid_path" } },
+        );
+      }
+      paths.add(normalizeAndValidateRelativePath(entry.slice(tab + 1)));
     }
   }
 
-  return false;
+  return [...paths].sort();
 }
 
 /** Hash exact working-tree content with a single budget across all nested checkouts.
@@ -424,371 +403,39 @@ export async function digestWritableEntries(input: Readonly<{
       if (children.includes(".git")) {
         const dotGitPath = path.join(absPath, ".git");
         const dotGitStat = await lstat(dotGitPath);
+        const nested = await inspectConfinedNestedGit({
+          absPath,
+          dotGitPath,
+          dotGitStat,
+          openFlags,
+          allowedNestedGitRoots,
+          allowedCommonGitDirs,
+          checkBounds,
+          readNestedGit,
+        });
 
-        if (dotGitStat.isSymbolicLink()) {
-          throw new MaisterError(
-            "PRECONDITION",
-            "Writable checkpoint does not support symlinked .git entries",
-            { details: { reason: "unsupported_checkout" } },
-          );
+        hash.update("nested-git\0");
+        hash.update(nested.head);
+        hash.update("\0status\0");
+        hash.update(nested.status);
+        hash.update("\0index\0");
+        hash.update(nested.index);
+        hash.update("\0");
+
+        // Hash only dirty/untracked entries and grandchild gitlinks inside the
+        // nested checkout so clean tracked files, ignored trees (node_modules),
+        // and internal `.git/` objects never blow snapshot limits.
+        const nestedPaths = writableCheckpointPaths(
+          nested.status,
+          nested.index,
+        );
+
+        for (const nestedRel of nestedPaths) {
+          if (nestedRel === ".git" || nestedRel.startsWith(".git/")) continue;
+          await hashEntry(`${relPath}/${nestedRel}`);
         }
 
-        // Submodules / linked worktrees store their gitdir outside the working
-        // directory via a `.git` file; validate confinement before probing HEAD
-        // and index so nested mutations change statusDigest deterministically.
-        if (dotGitStat.isFile()) {
-          if (dotGitStat.size > DOT_GIT_FILE_MAX_BYTES) {
-            throw new MaisterError(
-              "PRECONDITION",
-              "Nested .git pointer exceeds bounded size",
-              { details: { reason: "unsupported_checkout" } },
-            );
-          }
-          let dotGitHandle: Awaited<ReturnType<typeof open>>;
-
-          try {
-            dotGitHandle = await open(dotGitPath, openFlags);
-          } catch (error) {
-            const code = (error as NodeJS.ErrnoException).code;
-
-            if (code === "ELOOP") {
-              throw new MaisterError(
-                "PRECONDITION",
-                "Writable checkpoint does not support symlinked .git entries",
-                { cause: error, details: { reason: "unsupported_checkout" } },
-              );
-            }
-            if (code === "ENOENT") {
-              throw new MaisterError(
-                "PRECONDITION",
-                "Nested .git pointer disappeared while snapshotting writable checkpoint",
-                {
-                  cause: error,
-                  details: { reason: "writable_resume_snapshot_race" },
-                },
-              );
-            }
-            throw error;
-          }
-
-          let dotGitRaw: string;
-          let dotGitPrimaryError: unknown;
-
-          try {
-            const opened = await dotGitHandle.stat();
-
-            if (
-              !opened.isFile() ||
-              opened.ino !== dotGitStat.ino ||
-              opened.dev !== dotGitStat.dev ||
-              opened.size !== dotGitStat.size
-            ) {
-              throw new MaisterError(
-                "PRECONDITION",
-                "Nested .git pointer changed while snapshotting writable checkpoint",
-                { details: { reason: "writable_resume_snapshot_race" } },
-              );
-            }
-            const buf = Buffer.alloc(DOT_GIT_FILE_MAX_BYTES + 1);
-            let offset = 0;
-
-            while (offset < buf.length) {
-              const { bytesRead } = await dotGitHandle.read(
-                buf,
-                offset,
-                buf.length - offset,
-                null,
-              );
-
-              if (bytesRead === 0) break;
-              offset += bytesRead;
-            }
-            if (offset > DOT_GIT_FILE_MAX_BYTES) {
-              throw new MaisterError(
-                "PRECONDITION",
-                "Nested .git pointer exceeds bounded size",
-                { details: { reason: "unsupported_checkout" } },
-              );
-            }
-            try {
-              dotGitRaw = new TextDecoder("utf-8", { fatal: true }).decode(
-                buf.subarray(0, offset),
-              );
-            } catch (cause) {
-              throw new MaisterError(
-                "PRECONDITION",
-                "Nested .git pointer is not valid UTF-8",
-                { cause, details: { reason: "unsupported_checkout" } },
-              );
-            }
-          } catch (err) {
-            dotGitPrimaryError = err;
-            throw err;
-          } finally {
-            try {
-              await dotGitHandle.close();
-            } catch (closeErr) {
-              if (dotGitPrimaryError === undefined) throw closeErr;
-            }
-          }
-
-          const trimmedDotGit = dotGitRaw.replace(/\r?\n$/u, "");
-          const gitDirMatch =
-            !trimmedDotGit.includes("\n") &&
-            !trimmedDotGit.includes("\r") &&
-            !trimmedDotGit.includes("\0")
-              ? /^gitdir:\s*(.+)$/u.exec(trimmedDotGit)
-              : null;
-          const rawGitDirTarget = gitDirMatch?.[1]?.trim() ?? "";
-
-          if (rawGitDirTarget.length === 0) {
-            throw new MaisterError(
-              "PRECONDITION",
-              "Nested .git pointer is malformed",
-              { details: { reason: "unsupported_checkout" } },
-            );
-          }
-
-          const resolvedGitDir = path.resolve(absPath, rawGitDirTarget);
-          let gitDirReal: string;
-
-          try {
-            gitDirReal = await realpath(resolvedGitDir);
-          } catch (cause) {
-            throw new MaisterError(
-              "PRECONDITION",
-              "Nested .git pointer target cannot be resolved",
-              { cause, details: { reason: "unsupported_checkout" } },
-            );
-          }
-
-          let gitDirStat: Awaited<ReturnType<typeof lstat>>;
-
-          try {
-            gitDirStat = await lstat(gitDirReal);
-          } catch (cause) {
-            throw new MaisterError(
-              "PRECONDITION",
-              "Nested .git pointer target cannot be inspected",
-              { cause, details: { reason: "unsupported_checkout" } },
-            );
-          }
-
-          if (
-            !gitDirStat.isDirectory() ||
-            !isWithinAnyRoot(allowedNestedGitRoots, gitDirReal)
-          ) {
-            throw new MaisterError(
-              "PRECONDITION",
-              "Nested .git pointer escapes allowed Git directory roots",
-              { details: { reason: "unsupported_checkout" } },
-            );
-          }
-
-          const commonDirFile = path.join(gitDirReal, "commondir");
-          let commonDirStat: Awaited<ReturnType<typeof lstat>> | null = null;
-
-          try {
-            commonDirStat = await lstat(commonDirFile);
-          } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== "ENOENT") {
-              throw new MaisterError(
-                "PRECONDITION",
-                "Nested .git commondir cannot be inspected",
-                { cause: error, details: { reason: "unsupported_checkout" } },
-              );
-            }
-          }
-
-          if (commonDirStat !== null) {
-            if (
-              commonDirStat.isSymbolicLink() ||
-              !commonDirStat.isFile() ||
-              commonDirStat.size > DOT_GIT_FILE_MAX_BYTES
-            ) {
-              throw new MaisterError(
-                "PRECONDITION",
-                "Nested .git commondir entry is unsupported",
-                { details: { reason: "unsupported_checkout" } },
-              );
-            }
-            let commonHandle: Awaited<ReturnType<typeof open>>;
-
-            try {
-              commonHandle = await open(commonDirFile, openFlags);
-            } catch (error) {
-              const code = (error as NodeJS.ErrnoException).code;
-
-              if (code === "ELOOP") {
-                throw new MaisterError(
-                  "PRECONDITION",
-                  "Nested .git commondir symlink is unsupported",
-                  { cause: error, details: { reason: "unsupported_checkout" } },
-                );
-              }
-              if (code === "ENOENT") {
-                throw new MaisterError(
-                  "PRECONDITION",
-                  "Nested .git commondir disappeared while snapshotting writable checkpoint",
-                  {
-                    cause: error,
-                    details: { reason: "writable_resume_snapshot_race" },
-                  },
-                );
-              }
-              throw error;
-            }
-
-            let commonRaw: string;
-            let commonPrimaryError: unknown;
-
-            try {
-              const opened = await commonHandle.stat();
-
-              if (
-                !opened.isFile() ||
-                opened.ino !== commonDirStat.ino ||
-                opened.dev !== commonDirStat.dev ||
-                opened.size !== commonDirStat.size
-              ) {
-                throw new MaisterError(
-                  "PRECONDITION",
-                  "Nested .git commondir changed while snapshotting writable checkpoint",
-                  { details: { reason: "writable_resume_snapshot_race" } },
-                );
-              }
-              const buf = Buffer.alloc(DOT_GIT_FILE_MAX_BYTES + 1);
-              let offset = 0;
-
-              while (offset < buf.length) {
-                const { bytesRead } = await commonHandle.read(
-                  buf,
-                  offset,
-                  buf.length - offset,
-                  null,
-                );
-
-                if (bytesRead === 0) break;
-                offset += bytesRead;
-              }
-              if (offset > DOT_GIT_FILE_MAX_BYTES) {
-                throw new MaisterError(
-                  "PRECONDITION",
-                  "Nested .git commondir exceeds bounded size",
-                  { details: { reason: "unsupported_checkout" } },
-                );
-              }
-              try {
-                commonRaw = new TextDecoder("utf-8", { fatal: true }).decode(
-                  buf.subarray(0, offset),
-                );
-              } catch (cause) {
-                throw new MaisterError(
-                  "PRECONDITION",
-                  "Nested .git commondir is not valid UTF-8",
-                  { cause, details: { reason: "unsupported_checkout" } },
-                );
-              }
-            } catch (err) {
-              commonPrimaryError = err;
-              throw err;
-            } finally {
-              try {
-                await commonHandle.close();
-              } catch (closeErr) {
-                if (commonPrimaryError === undefined) throw closeErr;
-              }
-            }
-
-            const trimmedCommon = commonRaw.replace(/\r?\n$/u, "").trim();
-
-            if (
-              trimmedCommon.length === 0 ||
-              trimmedCommon.includes("\n") ||
-              trimmedCommon.includes("\r") ||
-              trimmedCommon.includes("\0")
-            ) {
-              throw new MaisterError(
-                "PRECONDITION",
-                "Nested .git commondir is malformed",
-                { details: { reason: "unsupported_checkout" } },
-              );
-            }
-
-            const resolvedCommonDir = path.resolve(gitDirReal, trimmedCommon);
-            let commonDirReal: string;
-
-            try {
-              commonDirReal = await realpath(resolvedCommonDir);
-            } catch (cause) {
-              throw new MaisterError(
-                "PRECONDITION",
-                "Nested .git commondir target cannot be resolved",
-                { cause, details: { reason: "unsupported_checkout" } },
-              );
-            }
-
-            let commonDirTargetStat: Awaited<ReturnType<typeof lstat>>;
-
-            try {
-              commonDirTargetStat = await lstat(commonDirReal);
-            } catch (cause) {
-              throw new MaisterError(
-                "PRECONDITION",
-                "Nested .git commondir target cannot be inspected",
-                { cause, details: { reason: "unsupported_checkout" } },
-              );
-            }
-
-            if (
-              !commonDirTargetStat.isDirectory() ||
-              !isWithinAnyRoot(allowedCommonGitDirs, commonDirReal)
-            ) {
-              throw new MaisterError(
-                "PRECONDITION",
-                "Nested .git commondir escapes allowed Git directories",
-                { details: { reason: "unsupported_checkout" } },
-              );
-            }
-          }
-
-          checkBounds();
-          let nestedHead: string;
-          let nestedIndex: string;
-
-          try {
-            nestedHead = (
-              await readNestedGit(absPath, [
-                "-c",
-                "core.fsmonitor=false",
-                "rev-parse",
-                "--verify",
-                "HEAD",
-              ])
-            ).trim();
-            nestedIndex = await readNestedGit(absPath, [
-              "-c",
-              "core.fsmonitor=false",
-              "ls-files",
-              "-s",
-              "-z",
-            ]);
-          } catch (cause) {
-            if (isPreservedNestedGitError(cause)) throw cause;
-            throw new MaisterError(
-              "PRECONDITION",
-              "Writable checkpoint cannot inspect nested Git checkout",
-              { cause, details: { reason: "unsupported_checkout" } },
-            );
-          }
-          checkBounds();
-
-          hash.update("nested-git\0");
-          hash.update(nestedHead);
-          hash.update("\0");
-          hash.update(nestedIndex);
-          hash.update("\0");
-        }
+        return;
       }
 
       for (const child of children) {

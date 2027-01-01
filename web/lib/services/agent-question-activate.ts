@@ -38,7 +38,7 @@ import {
   TERMINAL_SOURCE_STATUSES,
 } from "./agent-question-types";
 
-const { hitlRequests, runs, tasks } = schema;
+const { hitlRequests, projects, runs, tasks } = schema;
 
 const log = pino({
   name: "agent-question",
@@ -237,6 +237,17 @@ export async function markActivationFailed(
   hitlRequestId: string,
 ): Promise<void> {
   await inTransaction(db, async (tx) => {
+    const [target] = await tx
+      .select({ runId: hitlRequests.runId })
+      .from(hitlRequests)
+      .where(eq(hitlRequests.id, hitlRequestId));
+
+    if (!target) return;
+    const [sourceRun] = await tx
+      .select({ id: runs.id, budgetState: runs.budgetState })
+      .from(runs)
+      .where(eq(runs.id, target.runId))
+      .for("update");
     const [failed] = await tx
       .update(hitlRequests)
       .set({ activationState: "failed" })
@@ -260,16 +271,22 @@ export async function markActivationFailed(
           eq(hitlRequests.runId, failed.runId),
           isNull(hitlRequests.respondedAt),
           isNull(hitlRequests.supersededAt),
-          sql`${hitlRequests.activationState} IN ('pending_termination', 'active')`,
+          sql`${hitlRequests.activationState} IS DISTINCT FROM 'failed'`,
         ),
       )
       .limit(1);
 
-    if (otherOpen.length === 0) {
+    if (otherOpen.length === 0 && !sourceRun?.budgetState?.pauseCheckpoint) {
       await tx
         .update(runs)
         .set({ status: "Running" })
-        .where(and(eq(runs.id, failed.runId), eq(runs.status, "NeedsInput")));
+        .where(
+          and(
+            eq(runs.id, failed.runId),
+            eq(runs.status, "NeedsInput"),
+            sql`${runs.budgetState}->'pauseCheckpoint' IS NULL`,
+          ),
+        );
       if (failed.specialistAssignmentId) {
         await tx.execute(
           sql`UPDATE specialist_assignments
@@ -289,6 +306,18 @@ export async function activatePendingQuestion(
   parkedWorkspaceSnapshot: ParkedWritableWorktreeSnapshot | null = null,
 ): Promise<"active" | "replayed" | "pending"> {
   return await inTransaction(db, async (tx) => {
+    const [nav] = await tx
+      .select({ projectId: runs.projectId })
+      .from(runs)
+      .where(eq(runs.id, pending.runId));
+
+    if (nav?.projectId) {
+      await tx
+        .select({ id: projects.id })
+        .from(projects)
+        .where(eq(projects.id, nav.projectId))
+        .for("share");
+    }
     const sourceRows = await tx
       .select({
         id: runs.id,
@@ -304,6 +333,12 @@ export async function activatePendingQuestion(
       .where(eq(runs.id, pending.runId))
       .for("update");
     const source = sourceRows[0];
+    const rows = await tx
+      .select()
+      .from(hitlRequests)
+      .where(eq(hitlRequests.id, pending.id))
+      .for("update");
+    const question = rows[0];
 
     if (pending.taskId !== null)
       await tx
@@ -311,12 +346,6 @@ export async function activatePendingQuestion(
         .from(tasks)
         .where(eq(tasks.id, pending.taskId))
         .for("update");
-    const rows = await tx
-      .select()
-      .from(hitlRequests)
-      .where(eq(hitlRequests.id, pending.id))
-      .for("update");
-    const question = rows[0];
 
     if (!question || question.kind !== "agent_question") {
       throw new MaisterError(

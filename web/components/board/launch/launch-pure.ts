@@ -432,7 +432,9 @@ export function branchFallback(options: LaunchOptions): string {
   );
 }
 
-export function runnerLabel(runner: LaunchRunnerOption): string {
+export function runnerLabel(
+  runner: Pick<LaunchRunnerOption, "id" | "model">,
+): string {
   return `${runner.id} · ${runner.model}`;
 }
 

@@ -1,14 +1,13 @@
 "use client";
 
 import type {
-  DeliveryPolicy,
   DeliveryPolicyOverride,
   DeliveryPolicyPush,
   DeliveryPolicyStrategy,
   DeliveryPolicyTrigger,
 } from "@/lib/runs/delivery-policy";
 import type { ReactElement } from "react";
-import type { AttachedAgentRow } from "./agents-attach-panel";
+import type { AttachedAgentProjectDeliveryContext } from "./attachment-delivery-helpers";
 
 import { useTranslations } from "next-intl";
 import { useState } from "react";
@@ -18,137 +17,20 @@ import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
 import { TextField } from "@/components/ui/text-field";
 import { apiErrorText } from "@/lib/api-error";
-import { isMaisterError } from "@/lib/errors-core";
+import { automaticDeliveryPushesRemote } from "@/lib/runs/delivery-policy";
+
 import {
-  automaticDeliveryPushesRemote,
-  deliveryPolicyForLaunch,
-  resolveLayeredDeliveryPolicy,
-} from "@/lib/runs/delivery-policy";
+  evaluateAttachmentDeliveryPreview,
+  normalizeDeliveryOverride,
+} from "./attachment-delivery-helpers";
 
-export type AttachedAgentProjectDeliveryContext = Readonly<{
-  strategy: DeliveryPolicyStrategy;
-  push: DeliveryPolicyPush;
-  trigger: DeliveryPolicyTrigger;
-  targetBranch: string | null;
-  allowedStrategies: readonly DeliveryPolicyStrategy[] | null;
-  mainBranch: string;
-  baseBranch?: string;
-  reportOnly?: boolean;
-  flowBacked?: boolean;
-  allowedTargetBranches?: readonly string[];
-  requirePullRequestForProtectedTargets?: boolean;
-  allowAutoPush: boolean;
-  allowAutoTrigger: boolean;
-}>;
-
-export function isReportOnlyAttachment(agent: AttachedAgentRow["agent"]): boolean {
-  return !agent.flowRef && agent.kind === "code_delivery" &&
-    (agent.workspace === "none" || agent.workspace === "repo_read");
-}
-
-function normalizeDeliveryOverride(
-  next: DeliveryPolicyOverride,
-): DeliveryPolicyOverride | null {
-  const cleaned: DeliveryPolicyOverride = {
-    ...(next.strategy !== undefined ? { strategy: next.strategy } : {}),
-    ...(next.push !== undefined ? { push: next.push } : {}),
-    ...(next.trigger !== undefined ? { trigger: next.trigger } : {}),
-    ...(next.targetBranch !== undefined && next.targetBranch !== null
-      ? { targetBranch: next.targetBranch }
-      : {}),
-  };
-
-  return Object.keys(cleaned).length > 0 ? cleaned : null;
-}
-
-export type AttachmentDeliveryPreviewResult =
-  | Readonly<{ policy: DeliveryPolicy; error: null }>
-  | Readonly<{
-      policy: null;
-      error: Readonly<{
-        code: string | null;
-        reason: string | null;
-        field: string | null;
-        message: string | null;
-      }>;
-    }>;
-
-export function evaluateAttachmentDeliveryPreview(
-  project: AttachedAgentProjectDeliveryContext | undefined,
-  override: DeliveryPolicyOverride | null,
-): AttachmentDeliveryPreviewResult {
-  if (!project) {
-    return {
-      policy: null,
-      error: { code: null, reason: null, field: null, message: null },
-    };
-  }
-  if (
-    !project.flowBacked &&
-    (override?.strategy ?? project.strategy) === "ai_rebase_merge"
-  ) {
-    return {
-      policy: null,
-      error: {
-        code: "PRECONDITION",
-        reason: "delivery_ai_rebase_flow_only",
-        field: "strategy",
-        message: null,
-      },
-    };
-  }
-  try {
-    const { policy } = resolveLayeredDeliveryPolicy({
-      projectMainBranch: project.mainBranch,
-      baseFallbackBranch: project.baseBranch ?? project.mainBranch,
-      projectDefault: project,
-      projectRestrictions: {
-        allowedStrategies: project.allowedStrategies
-          ? [...project.allowedStrategies]
-          : undefined,
-        allowedTargetBranches: project.allowedTargetBranches
-          ? [...project.allowedTargetBranches]
-          : undefined,
-        requirePullRequestForProtectedTargets:
-          project.requirePullRequestForProtectedTargets,
-        allowAutoPush: project.allowAutoPush,
-        allowAutoTrigger: project.allowAutoTrigger,
-      },
-      linkOverride: override,
-      isDirectAgent: !project.flowBacked,
-    });
-
-    return { policy: deliveryPolicyForLaunch(policy), error: null };
-  } catch (error) {
-    if (isMaisterError(error)) {
-      const details =
-        error.details && typeof error.details === "object"
-          ? (error.details as Record<string, unknown>)
-          : null;
-      const reason =
-        typeof details?.reason === "string" ? details.reason : null;
-      const field = typeof details?.field === "string" ? details.field : null;
-
-      return {
-        policy: null,
-        error: {
-          code: error.code,
-          reason,
-          field,
-          message: error.message || null,
-        },
-      };
-    }
-    throw error;
-  }
-}
-
-export function attachmentDeliveryPreview(
-  project: AttachedAgentProjectDeliveryContext | undefined,
-  override: DeliveryPolicyOverride | null,
-): DeliveryPolicy | null {
-  return evaluateAttachmentDeliveryPreview(project, override).policy;
-}
+export {
+  attachmentDeliveryPreview,
+  evaluateAttachmentDeliveryPreview,
+  isReportOnlyAttachment,
+  type AttachedAgentProjectDeliveryContext,
+  type AttachmentDeliveryPreviewResult,
+} from "./attachment-delivery-helpers";
 
 export function AttachmentDeliveryControls({
   busy,
@@ -169,7 +51,9 @@ export function AttachmentDeliveryControls({
     deliveryPolicyOverride,
   );
   const preview = previewResult.policy;
-  const isBlocked = Boolean(projectDelivery && !projectDelivery.reportOnly && !preview);
+  const isBlocked = Boolean(
+    projectDelivery && !projectDelivery.reportOnly && !preview,
+  );
   const [expanded, setExpanded] = useState<boolean>(
     () => isBlocked || deliveryPolicyOverride !== null,
   );
@@ -183,23 +67,31 @@ export function AttachmentDeliveryControls({
   }
 
   if (!projectDelivery) return null;
-  const reset = deliveryPolicyOverride !== null ? (
-    <Button
-      data-testid="agent-delivery-policy-reset-btn"
-      disabled={busy}
-      size="sm"
-      type="button"
-      variant="secondary"
-      onClick={() => onDeliveryPolicyOverrideChange(null)}
-    >
-      {t(projectDelivery.reportOnly ? "deliveryPolicyClear" : "deliveryPolicyReset")}
-    </Button>
-  ) : null;
+  const reset =
+    deliveryPolicyOverride !== null ? (
+      <Button
+        data-testid="agent-delivery-policy-reset-btn"
+        disabled={busy}
+        size="sm"
+        type="button"
+        variant="secondary"
+        onClick={() => onDeliveryPolicyOverrideChange(null)}
+      >
+        {t(
+          projectDelivery.reportOnly
+            ? "deliveryPolicyClear"
+            : "deliveryPolicyReset",
+        )}
+      </Button>
+    ) : null;
 
   if (projectDelivery.reportOnly) {
     return (
       <div className="flex flex-col gap-2">
-        <p className="text-xs text-mute" data-testid="agent-delivery-policy-preview">
+        <p
+          className="text-xs text-mute"
+          data-testid="agent-delivery-policy-preview"
+        >
           {t("deliveryPolicyReport")}
         </p>
         {reset}
@@ -212,9 +104,13 @@ export function AttachmentDeliveryControls({
   const publishesBranch = effectiveStrategy === "publish_branch";
   const automaticPushAllowed =
     projectDelivery.allowAutoPush && projectDelivery.allowAutoTrigger;
-  const automaticTriggerAllowed = projectDelivery.allowAutoTrigger &&
+  const automaticTriggerAllowed =
+    projectDelivery.allowAutoTrigger &&
     (projectDelivery.allowAutoPush ||
-      !automaticDeliveryPushesRemote(effectiveStrategy, currentDelivery.push ?? projectDelivery.push));
+      !automaticDeliveryPushesRemote(
+        effectiveStrategy,
+        currentDelivery.push ?? projectDelivery.push,
+      ));
   const strategyAllowed = (strategy: DeliveryPolicyStrategy): boolean =>
     projectDelivery.allowedStrategies?.includes(strategy) ?? true;
   const strategyLabel = (value: DeliveryPolicyStrategy): string =>
@@ -255,8 +151,13 @@ export function AttachmentDeliveryControls({
       if (apiText !== tApiErrors("requestFailed")) return apiText;
     }
 
-    return err.message ?? t("deliveryPolicyBlocked");
+    return t("deliveryPolicyBlocked");
   })();
+  const hasProjectRestrictions =
+    !projectDelivery.allowAutoPush ||
+    !automaticTriggerAllowed ||
+    (projectDelivery.allowedStrategies !== null &&
+      projectDelivery.allowedStrategies.length < 5);
 
   return (
     <details
@@ -276,9 +177,10 @@ export function AttachmentDeliveryControls({
                 deliveryPolicyOverride !== null
                   ? t("originOverride")
                   : t("originInherited"),
-              summary: preview.strategy === "pull_request"
-                ? `${strategyLabel(preview.strategy)} · ${preview.targetBranch} · ${preview.trigger === "auto_on_ready" ? tLaunch("prAutomaticPush") : tLaunch("prManualPush")}`
-                : `${strategyLabel(preview.strategy)} · ${pushLabel(preview.push)} · ${triggerLabel(preview.trigger)} · ${preview.targetBranch}`,
+              summary:
+                preview.strategy === "pull_request"
+                  ? `${strategyLabel(preview.strategy)} · ${preview.targetBranch} · ${preview.trigger === "auto_on_ready" ? tLaunch("prAutomaticPush") : tLaunch("prManualPush")}`
+                  : `${strategyLabel(preview.strategy)} · ${pushLabel(preview.push)} · ${triggerLabel(preview.trigger)} · ${preview.targetBranch}`,
             })
           ) : (
             <span role="alert" className="text-danger">
@@ -289,6 +191,11 @@ export function AttachmentDeliveryControls({
       </summary>
       <div className="flex flex-col gap-2 pt-2">
         {reset}
+        {hasProjectRestrictions ? (
+          <p className="m-0 font-mono text-[11px] text-mute">
+            {t("deliveryPolicyRestrictionsHint")}
+          </p>
+        ) : null}
         <SelectField
           disabled={busy}
           label={t("deliveryStrategyLabel")}
@@ -317,7 +224,9 @@ export function AttachmentDeliveryControls({
             {
               value: "ai_rebase_merge",
               label: strategyLabel("ai_rebase_merge"),
-              disabled: !projectDelivery.flowBacked || !strategyAllowed("ai_rebase_merge"),
+              disabled:
+                !projectDelivery.flowBacked ||
+                !strategyAllowed("ai_rebase_merge"),
             },
             {
               value: "publish_branch",
@@ -339,8 +248,13 @@ export function AttachmentDeliveryControls({
                 ...currentDelivery,
                 strategy,
                 ...(resolved === "publish_branch"
-                  ? { trigger: undefined, push: undefined, targetBranch: undefined }
-                  : !projectDelivery.flowBacked && resolved !== "pull_request" &&
+                  ? {
+                      trigger: undefined,
+                      push: undefined,
+                      targetBranch: undefined,
+                    }
+                  : !projectDelivery.flowBacked &&
+                      resolved !== "pull_request" &&
                       (currentDelivery.trigger ?? projectDelivery.trigger) ===
                         "auto_on_ready"
                     ? { trigger: "manual" as const }
@@ -401,7 +315,8 @@ export function AttachmentDeliveryControls({
                   label: triggerLabel("auto_on_ready"),
                   disabled:
                     !automaticTriggerAllowed ||
-                    (!projectDelivery.flowBacked && effectiveStrategy !== "pull_request"),
+                    (!projectDelivery.flowBacked &&
+                      effectiveStrategy !== "pull_request"),
                 },
               ]}
               size="sm"
@@ -425,15 +340,31 @@ export function AttachmentDeliveryControls({
           <TextField
             disabled={busy}
             label={t("deliveryTargetBranchLabel")}
-            placeholder={projectDelivery.targetBranch ?? projectDelivery.baseBranch ?? projectDelivery.mainBranch}
+            placeholder={
+              projectDelivery.targetBranch ??
+              projectDelivery.baseBranch ??
+              projectDelivery.mainBranch
+            }
             size="sm"
             testId="agent-delivery-target-branch-input"
             value={currentDelivery.targetBranch ?? ""}
+            onBlur={() => {
+              const trimmed = (currentDelivery.targetBranch ?? "").trim();
+
+              if (trimmed !== (currentDelivery.targetBranch ?? "")) {
+                onDeliveryPolicyOverrideChange(
+                  normalizeDeliveryOverride({
+                    ...currentDelivery,
+                    targetBranch: trimmed === "" ? undefined : trimmed,
+                  }),
+                );
+              }
+            }}
             onChange={(raw) =>
               onDeliveryPolicyOverrideChange(
                 normalizeDeliveryOverride({
                   ...currentDelivery,
-                  targetBranch: raw.trim() === "" ? undefined : raw.trim(),
+                  targetBranch: raw === "" ? undefined : raw,
                 }),
               )
             }

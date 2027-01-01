@@ -15,7 +15,10 @@ import type { TaskRelationView } from "@/lib/social/relations";
 import type { TaskPriority } from "@/lib/tasks/criticality";
 import type { ReactNode } from "react";
 
+import { runnerLabel } from "@/components/board/launch/launch-pure";
 import { expandExecutionPolicy } from "@/lib/runs/execution-policy";
+
+export { runnerLabel };
 
 export type EditableTaskField = "title" | "prompt";
 export type PromotionMode = "" | "local_merge" | "pull_request";
@@ -97,6 +100,7 @@ export type TaskEditableTarget = {
 export interface TaskInlineEditableFieldProps {
   slug: string;
   taskNumber: number;
+  expectedRevision?: number;
   field: EditableTaskField;
   value: string;
   canEdit: boolean;
@@ -149,10 +153,6 @@ export function relationLabels(
     errorForbidden: tTaskDetail("errorForbidden"),
     errorGeneric: tTaskDetail("errorGeneric"),
   };
-}
-
-export function runnerLabel(runner: LaunchRunnerOption): string {
-  return `${runner.id} · ${runner.model}`;
 }
 
 export function flowDisabledReasonLabel(

@@ -382,3 +382,7 @@ export async function promoteNextPending(
 
   return { promotedRunId: decision.id };
 }
+
+runEventWakeBus.registerPendingPromotionHandler((db, pool) =>
+  promoteNextPending({ db, pool }),
+);

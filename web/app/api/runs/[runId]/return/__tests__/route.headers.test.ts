@@ -152,6 +152,45 @@ describe("return and return-preview Cache-Control headers", () => {
 
     expect(internal.status).toBe(500);
     expect(internal.headers.get("cache-control")).toBe("private, no-store");
+
+    const validReturnBody = JSON.stringify({
+      expectedPreviewDigest: "a".repeat(64),
+      expectedTaskRevision: 3,
+      expectedTargetRevision: 2,
+      instructions: "Address review comment",
+    });
+
+    // 201 created
+    mocks.submitAgentTaskReturn.mockResolvedValueOnce({
+      kind: "transferred",
+      receipt: { intentId: "intent-1", state: "accepted" },
+    });
+    const created = await postReturn(
+      makeRequest(`/api/runs/${RUN_ID}/return`, validReturnBody, {
+        "idempotency-key": "key-created",
+      }),
+      PARAMS,
+    );
+
+    expect(created.status).toBe(201);
+    expect(created.headers.get("cache-control")).toBe("private, no-store");
+    expect(mocks.wakeAcceptedTaskLaunch).toHaveBeenCalledTimes(1);
+
+    // 200 replayed
+    mocks.submitAgentTaskReturn.mockResolvedValueOnce({
+      kind: "replayed",
+      receipt: { intentId: "intent-1", state: "accepted" },
+    });
+    const replayed = await postReturn(
+      makeRequest(`/api/runs/${RUN_ID}/return`, validReturnBody, {
+        "idempotency-key": "key-created",
+      }),
+      PARAMS,
+    );
+
+    expect(replayed.status).toBe(200);
+    expect(replayed.headers.get("cache-control")).toBe("private, no-store");
+    expect(mocks.wakeAcceptedTaskLaunch).toHaveBeenCalledTimes(2);
   });
 
   it("sets Cache-Control: private, no-store on all /return-preview error and success responses", async () => {

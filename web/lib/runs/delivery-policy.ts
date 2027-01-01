@@ -1,5 +1,10 @@
 import { z } from "zod";
 
+import {
+  DELIVERY_POLICY_PUSH_MODES,
+  DELIVERY_POLICY_STRATEGIES,
+  DELIVERY_POLICY_TRIGGERS,
+} from "../../../runtime/agent-tool-authority";
 import { MaisterError } from "@/lib/errors-core";
 
 export type DeliveryPolicyStrategy = z.infer<
@@ -63,17 +68,11 @@ export type LegacyPromotionMode =
 
 export type EffectivePromotionMode = DeliveryPolicyStrategy;
 
-export const deliveryPolicyStrategySchema = z.enum([
-  "merge",
-  "rebase_merge",
-  "pull_request",
-  "ai_rebase_merge",
-  "publish_branch",
-]);
+export const deliveryPolicyStrategySchema = z.enum(DELIVERY_POLICY_STRATEGIES);
 
-export const deliveryPolicyPushSchema = z.enum(["never", "on_success"]);
+export const deliveryPolicyPushSchema = z.enum(DELIVERY_POLICY_PUSH_MODES);
 
-export const deliveryPolicyTriggerSchema = z.enum(["manual", "auto_on_ready"]);
+export const deliveryPolicyTriggerSchema = z.enum(DELIVERY_POLICY_TRIGGERS);
 
 export const deliveryObligationSchema = z.enum([
   "code_delivery",

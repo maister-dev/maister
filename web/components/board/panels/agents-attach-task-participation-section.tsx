@@ -113,11 +113,21 @@ export function AttachTaskParticipationSection({
             label: runner.label,
           })),
         ];
+  const autoApplyLabels: Record<AutoApplyMode, string> = {
+    off: t("autoApplyOff"),
+    permissions: t("autoApplyPermissions"),
+    full: t("autoApplyFull"),
+  };
+  const budgetLabels: Record<OnBudgetBreachMode, string> = {
+    escalate: t("budgetEscalate"),
+    terminate: t("budgetTerminate"),
+    terminate_restorable: t("budgetTerminateRestorable"),
+  };
   const autoApplyInheritLabel = rec?.executionPolicy?.autoApply
-    ? `${t("autoApplyInherit")} (${rec.executionPolicy.autoApply})`
+    ? `${t("autoApplyInherit")} (${autoApplyLabels[rec.executionPolicy.autoApply]})`
     : t("autoApplyInherit");
   const budgetInheritLabel = rec?.executionPolicy?.onBudgetBreach
-    ? `${t("budgetInherit")} (${rec.executionPolicy.onBudgetBreach})`
+    ? `${t("budgetInherit")} (${budgetLabels[rec.executionPolicy.onBudgetBreach]})`
     : t("budgetInherit");
 
   return (
