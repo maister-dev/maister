@@ -49,13 +49,17 @@ import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
 import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
 import { asExecutionWorkspaceId } from "@/lib/execution-host/types";
 import { readFullyReservedHosts } from "@/lib/execution-host/host-capacity";
+import { insertLocalHost, markHostReadiness, retireHost } from "@/lib/execution-host/hosts";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
+import { checkAttachmentCapacityForLinkId } from "@/lib/scheduler/attachment-capacity";
+import { countLiveRuns } from "@/lib/scheduler/capacity";
 import { checkReleasedAgentResumeGate } from "@/lib/scheduler/agent-resume-gate";
 import { tryStartRun } from "@/lib/scheduler/admission";
 import { promoteNextPending } from "@/lib/scheduler/promotion-dispatch";
 import { driveClaimedTaskLaunchIntent, prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { claimTaskLaunchIntent, lockedTaskLaunchClaim } from "@/lib/tasks/launch-dispatch-claim";
 import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
+import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import { replaceInteractiveTaskLaunch, replaceTokenTaskLaunch } from "@/lib/tasks/launch-replace";
 import { tokenTaskLaunchPrincipal } from "@/lib/tasks/launch-token";
 import { issueToken } from "@/lib/tokens/issue";
@@ -1578,13 +1582,15 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     return row;
   }
 
-  async function acceptManualPeer(projectId: string, linkId: string): Promise<string> {
+  async function acceptManualPeer(
+    projectId: string, linkId: string,
+    placement: TaskLaunchPlacementPolicy = { kind: "pinned", executionHostId: supervisor.host.id },
+  ): Promise<string> {
     const client = testDatabase.db;
     const { taskId } = await createTask({
       title: "Manual peer", prompt: "Independent", executionTarget: { kind: "agent", attachmentId: linkId },
     }, { projectId }, client);
     const [task] = await client.select().from(fullSchema.tasks).where(eq(fullSchema.tasks.id, taskId));
-    const placement = { kind: "pinned" as const, executionHostId: supervisor.host.id };
     const receipt = await acceptVersionedInteractiveTaskLaunch(client, await interactiveTaskLaunchPrincipal(), {
       taskId, expectedTaskRevision: task.revision, expectedTargetRevision: task.targetRevision, placement,
       expectedSettingsToken: (await taskLaunchV2Preview(client, taskId, { placement })).settingsToken,
@@ -1647,6 +1653,13 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     });
   }
 
+  async function setDrain(slug: string, edgeDrain: boolean): Promise<void> {
+    const response = await patchSettings(sessionPatch(`${slug}/settings`, {
+      taskQueueSettings: { edgeDrain, allowAgentAutoLaunch: true },
+    }), { params: Promise.resolve({ slug }) });
+    expect(response.status, await response.text()).toBe(200);
+  }
+
   it.each(["provisional", "transferred"] as const)(
     "yields a paused %s debit to a manual peer and resumes the same V2 owner once", async (phase) => {
       const client = testDatabase.db;
@@ -1656,12 +1669,6 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       await using cleanup = new AsyncDisposableStack();
       await setUpV2(fixture, cleanup);
       vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
-      const setDrain = async (edgeDrain: boolean) => {
-        const response = await patchSettings(sessionPatch(`${slug}/settings`, {
-          taskQueueSettings: { edgeDrain, allowAgentAutoLaunch: true },
-        }), { params: Promise.resolve({ slug }) });
-        expect(response.status, await response.text()).toBe(200);
-      };
       const id = await acceptAutomatic(first.taskId);
       cleanup.defer(async () => {
         const intent = await readIntent(id);
@@ -1685,12 +1692,12 @@ describe("joint authorization gate for automatic direct-agent work", () => {
         } finally {
           setDefaultTransportForTests(transport);
         }
-        await setDrain(false);
+        await setDrain(slug, false);
       } else {
         await launchAcceptedTaskAgentRun(await acceptedTaskAgentLaunchExecution(client, claim), client);
         expect(await readIntent(id)).toMatchObject({ state: "run_bound", runId });
         await settleFixtureCheckout(runId);
-        await setDrain(false);
+        await setDrain(slug, false);
         expect(await tryStartRun(runId, { db: client })).toMatchObject({ started: false });
       }
       expect(await readIntent(id)).toMatchObject({ state: "queued", dispatchCommittedAt: null });
@@ -1702,7 +1709,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       const peer = await acceptManualPeer(projectId, linkId);
       expect(await claimTaskLaunchIntent(client, peer)).toBeTruthy();
       expect(await readFullyReservedHosts(client)).toContain(hostId);
-      await setDrain(true);
+      await setDrain(slug, true);
       expect(await claimTaskLaunchIntent(client, id)).toBeNull();
       await cancelV2(peer);
       await expect.poll(async () => Number((await readIntent(id)).dueAt) <= Date.now(), { timeout: 10_000 }).toBe(true);
@@ -1715,6 +1722,86 @@ describe("joint authorization gate for automatic direct-agent work", () => {
       expect(debits.rows).toEqual([{ id: runId }]);
     }, 60_000,
   );
+
+  it("yields an offline automatic Pending Run only after checkout settles, then restores its exact placement", async () => {
+    const client = testDatabase.db;
+    const fixture = await seedAutomaticQueue();
+    const { projectId, linkId, agentId, slug } = fixture;
+    const review = (await readBindingImpact(client, { projectId, agentId })).guard;
+    await updateAgentLink({ projectId, agentId, review, patch: { maxConcurrentRuns: 1 } }, client);
+    const { taskId } = await fixture.arm("Offline before dispatch");
+    await using cleanup = new AsyncDisposableStack();
+    await setUpV2(fixture, cleanup);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+    vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "1");
+    const id = await acceptAutomatic(taskId);
+    const claim = await claimTaskLaunchIntent(client, id);
+    if (!claim) throw new Error("Missing automatic claim");
+    const runId = claim.identity.runId;
+    await launchAcceptedTaskAgentRun(await acceptedTaskAgentLaunchExecution(client, claim), client);
+    cleanup.defer(async () => {
+      await client.transaction((tx) => abandonRunInTransaction(tx, runId));
+    });
+    const [original] = await client.select().from(fullSchema.executionAssignments)
+      .where(eq(fullSchema.executionAssignments.runId, runId));
+    const hostId = original.executionHostId;
+    const peer = await acceptManualPeer(projectId, linkId, { kind: "anyEligible" });
+    const peerCleanup = cleanup.use(new AsyncDisposableStack());
+    peerCleanup.defer(() => cancelV2(peer));
+    const [primary] = await client.select().from(fullSchema.executionHosts)
+      .where(eq(fullSchema.executionHosts.id, hostId));
+    const peerHost = await client.transaction((tx) => insertLocalHost(tx, {
+      hostKey: `eh_${randomUUID().replaceAll("-", "")}`, displayName: "Ready peer",
+      role: "secondary", bootId: randomUUID(), capabilities: {
+        ...primary.capabilities, protocolVersion: 1, supervisorVersion: "fake", adapters: [], capabilityEvidence: undefined,
+      },
+    }));
+    vi.stubEnv("MAISTER_ADDITIONAL_EXECUTION_HOSTS", JSON.stringify([{
+      hostKey: peerHost.hostKey, displayName: peerHost.displayName, url: "http://127.0.0.1:2",
+      projectIds: [projectId], maxConcurrentRuns: 1,
+    }]));
+    const readiness = (state: "unknown" | "ready") => markHostReadiness(client, hostId, state, null);
+    cleanup.defer(async () => {
+      await readiness("ready");
+      await client.transaction((tx) => retireHost(tx, peerHost.id));
+    });
+    await setDrain(slug, false);
+    await readiness("unknown");
+    const attachment = () => checkAttachmentCapacityForLinkId(client, { projectId, linkId });
+    expect((await claimNextPromotionInTx(client, "agent")).decision).toBeNull();
+    expect(await readIntent(id)).toMatchObject({ state: "run_bound", runId });
+    expect(await attachment()).toMatchObject({ available: false, used: 1 });
+    expect(await readFullyReservedHosts(client)).toContain(hostId);
+
+    await settleFixtureCheckout(runId);
+    await expect.poll(async () => Number((await readIntent(id)).dueAt) <= Date.now(), { timeout: 10_000 }).toBe(true);
+    const { decision } = await claimNextPromotionInTx(client, "agent");
+    expect(await readIntent(id)).toMatchObject({
+      state: "queued", runId, preparationIdentity: claim.identity, dispatchCommittedAt: null,
+    });
+    expect(decision).toMatchObject({
+      kind: "task_intent", claim: { intentId: peer, identity: { executionHostId: peerHost.id } },
+    });
+    expect(await readFullyReservedHosts(client)).toEqual([peerHost.id]);
+    expect(await countLiveRuns(client, "agent")).toBe(1);
+    expect(await attachment()).toMatchObject({ available: false, used: 1 });
+    await readiness("ready");
+    await setDrain(slug, true);
+    await expect.poll(async () => Number((await readIntent(id)).dueAt) <= Date.now(), { timeout: 10_000 }).toBe(true);
+    expect(await claimTaskLaunchIntent(client, id)).toBeNull();
+    await peerCleanup.disposeAsync();
+    await prepareTaskLaunchIntent(client, id);
+    expect(await readIntent(id)).toMatchObject({ state: "run_bound", runId, preparationIdentity: claim.identity });
+    expect(await claimTaskLaunchIntent(client, id)).toBeNull();
+    const { executionAssignments, executionHostSlotReservations } = fullSchema;
+    const debits = await client.select({ id: executionHostSlotReservations.assignmentId })
+      .from(executionHostSlotReservations)
+      .innerJoin(executionAssignments, eq(executionAssignments.id, executionHostSlotReservations.assignmentId))
+      .where(eq(executionAssignments.runId, runId));
+    expect(debits).toEqual([{ id: original.id }]);
+    expect(await countLiveRuns(client, "agent")).toBe(1);
+    expect(await attachment()).toMatchObject({ available: false, used: 1 });
+  }, 60_000);
 
   async function waitForBlockedWriters(tx: Db, count: number): Promise<void> {
     await expect.poll(async () => {

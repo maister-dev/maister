@@ -2,9 +2,31 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 
-import { sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
 import { taskLaunchIntents } from "@/lib/db/schema";
+import { emitTaskLaunchChanged } from "./launch-events";
+import { launchRefusal } from "./launch-refusal";
+
+/** Callers lock the undispatched Pending owners and prove no model command has started. */
+export async function requeueLockedBoundLaunches(
+  tx: Db, intentIds: readonly string[], reason: string,
+): Promise<void> {
+  if (!intentIds.length) return;
+  const queued = await tx.update(taskLaunchIntents).set({
+    state: "queued",
+    stateVersion: sql`${taskLaunchIntents.stateVersion} + 1`,
+    reason,
+    dueAt: sql`clock_timestamp()+interval '1 second'`,
+    updatedAt: sql`clock_timestamp()`,
+  }).where(and(
+    inArray(taskLaunchIntents.id, intentIds),
+    eq(taskLaunchIntents.state, "run_bound"),
+    isNull(taskLaunchIntents.dispatchCommittedAt),
+  )).returning();
+  if (queued.length !== intentIds.length) throw launchRefusal("launch_worker_fenced");
+  for (const intent of queued) await emitTaskLaunchChanged(tx, intent, { type: "system", id: null });
+}
 
 /**
  * Match startBoundTaskLaunch before ranking accepted intents. A missing

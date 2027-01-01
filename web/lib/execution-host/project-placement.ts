@@ -18,7 +18,7 @@ import {
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { MaisterError, isMaisterError } from "@/lib/errors";
 import { launchRequiresRepositorySource, launchSourceHostIds, readLaunchSourceHost } from "@/lib/tasks/launch-source-authority";
-import { automaticTaskLaunchDrainSql } from "@/lib/tasks/launch-capacity";
+import { automaticTaskLaunchDrainSql, requeueLockedBoundLaunches } from "@/lib/tasks/launch-capacity";
 import { resolveEdgeDrain } from "@/lib/tasks/queue-settings";
 import { taskLaunchPlacementSchema } from "@/lib/tasks/launch-schema";
 import { lockPlacementHost, readActiveDeliveryLease } from "./enrollment/session-lease";
@@ -38,7 +38,7 @@ import {
   assertProjectExecutionHost,
   isPinnedHostInProjectScope,
 } from "./project-preference";
-import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
+import { usesHostWorkspacePreparation, workspacePreparationReadySql } from "@/lib/execution-host/workspace-prep-predicates";
 
 type Intent = typeof taskLaunchIntents.$inferSelect;
 type Request = typeof taskLaunchRequests.$inferSelect;
@@ -722,29 +722,39 @@ export async function assertDirectHostScratchAdmission(
  * until attempted commands and sessions have settled on that same assignment.
  */
 export async function releasePausedLaunchSlots(tx: Db, pool: "agent" | "flow"): Promise<number> {
-  const paused = await tx.execute<{ intent_id: string; assignment_id: string | null }>(sql`
-    SELECT debit.intent_id, debit.assignment_id
+  const paused = await tx.execute<{ intent_id: string; assignment_id: string | null; bound: boolean }>(sql`
+    SELECT debit.intent_id, debit.assignment_id, ${taskLaunchIntents.state} = 'run_bound' AS bound
     FROM task_launch_host_reservations debit
     JOIN ${taskLaunchIntents} ON ${taskLaunchIntents.id} = debit.intent_id
     JOIN projects p ON p.id = ${taskLaunchIntents.projectId}
-    LEFT JOIN ${executionAssignments} ON ${executionAssignments.id} = debit.assignment_id
     WHERE debit.pool = ${pool} AND debit.state IN ('provisional', 'transferred')
-      AND ${taskLaunchIntents.state} = 'queued' AND ${taskLaunchIntents.dispatchCommittedAt} IS NULL
+      AND ${taskLaunchIntents.state} IN ('queued', 'run_bound') AND ${taskLaunchIntents.dispatchCommittedAt} IS NULL
       AND ${automaticTaskLaunchDrainSql()}
       AND NOT coalesce((p.task_queue_settings->>'edgeDrain')::boolean, ${resolveEdgeDrain({})})
       AND (
-        (debit.state = 'provisional' AND ${taskLaunchIntents.runId} IS NULL
+        (debit.state = 'provisional' AND ${taskLaunchIntents.state} = 'queued' AND ${taskLaunchIntents.runId} IS NULL
           AND NOT EXISTS (SELECT 1 FROM runs WHERE id = debit.run_id))
-        OR (debit.state = 'transferred' AND ${executionAssignments.state} = 'active'
-          AND EXISTS (SELECT 1 FROM runs WHERE id = debit.run_id AND status = 'Pending'
-            AND execution_assignment_id = debit.assignment_id AND task_launch_intent_id = debit.intent_id)
-          AND NOT ${retainedExecutionRisk(executionAssignments.id)})
+        OR (debit.state = 'transferred' AND ${taskLaunchIntents.runId} = debit.run_id AND EXISTS (
+          SELECT 1 FROM runs pending
+          JOIN ${executionAssignments} ON ${executionAssignments.id} = pending.execution_assignment_id
+          WHERE pending.id = debit.run_id AND pending.status = 'Pending'
+            AND pending.execution_assignment_id = debit.assignment_id AND pending.task_launch_intent_id = debit.intent_id
+            AND ${executionAssignments.state} = 'active' AND ${executionAssignments.executionHostId} = debit.host_id
+            AND ${workspacePreparationReadySql(sql`pending.id`)}
+            AND NOT EXISTS (SELECT 1 FROM execution_commands c
+              WHERE c.run_id = pending.id AND c.kind IN ('session.create', 'session.prompt'))
+            AND NOT ${retainedExecutionRisk(executionAssignments.id)}
+          FOR UPDATE OF pending, ${executionAssignments} SKIP LOCKED
+        ))
       )
     ORDER BY debit.reserved_at, debit.intent_id LIMIT 100
-    FOR UPDATE OF ${taskLaunchIntents} SKIP LOCKED
+    FOR SHARE OF p SKIP LOCKED
+    FOR UPDATE OF ${taskLaunchIntents}, debit SKIP LOCKED
   `);
   if (!paused.rows.length) return 0;
   await declareStageDPlacementWriter(tx);
+  // Host readiness must not prevent a quiescent owner from yielding the pool and attachment.
+  await requeueLockedBoundLaunches(tx, paused.rows.filter((row) => row.bound).map((row) => row.intent_id), "launch_capacity_wait");
   const assignmentIds = paused.rows.flatMap((row) => row.assignment_id ? [row.assignment_id] : []);
   if (assignmentIds.length) {
     await tx.delete(executionHostSlotReservations)

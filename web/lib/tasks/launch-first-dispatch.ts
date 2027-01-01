@@ -8,7 +8,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
-import { isAutomaticTaskLaunchDrain } from "./launch-capacity";
+import { isAutomaticTaskLaunchDrain, requeueLockedBoundLaunches } from "./launch-capacity";
 import {
   assertFrozenTaskAgentCurrent,
   assertFrozenTaskAgentRepository,
@@ -242,19 +242,7 @@ export async function prepareTaskLaunchFirstDispatch(
 
       if (modelEffects.rows.length) throw launchRefusal("launch_worker_fenced");
       await validateCurrent(tx, current.intent);
-      const [queued] = await tx
-        .update(taskLaunchIntents)
-        .set({
-          state: "queued",
-          stateVersion: current.intent.stateVersion + 1,
-          reason,
-          dueAt: sql`clock_timestamp()+interval '1 second'`,
-          updatedAt: sql`clock_timestamp()`,
-        })
-        .where(eq(taskLaunchIntents.id, current.intent.id))
-        .returning();
-
-      await emitTaskLaunchChanged(tx, queued, { type: "system", id: null });
+      await requeueLockedBoundLaunches(tx, [current.intent.id], reason);
       log.info(
         {
           intentId: current.intent.id,
