@@ -180,7 +180,7 @@ export async function taskLaunchOptionsSnapshot(
   const targetResolution = await resolveAssignedTaskLaunchSelection(
     db,
     row.task,
-    selection,
+    { ...selection, placement: agentPlacement?.placement },
     {
       placementPolicy: agentPlacement?.placement,
       helperAuxiliary: viewer?.helperAuxiliary,
@@ -256,7 +256,7 @@ export async function taskLaunchOptionsSnapshot(
       ...(source.snapshot.branchBase ? { baseBranch: source.snapshot.branchBase } : {}),
     };
     const request = useVersionedPlacement
-      ? { ...selection, placement: agentPlacement.placement }
+      ? selection
       : await serverTaskLaunchRequest(db, source, selection);
 
     const settings = await resolveServerFlowLaunchSettings(
@@ -287,6 +287,7 @@ export async function taskLaunchOptionsSnapshot(
   const state = await taskLaunchPreviewState(db, row.task.id, purpose);
   const runners = await loadProjectRunnerCatalog(db, row.project, {
     executionHostId: effectiveSelection.executionHostId,
+    placement: effectiveSelection.placement,
   });
   const executionHostOptions = useVersionedPlacement
     ? await previewDirectLaunchChoices(db, row.project)
@@ -323,10 +324,7 @@ export async function taskLaunchOptionsSnapshot(
       ? await taskLaunchV2Preview(
           db,
           effectiveSelection.taskId,
-          {
-            ...effectiveSelection,
-            placement: agentPlacement.placement,
-          },
+          effectiveSelection,
           { helperAuxiliary: viewer?.helperAuxiliary },
         )
       : null;

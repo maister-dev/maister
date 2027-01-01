@@ -896,6 +896,16 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   if (branchContinuation && (!predecessor || selection.relaunchOfRunId !== branchContinuation.predecessor.runId))
     throw launchRefusal("launch_settings_changed");
   const reportPolicy = { strategy: "merge", push: "never", trigger: "manual" } as const;
+  // Reports inherit branch context, but an explicit Git effect cannot be fulfilled.
+  const requestedPolicy = selection.deliveryPolicy;
+
+  if (
+    isNonCodeReport && requestedPolicy &&
+    (requestedPolicy.strategy !== reportPolicy.strategy ||
+      requestedPolicy.push !== reportPolicy.push ||
+      requestedPolicy.trigger !== reportPolicy.trigger)
+  )
+    throw launchRefusal("delivery_policy_inconsistent", "PRECONDITION");
   const layeredDelivery = resolveLayeredDeliveryPolicy({
     projectDefault: project.deliveryPolicyDefault,
     projectPromotionMode: project.promotionMode,
@@ -934,9 +944,6 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   const targetBranch = deliveryPolicy.targetBranch;
   const executionPolicy =
     selection.executionPolicy ?? resolveAgentContextExecutionPolicy(runtime);
-
-  if (deliveryPolicy.strategy === "publish_branch" && workspace !== "worktree")
-    throw launchRefusal("launch_agent_target_unsupported", "PRECONDITION");
 
   const autoPromote = branchContinuation
     ? false

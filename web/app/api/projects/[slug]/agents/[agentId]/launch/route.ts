@@ -258,6 +258,7 @@ export async function POST(
       err instanceof MaisterError &&
       typeof err.details?.reason === "string" &&
       (err.details.reason.startsWith("launch_") ||
+        err.details.reason === "delivery_policy_inconsistent" ||
         isIsolationLaunchReason(err.details.reason))
     )
       return taskLaunchErrorResponse(err);

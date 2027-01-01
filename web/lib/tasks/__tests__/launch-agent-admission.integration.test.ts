@@ -1566,6 +1566,25 @@ async function attachReportAgent(workspace: "none" | "repo_read", sourceBranch =
   return link;
 }
 
+it.each(["none", "repo_read"] as const)("refuses explicit Git delivery on a %s helper before reserving work", async (workspace) => {
+  const { db } = database;
+  const { agentId, ...body } = await request(workspace);
+  const deliveryPolicy = {
+    strategy: "publish_branch", push: "on_success", trigger: "auto_on_ready", targetBranch: null,
+  } as const;
+  const response = await submitProjectAgent(agentId, { ...body, deliveryPolicy });
+
+  expect(response.status).toBe(422);
+  expect(await response.json()).toMatchObject({ details: { reason: "delivery_policy_inconsistent" } });
+  await expect(taskLaunchOptionsSnapshot(db, fixture.projectId, {
+    agentId, taskId: body.taskId, workspace, deliveryPolicy,
+  }, undefined, { helperAuxiliary: true })).rejects.toMatchObject({
+    details: { reason: "delivery_policy_inconsistent" },
+  });
+  expect(await db.$count(taskLaunchRequests, eq(taskLaunchRequests.taskId, body.taskId))).toBe(0);
+  expect(await db.$count(taskLaunchIntents, eq(taskLaunchIntents.taskId, body.taskId))).toBe(0);
+});
+
 it("preserves the publication selected for a writable helper on a report attachment", async () => {
   const { db } = database;
   const { taskId } = await request("none");
@@ -1788,6 +1807,62 @@ it("keeps assigned reports manual under an automatic project merge policy", asyn
   } finally {
     await database.db.update(projects).set({ deliveryPolicyDefault: project.deliveryPolicyDefault })
       .where(eq(projects.id, fixture.projectId));
+  }
+});
+
+it("keeps outbound helper placement through detailed preview and admission with an unknown local runner", async () => {
+  const { db } = database;
+  const { taskId, agentId, runnerId } = await request("worktree");
+  await using resources = new AsyncDisposableStack();
+  const pair = await enableOutboundPlacement(resources, []);
+  const [runner] = await db.select().from(platformAcpRunners).where(eq(platformAcpRunners.id, runnerId));
+  resources.defer(async () => {
+    await db.update(platformAcpRunners).set({ readinessStatus: runner.readinessStatus }).where(eq(platformAcpRunners.id, runnerId));
+  });
+  await db.update(platformAcpRunners).set({ readinessStatus: "Unknown" }).where(eq(platformAcpRunners.id, runnerId));
+  await db.update(projects).set({ executionHostAutoPlacement: false }).where(eq(projects.id, fixture.projectId));
+  const selection = { taskId, agentId, runnerId, workspace: "worktree" } as const;
+  const principal = await interactiveTaskLaunchPrincipal();
+
+  for (const placement of [{ kind: "pinned", executionHostId: pair.hostId }, { kind: "anyEligible" }] as const) {
+    const query = new URLSearchParams({
+      ...selection, helper: "1", placement: placement.kind,
+      ...(placement.kind === "pinned" ? { executionHostId: placement.executionHostId } : {}),
+    });
+    const preview = async (accept: string) => {
+      const response = await taskLaunchOptions(new Request(`https://maister.test/api/task-launch-intents/options?${query}`, {
+        headers: { Accept: accept },
+      }));
+      const body = await response.json();
+
+      expect(response.status, body.details?.reason).toBe(200);
+      return body;
+    };
+    const compact = await preview(TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE);
+    const details = await preview(`${TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE}, application/json`);
+
+    expect(compact.placement).toEqual(placement);
+    expect(details).toMatchObject({
+      placementV2: placement, settingsToken: compact.settingsToken, taskRevision: compact.taskRevision,
+      target: { runnerIds: [runnerId], runners: expect.arrayContaining([expect.objectContaining({ id: runnerId })]) },
+    });
+    const receipt = await acceptVersionedInteractiveHelperTaskLaunch(db, principal, {
+      ...selection, placement, expectedTaskRevision: details.taskRevision, expectedSettingsToken: details.settingsToken,
+    }, randomUUID());
+
+    expect(receipt).toMatchObject({ kind: "pendingSource", placement });
+    if (placement.kind === "pinned") {
+      await cancelVersionedInteractiveTaskLaunch(db, principal, receipt.requestId, receipt.stateVersion, randomUUID());
+      continue;
+    }
+    await reconcilePendingTaskLaunchSources(db);
+    const bound = await prepareTaskLaunchIntent(db, receipt.requestId);
+
+    if (!bound.runId) throw new Error(`Outbound helper did not bind: ${bound.reason}`);
+    await assertRemotePromptAcknowledged(bound.runId, pair);
+    const [intent] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, receipt.requestId));
+
+    expect(intent.preparationIdentity).toMatchObject({ executionHostId: pair.hostId });
   }
 });
 

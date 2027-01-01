@@ -6160,6 +6160,9 @@ paths:
                     Direct launches use placement to choose a standalone agent host.
                     Taskless Flow agents use project placement. Task helpers with a preview
                     may supply a delivery policy and either executionHostId or placement.
+                    For non-writing helpers the only compatible explicit policy is
+                    merge with manual trigger and never push. Inherited publication
+                    defaults do not change a report into a Git delivery.
                   oneOf:
                     - not:
                         anyOf:
@@ -6222,7 +6225,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
         "422":
-          description: Invalid body or route parameter encoding (`CONFIG`).
+          description: Invalid body or route parameter encoding (`CONFIG`), or an incompatible explicit report delivery policy (`PRECONDITION`, `delivery_policy_inconsistent`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/MaisterErrorBody" }
@@ -25337,6 +25340,8 @@ paths:
         selected purpose. An explicit agent on a task without an assigned agent
         is auxiliary even when helper is omitted. JSON previews report a
         reservation for the other purpose as competingLaunch without its receipt.
+        Both detailed and lifecycle helper previews use the requested placement
+        when selecting eligible runners and computing the settings token.
       security:
         - sessionCookie: []
       parameters:
