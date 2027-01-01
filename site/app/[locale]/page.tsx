@@ -128,6 +128,10 @@ export default async function LandingPage({
     {
       links: [
         {
+          href: localizedDocsUrl(locale, "guides/project-agent-conversations"),
+          label: content.footer.platform.conversations,
+        },
+        {
           href: localizedDocsUrl(locale, "concepts/project-brain-and-agents"),
           label: content.footer.platform.agents,
         },
