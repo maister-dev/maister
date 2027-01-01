@@ -12,7 +12,10 @@ import { reviveWorktreeForWorkspace } from "@/lib/runs/revive-worktree";
 import { markReopenFromDone } from "@/lib/runs/state-transitions";
 import { ownsTaskTargetRevision } from "@/lib/tasks/completion-evidence";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
-import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
+import {
+  lockTaskLaunchProject,
+  lockTaskLaunchReservation,
+} from "@/lib/tasks/launch-locks";
 import {
   acceptedCorrectionSql,
   findCompetingOrdinaryReservation,
@@ -259,7 +262,8 @@ export async function reopenRun(args: {
 
   try {
     await db.transaction(async (tx: Db) => {
-      // Match promotion, policy changes and retention before locking the Run.
+      // Canonical lock order: projects -> lockTaskLaunchReservation -> workspaces -> runs.
+      if (run.projectId) await lockTaskLaunchProject(tx, run.projectId);
       if (run.taskId) await lockTaskLaunchReservation(tx, run.taskId);
 
       const [live] = await tx

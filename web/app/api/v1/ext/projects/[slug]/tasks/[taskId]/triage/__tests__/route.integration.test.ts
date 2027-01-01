@@ -16,8 +16,7 @@ import {
   revokeAgentProjectTokens,
 } from "@/lib/agents/tokens";
 import * as schemaModule from "@/lib/db/schema";
-import { createTask } from "@/lib/services/tasks";
-import { updateTaskVerdict } from "@/lib/services/triage";
+import { createTask, updateTask } from "@/lib/services/tasks";
 import { issueToken } from "@/lib/tokens/issue";
 import {
   startMainPostgresTestDb,
@@ -530,11 +529,10 @@ describe("POST /api/v1/ext/.../triage — enqueue + D9 (ADR-112)", () => {
 
   it("rechecks a legacy task's Flow after a concurrent clear during enqueue", async () => {
     const taskId = await freshTask();
-    const target = { taskId, projectId: fx.projectId };
-    await updateTaskVerdict({ ...target, patch: { flowId: fx.flowId } }, testDatabase.db);
+    await updateTask(taskId, fx.projectId, { flowId: fx.flowId }, testDatabase.db);
     const body = new ReadableStream<Uint8Array>({
       async pull(controller) {
-        await updateTaskVerdict({ ...target, patch: { flowId: null } }, testDatabase.db);
+        await updateTask(taskId, fx.projectId, { flowId: null }, testDatabase.db);
         controller.enqueue(new TextEncoder().encode(JSON.stringify({ enqueue: true })));
         controller.close();
       },

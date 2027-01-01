@@ -2,11 +2,23 @@ import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors-core";
 import { flowManifestIncompatibilityDetails } from "@/lib/flows/manifest-parser";
+import {
+  actorForUserId,
+  recordTaskTargetActivity,
+} from "@/lib/social/activity";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -979,15 +991,30 @@ describe("dispatchScheduleNow", () => {
       enabled: true,
       taskParticipation: "manual",
     });
-    await db
-      .update(schema.tasks)
-      .set({
-        flowId: null,
-        assignedAgentLinkId: linkId,
-        targetRevision: 1,
-        targetSource: "explicit",
-      })
-      .where(eq(schema.tasks.id, seed.taskId));
+    await db.transaction(async (tx) => {
+      await tx
+        .update(schema.tasks)
+        .set({
+          flowId: null,
+          assignedAgentLinkId: linkId,
+          targetRevision: 1,
+          targetSource: "explicit",
+        })
+        .where(eq(schema.tasks.id, seed.taskId));
+      await recordTaskTargetActivity(tx, {
+        projectId: seed.projectId,
+        taskId: seed.taskId,
+        actor: actorForUserId(seed.userId),
+        payload: {
+          previousTarget: { kind: "flow", flowId: seed.flowId },
+          nextTarget: { kind: "agent", attachmentId: linkId },
+          previousTargetRevision: 0,
+          nextTargetRevision: 1,
+          targetSource: "explicit",
+          viaLegacyFlowId: false,
+        },
+      });
+    });
 
     const launch = launchStub();
     const summary = await dispatch.dispatchDueSchedules({ launch });

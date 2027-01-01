@@ -6,8 +6,10 @@ import { z } from "zod";
 
 import { taskMutationStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError } from "@/lib/errors";
 import { readOptionalBoundedJson } from "@/lib/http/bounded-json";
+import { getProjectBySlug } from "@/lib/queries/project";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { sendTaskToTriage } from "@/lib/services/triage";
 import { resolveProjectTaskByNumber } from "@/lib/social/task-lookup";
@@ -55,13 +57,19 @@ export async function POST(
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
 
-    const resolved = await resolveProjectTaskByNumber(slug, taskNumber);
+    const project = await getProjectBySlug(slug);
 
-    if (!resolved) {
+    if (!project) {
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
 
-    await requireProjectAction(resolved.project.id, "editTask");
+    await requireProjectAction(project.id, "editTask");
+
+    const resolved = await resolveProjectTaskByNumber(slug, taskNumber);
+
+    if (resolved?.project.id !== project.id) {
+      return NextResponse.json({ message: "not found" }, { status: 404 });
+    }
 
     const parsed = bodySchema.safeParse(
       await readOptionalBoundedJson(req, 4096),
@@ -127,9 +135,10 @@ export async function POST(
         { status: taskMutationStatus(err) },
       );
     }
-    const message = err instanceof Error ? err.message : String(err);
-
-    log.error({ slug, err: message }, "send-to-triage unhandled error");
+    log.error(
+      { slug, ...queryErrorDiagnostics(err) },
+      "send-to-triage unhandled error",
+    );
 
     return NextResponse.json(
       { code: "CRASH", message: "internal error" },

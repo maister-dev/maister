@@ -98,7 +98,10 @@ import { addTaskRelation } from "@/lib/social/relations";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
 import { insertAssignedTask } from "@/test-support/assigned-task";
 import { qualificationFixture } from "@/test-support/task-qualification";
-import { countLiveAutoFlowRuns } from "@/lib/scheduler/c2-eligibility";
+import {
+  countLiveAutoFlowRuns,
+  loadC2CandidateRows,
+} from "@/lib/scheduler/c2-eligibility";
 import {
   acceptedTaskLaunchExecution,
   assertFrozenTaskLaunchCurrent,
@@ -1536,6 +1539,80 @@ it("LA07 releases a pre-dispatch capacity reservation and later reuses the same 
   } finally {
     vi.unstubAllEnvs();
   }
+});
+
+it("does not rearm a cancelled automatic launch through inline Flow changes", async () => {
+  const db = database.db;
+  const row = await task();
+  const otherFlow = await reviewFlow();
+  const principal = await interactiveTaskLaunchPrincipal();
+  const qualification = await prepareTaskQualification(db, {
+    projectId: fixture.projectId,
+    taskId: row.id,
+    author: { kind: "user", identity: fixture.userId, userId: fixture.userId },
+    request: {
+      requestKey: randomUUID(),
+      expectedInputRevision: 1,
+      expectedQualificationRevision: null,
+      qualification: qualificationFixture(),
+      routing: { targetKind: "flow", flowId: fixture.flowId, enqueue: true },
+    },
+  });
+  const published = await db.transaction(qualification.apply);
+  const candidates = async () =>
+    (await loadC2CandidateRows(db, "flow")).map(({ taskId }) => taskId);
+  const cancel = async (intentId: string) => {
+    const [intent] = await db
+      .select()
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, intentId));
+
+    await cancelInteractiveTaskLaunch(
+      db,
+      principal,
+      intentId,
+      { expectedStateVersion: intent.stateVersion },
+      randomUUID(),
+    );
+  };
+
+  expect(await candidates()).toContain(row.id);
+  const automatic = await enqueueQualifiedAutomaticTaskLaunch(db, row.id);
+
+  expect(automatic).toMatchObject({ state: "queued", runId: null });
+  await cancel(automatic!.intentId);
+  expect(await candidates()).not.toContain(row.id);
+  for (const flowId of [otherFlow, fixture.flowId]) {
+    const [current] = await db.select().from(tasks).where(eq(tasks.id, row.id));
+    const manual = await acceptInteractiveTaskLaunch(
+      db,
+      principal,
+      {
+        taskId: row.id,
+        expectedTaskRevision: current.revision,
+        flowId,
+        expectedSettingsToken: await taskLaunchSettingsToken(db, row.id, {
+          flowId,
+        }),
+      },
+      randomUUID(),
+    );
+
+    await cancel(manual.intentId);
+  }
+  expect(await candidates()).not.toContain(row.id);
+  expect(await enqueueQualifiedAutomaticTaskLaunch(db, row.id)).toBeNull();
+  const [current] = await db.select().from(tasks).where(eq(tasks.id, row.id));
+
+  expect(current).toMatchObject({
+    flowId: fixture.flowId,
+    targetRevision: row.targetRevision + 2,
+    currentQualificationId: published.qualificationId,
+    launchMode: null,
+    launchArmedAt: null,
+    queueClaimedAt: null,
+    triageStatus: null,
+  });
 });
 
 it("LA03/09 preserves automatic origin limits in C1 while manual work uses reserved headroom", async () => {

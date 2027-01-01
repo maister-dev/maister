@@ -81,11 +81,23 @@ const putBodySchema = z
 
 function errorResponse(err: unknown, slug: string): NextResponse {
   if (isMaisterError(err)) {
-    if (err.code === "UNAUTHORIZED")
+    if (err.code === "UNAUTHORIZED") {
+      if (err.details?.reason === "launch_interactive_origin_required") {
+        return NextResponse.json(
+          {
+            code: err.code,
+            message: err.message,
+            details: { reason: "launch_interactive_origin_required" },
+          },
+          { status: 403 },
+        );
+      }
+
       return NextResponse.json(
         { code: err.code, message: "Project access denied" },
         { status: 403 },
       );
+    }
     return NextResponse.json(
       { code: err.code, message: err.message, details: err.details },
       { status: taskEditStatus(err) },

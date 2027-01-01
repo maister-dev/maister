@@ -20,14 +20,18 @@ import { addProjectMember, seedActiveUser } from "@/test-support/librarian-seed"
 import { GET as launchOptions } from "@/app/api/runs/launch-options/route";
 import { GET as helperOptions } from "@/app/api/task-launch-intents/options/route";
 import { readBindingImpact } from "@/lib/agents/binding-review";
-import { attachAgent, updateAgentLink } from "@/lib/agents/project-links";
+import { attachAgent, detachAgent, updateAgentLink } from "@/lib/agents/project-links";
 import { registerPackageAgents } from "@/lib/agents/registry";
 import { listAvailableProjectPackageSkills } from "@/lib/capabilities/selected-skills";
 import * as fullSchema from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import type { Db } from "@/lib/execution-host/db";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
-import { attachPackage, installPackageRevision } from "@/lib/packages/attach";
+import {
+  attachPackage,
+  detachPackage,
+  installPackageRevision,
+} from "@/lib/packages/attach";
 import { getBoardData } from "@/lib/queries/board";
 import { listProjectTaskTargets } from "@/lib/queries/project-catalog";
 import { getWorkTable } from "@/lib/queries/work-table";
@@ -42,6 +46,11 @@ import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt"
 import { clearC2Claim, countLiveAutoFlowRuns, loadC2CandidateRows } from "@/lib/scheduler/c2-eligibility";
 import { claimNextPromotionInTx } from "@/lib/scheduler/promotion-claim";
 import { createTask, updateTask } from "@/lib/services/tasks";
+import {
+  completeTaskFromConfirmedMerge,
+  completeTaskInTransaction,
+} from "@/lib/services/task-completion";
+import { reopenRun } from "@/lib/runs/reopen";
 import {
   applyTriageFlag,
   applyTriageVerdict,
@@ -77,7 +86,10 @@ import {
   versionedLaunchPayloadDigest,
 } from "@/lib/tasks/launch-v2";
 import { canonicalSelectedSkillPins, taskAgentAttachmentDigest } from "@/lib/tasks/agent-attachment-digest";
-import { AGENT_TASK_CONTRACT_SHA256 } from "@/lib/run-results/agent-task-schema";
+import {
+  AGENT_TASK_CONTRACT_SHA256,
+  buildAgentTaskContract,
+} from "@/lib/run-results/agent-task-schema";
 import { pendingLaunchEnvelope } from "@/lib/tasks/launch-placement-policy";
 import { buildTaskLaunchExecutionWitness } from "@/lib/tasks/launch-target-assignment";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
@@ -102,6 +114,12 @@ import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import {
+  bindTaskIntent,
+  insertDirectPrimaryAgentRun,
+  seedPreparingTaskIntent,
+  withTaskLaunchTransaction,
+} from "@/test-support/primary-task-launch";
 import { qualificationFixture } from "@/test-support/task-qualification";
 import { seedTaskLaunchFixture, seedTaskLaunchFlow } from "@/test-support/task-launch-admission";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
@@ -1682,7 +1700,7 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     return receipt.requestId;
   }
 
-  it("counts urgent automatic work before and after acceptance, leaving an unrelated free attachment usable", async () => {
+  it("counts urgent automatic work before and after acceptance, leaving an unrelated free attachment usable (DTA-12)", async () => {
     const client: Db = testDatabase.db;
     const peer = await seedAutomaticAgentFixture({ edgeDrain: true });
     const fixture = await seedAutomaticQueue();
@@ -1704,6 +1722,19 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     });
     const deferred = { allowed: false, reason: "higher_priority_waiting" };
     await expect(gate(1)).resolves.toEqual(deferred);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+    await expect(gate(2)).resolves.toEqual(deferred);
+    const [host] = await client.select().from(fullSchema.executionHosts)
+      .where(eq(fullSchema.executionHosts.id, supervisor.host.id));
+    // The retained resume still fits, but this supervisor cannot launch the fresh task's runner.
+    await client.update(fullSchema.executionHosts).set({
+      capabilities: { ...host.capabilities, directProjectRunners: { checkedAt: new Date().toISOString(), revisions: {} } },
+    }).where(eq(fullSchema.executionHosts.id, host.id));
+    await expect(gate(2)).resolves.toEqual({ allowed: true });
+    await client.update(fullSchema.executionHosts).set({ capabilities: host.capabilities })
+      .where(eq(fullSchema.executionHosts.id, host.id));
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "2");
+    await expect(gate(2)).resolves.toEqual({ allowed: true });
     const accepted = await acceptAutomatic(taskId);
     cleanup.defer(() => cancelV2(accepted));
     await expect(gate(1)).resolves.toEqual(deferred);
@@ -2206,5 +2237,487 @@ describe("joint authorization gate for automatic direct-agent work", () => {
     expect(await requestTaskRequalificationIfCurrent(client, {
       ...witness, attemptNumber: newAttempt,
     })).toBe(true);
+  });
+
+  describe("Batch 3 canonical lock-order deadlock-freedom (2-connection races)", () => {
+    function assertNoDeadlock(results: readonly PromiseSettledResult<unknown>[]) {
+      for (const result of results) {
+        if (result.status === "rejected") {
+          const err = result.reason as { code?: string; cause?: { code?: string } };
+
+          expect(err?.code).not.toBe("40P01");
+          expect(err?.cause?.code).not.toBe("40P01");
+        }
+      }
+    }
+
+    it.each([
+      ["detachAgent", "claimTaskLaunchIntent"],
+      ["claimTaskLaunchIntent", "detachAgent"],
+      ["detachAgent", "completeTaskInTransaction"],
+      ["completeTaskInTransaction", "detachAgent"],
+      ["detachAgent", "updateTask"],
+      ["updateTask", "detachAgent"],
+    ] as const)(
+      "races %s before %s on an assigned task without 40P01 deadlock",
+      async (first, second) => {
+        const client: Db = testDatabase.db;
+        const { projectId, agentId, linkId } = await seedAutomaticAgentFixture({
+          edgeDrain: true,
+          allowAgentAutoLaunch: true,
+        });
+        const { taskId } = await createTask(
+          {
+            title: "Detach race",
+            prompt: "Verify canonical lock order",
+            executionTarget: { kind: "agent", attachmentId: linkId },
+          },
+          { projectId, actorUserId: userId },
+          client,
+        );
+        const [task] = await client
+          .select()
+          .from(fullSchema.tasks)
+          .where(eq(fullSchema.tasks.id, taskId));
+        const review = (await readBindingImpact(client, { projectId, agentId }))
+          .guard;
+
+        let queuedIntentId: string | null = null;
+
+        if (
+          first === "claimTaskLaunchIntent" ||
+          second === "claimTaskLaunchIntent"
+        ) {
+          const principal = await interactiveTaskLaunchPrincipal();
+          const expectedSettingsToken = await taskLaunchSettingsToken(
+            client,
+            taskId,
+          );
+          const accepted = await acceptInteractiveTaskLaunch(
+            client,
+            principal,
+            {
+              taskId,
+              expectedSettingsToken,
+              expectedTaskRevision: task.revision,
+              expectedTargetRevision: task.targetRevision,
+            },
+            randomUUID(),
+          );
+
+          queuedIntentId = accepted.intentId;
+        }
+
+        const writers = {
+          detachAgent: () =>
+            detachAgent(
+              {
+                projectId,
+                agentId,
+                review,
+                clearAssignedTasks: true,
+                actorUserId: userId,
+              },
+              client,
+            ),
+          claimTaskLaunchIntent: async () => {
+            if (!queuedIntentId) throw new Error("Missing queued intent");
+
+            return claimTaskLaunchIntent(client, queuedIntentId);
+          },
+          completeTaskInTransaction: () =>
+            client.transaction((tx) =>
+              completeTaskInTransaction(
+                taskId,
+                projectId,
+                { actor: { type: "system", id: null } },
+                tx,
+              ),
+            ),
+          updateTask: () =>
+            updateTask(taskId, projectId, { priority: "urgent" }, client),
+        };
+
+        const results = await raceInLockOrder<unknown>(
+          testDatabase.pool,
+          "SELECT id FROM projects WHERE id=$1 FOR UPDATE",
+          [projectId],
+          [writers[first], writers[second]],
+        );
+
+        assertNoDeadlock(results);
+      },
+      30_000,
+    );
+
+    it.each([
+      ["settingsDisarm", "reopenRun"],
+      ["reopenRun", "settingsDisarm"],
+      ["settingsDisarm", "completeTaskFromConfirmedMerge"],
+      ["completeTaskFromConfirmedMerge", "settingsDisarm"],
+      ["detachPackage", "reopenRun"],
+      ["reopenRun", "detachPackage"],
+      ["detachPackage", "completeTaskFromConfirmedMerge"],
+      ["completeTaskFromConfirmedMerge", "detachPackage"],
+    ] as const)(
+      "races %s before %s without 40P01 deadlock",
+      async (first, second) => {
+        const client: Db = testDatabase.db;
+        const fixture = await seedAutomaticAgentFixture({
+          edgeDrain: true,
+          allowAgentAutoLaunch: true,
+        });
+        const { projectId, agentId, slug, linkId, repoPath } = fixture;
+        const flowId = await seedTaskLaunchFlow(
+          testDatabase,
+          repoPath,
+          projectId,
+        );
+        const [attachment] = await client
+          .select({ id: fullSchema.projectPackageAttachments.id })
+          .from(fullSchema.projectPackageAttachments)
+          .where(eq(fullSchema.projectPackageAttachments.projectId, projectId))
+          .limit(1);
+        const review = (await readBindingImpact(client, { projectId, agentId }))
+          .guard;
+
+        await updateAgentLink(
+          {
+            projectId,
+            agentId,
+            review,
+            patch: { taskParticipation: "automatic" },
+          },
+          client,
+        );
+        const { taskId } = await createTask(
+          { title: "Settings / package lock race", prompt: "Verify lock order" },
+          { projectId, actorUserId: userId },
+          client,
+        );
+        const isPackageCase =
+          first === "detachPackage" || second === "detachPackage";
+        const isReopenCase =
+          first === "reopenRun" || second === "reopenRun";
+        let flowRevisionId: string | null = null;
+        let flowRefId = "g";
+
+        if (isPackageCase) {
+          await testDatabase.pool.query(
+            "UPDATE flows SET package_install_id = $1 WHERE id = $2",
+            [fixture.packageInstallId, flowId],
+          );
+          const [flowRow] = await client
+            .select({
+              enabledRevisionId: fullSchema.flows.enabledRevisionId,
+              flowRefId: fullSchema.flows.flowRefId,
+            })
+            .from(fullSchema.flows)
+            .where(eq(fullSchema.flows.id, flowId));
+
+          flowRevisionId = flowRow?.enabledRevisionId ?? null;
+          flowRefId = flowRow?.flowRefId ?? "g";
+          const qInput = await loadTaskQualificationInput(
+            client,
+            projectId,
+            taskId,
+          );
+          const prepared = await prepareTaskQualification(client, {
+            projectId,
+            taskId,
+            author: { kind: "user", identity: `user:${userId}`, userId },
+            request: {
+              expectedInputRevision: qInput.inputRevision,
+              expectedQualificationRevision:
+                qInput.currentQualificationRevision,
+              requestKey: randomUUID(),
+              qualification: qualificationFixture(),
+              routing: {
+                targetKind: "flow",
+                flowId,
+                enqueue: false,
+              },
+            },
+          });
+
+          await client.transaction(async (tx) => prepared.apply(tx));
+        } else {
+          await submitAgentQualification({
+            projectId,
+            linkId,
+            taskId,
+            expectedLinkRevision: await readLinkRevision(linkId),
+            enqueue: true,
+          });
+        }
+
+        const [qualifiedTask] = await client
+          .select()
+          .from(fullSchema.tasks)
+          .where(eq(fullSchema.tasks.id, taskId));
+        const runId = randomUUID();
+        const workspaceId = randomUUID();
+        const branch = `maister/race-${runId.slice(0, 8)}`;
+        const worktreePath = path.join(tempRoot, `wt-${runId.slice(0, 8)}`);
+
+        if (isPackageCase) {
+          const intentId = randomUUID();
+          const digest = "d".repeat(64);
+          const witness = {
+            version: 1,
+            role: "primary",
+            targetKind: "flow",
+            flowId,
+            attachmentId: null,
+            targetRevision: qualifiedTask.targetRevision,
+            inputRevision: qualifiedTask.qualificationInputRevision,
+            attachmentDigest: null,
+            resultContractSha256: null,
+            predecessorRunId: null,
+          };
+          const inputSnapshot = {
+            version: 2,
+            projectId,
+            taskId,
+            number: qualifiedTask.number,
+            title: qualifiedTask.title,
+            prompt: qualifiedTask.prompt,
+            statementRevision: null,
+            sourceVersion: null,
+            target: "main",
+            deliveryTarget: "main",
+            clarifications: [],
+          };
+          const settingsSnapshot = {
+            version: 2,
+            kind: "flow",
+            flowId,
+            flowRefId,
+            flowRevisionId: flowRevisionId!,
+            packageInstallId: fixture.packageInstallId,
+            agentId: null,
+            definitionSha256: null,
+            workspace: "worktree",
+            baseBranch: "main",
+            baseCommit: fixture.baseSha,
+            targetBranch: "main",
+            promotionMode: "pull_request",
+            capabilityResolutionDigest: digest,
+            resolvedCapabilitySet: {
+              flowRevisionId: flowRevisionId!,
+              capabilities: [],
+              mcps: [],
+            },
+            taskSettingsDigest: digest,
+            resolutionToken: digest,
+            sessions: [
+              {
+                sessionName: "default",
+                runnerId: fixture.runnerId,
+                runnerSnapshot: {
+                  id: fixture.runnerId,
+                  adapter: "claude",
+                  capabilityAgent: "claude",
+                  model: "claude-sonnet-4-6",
+                },
+                runnerConfigDigest: digest,
+              },
+            ],
+            autoPromote: false,
+            executionPolicy: { preset: "supervised" },
+            deliveryPolicy: {
+              strategy: "pull_request",
+              push: "never",
+              trigger: "manual",
+            },
+          };
+          const preparationIdentity = {
+            version: 1,
+            runId,
+            taskAttemptNumber: 1,
+            branch,
+            parentRepoPath: repoPath,
+            worktreePath,
+            resourceId: digest,
+            incarnationId: randomUUID(),
+            baseCommit: fixture.baseSha,
+            inputDigest: digest,
+            settingsDigest: digest,
+          };
+          const taskAdmissionSnapshot = {
+            version: 2,
+            policyVersion: 2,
+            mode: "manual",
+            basis: "manual",
+            intentId,
+            inputRevision: qualifiedTask.qualificationInputRevision,
+            qualificationId: null,
+            qualificationRevision: null,
+            evidenceTarget: "main",
+            evidenceSha: fixture.baseSha,
+            parent: null,
+          };
+
+          await withTaskLaunchTransaction(testDatabase.pool, async (pgClient) => {
+            await seedPreparingTaskIntent(pgClient, {
+              intentId,
+              userId,
+              requestKey: `rk-${runId}`,
+              taskRevision: qualifiedTask.revision,
+              digest,
+              inputSnapshot,
+              settingsSnapshot,
+              witness,
+              preparationIdentity,
+            });
+            for (const phase of [
+              "checkout_ready",
+              "materializing",
+              "materialized",
+            ]) {
+              await pgClient.query(
+                `UPDATE task_launch_intents SET preparation_phase = $2 WHERE id = $1`,
+                [intentId, phase],
+              );
+            }
+            await pgClient.query(
+              `INSERT INTO runs (
+                 id, run_kind, project_id, task_id, flow_id, flow_revision_id,
+                 status, flow_version, flow_revision, resolved_capability_set,
+                 task_launch_intent_id, task_admission_snapshot,
+                 execution_role, primary_attempt_number, execution_witness,
+                 execution_policy, launched_at, started_at, ended_at
+               ) VALUES (
+                 $1, 'flow', $2, $3, $4, $5,
+                 'Pending', '1.0.0', 'manual', $6::jsonb,
+                 $7, $8::jsonb,
+                 'primary', 1, $9::jsonb,
+                 '{"preset":"supervised"}'::jsonb, now(), now(), now()
+               )`,
+              [
+                runId,
+                projectId,
+                taskId,
+                flowId,
+                flowRevisionId,
+                JSON.stringify(settingsSnapshot.resolvedCapabilitySet),
+                intentId,
+                JSON.stringify(taskAdmissionSnapshot),
+                JSON.stringify(witness),
+              ],
+            );
+            await bindTaskIntent(pgClient, intentId, runId);
+            await pgClient.query(
+              `UPDATE runs SET status = 'Done', ended_at = now() WHERE id = $1`,
+              [runId],
+            );
+            await pgClient.query(
+              `UPDATE task_launch_intents
+                  SET state = 'settled', state_version = 4, terminal_outcome = 'Done'
+                WHERE id = $1`,
+              [intentId],
+            );
+          });
+        } else {
+          await insertDirectPrimaryAgentRun(testDatabase.pool, {
+            status: "Done",
+            projectId,
+            slug,
+            taskId,
+            taskNumber: qualifiedTask.number,
+            targetRevision: qualifiedTask.targetRevision,
+            linkId,
+            agentId,
+            runnerId: fixture.runnerId,
+            userId,
+            workspace: "worktree",
+            deliveryPolicySnapshot: {
+              strategy: "pull_request",
+              push: "on_success",
+              trigger: "manual",
+              targetBranch: "main",
+              resolvesTask: true,
+              deliveryObligation: "code_delivery",
+            },
+            contract: buildAgentTaskContract(),
+            contractSha256: AGENT_TASK_CONTRACT_SHA256,
+            runId,
+          });
+          await testDatabase.pool.query(
+            `UPDATE task_launch_intents
+                SET state = 'settled', state_version = 4, terminal_outcome = 'Done'
+              WHERE run_id = $1`,
+            [runId],
+          );
+        }
+        await client.insert(fullSchema.workspaces).values({
+          id: workspaceId,
+          runId,
+          projectId,
+          branch,
+          targetBranch: "main",
+          worktreePath,
+          parentRepoPath: repoPath,
+          prState: isReopenCase ? "open" : "merged",
+          promotionState: "done",
+        });
+
+        const writers = {
+          settingsDisarm: async () => {
+            const res = await patchSettings(
+              new NextRequest(
+                `http://localhost/api/projects/${slug}/settings`,
+                {
+                  method: "PATCH",
+                  headers: {
+                    "Content-Type": "application/json",
+                    origin: new URL(
+                      process.env.AUTH_URL || "http://localhost",
+                    ).origin,
+                  },
+                  body: JSON.stringify({
+                    taskQueueSettings: {
+                      edgeDrain: true,
+                      allowAgentAutoLaunch: false,
+                    },
+                  }),
+                },
+              ),
+              { params: Promise.resolve({ slug }) },
+            );
+
+            expect(res.status).toBe(200);
+          },
+          detachPackage: () =>
+            detachPackage({
+              projectId,
+              attachmentId: attachment.id,
+              actorUserId: userId,
+              workspaceRoot: tempRoot,
+              db: client,
+            }),
+          reopenRun: () =>
+            reopenRun({
+              runId,
+              actor: { type: "user", id: userId },
+              db: client,
+            }),
+          completeTaskFromConfirmedMerge: () =>
+            client.transaction((tx) =>
+              completeTaskFromConfirmedMerge(taskId, runId, tx),
+            ),
+        };
+
+        const results = await raceInLockOrder<unknown>(
+          testDatabase.pool,
+          "SELECT id FROM projects WHERE id=$1 FOR UPDATE",
+          [projectId],
+          [writers[first], writers[second]],
+        );
+
+        assertNoDeadlock(results);
+      },
+      30_000,
+    );
   });
 });

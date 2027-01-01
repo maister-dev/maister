@@ -86,6 +86,6 @@ export async function activeTaskLaunches(
       ),
     ));
 
-  log.debug({ tasks: taskIds.length, reservations: rows.length }, "[FIX:V26] read active task reservations");
+  log.debug({ tasks: taskIds.length, reservations: rows.length }, "read active task reservations");
   return new Map(rows.map(({ taskId, ...launch }) => [taskId, launch]));
 }

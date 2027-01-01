@@ -173,6 +173,25 @@ function qualificationRouteDigest(payload: Record<string, unknown>): string {
     .digest("hex");
 }
 
+// Older v2 candidates stored omitted runners as null. Use only their frozen
+// expectation on the same Flow, leaving the original proposal and digest intact.
+function qualifiedFlowRunner(
+  route: Pick<
+    TaskQualificationRouting,
+    "schemaVersion" | "flowId" | "runnerId" | "expected"
+  >,
+): string | null {
+  if (
+    route.schemaVersion === 2 &&
+    route.flowId !== null &&
+    route.flowId === route.expected?.flowId
+  ) {
+    return route.runnerId ?? route.expected.runnerId;
+  }
+
+  return route.runnerId;
+}
+
 async function resolveSubmittedQualificationRouting(
   tx: Db,
   input: Readonly<{
@@ -212,12 +231,16 @@ async function resolveSubmittedQualificationRouting(
   };
 
   if (request.routing !== undefined) {
-    const baseBranchCheck = await validateVerdictRefs(
+    const resolved = await validateVerdictRefs(
       projectId,
-      { baseBranch: request.baseBranch ?? task.baseBranch },
+      {
+        baseBranch: request.baseBranch ?? task.baseBranch,
+        flowId:
+          request.routing.targetKind === "flow" ? request.routing.flowId : undefined,
+      },
       tx,
     );
-    const resolvedBaseBranch = baseBranchCheck.baseBranch ?? null;
+    const resolvedBaseBranch = resolved.baseBranch ?? null;
 
     if (request.routing.targetKind === "none") {
       const routeDigest = qualificationRouteDigest({
@@ -299,36 +322,30 @@ async function resolveSubmittedQualificationRouting(
       };
     }
 
-    // targetKind === "flow"
-    const verdict = await validateVerdictRefs(
-      projectId,
-      {
-        flowId: request.routing.flowId,
-        runnerId: request.routing.runnerId ?? null,
-        baseBranch: resolvedBaseBranch,
-      },
-      tx,
-    );
-    const enqueue = request.routing.enqueue ?? false;
-    const routeDigest = qualificationRouteDigest({
+    // Compare resolved IDs so a Flow ref preserves the same task runner as its UUID.
+    const flowId = resolved.flowId ?? null;
+    const runnerId = qualifiedFlowRunner({
       schemaVersion: 2,
-      targetKind: "flow",
-      flowId: verdict.flowId ?? null,
-      runnerId: verdict.runnerId ?? null,
-      baseBranch: verdict.baseBranch ?? null,
-      enqueue,
+      flowId,
+      runnerId: request.routing.runnerId ?? null,
+      expected,
     });
 
-    return {
+    if (runnerId !== null) await validateVerdictRefs(projectId, { runnerId }, tx);
+    const route = {
       schemaVersion: 2,
       targetKind: "flow",
-      flowId: verdict.flowId ?? null,
+      flowId,
+      runnerId,
+      baseBranch: resolvedBaseBranch,
+      enqueue: request.routing.enqueue ?? false,
+    } as const;
+
+    return {
+      ...route,
       attachmentId: null,
       expectedLinkRevision: null,
-      runnerId: verdict.runnerId ?? null,
-      baseBranch: verdict.baseBranch ?? null,
-      enqueue,
-      routeDigest,
+      routeDigest: qualificationRouteDigest(route),
       expected,
     };
   }
@@ -730,7 +747,7 @@ export async function prepareTaskQualification(
 
         log.debug(
           { taskId: task.id, qualificationId: replay.id, queueEdit: !!queueEdit },
-          "[FIX:Z19] task-qualification-replayed",
+          "task-qualification-replayed",
         );
         return taskQualificationReceipt(replay);
       }
@@ -1163,7 +1180,7 @@ async function acceptTaskQualification(
     : current.assignedAgentLinkId;
   const nextRunnerId = applyRouting
     ? proposesFlow
-      ? proposal.runnerId
+      ? qualifiedFlowRunner(routing)
       : null
     : current.runnerId;
   const previousTargetRevision = Number(current.targetRevision ?? 0);
@@ -1182,17 +1199,22 @@ async function acceptTaskQualification(
       flowId: nextFlowId,
       assignedAgentLinkId: nextAssignedAgentLinkId,
       runnerId: nextRunnerId,
+      ...(applyRouting && (changesTarget || nextRunnerId !== current.runnerId)
+        ? { revision: sql`${tasks.revision} + 1` }
+        : {}),
       ...(applyRouting && changesTarget
         ? {
-            revision: sql`${tasks.revision} + 1`,
             targetRevision: sql`${tasks.targetRevision} + 1`,
             targetSource: "triage" as const,
           }
         : {}),
       ...(consumedConsent ||
-        (current.reassignmentConsent && routing.expected?.triageRound === current.reassignmentConsent.triageRound &&
-          (!ready || sameTarget || proposal.targetKind === "none"))
-        ? { reassignmentConsent: null } : {}),
+        (current.reassignmentConsent &&
+          routing.expected?.triageRound ===
+            current.reassignmentConsent.triageRound &&
+          outcome !== "not_applied_lock_contended")
+        ? { reassignmentConsent: null }
+        : {}),
       // F16: replacing the accepted assessment without applying a matching
       // enqueue=true route MUST disarm any prior automatic launch authorization.
       launchMode: willArm
@@ -1273,6 +1295,17 @@ async function acceptTaskQualification(
         consumedConsent,
       },
       "qualification-routing-applied",
+    );
+  } else if (applyRouting) {
+    log.info(
+      {
+        taskId: assessment.taskId,
+        qualificationId: assessment.id,
+        targetKind: proposal.targetKind,
+        targetRevision: previousTargetRevision,
+        runnerChanged: nextRunnerId !== current.runnerId,
+      },
+      "[FIX:assignment] Applied qualification to existing execution target",
     );
   } else {
     log.info(
@@ -1535,7 +1568,14 @@ export async function prepareQualificationPublication(
               );
             }
           } else if (proposal.targetKind === "flow") {
-            await validateVerdictRefs(projectId, candidate.routing, tx);
+            await validateVerdictRefs(
+              projectId,
+              {
+                ...candidate.routing,
+                runnerId: qualifiedFlowRunner(candidate.routing),
+              },
+              tx,
+            );
           }
         } catch (error) {
           if (!(error instanceof MaisterError)) throw error;

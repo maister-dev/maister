@@ -10,7 +10,7 @@ import pino from "pino";
 
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { tryLockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
-import { holdChangedTaskLaunches, lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
+import { holdChangedTaskLaunches, lockTaskLaunchRowsForEdit } from "@/lib/tasks/launch-edit";
 import { manualTriageHoldPredicate } from "@/lib/tasks/triage-flag-origin";
 import { taskTriageAutoEnqueuePredicate } from "@/lib/tasks/qualification-predicates";
 import { LAUNCHABLE_FLOW_ENABLEMENT_STATES } from "@/lib/flows/enablement-states";
@@ -183,13 +183,8 @@ function verdictColumns(patch: TaskVerdictPatch): Record<string, unknown> {
   return set;
 }
 
-/** Token writers can already hold the project lock. Never wait for a reservation in reverse order. */
+/** Lock project before reservation and launch rows to match canonical lock order. */
 async function lockTriageEdit(tx: Db, projectId: string, taskId: string) {
-  if (!(await tryLockTaskLaunchReservation(tx, taskId))) {
-    throw new MaisterError("CONFLICT", "Task launch ownership is changing", {
-      details: { reason: "launch_already_reserved" },
-    });
-  }
   const [project] = await tx
     .select({ archivedAt: schemaModule.projects.archivedAt })
     .from(schemaModule.projects)
@@ -201,8 +196,13 @@ async function lockTriageEdit(tx: Db, projectId: string, taskId: string) {
       details: { reason: "project_archived" },
     });
   }
+  if (!(await tryLockTaskLaunchReservation(tx, taskId))) {
+    throw new MaisterError("CONFLICT", "Task launch ownership is changing", {
+      details: { reason: "launch_already_reserved" },
+    });
+  }
 
-  return lockTaskLaunchesForEdit(tx, projectId, taskId);
+  return lockTaskLaunchRowsForEdit(tx, projectId, taskId);
 }
 
 function assertTriageEditable(status: string | undefined): void {
@@ -370,79 +370,6 @@ export async function applyTriageVerdict(
   );
 }
 
-// Web card PATCH (one aggregating endpoint): SET/CLEAR symmetric — an
-// explicit null clears the column. Never touches `triage_status` (that mark
-// belongs to the triager / send-to-triage).
-export async function updateTaskVerdict(
-  input: { taskId: string; projectId: string; patch: TaskVerdictPatch },
-  db?: Db,
-): Promise<void> {
-  const _db = db ?? getDb();
-
-  if (Object.keys(verdictColumns(input.patch)).length === 0) {
-    throw new MaisterError("CONFIG", "at least one verdict field is required");
-  }
-
-  const resolved = await validateVerdictRefs(input.projectId, input.patch, _db);
-  // Build the column set from the RESOLVED patch — a flowId given as a ref must
-  // reach the UPDATE as its `flows.id`.
-  const set = verdictColumns(resolved);
-
-  await _db.transaction(async (tx: Db) => {
-    const launches = await lockTriageEdit(tx, input.projectId, input.taskId);
-    const [current] = await tx
-      .select({
-        id: tasks.id,
-        status: tasks.status,
-        flowId: tasks.flowId,
-        assignedAgentLinkId: tasks.assignedAgentLinkId,
-      })
-      .from(tasks)
-      .where(
-        and(eq(tasks.id, input.taskId), eq(tasks.projectId, input.projectId)),
-      )
-      .for("update");
-
-    assertTriageEditable(current?.status);
-    assertNoTriageOwner(launches.hasActivePrimaryOwner);
-    if (
-      current?.assignedAgentLinkId != null &&
-      (resolved.flowId != null || resolved.runnerId != null)
-    ) {
-      throw new MaisterError(
-        "CONFLICT",
-        "Task targets a project agent; use executionTarget to reassign",
-        { details: { reason: "assignment_changed" } },
-      );
-    }
-
-    if (
-      current &&
-      resolved.flowId !== undefined &&
-      resolved.flowId !== current.flowId
-    ) {
-      set.targetRevision = sql`${tasks.targetRevision} + 1`;
-      set.targetSource = "explicit";
-    }
-
-    await tx
-      .update(tasks)
-      .set({ ...set, updatedAt: new Date(), revision: sql`${tasks.revision}+1` })
-      .where(
-        and(eq(tasks.id, input.taskId), eq(tasks.projectId, input.projectId)),
-      );
-    await holdChangedTaskLaunches(tx, input.projectId, input.taskId, launches, {
-      targetChanged: set.targetRevision !== undefined,
-      settingsChanged: true,
-    });
-  });
-
-  log.info(
-    { taskId: input.taskId, fields: Object.keys(set) },
-    "task verdict updated",
-  );
-}
-
 // Triage flag op (ADR-112): mark the task `flagged` (held — non-launchable;
 // the board shows a "needs review" chip). Writes NO verdict columns, but DOES
 // clear any stale launch_mode='auto' from a prior pass — a held task carries no
@@ -570,7 +497,7 @@ export async function sendTaskToTriageInTransaction(
 ): Promise<void> {
   if (input.actor.type === "user" && !input.continuingQualifier && !input.clarificationSource &&
       (!input.actor.id || !(await lockProjectWriteGrant(tx, input.projectId, input.actor.id, ["editTask"])))) {
-    log.warn({ taskId: input.taskId, projectId: input.projectId }, "[FIX:B12] triage write grant revoked");
+    log.warn({ taskId: input.taskId, projectId: input.projectId }, "triage write grant revoked");
     throw new MaisterError("UNAUTHORIZED", "Task editing authority is no longer available");
   }
   // The HITL transaction already owns the Run and task and uses the answer grant.
@@ -620,7 +547,7 @@ export async function sendTaskToTriageInTransaction(
     };
     log.debug(
       { runId: continuation.runId, taskId: input.taskId, inputRevision: reassignmentConsent.inputRevision },
-      "[FIX:P12] advanced the same qualifier's consent through a nonblocking answer",
+      "advanced the same qualifier's consent through a nonblocking answer",
     );
   }
 

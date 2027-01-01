@@ -56,6 +56,12 @@ export type PredecessorHandoffContext = Readonly<{
 export type PredecessorHandoffHooks = Readonly<{
   /** Pure permission check. May also run alone while waiting for a grant lock. */
   authorize?: (tx: Db) => Promise<void>;
+  /**
+   * Read-only validation/locking hook. When `verifySeed` is supplied, this hook
+   * may also execute inside a standalone lock-wait transaction after a `55P03`
+   * (`lock_not_available`) retry before the checkout seed is re-verified, so it
+   * MUST NOT perform any mutations or side effects.
+   */
   beforeSettlement?: (
     tx: Db,
     context: PredecessorHandoffContext,
@@ -277,7 +283,7 @@ export async function transferPredecessorTaskLaunchReservation(
 
     if (typeof attempt !== "function") return attempt;
     if (pass === maxObservations) break;
-    log.debug({ runId: input.predecessorRunId, pass }, "[FIX:AB01] handoff waiting before rechecking seed");
+    log.debug({ runId: input.predecessorRunId, pass }, "handoff waiting before rechecking seed");
     await db.transaction(attempt);
   }
   throw launchRefusal("launch_state_changed");

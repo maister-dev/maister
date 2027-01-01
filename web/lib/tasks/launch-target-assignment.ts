@@ -137,12 +137,14 @@ export async function resolveAssignedTaskLaunchSelection<
     };
   }
 
-  // Scheduled or other non-auxiliary server sources targeting a Flow cannot
-  // launch a task assigned to a project agent (DAR-09: one-time scheduled
-  // launches are Flow-only even when launchRequest omits flowId).
+  // Scheduled, ralph_retry, or other non-auxiliary server sources targeting a
+  // Flow cannot launch a task assigned to a project agent (DAR-09: one-time
+  // scheduled launches and ralph retries are Flow-only even when launchRequest
+  // omits flowId).
   if (
     options.serverSource?.execution.flowId ||
-    options.serverSource?.kind === "scheduled_task"
+    options.serverSource?.kind === "scheduled_task" ||
+    options.serverSource?.kind === "ralph_retry"
   ) {
     throw launchRefusal("assignment_changed", "CONFLICT");
   }

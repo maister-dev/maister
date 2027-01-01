@@ -2,10 +2,7 @@ import "server-only";
 
 import type { FlowRunnerSlotPreview } from "@/lib/acp-runners/flow-preflight";
 import type { ConsensusRunnerSlotPreview } from "@/lib/acp-runners/consensus-preflight";
-import type {
-  RunnerCatalogEntry,
-  RunnerResolutionTier,
-} from "@/lib/acp-runners/resolve";
+import type { RunnerResolutionTier } from "@/lib/acp-runners/resolve";
 import type {
   DeliveryPolicy,
   StoredDeliveryPolicy,
@@ -16,7 +13,10 @@ import { eq } from "drizzle-orm";
 
 import { LAUNCHABLE_FLOW_ENABLEMENT_STATES } from "@/lib/flows/enablement-states";
 import { readFlowRunnerBinding } from "@/lib/acp-runners/declared-flow-runner";
-import { loadFlowRunnerBindings } from "@/lib/acp-runners/catalog";
+import {
+  loadFlowRunnerBindings,
+  runnerCatalogEntryWithFallback,
+} from "@/lib/acp-runners/catalog";
 import { toConsensusRunnerSlotPreview } from "@/lib/acp-runners/consensus-preflight";
 import {
   inspectFlowRunners,
@@ -83,33 +83,6 @@ export type TaskLaunchConfig = {
   launchReason: string;
   executionPolicy: ExecutionPolicy;
 };
-
-function providerKind(provider: unknown): string {
-  if (
-    provider &&
-    typeof provider === "object" &&
-    "kind" in provider &&
-    typeof (provider as { kind?: unknown }).kind === "string"
-  ) {
-    return (provider as { kind: string }).kind;
-  }
-
-  return "unknown";
-}
-
-function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
-  return {
-    id: row.id,
-    adapter: row.adapter,
-    capabilityAgent: row.capabilityAgent,
-    model: row.model,
-    env: row.env,
-    providerKind: providerKind(row.provider),
-    permissionPolicy: row.permissionPolicy,
-    enabled: row.enabled,
-    ready: row.readinessStatus === "Ready",
-  };
-}
 
 // Read-only mirror of the launch resolution in
 // `app/api/runs/launch-options/route.ts` (the source of truth for what a launch
@@ -236,7 +209,9 @@ export async function resolveTaskLaunchConfig(
       : Promise.resolve([]),
   ]);
   const platformRuntime = runtimeRows[0];
-  const runnerCatalog = runnerRows.map(runnerCatalogEntry);
+  const runnerCatalog = runnerRows.map((row) =>
+    runnerCatalogEntryWithFallback(row, "unknown"),
+  );
 
   const manifestCompatibility = revision
     ? classifyStoredFlowManifest(revision.manifest)

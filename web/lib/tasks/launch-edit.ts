@@ -119,9 +119,11 @@ function summarizeLockedTaskLaunches(
  * Lock row-level launch tables (`runs -> task_launch_intents -> task_launch_requests`)
  * across one or more tasks in deterministic ascending ID order.
  *
- * Callers that also lock `projects` MUST acquire advisory locks first, then
- * `projects`, then call this helper before locking `tasks` so canonical lock
- * order (`advisory -> projects -> runs -> intents/requests -> tasks`) is preserved.
+ * Callers that also lock `projects` MUST acquire `projects` first, then
+ * `lockTaskLaunchReservation` (sorted taskIds ASC), then call this helper before
+ * locking `tasks` so canonical lock order (`projects -> [parent] ->
+ * lockTaskLaunchReservation -> [workspaces] -> runs -> intents/requests -> tasks`)
+ * is preserved.
  */
 export async function lockTaskLaunchRowsByTaskIdsForEdit(
   db: Db,
@@ -277,17 +279,20 @@ export async function lockTaskLaunchRowsForEdit(
   );
 }
 
-/** Acquire before the task row. Same-task acceptance and dispatch take the same reservation lock. */
+/** Acquire before the task row. Same-task acceptance and dispatch take the same project -> reservation order. */
 export async function lockTaskLaunchesForEdit(
   db: Db,
   projectId: string,
   taskId: string,
 ): Promise<LockedTaskLaunches> {
+  // Lock projects BEFORE task reservation to match canonical lock order
+  // (settings / detachPackage / binding-review / task-launch admission).
+  await db
+    .select({ id: projects.id })
+    .from(projects)
+    .where(eq(projects.id, projectId))
+    .for("share");
   await lockTaskLaunchReservation(db, taskId);
-  // A participation downgrade owns the project while disarming assigned
-  // tasks. Serialize before locking any task that can revalidate the link.
-  await db.select({ id: projects.id }).from(projects)
-    .where(eq(projects.id, projectId)).for("share");
 
   return lockTaskLaunchRowsForEdit(db, projectId, taskId);
 }

@@ -49,7 +49,7 @@ async function replayDecision(
 
     if (!prior) return null;
     if (prior.sourceRunId !== runId || prior.taskId !== decision.taskId || !decision.matches(prior)) {
-      log.warn({ runId, intentId: prior.id }, "[FIX:DAC-08] handoff replay differs from accepted decision");
+      log.warn({ runId, intentId: prior.id }, "handoff replay differs from accepted decision");
       throw launchRefusal("launch_request_key_conflict");
     }
 
@@ -90,7 +90,7 @@ export async function withHandoffReplay(
     const committed = await replayDecision(db, decision);
 
     if (!committed) throw error;
-    log.info({ runId: decision.runId, intentId: committed.receipt.intentId }, "[FIX:DAC-08] recovered concurrent handoff");
+    log.info({ runId: decision.runId, intentId: committed.receipt.intentId }, "recovered concurrent handoff");
 
     return committed;
   }

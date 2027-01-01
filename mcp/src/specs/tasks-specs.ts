@@ -54,7 +54,13 @@ const taskQualificationRouting = {
       properties: {
         targetKind: { type: "string", enum: ["flow"] },
         flowId: { type: "string", minLength: 1, maxLength: 256 },
-        runnerId: { type: "string", minLength: 1, maxLength: 256 },
+        runnerId: {
+          type: "string",
+          minLength: 1,
+          maxLength: 256,
+          description:
+            "Omit to keep the task runner for the same resolved Flow. A different Flow uses its normal runner selection when this field is omitted. A runner-only change advances the task revision and preserves the target revision.",
+        },
         enqueue: { type: "boolean" },
       },
     },

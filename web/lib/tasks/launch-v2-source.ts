@@ -19,7 +19,10 @@ import { promoteStoredTaskLaunch, schedulerTaskLaunchAuthority } from "./launch-
 import { taskIsolationWitness, taskIsolationWitnessSchema } from "./launch-isolation-capture";
 import { qualifiesTaskLaunchIsolationHost } from "./launch-isolation";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
-import { lockTaskLaunchReservation } from "./launch-locks";
+import {
+  lockTaskLaunchProject,
+  lockTaskLaunchReservation,
+} from "./launch-locks";
 import { taskLaunchPolicyNeutralPreview } from "./launch-resolution";
 import { launchRequestRole } from "./launch-role";
 import { projectFlowLaunchTarget } from "./launch-target-assignment";
@@ -79,6 +82,7 @@ async function finishPendingSource(
   reason: string,
 ): Promise<boolean> {
   const changed = await db.transaction(async (tx) => {
+    await lockTaskLaunchProject(tx, row.projectId);
     await lockTaskLaunchReservation(tx, row.taskId);
     await declareStageDPlacementWriter(tx);
     const [updated] = await tx.update(taskLaunchRequests).set({

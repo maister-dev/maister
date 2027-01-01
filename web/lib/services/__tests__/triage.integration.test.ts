@@ -14,7 +14,6 @@ import { createTask, updateTask } from "@/lib/services/tasks";
 import {
   isValidGitBranchName,
   sendTaskToTriage,
-  updateTaskVerdict,
 } from "@/lib/services/triage";
 import {
   startMainPostgresTestDb,
@@ -104,24 +103,21 @@ afterAll(async () => {
   await testDatabase?.stop();
 });
 
-describe("updateTaskVerdict (web card PATCH semantics)", () => {
-  it("sets fields, then clears them with explicit nulls — never touching triage_status", async () => {
+describe("updateTask (web card PATCH semantics)", () => {
+  it("sets fields, then clears them with explicit nulls — preserving triage_status on non-target updates", async () => {
+    await updateTask(
+      fx.taskId,
+      fx.projectId,
+      {
+        flowId: fx.flowId,
+        targetBranch: "main",
+        promotionMode: "local_merge",
+      },
+      db,
+    );
     await pool.query(
       `UPDATE tasks SET triage_status = 'triaged' WHERE id = $1`,
       [fx.taskId],
-    );
-
-    await updateTaskVerdict(
-      {
-        taskId: fx.taskId,
-        projectId: fx.projectId,
-        patch: {
-          flowId: fx.flowId,
-          targetBranch: "main",
-          promotionMode: "local_merge",
-        },
-      },
-      db,
     );
 
     let row = (
@@ -138,12 +134,10 @@ describe("updateTaskVerdict (web card PATCH semantics)", () => {
       triage_status: "triaged",
     });
 
-    await updateTaskVerdict(
-      {
-        taskId: fx.taskId,
-        projectId: fx.projectId,
-        patch: { targetBranch: null, promotionMode: null },
-      },
+    await updateTask(
+      fx.taskId,
+      fx.projectId,
+      { targetBranch: null, promotionMode: null },
       db,
     );
 
@@ -164,37 +158,16 @@ describe("updateTaskVerdict (web card PATCH semantics)", () => {
 
   it("rejects an empty patch and an unknown flow with CONFIG", async () => {
     await expect(
-      updateTaskVerdict(
-        { taskId: fx.taskId, projectId: fx.projectId, patch: {} },
-        db,
-      ),
+      updateTask(fx.taskId, fx.projectId, {}, db),
     ).rejects.toMatchObject({ code: "CONFIG" });
 
     await expect(
-      updateTaskVerdict(
-        {
-          taskId: fx.taskId,
-          projectId: fx.projectId,
-          patch: { flowId: randomUUID() },
-        },
-        db,
-      ),
+      updateTask(fx.taskId, fx.projectId, { flowId: randomUUID() }, db),
     ).rejects.toMatchObject({ code: "CONFIG" });
   });
 
-  // Regression for the pre-built-patch trap: this writer snapshots its column
-  // set BEFORE validating, so resolution has to reach the value that is
-  // actually WRITTEN. If validateVerdictRefs ever reverts to void/in-place
-  // mutation, the raw ref lands in tasks.flow_id and this goes red.
   it("resolves a flowId given as a ref and persists the flows.id, never the ref", async () => {
-    await updateTaskVerdict(
-      {
-        taskId: fx.taskId,
-        projectId: fx.projectId,
-        patch: { flowId: "bugfix" },
-      },
-      db,
-    );
+    await updateTask(fx.taskId, fx.projectId, { flowId: "bugfix" }, db);
 
     const row = await pool.query(`SELECT flow_id FROM tasks WHERE id = $1`, [
       fx.taskId,

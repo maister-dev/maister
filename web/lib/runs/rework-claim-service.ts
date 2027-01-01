@@ -16,7 +16,7 @@ import type {
 import type { TaskLaunchRecoveryAuthority } from "@/lib/tasks/launch-continuation";
 
 import { retainedArtifactTextType } from "../../../runtime/workspace-change-preview";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -480,7 +480,8 @@ export async function claimRunForRework(args: {
   );
 
   const claimed = await db.transaction(async (tx: Db) => {
-    // Canonical lock order: scheduler lock -> task launch reservation -> workspaces FOR UPDATE -> runs FOR UPDATE
+    // Canonical lock order: scheduler lock -> projects -> task launch reservation ->
+    // workspaces (ORDER BY id) FOR UPDATE -> runs FOR UPDATE
     // (matches claimLifecycleOperation and sync-target to prevent AB-BA deadlocks).
     await takeSchedulerLock(tx);
 
@@ -535,6 +536,7 @@ export async function claimRunForRework(args: {
       .select()
       .from(workspaces)
       .where(eq(workspaces.runId, runId))
+      .orderBy(asc(workspaces.id))
       .for("update");
 
     const [freshRun] = await tx

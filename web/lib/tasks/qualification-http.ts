@@ -51,20 +51,25 @@ const log = pino({
 
 export function taskQualificationErrorResponse(error: unknown): NextResponse {
   if (isMaisterError(error)) {
+    const tooLarge =
+      error.code === "CONFIG" &&
+      error.details?.reason === "json_body_too_large";
     const status =
       error.details?.reason === "qualification_not_found"
         ? 404
-        : error.code === "UNAUTHENTICATED"
-          ? 401
-          : [
-                "UNAUTHORIZED",
-                "ACCOUNT_INACTIVE",
-                "PASSWORD_CHANGE_REQUIRED",
-              ].includes(error.code)
-            ? 403
-            : error.code === "CONFIG"
-              ? 400
-              : 409;
+        : tooLarge
+          ? 413
+          : error.code === "UNAUTHENTICATED"
+            ? 401
+            : [
+                  "UNAUTHORIZED",
+                  "ACCOUNT_INACTIVE",
+                  "PASSWORD_CHANGE_REQUIRED",
+                ].includes(error.code)
+              ? 403
+              : error.code === "CONFIG"
+                ? 400
+                : 409;
 
     log.warn(
       { code: error.code, reason: error.details?.reason ?? null, status },
@@ -72,7 +77,11 @@ export function taskQualificationErrorResponse(error: unknown): NextResponse {
     );
 
     return NextResponse.json(
-      { code: error.code, message: error.message },
+      {
+        code: error.code,
+        message: error.message,
+        ...(tooLarge ? { details: { reason: "json_body_too_large" } } : {}),
+      },
       { status },
     );
   }

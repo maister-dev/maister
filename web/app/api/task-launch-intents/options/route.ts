@@ -116,7 +116,7 @@ export async function GET(request: Request): Promise<NextResponse> {
               const retained = await tracking();
 
               if (!retained.activeLaunch && !retained.activeVersionedLaunch) throw error;
-              log.info({ taskId: selection.taskId, reason }, "[FIX:Y12] Retained helper tracking after eligibility changed");
+              log.info({ taskId: selection.taskId, reason }, "Retained helper tracking after eligibility changed");
               return NextResponse.json(retained, { headers: discoveryHeaders });
             }
           }

@@ -1108,4 +1108,22 @@ it("IT-EDGE-DAR-01 refuses ordinary project agents, inactive qualifiers, cross-p
   expect(await librarianResponse.json()).toMatchObject({
     code: "UNAUTHORIZED", details: { reason: "librarian_not_admitted" },
   });
+
+  // Same-origin CSRF check on POST /qualification precedes project/task DB lookup.
+  actingUserId = fx.memberId;
+  for (const badOrigin of [null, "https://evil.example"]) {
+    const res = await POST(
+      new Request("http://test/qualification", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...(badOrigin === null ? {} : { origin: badOrigin }),
+        },
+        body: "{}",
+      }),
+      { params: Promise.resolve({ slug: "missing-slug", number: randomUUID() }) },
+    );
+
+    expect(res.status).toBe(403);
+  }
 });

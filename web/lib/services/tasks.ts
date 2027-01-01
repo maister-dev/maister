@@ -43,6 +43,7 @@ import {
 import { subscribe } from "@/lib/social/subscriptions";
 import {
   assertAttachmentEligibleForTaskAssignment,
+  explicitTaskTargetChange,
   parseTaskExecutionTargetInput,
   taskExecutionTargetFromColumns,
 } from "@/lib/tasks/execution-target";
@@ -1000,24 +1001,15 @@ export async function updateTask(
         (!viaLegacyFlowId && task.targetSource !== "explicit");
     }
 
-    if (targetChanged) {
-      patch.targetRevision = currentTargetRevision + 1;
-      patch.targetSource = "explicit";
-      // Invalidate old auto-launch arm, retry window, and stale 'triaged' stamp,
-      // while preserving manual ('explicit') holds intact.
-      patch.launchMode = null;
-      patch.launchArmedAt = null;
-      patch.queueClaimedAt = null;
-      if (task.triageStatus === "triaged") {
-        patch.triageStatus = null;
-      }
-    }
-
-    patch.revision = sql`${tasks.revision} + 1`;
-
     await tx
       .update(tasks)
-      .set(patch)
+      .set({
+        ...patch,
+        ...(targetChanged
+          ? explicitTaskTargetChange(task, currentTargetRevision + 1)
+          : {}),
+        revision: sql`${tasks.revision} + 1`,
+      })
       .where(and(eq(tasks.id, taskId), eq(tasks.projectId, projectId)));
 
     if (targetChanged) {

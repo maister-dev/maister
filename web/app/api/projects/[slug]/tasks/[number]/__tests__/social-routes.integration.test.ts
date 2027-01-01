@@ -18,7 +18,7 @@ import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } from "@/lib/run-results/agent-task-schema";
 import { insertDirectPrimaryAgentRun } from "@/test-support/primary-task-launch";
 import { createTask, getTaskDTO } from "@/lib/services/tasks";
-import { applyTriageVerdict, updateTaskVerdict } from "@/lib/services/triage";
+import { applyTriageVerdict } from "@/lib/services/triage";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -807,7 +807,7 @@ Solve the task.
         targetRevision: 1,
       });
 
-      // 5. Guard legacy Flow writes (triage verdict & updateTaskVerdict) against overwriting an assigned agent.
+      // 5. Guard legacy Flow writes (triage verdict) against overwriting an assigned agent.
       await expect(
         applyTriageVerdict(db, {
           taskId: created.taskId,
@@ -815,20 +815,6 @@ Solve the task.
           verdict: { flowId: fx.flowId },
           actor: { type: "agent", id: "core:triager" },
         }),
-      ).rejects.toMatchObject({
-        code: "CONFLICT",
-        details: { reason: "assignment_changed" },
-      });
-
-      await expect(
-        updateTaskVerdict(
-          {
-            taskId: created.taskId,
-            projectId: fx.projectId,
-            patch: { flowId: fx.flowId },
-          },
-          db,
-        ),
       ).rejects.toMatchObject({
         code: "CONFLICT",
         details: { reason: "assignment_changed" },
@@ -1043,5 +1029,58 @@ Solve the task.
     } finally {
       await rm(pkgDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("POST complete and send-to-triage — project auth before task lookup and static validation errors", () => {
+  it("returns 403 for both existing and missing task numbers for non-members and viewers, and returns static 422 copy", async () => {
+    const { POST: completePOST } = await import(
+      "@/app/api/projects/[slug]/tasks/[number]/complete/route"
+    );
+    const { POST: triagePOST } = await import(
+      "@/app/api/projects/[slug]/tasks/[number]/send-to-triage/route"
+    );
+    const outsiderId = randomUUID();
+
+    await db.insert(schema.users).values({
+      id: outsiderId,
+      email: `outsider-${outsiderId.slice(0, 8)}@example.test`,
+      name: "Outsider",
+      role: "member",
+      accountStatus: "active",
+    });
+
+    for (const actorId of [outsiderId, fx.viewerId]) {
+      actAs(actorId);
+      for (const taskNum of [fx.taskNumber, 999999]) {
+        const completeRes = await completePOST(
+          jsonRequest("POST", {}),
+          routeParams(SLUG, taskNum),
+        );
+        const triageRes = await triagePOST(
+          jsonRequest("POST", {}),
+          routeParams(SLUG, taskNum),
+        );
+
+        expect(completeRes.status).toBe(403);
+        expect(triageRes.status).toBe(403);
+      }
+    }
+
+    actAs(fx.memberId);
+    const invalidComplete = await completePOST(
+      jsonRequest("POST", { unexpectedField: true }),
+      routeParams(SLUG, fx.taskNumber),
+    );
+    const invalidBody = (await invalidComplete.json()) as {
+      code?: string;
+      message?: string;
+    };
+
+    expect(invalidComplete.status).toBe(422);
+    expect(invalidBody).toEqual({
+      code: "CONFIG",
+      message: "Invalid task completion request",
+    });
   });
 });

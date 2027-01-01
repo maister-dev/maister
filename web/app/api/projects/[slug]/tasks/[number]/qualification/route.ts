@@ -1,3 +1,4 @@
+import { requireActiveSession } from "@/lib/authz";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { NextResponse } from "next/server";
@@ -15,9 +16,10 @@ export async function POST(
   { params }: { params: Promise<{ slug: string; number: string }> },
 ): Promise<NextResponse> {
   try {
+    await requireActiveSession();
+    assertInteractiveLaunchOrigin(request);
     const { slug, number: taskId } = await params;
     const access = await requireTaskQualificationAccess(slug, taskId);
-    assertInteractiveLaunchOrigin(request);
     const raw = await readBoundedJson(request, 65_536);
 
     const parsed = taskQualificationWriteSchema.safeParse(raw);

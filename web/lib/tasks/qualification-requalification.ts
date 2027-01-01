@@ -4,7 +4,10 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { and, eq } from "drizzle-orm";
 
-import { lockTaskLaunchReservation } from "./launch-locks";
+import {
+  lockTaskLaunchProject,
+  lockTaskLaunchReservation,
+} from "./launch-locks";
 import { requireTaskRequalification } from "./qualification";
 
 import { tasks } from "@/lib/db/schema";
@@ -24,6 +27,7 @@ export async function requestTaskRequalificationIfCurrent(
   witness: TaskRequalificationWitness,
 ): Promise<boolean> {
   return db.transaction(async (tx) => {
+    await lockTaskLaunchProject(tx, witness.projectId);
     await lockTaskLaunchReservation(tx, witness.taskId);
     const [current] = await tx
       .select()

@@ -766,7 +766,7 @@ async function acceptVersionedTaskLaunch(
         workspaceEvidenceDigest(row.requestWitness?.replacement ?? null) !== workspaceEvidenceDigest(replacement ?? null))
       throw launchRefusal("launch_request_key_conflict");
     await recordActorAudit(tx);
-    log.debug({ requestId: row.id, taskId: row.taskId, helperAuxiliary }, "[FIX:Z10] versioned task launch replayed");
+    log.debug({ requestId: row.id, taskId: row.taskId, helperAuxiliary }, "versioned task launch replayed");
     return initialRequestReceipt(row);
   };
   const [prior] = await existing(db);

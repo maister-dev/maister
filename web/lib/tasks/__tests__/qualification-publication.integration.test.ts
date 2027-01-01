@@ -10,7 +10,12 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 
 import { buildAgentActivitySnapshot } from "@/lib/agents/activity-snapshot";
 import { frozenOperationalDefinition } from "@/lib/agents/launch-contract";
-import { platformAcpRunners, runs } from "@/lib/db/schema";
+import {
+  platformAcpRunners,
+  runs,
+  taskQualifications,
+  tasks,
+} from "@/lib/db/schema";
 import { prepareAgentRunFinalization } from "@/lib/agents/finalization";
 import {
   captureOperationalBaseline,
@@ -646,6 +651,141 @@ async function seedRoutingFixture(label: string) {
     spawnQualifierRunForTask,
   };
 }
+
+it.each(["omit", "replace"] as const)(
+  "publishes a same-Flow route with runner action %s and fences stale edits",
+  async (action) => {
+    const fx = await seedRoutingFixture(action);
+    const initialRunner = `pinned-${fx.runnerId}`;
+
+    await db
+      .insert(platformAcpRunners)
+      .values(testPlatformRunnerRow(initialRunner, "claude"));
+    await updateTask(
+      fx.taskId,
+      fx.projectId,
+      { flowId: fx.flowId, runnerId: initialRunner, actorUserId: fx.memberId },
+      db,
+    );
+    const [before] = await db.select().from(tasks).where(eq(tasks.id, fx.taskId));
+    const prepared = await prepareTaskQualification(db, {
+      projectId: fx.projectId,
+      taskId: fx.taskId,
+      author: { kind: "agent_run", runId: fx.runId, tokenId: fx.tokenId },
+      request: {
+        requestKey: randomUUID(),
+        expectedInputRevision: 1,
+        expectedQualificationRevision: null,
+        qualification: qualificationFixture(),
+        routing: {
+          targetKind: "flow",
+          flowId: "fixture:delivery",
+          ...(action === "replace" ? { runnerId: fx.runnerId } : {}),
+          enqueue: true,
+        },
+      },
+    });
+    const candidate = await db.transaction(prepared.apply);
+    const finished = await fx.finish(candidate.qualificationId);
+
+    expect(await db.transaction(finished.apply)).toMatchObject({ status: "Done" });
+    const [after] = await db.select().from(tasks).where(eq(tasks.id, fx.taskId));
+    const expectedRunner = action === "replace" ? fx.runnerId : initialRunner;
+
+    expect(after).toMatchObject({
+      flowId: fx.flowId,
+      runnerId: expectedRunner,
+      revision: before.revision + (action === "replace" ? 1 : 0),
+      targetRevision: before.targetRevision,
+      currentQualificationId: candidate.qualificationId,
+      launchMode: "auto",
+    });
+    expect((await getTaskQualificationSummaries(db, [fx.taskId])).get(fx.taskId))
+      .toMatchObject({
+        routingStatus: "applied",
+        proposedRouting: { flowId: fx.flowId, runnerId: expectedRunner },
+      });
+    if (action === "replace") {
+      await expect(
+        updateTask(
+          fx.taskId,
+          fx.projectId,
+          {
+            expectedRevision: before.revision,
+            runnerId: initialRunner,
+            actorUserId: fx.memberId,
+          },
+          db,
+        ),
+      ).rejects.toMatchObject({ details: { reason: "stale_revision" } });
+    }
+  },
+);
+
+it("preserves the frozen runner when publishing an older same-Flow candidate", async () => {
+  const fx = await seedRoutingFixture("preupgrade");
+
+  await updateTask(
+    fx.taskId,
+    fx.projectId,
+    { flowId: fx.flowId, runnerId: fx.runnerId, actorUserId: fx.memberId },
+    db,
+  );
+  const input = await loadTaskQualificationInput(db, fx.projectId, fx.taskId);
+  const [source] = await db.select().from(runs).where(eq(runs.id, fx.runId));
+  const [task] = await db
+    .update(tasks)
+    .set({ qualificationRevisionCounter: 1 })
+    .where(eq(tasks.id, fx.taskId))
+    .returning();
+  // Earlier v2 writers encoded omission as null even for the same target.
+  const [candidate] = await db
+    .insert(taskQualifications)
+    .values({
+      projectId: fx.projectId,
+      taskId: fx.taskId,
+      revision: 1,
+      inputRevision: input.inputRevision,
+      inputDigest: input.inputDigest,
+      requestKey: randomUUID(),
+      payloadDigest: "a".repeat(64),
+      authorKind: "agent_run",
+      authorIdentity: source.sourceAgentId!,
+      authorTokenId: fx.tokenId,
+      authorRunId: fx.runId,
+      originalRunId: fx.runId,
+      evidenceTarget: input.target,
+      evidenceSha: source.taskQualificationSnapshot!.sha,
+      publicationState: "candidate",
+      value: qualificationFixture(),
+      routing: {
+        schemaVersion: 2,
+        targetKind: "flow",
+        flowId: task.flowId,
+        runnerId: null,
+        baseBranch: task.baseBranch,
+        enqueue: false,
+        routeDigest: "b".repeat(64),
+        expected: {
+          flowId: task.flowId,
+          runnerId: task.runnerId,
+          baseBranch: task.baseBranch,
+          targetRevision: task.targetRevision,
+        },
+      },
+    })
+    .returning();
+  const finished = await fx.finish(candidate.id);
+
+  expect(await db.transaction(finished.apply)).toMatchObject({ status: "Done" });
+  const [after] = await db.select().from(tasks).where(eq(tasks.id, fx.taskId));
+
+  expect(after).toMatchObject({
+    runnerId: fx.runnerId,
+    revision: task.revision,
+    currentQualificationId: candidate.id,
+  });
+});
 
 it("rechecks the exact qualifier grant when staging and publishing structured routing", async () => {
   const fx = await seedRoutingFixture("grant");
@@ -1401,6 +1541,62 @@ it("IT-EDGE-DAR-02 binds one-use reassignment consent to actor, revisions, and t
   await database.pool.query("DELETE FROM project_members WHERE project_id=$1 AND user_id=$2", [fx.projectId, fx.memberId]);
   expect(await db.transaction(finish.apply)).toMatchObject({ status: "Done" });
   expect((await database.pool.query(
-    "SELECT assigned_agent_link_id, target_revision FROM tasks WHERE id=$1", [task1.taskId],
-  )).rows[0]).toMatchObject({ assigned_agent_link_id: fx.linkB.linkId, target_revision: 2 });
+    "SELECT assigned_agent_link_id, target_revision, reassignment_consent FROM tasks WHERE id=$1", [task1.taskId],
+  )).rows[0]).toMatchObject({
+    assigned_agent_link_id: fx.linkB.linkId,
+    target_revision: 2,
+    reassignment_consent: null,
+  });
+
+  // Re-granting the user later MUST NOT let a second qualifier on the same
+  // triageRound consume the already-cleared consent from the refused publication.
+  await database.pool.query(
+    "INSERT INTO project_members(id, project_id, user_id, role) VALUES($1, $2, $3, 'member')",
+    [randomUUID(), fx.projectId, fx.memberId],
+  );
+  const afterRefusal = await loadTaskQualificationInput(db, fx.projectId, task1.taskId);
+  const secondQualifier = await fx.spawnQualifierRunForTask(task1.taskId, {
+    triageRound: row.reassignment_consent.triageRound,
+    inputRevision: afterRefusal.inputRevision,
+  });
+  const secondPending = await prepareTaskQualification(db, {
+    projectId: fx.projectId,
+    taskId: task1.taskId,
+    author: {
+      kind: "agent_run",
+      runId: secondQualifier.runId,
+      tokenId: secondQualifier.tokenId,
+    },
+    request: {
+      requestKey: randomUUID(),
+      expectedInputRevision: afterRefusal.inputRevision,
+      expectedQualificationRevision: afterRefusal.currentQualificationRevision,
+      qualification: qualificationFixture(),
+      routing: {
+        targetKind: "agent",
+        attachmentId: fx.linkA.linkId,
+        expectedLinkRevision: 1,
+      },
+    },
+  });
+  const secondCandidate = await db.transaction(secondPending.apply);
+  const secondFinish = await secondQualifier.finishRun(
+    secondCandidate.qualificationId,
+  );
+
+  expect(await db.transaction(secondFinish.apply)).toMatchObject({
+    status: "Done",
+  });
+  expect(
+    (
+      await database.pool.query(
+        "SELECT assigned_agent_link_id, target_revision, reassignment_consent FROM tasks WHERE id=$1",
+        [task1.taskId],
+      )
+    ).rows[0],
+  ).toMatchObject({
+    assigned_agent_link_id: fx.linkB.linkId,
+    target_revision: 2,
+    reassignment_consent: null,
+  });
 });

@@ -98,6 +98,33 @@ describe("PATCH /api/projects/[slug]/tasks/[number]", () => {
     expect(updateTask).not.toHaveBeenCalled();
   });
 
+  it("preserves launch_interactive_origin_required details for cross-origin PATCH requests", async () => {
+    const { PATCH } = await import("../route");
+    const req = new NextRequest(
+      new Request("http://localhost/api/projects/demo/tasks/1", {
+        method: "PATCH",
+        headers: {
+          origin: "https://other.example",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ title: "Updated" }),
+      }),
+    );
+
+    const res = await PATCH(req, {
+      params: Promise.resolve({ slug: "demo", number: "1" }),
+    });
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      code: "UNAUTHORIZED",
+      message: "An interactive launch must use the same origin",
+      details: { reason: "launch_interactive_origin_required" },
+    });
+    expect(requireProjectAction).not.toHaveBeenCalled();
+    expect(updateTask).not.toHaveBeenCalled();
+  });
+
   it("patches inline content fields through the task service", async () => {
     const res = await invokePatch({
       title: "Updated title",
