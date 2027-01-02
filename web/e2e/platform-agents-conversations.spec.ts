@@ -2,7 +2,7 @@ import type { ConversationScope } from "@/lib/agent-conversations/inputs";
 
 import { randomUUID } from "node:crypto";
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { z } from "zod";
@@ -11,6 +11,17 @@ import { insertAssignedTaskInTransaction } from "../test-support/assigned-task";
 
 import { prepareConversationJourney } from "./_seed/conversation-journey";
 import { withPrivateReceipt } from "./_seed/with-private-receipt";
+
+async function expectScopeId(container: Locator, id: string): Promise<void> {
+  const label = container.getByTitle(id, { exact: true }).filter({ visible: true });
+
+  await expect(label).toHaveText(id.slice(0, 8));
+}
+
+async function expectNoScopeId(container: Locator, id: string): Promise<void> {
+  await expect(container.getByTitle(id, { exact: true })).toHaveCount(0);
+  await expect(container).not.toContainText(id.slice(0, 8));
+}
 
 async function openDraft(page: Page, kind: string, label: string) {
   const opener = page.getByRole("main").filter({ visible: true }).getByTestId("conversation-entry-" + kind)
@@ -356,8 +367,8 @@ for (const locale of ["en", "ru"] as const) {
             ? "Discuss this task · designer · Assigned, no attempts yet"
             : "Обсудить задачу · designer · Назначен, попыток ещё не было",
         );
-        await expect(task).toContainText(taskId);
-        await expect(task).not.toContainText(runId);
+        await expectScopeId(task, taskId);
+        await expectNoScopeId(task, runId);
         const taskThread = await submitContext(page, { kind: "task", taskId });
         await page.goto(web.url + "/runs/" + runId);
         const run = await openDraft(
@@ -365,7 +376,8 @@ for (const locale of ["en", "ru"] as const) {
           "completed_attempt",
           en ? "Discuss this Run" : "Обсудить этот запуск",
         );
-        await expect(run).toContainText(runId);
+        await expectScopeId(run, originalTask);
+        await expectScopeId(run, runId);
         const runThread = await submitContext(page, {
           kind: "completed_attempt",
           taskId: originalTask,
@@ -410,19 +422,21 @@ for (const locale of ["en", "ru"] as const) {
         const turn = main.getByTestId("conversation-turn");
         await expect(turn).toHaveCount(1);
         await expect(turn).toContainText("private draft task");
-        await expect(turn).toContainText(taskId);
-        await expect(turn).not.toContainText(runId);
-        await expect(turn).not.toContainText(revisionId);
+        await expectScopeId(turn, taskId);
+        await expectNoScopeId(turn, runId);
+        await expectNoScopeId(turn, revisionId);
         await expect(turn).not.toContainText("Private follow-up");
         await expect(turn.getByTestId("conversation-stop")).toBeVisible();
         await openThread(memoryThread);
         await expect(turn).toContainText("private draft memory");
-        await expect(turn).toContainText(revisionId);
-        await expect(turn).not.toContainText(taskId);
+        await expectScopeId(turn, noteId);
+        await expectScopeId(turn, revisionId);
+        await expectNoScopeId(turn, taskId);
 
         await page.goto(memoryUrl);
         const memory = await openDraft(page, "memory", label);
-        await expect(memory).toContainText(revisionId);
+        await expectScopeId(memory, noteId);
+        await expectScopeId(memory, revisionId);
         await expect(memory.getByRole("textbox")).toHaveValue(
           "private draft memory",
         );

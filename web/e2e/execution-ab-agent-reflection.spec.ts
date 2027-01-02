@@ -48,17 +48,21 @@ for (const locale of ["en", "ru"] as const) {
             .getByTestId("comparison-pick")
             .getByRole("checkbox")
             .press("Space");
-          await expect(work.getByTestId("comparison-selection")).toContainText(
-            pair.runId,
-          );
+          await expect(
+            work.getByTestId("comparison-selection").getByTitle(pair.runId, { exact: true }),
+          ).toHaveText(pair.runId.slice(0, 8));
           await expect(entry).toHaveCount(0);
           if (index === 0) {
             await confirm.getByRole("checkbox").press("Space");
             await entry.press("Enter");
             const partial = dialog.getByTestId("conversation-composer");
 
-            await expect(partial).toContainText(pair.runId);
-            await expect(partial).not.toContainText(pairs[1].runId);
+            await expect(
+              partial.getByTitle(pair.runId, { exact: true }),
+            ).toHaveText(pair.runId.slice(0, 8));
+            await expect(
+              partial.getByTitle(pairs[1].runId, { exact: true }),
+            ).toHaveCount(0);
             await page.keyboard.press("Escape");
             await expect(entry).toBeFocused();
           }
@@ -171,8 +175,10 @@ for (const locale of ["en", "ru"] as const) {
           const source = dialog.getByTestId("conversation-source");
 
           await expect(source).toContainText(feedback[index]);
-          await expect(source).toContainText(pair.taskId);
-          await expect(source).toContainText(pair.runId);
+          await expect(source.getByTestId("conversation-source-work")).toHaveAttribute(
+            "title",
+            `${pair.taskId} · ${pair.runId}`,
+          );
           await page.keyboard.press("Escape");
           await expect(button).toBeFocused();
         }
@@ -185,8 +191,10 @@ for (const locale of ["en", "ru"] as const) {
         const path = "/knowledge/results/" + revised.runId + "/2";
 
         await expect(source).toContainText(corrected);
-        await expect(source).toContainText(revised.taskId);
-        await expect(source).toContainText(revised.runId);
+        await expect(source.getByTestId("conversation-source-work")).toHaveAttribute(
+          "title",
+          `${revised.taskId} · ${revised.runId}`,
+        );
         await expect(source.getByRole("link")).toHaveAttribute("href", path);
         await source.getByRole("link").press("Enter");
         await expect(page).toHaveURL(web.url + path);

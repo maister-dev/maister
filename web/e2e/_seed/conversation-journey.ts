@@ -109,8 +109,10 @@ export async function exerciseConversationJourney(
   await opener.click();
   const panel = dialog.getByTestId("conversation-composer");
 
-  await expect(panel).toContainText(runId);
-  await expect(panel).not.toContainText(helper);
+  await expect(panel.getByTitle(runId, { exact: true })).toHaveText(
+    runId.slice(0, 8),
+  );
+  await expect(panel.getByTitle(helper, { exact: true })).toHaveCount(0);
   const question =
     "Quote the recorded result summary exactly as a fact and cite its retained result. Do not add other facts.";
 
