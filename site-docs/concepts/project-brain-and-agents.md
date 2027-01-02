@@ -211,8 +211,20 @@ you approved.
 | --- | --- |
 | **Memory was available** | The agent could see this revision. A path alone tells you nothing about whether it read the note. |
 | **Included in the context** | The text of this revision reached the session in its prompt. |
-| **Consultation was recorded** | The session received text from this revision. Check the extent of the read. A search snippet or excerpt confirms only that portion. |
+| **Memory search hit** | Search returned a snippet. The agent may never have opened the note. |
+| **Consultation was recorded** | The agent opened this revision. A partial read confirms only the excerpt it received. |
 | **Evidence of application was recorded** | The agent read the full approved revision, the accepted result identified it as applied, and an independent check matched both the revision and the result. |
+
+If the agent named the lesson and its exact revision in an accepted report,
+open the completed task and choose **Review lesson use**. You need permission
+to edit the task and read the evidence. Compare the approved note with the
+result. For example, check that the report actually includes the release
+manifest check the note requires. Choose **Confirm I verified the result**
+only after you verify it yourself.
+
+**Withdraw my verification** permanently withdraws your check for that
+result and revision. The accepted report and other reviewers’ checks stay
+in place.
 
 If the evidence is missing, use of the note is unknown. A matching result
 alone cannot tell you why the agent made a decision.
