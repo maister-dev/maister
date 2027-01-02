@@ -53,6 +53,7 @@ import {
   holdWorkspaceIsolationBindingInTx,
 } from "../workspace-isolation-retirement";
 import { WorkspaceCommandReceiptSchema } from "../workspace-prepare-schema";
+import { hasRunsAgentConversationIdColumn } from "@/lib/agent-conversations/shared-run";
 import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
 import {
   isOperationalOrCompanyFlowRun,
@@ -369,6 +370,7 @@ export async function applyWorkspaceEvidence(
     receipt.operationId === "stageCIntegrityVerify";
   // Workspace receipts also settle while upgrading older isolation bindings.
   // Read only the Run fields these receipts need, preserving the row lock.
+  const hasConversationColumn = await hasRunsAgentConversationIdColumn(tx);
   const [run] = await tx
     .select({
       id: runs.id,
@@ -377,7 +379,9 @@ export async function applyWorkspaceEvidence(
       runKind: runs.runKind,
       agentKind: runs.agentKind,
       agentWorkspace: runs.agentWorkspace,
-      agentConversationId: runs.agentConversationId,
+      agentConversationId: hasConversationColumn
+        ? runs.agentConversationId
+        : sql<string | null>`NULL`,
       projectId: runs.projectId,
       companyId: runs.companyId,
       taskId: runs.taskId,

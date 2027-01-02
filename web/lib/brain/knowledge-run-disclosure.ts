@@ -640,8 +640,8 @@ export async function protectRunKnowledgeStream(
 ): Promise<ReadableStream<Uint8Array>> {
   let governed: boolean;
   const authorize = async (): Promise<void> => {
-    if (governed) await assertRunKnowledgeDisclosure(db, recipient, runId);
     await authorizeContent?.();
+    if (governed) await assertRunKnowledgeDisclosure(db, recipient, runId);
   };
 
   try {

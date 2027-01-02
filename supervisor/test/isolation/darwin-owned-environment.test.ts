@@ -1282,8 +1282,7 @@ test(
   { timeout: 20_000 },
   exerciseOwnedEnvironment({
     refusal: {
-      expected:
-        /lost its accepted command, assignment, or physical workspace generation/u,
+      expected: /Scope lost its active assignment/u,
       afterAuthorityCheck({ skillsRoot, revoke, t }) {
         const inspect = fs.lstat;
         const hook = t.mock.method(

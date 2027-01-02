@@ -326,7 +326,7 @@ test.describe("run git panel (ADR-181)", () => {
     expect(exported.status(), await exported.text()).toBe(200);
     // A branch-only continuation publishes the reviewed ref, not the integration base.
     for (const [locale, strategy, target, manualPr] of [
-      ["ru", "Опубликовать ветку", "Целевая ветка", "При создании или обновлении пул-реквеста вручную"],
+      ["ru", "Опубликовать ветку", "Целевая ветка", "При создании или обновлении Pull request вручную"],
       ["en", "Publish branch", "Integration target", "Creating or updating the pull request manually"],
     ] as const) {
       await page.context().addCookies([{ name: "NEXT_LOCALE", value: locale, url: baseURL }]);

@@ -419,6 +419,26 @@ export async function loadGitState(args: {
 
   let unpushedCommits: number | null = null;
 
+  if (
+    addressed &&
+    status?.workspace.mode === "ownWorktree" &&
+    git.remoteReachable &&
+    status.workspace.observedCommit
+  ) {
+    const comparedHead =
+      publicBranch && publishedRemote === "origin"
+        ? git.publishedRemoteHead
+        : publicBranch === null
+          ? git.targetHead
+          : null;
+    if (
+      comparedHead &&
+      comparedHead.toLowerCase() === status.workspace.observedCommit.toLowerCase()
+    ) {
+      unpushedCommits = 0;
+    }
+  }
+
   if (legacyWorkspace) {
     const repo: string = legacyWorkspace.parentRepoPath;
     const wt: string = legacyWorkspace.worktreePath;

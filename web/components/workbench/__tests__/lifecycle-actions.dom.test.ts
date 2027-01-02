@@ -1030,4 +1030,45 @@ describe("ADR-181 — unpushed-work guard on archive", () => {
       fetchMock.mock.calls.some(([url]) => String(url).endsWith("/archive")),
     ).toBe(false);
   });
+
+  it("enables archive for addressed workspaces with workspaceStatus and blocks degraded reads", async () => {
+    const fetchMock = vi.fn<FetchLike>()
+      .mockResolvedValueOnce(jsonResponse({
+        ...usableGitState(),
+        dirty: null,
+        workspaceStatus: null,
+        unpushedCommits: 0,
+      }))
+      .mockResolvedValueOnce(jsonResponse({
+        ...usableGitState(),
+        dirty: null,
+        workspaceStatus: { workingTree: "dirty", headState: "branch" },
+        unpushedCommits: 0,
+      }))
+      .mockResolvedValueOnce(jsonResponse({ ok: true }));
+    const confirm = () => findButton(document.body, "workbenchLifecycle.dialog.confirm");
+    const retry = () => findButton(document.body, "guard.retry");
+
+    vi.stubGlobal("fetch", fetchMock);
+    renderActions(["archive", "exportBranch"]);
+    await click(findButton(document.body, "workbenchLifecycle.action.archive"));
+    await flushPromises();
+
+    expect(confirm().disabled).toBe(true);
+    expect(textOf(document.body)).toContain("guard.unpushedUnknown");
+
+    await click(retry());
+    await flushPromises();
+
+    expect(textOf(byTestId(document.body, "lifecycle-unpushed"))).toContain('"commits":0,"files":1');
+    expect(confirm().disabled).toBe(false);
+    await click(confirm());
+    await flushPromises();
+
+    expect(
+      fetchMock.mock.calls
+        .filter(([, init]) => init?.method === "POST")
+        .map(([url]) => url),
+    ).toEqual(["/api/runs/run-1/archive"]);
+  });
 });

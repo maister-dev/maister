@@ -93,7 +93,12 @@ test("External browser diagnostics match the exact built invocation, selection a
     assert.throws(() => ciTestReceipt(context, sample, lane, build, altered));
   }
   for (const [job, group, expected] of [
-    ["node26-compatibility", "transport", ["execution-ab/execution-ab-content.spec.ts", "execution-ab/execution-ab-workspace-integrity.spec.ts"]],
+    ["node26-compatibility", "transport", [
+      "execution-ab/execution-ab-agent-conversations.spec.ts",
+      "execution-ab/execution-ab-agent-reflection.spec.ts",
+      "execution-ab/execution-ab-content.spec.ts",
+      "execution-ab/execution-ab-workspace-integrity.spec.ts",
+    ]],
     ["librarian-acceptance", undefined, ["librarian/librarian-acceptance.spec.ts"]],
     ["company-brain-specialist-acceptance", undefined, ["authed/company-brain.spec.ts", "authed/specialist-assignments.spec.ts"]],
     ["structured-ask-artifact-acceptance", "ask", ["authed/r1-structured-ask.spec.ts"]],

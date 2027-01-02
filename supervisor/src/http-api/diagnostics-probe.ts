@@ -309,6 +309,7 @@ export async function withConversationDiagnostics(
     ...snapshot,
     adapters: snapshot.adapters.map(adapter => adapter.id !== "claude" ? adapter : {
       ...adapter,
+      ...(conversationV1.status === "ok" ? { available: true, error: null } : {}),
       version: conversationV1.adapterVersion,
       smoke: { ...adapter.smoke, conversationV1 },
     }),

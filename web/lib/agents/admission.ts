@@ -1189,6 +1189,23 @@ async function preflightHostReadinessAndSource(
     checkDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
   });
 
+  if (hostPreparesWorkspace && ctx.effective.parsed.kind === "operational") {
+    await assertOperationalWorkloadReadiness({
+      db,
+      host: placementHost,
+      projectId: input.projectId,
+      runnerId: resolution.runnerId,
+      adapter: resolution.runnerSnapshot.adapter as AdapterId,
+      execTrust: ctx.effective.execTrust,
+      definition: ctx.effective.parsed,
+      resolvedConfig: previewConfig,
+      packageDigest: ctx.effective.resolvedRevision ?? "unpinned",
+      transport: placementTransport,
+      readDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
+      isolation: acceptedIsolation,
+    });
+  }
+
   const requiredMcps = ctx.effective.parsed.capabilityProfile?.mcps ?? [];
   const checkToolProfile =
     ctx.link.toolAuthorityOverride !== null ||
@@ -1210,23 +1227,6 @@ async function preflightHostReadinessAndSource(
       forbidNativeSubagents: nativeSubagentPolicy === "forbidden",
       isolationPolicyCeiling,
       checkDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
-    });
-  }
-
-  if (hostPreparesWorkspace && ctx.effective.parsed.kind === "operational") {
-    await assertOperationalWorkloadReadiness({
-      db,
-      host: placementHost,
-      projectId: input.projectId,
-      runnerId: resolution.runnerId,
-      adapter: resolution.runnerSnapshot.adapter as AdapterId,
-      execTrust: ctx.effective.execTrust,
-      definition: ctx.effective.parsed,
-      resolvedConfig: previewConfig,
-      packageDigest: ctx.effective.resolvedRevision ?? "unpinned",
-      transport: placementTransport,
-      readDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
-      isolation: acceptedIsolation,
     });
   }
 

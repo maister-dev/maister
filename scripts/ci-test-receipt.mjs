@@ -19,7 +19,14 @@ function counter(value) {
 
 const authed = (...names) => names.map(name => "authed/" + name + ".spec.ts");
 const browserGroups = new Map([
-  ["node26-compatibility", { transport: ["execution-ab/execution-ab-content.spec.ts", "execution-ab/execution-ab-workspace-integrity.spec.ts"] }],
+  ["node26-compatibility", {
+    transport: [
+      "execution-ab/execution-ab-agent-conversations.spec.ts",
+      "execution-ab/execution-ab-agent-reflection.spec.ts",
+      "execution-ab/execution-ab-content.spec.ts",
+      "execution-ab/execution-ab-workspace-integrity.spec.ts",
+    ],
+  }],
   ["external-browser-acceptance", { main: authed("m16-external-operations", "r1-structured-ask", "run-schedules", "scratch-detail") }],
   ["browser-acceptance", { main: defaultBrowserOwners() }],
   ["librarian-acceptance", { main: ["librarian/librarian-acceptance.spec.ts"] }],

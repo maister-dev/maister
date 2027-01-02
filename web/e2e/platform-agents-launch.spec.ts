@@ -86,7 +86,7 @@ test("E2E-SR-01 create, edit, clear and execute independent scheduled requests (
   test.setTimeout(180_000);
   const { scheduled, helperAgentId } = loadPlatformAgents();
   const fx = { ...scheduled, helperAgentId };
-  const endpoint = `/api/projects/${fx.projectSlug}/agents/${fx.helperAgentId}`;
+  const endpoint = `/api/projects/${fx.projectSlug}/agents/${encodeURIComponent(fx.helperAgentId)}`;
   const detailUrl = `/projects/${fx.projectSlug}/agents/${encodeURIComponent(fx.helperAgentId)}`;
   const requestPrefix = `Scheduled browser request A\nПроверить {{ literal }} 😀\n${E2E_HOLD_TURN_MARKER}\n`;
   const requestA = requestPrefix + "x".repeat(8000 - [...requestPrefix].length);
@@ -405,7 +405,7 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
         res
           .url()
           .endsWith(
-            `/api/projects/${fx.projectSlug}/agents/${fx.coderAgentId}`,
+            `/api/projects/${fx.projectSlug}/agents/${encodeURIComponent(fx.coderAgentId)}`,
           ) && res.request().method() === "PATCH",
     );
 
@@ -536,7 +536,7 @@ test("E2E-DTA-08 enable task participation, assign agent, launch primary attempt
 
     // The two helper launches share a receipt independently of the primary dialog.
     const startNewLaunch = async (): Promise<void> => {
-      const region = main.getByRole("region", {
+      const region = page.getByRole("region", {
         name: "Launch this agent for the task",
         exact: true,
       });

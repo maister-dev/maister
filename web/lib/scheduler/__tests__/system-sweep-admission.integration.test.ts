@@ -216,6 +216,9 @@ async function seedCandidate(
 ): Promise<string> {
   const projectId = randomUUID();
   const runId = randomUUID();
+  const startedAt = new Date(Date.now() - 100_000);
+  const agentId = kind === "agent" ? `a1:${runId}` : null;
+  const agentLinkId = kind === "agent" ? randomUUID() : null;
 
   await db.insert(schema.projects).values({
     id: projectId,
@@ -225,6 +228,28 @@ async function seedCandidate(
     maisterYamlPath: "/tmp/maister.yaml",
     taskKey: `A${runId.slice(0, 7)}`.toUpperCase(),
   });
+  if (agentId && agentLinkId) {
+    await db.insert(schema.agents).values({
+      id: agentId,
+      packageName: "a1",
+      versionLabel: "1.0.0",
+      origin: "authored",
+      name: "A1 Agent",
+      description: "Scheduler admission test agent",
+      workspace: "none",
+      mode: "session",
+      triggers: ["manual"],
+      riskTier: "standard",
+      sourcePath: "maister-agents/a1.md",
+      enabled: true,
+    });
+    await db.insert(schema.agentProjectLinks).values({
+      id: agentLinkId,
+      agentId,
+      projectId,
+      enabled: true,
+    });
+  }
   await db.insert(schema.runs).values({
     id: runId,
     projectId,
@@ -232,7 +257,16 @@ async function seedCandidate(
     runKind: kind,
     status,
     flowVersion: "test",
-    startedAt: new Date(Date.now() - 100_000),
+    startedAt,
+    ...(agentId && agentLinkId
+      ? {
+          agentId,
+          sourceAgentId: agentId,
+          agentLinkId,
+          activitySortAt: startedAt,
+          activityTimestampProvenance: "verified_creation" as const,
+        }
+      : {}),
     resumeRequestedAt:
       status === "NeedsInputIdle" ? new Date(Date.now() - 10_000) : null,
   });

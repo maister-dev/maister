@@ -22,6 +22,8 @@ import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import {
   AGENT_PREPARATION_WRITER_CAPABILITY,
+  DIRECT_TASK_ASSIGNMENT_WRITER_CAPABILITY,
+  DIRECT_TASK_ASSIGNMENT_WRITER_SETTING,
   EXECUTION_AB_WRITER_CAPABILITY,
   REMOTE_PROJECT_WRITER_SQL,
   SCRATCH_INPUT_DELIVERY_WRITER_CAPABILITY,
@@ -750,6 +752,7 @@ describe("Migration OA (0541_remote_operational_integrity) schema, triggers, wri
          SET maister.agent_preparation_writer = '${AGENT_PREPARATION_WRITER_CAPABILITY}';
          SET ${TASK_LAUNCH_WRITER_SETTING} = '${TASK_LAUNCH_WRITER_CAPABILITY}';
          SET ${SCRATCH_INPUT_DELIVERY_WRITER_SETTING} = '${SCRATCH_INPUT_DELIVERY_WRITER_CAPABILITY}';
+         SET ${DIRECT_TASK_ASSIGNMENT_WRITER_SETTING} = '${DIRECT_TASK_ASSIGNMENT_WRITER_CAPABILITY}';
          ${REMOTE_PROJECT_WRITER_SQL}`,
       );
       await expect(

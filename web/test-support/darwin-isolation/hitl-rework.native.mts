@@ -15,7 +15,11 @@ import {
   WORKSPACE_RESTORE_OPERATION,
 } from "../../../runtime/workspace-prepare";
 import { startVerifiedNativeRun, withNativeBoardHost } from "./board-host.mts";
-import { NATIVE_CASE_MS, NATIVE_TRANSITION_MS } from "./native-timing.mts";
+import {
+  NATIVE_CASE_MS,
+  NATIVE_PREPARATION_MS,
+  NATIVE_TRANSITION_MS,
+} from "./native-timing.mts";
 import { verifyNativeRetirement } from "./retirement.mts";
 
 import { POST as previewRoute } from "@/app/api/runs/[runId]/hitl/[hitlRequestId]/review-feedback-preview/route";
@@ -276,7 +280,9 @@ async function waitForNextOpenReview(
 
       return next?.id;
     },
-    NATIVE_TRANSITION_MS,
+    // Rewind/rework crosses restore, retirement, session creation, prompt, and review parking over Colima.
+    // Keep NATIVE_TRANSITION_MS at 60s for the Darwin fixture timeout cap and allow 90s for this full cycle.
+    NATIVE_PREPARATION_MS,
     `open review HITL request for Run ${runId} after ${previousHitlId ?? "launch"}`,
     150,
   );

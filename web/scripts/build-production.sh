@@ -12,4 +12,4 @@ fi
 
 # Next emits the production route validators before the separate compiler starts.
 MAISTER_SEPARATE_BUILD_TYPECHECK=1 next build "$@"
-exec tsc -p tsconfig.build.json --noEmit
+NODE_OPTIONS="${NODE_OPTIONS:+${NODE_OPTIONS} }--max-old-space-size=8192" exec tsc -p tsconfig.build.json --noEmit

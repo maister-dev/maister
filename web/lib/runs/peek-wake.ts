@@ -81,6 +81,33 @@ type ChangeHint =
   | { kind: "peek"; hint: PeekHint }
   | { kind: "flow-question-prompt"; hint: PromptHint };
 
+const sharedSignalFunctionPresent = new WeakMap<object, boolean>();
+
+function signalClientCacheKey(tx: unknown): object | undefined {
+  if (!tx || typeof tx !== "object") return undefined;
+  const candidate = tx as { $client?: object; session?: { client?: object } };
+  return candidate.$client ?? candidate.session?.client;
+}
+
+async function hasSharedSignalRunFunction(
+  tx: Pick<Db, "execute">,
+): Promise<boolean> {
+  const cacheKey = signalClientCacheKey(tx);
+  if (cacheKey && sharedSignalFunctionPresent.get(cacheKey)) return true;
+
+  const result = await tx.execute(sql`
+    SELECT to_regprocedure('public.maister_shared_signal_run(text)') IS NOT NULL AS present
+  `);
+  const rows = Array.isArray((result as { rows?: unknown[] } | null)?.rows)
+    ? (result as { rows: Array<{ present?: unknown }> }).rows
+    : null;
+  if (!rows) return true;
+
+  const present = rows[0]?.present === true;
+  if (present && cacheKey) sharedSignalFunctionPresent.set(cacheKey, true);
+  return present;
+}
+
 async function notifySharedRun(
   tx: Pick<Db, "execute">,
   channel: "maister_run_peek" | "maister_run_inspector",
@@ -88,8 +115,13 @@ async function notifySharedRun(
   payload: SQL,
 ): Promise<void> {
   if (typeof tx.execute !== "function") return;
+  if (await hasSharedSignalRunFunction(tx)) {
+    await tx.execute(sql`SELECT pg_notify(${channel}::text, (${payload})::text)
+      WHERE public.maister_shared_signal_run(${runId}::text)`);
+    return;
+  }
   await tx.execute(sql`SELECT pg_notify(${channel}::text, (${payload})::text)
-    WHERE public.maister_shared_signal_run(${runId}::text)`);
+    WHERE EXISTS (SELECT 1 FROM runs WHERE id = ${runId}::text)`);
 }
 
 function peekSummaryPayload(

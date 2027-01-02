@@ -3719,7 +3719,12 @@ Hold slot briefly.
       if (existingSession) {
         await db
           .update(runSessions)
-          .set({ hostSessionId: sessionId, acpSessionId, runnerSnapshot: runnerSnap })
+          .set({
+            hostSessionId: sessionId,
+            acpSessionId,
+            runnerSnapshot: runnerSnap,
+            executionAssignmentId: boundAssignment.id,
+          })
           .where(eq(runSessions.id, runSessionId));
       } else {
         await db.insert(runSessions).values({
@@ -3729,6 +3734,7 @@ Hold slot briefly.
           hostSessionId: sessionId,
           acpSessionId,
           runnerSnapshot: runnerSnap,
+          executionAssignmentId: boundAssignment.id,
         });
       }
 

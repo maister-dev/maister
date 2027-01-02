@@ -5,7 +5,7 @@ import type { Db } from "./db";
 
 import { redactPrivateLogger } from "./private-logger";
 
-import { sharedRunById } from "@/lib/agent-conversations/shared-run";
+import { sharedRunPredicate } from "@/lib/agent-conversations/shared-run";
 import { runs } from "@/lib/db/schema";
 
 /** Missing Run evidence cannot authorize sharing identifiers in diagnostics. */
@@ -14,9 +14,10 @@ export async function runLogger(
   runId: string,
   logger: Logger,
 ): Promise<Logger> {
+  const predicate = await sharedRunPredicate(db, runId);
   const [shared] = await db
     .select({ id: runs.id })
     .from(runs)
-    .where(sharedRunById(runId));
+    .where(predicate);
   return shared ? logger : redactPrivateLogger(logger);
 }

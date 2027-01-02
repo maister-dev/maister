@@ -15,7 +15,7 @@ import {
   NATIVE_SUBAGENT_POLICIES,
   TASK_PARTICIPATION_MODES,
 } from "../../runtime/agent-tool-authority";
-import { ADDRESSED_PACKAGE_SKILL_SLUG } from "../../runtime/package-skill-tree";
+import { ADDRESSED_PACKAGE_SKILL_SLUG } from "../../runtime/package-skill-slug";
 import { WORKSPACE_INPUT_MAX_FILES } from "../../runtime/workspace-input-policy";
 import { encodePathSegment } from "./path-segment";
 import { eventWebhookPath } from "./rest";

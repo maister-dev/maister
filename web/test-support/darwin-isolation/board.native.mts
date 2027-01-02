@@ -159,7 +159,10 @@ async function verifyReviewRefusals(
   const promotion = await promoteRun(
     new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        Origin: "http://localhost",
+      },
       body: JSON.stringify({
         mode: "local_merge",
         deliveryPolicyOverride: { push: "never" },
@@ -454,7 +457,10 @@ it("T16 publishes reviewed protected source to one approved local branch", async
       const send = () => promoteRun(
         new NextRequest(`http://localhost/api/runs/${runId}/promote`, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            Origin: "http://localhost",
+          },
           body: JSON.stringify({
             reviewedSource: { head, fingerprint: "sha256:" + source.sha256 },
             reviewedTargetCommit: priorTarget,
@@ -911,7 +917,10 @@ it.each(["agent", "node", "recover_node"] as const)("T24 Web Stop retires the re
             .toMatchObject([{ status: "Review" }]);
         } else {
           const response = await stopRunRoute(
-            new Request(`http://localhost/api/runs/${runId}/stop`, { method: "POST" }),
+            new Request(`http://localhost/api/runs/${runId}/stop`, {
+              method: "POST",
+              headers: { Origin: "http://localhost" },
+            }),
             { params: Promise.resolve({ runId }) },
           );
 
@@ -1037,6 +1046,7 @@ it("T24 cancels an active Board Run on Darwin peer B and holds its workspace unt
         const firstStop = await stopRunRoute(
           new Request(`http://localhost/api/runs/${runId}/stop`, {
             method: "POST",
+            headers: { Origin: "http://localhost" },
           }),
           { params: Promise.resolve({ runId }) },
         ).then(async (response) => {
@@ -1132,6 +1142,7 @@ it("T24 cancels an active Board Run on Darwin peer B and holds its workspace unt
         const secondStop = await stopRunRoute(
           new Request(`http://localhost/api/runs/${runId}/stop`, {
             method: "POST",
+            headers: { Origin: "http://localhost" },
           }),
           { params: Promise.resolve({ runId }) },
         );

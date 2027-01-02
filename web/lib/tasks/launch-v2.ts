@@ -22,6 +22,8 @@ import { projects, taskLaunchHostReservations, taskLaunchIntents, taskLaunchRequ
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { resolvePolicy, placementToken, assertPinnedPolicyScope, pendingLaunchEnvelope } from "./launch-placement-policy";
+import { getLatestAssignment } from "@/lib/execution-host/assignments";
+import { probeHostCapacityWaitReason } from "@/lib/execution-host/host-capacity";
 import { projectHostPageLimit, readProjectHostCursor, signProjectHostCursor } from "@/lib/execution-host/project-host-cursor";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { resolveAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
@@ -359,6 +361,7 @@ async function requestLifecycle(db: Db, row: ReceiptEnvelope): Promise<TaskLaunc
     id: taskLaunchIntents.id, state: taskLaunchIntents.state, reason: taskLaunchIntents.reason,
     projectId: taskLaunchIntents.projectId, agentLinkId: taskLaunchIntents.agentLinkId,
     executionWitness: taskLaunchIntents.executionWitness, settingsSnapshot: taskLaunchIntents.settingsSnapshot,
+    effectiveExecutionHostId: taskLaunchIntents.effectiveExecutionHostId,
     dispatchCommittedAt: taskLaunchIntents.dispatchCommittedAt,
     stateVersion: taskLaunchIntents.stateVersion,
     acceptedAt: taskLaunchIntents.acceptedAt, settingsDigest: taskLaunchIntents.settingsDigest,
@@ -379,17 +382,38 @@ async function requestLifecycle(db: Db, row: ReceiptEnvelope): Promise<TaskLaunc
   }
   if (accepted.state === "cancelled" || accepted.state === "held" || accepted.state === "failed")
     return project({ ...current, kind: accepted.state, reason: accepted.reason ?? "launch_unavailable" });
+  const placement = storedPlacement(row);
+  const waitingForDispatch =
+    accepted.state === "queued" ||
+    (accepted.state === "run_bound" && !accepted.dispatchCommittedAt);
   let effectiveReason = accepted.reason;
   if (
     effectiveReason === null &&
     accepted.settingsSnapshot.kind === "agent" &&
-    (accepted.state === "queued" ||
-      (accepted.state === "run_bound" && !accepted.dispatchCommittedAt))
+    waitingForDispatch
   ) {
     const attachmentCap = await checkAttachmentCapacityForIntent(db, accepted);
 
     if (attachmentCap && !attachmentCap.available) {
       effectiveReason = ATTACHMENT_CAPACITY_WAIT_REASON;
+    }
+  }
+  if (effectiveReason === null && waitingForDispatch && !accepted.hostId) {
+    const targetHostId =
+      placement.kind === "pinned"
+        ? placement.executionHostId
+        : accepted.effectiveExecutionHostId;
+
+    if (targetHostId) {
+      const owner = accepted.runId
+        ? await getLatestAssignment(db, accepted.runId)
+        : null;
+
+      effectiveReason = await probeHostCapacityWaitReason(
+        db,
+        targetHostId,
+        owner?.state === "active" ? owner.id : undefined,
+      );
     }
   }
   const readinessDetail = taskLaunchReadinessDetailSchema.safeParse(effectiveReason);
@@ -399,7 +423,7 @@ async function requestLifecycle(db: Db, row: ReceiptEnvelope): Promise<TaskLaunc
   const placed = {
     ...current, intentId: accepted.id,
     acceptedAt: accepted.acceptedAt.toISOString(), settingsDigest: accepted.settingsDigest,
-    placement: storedPlacement(row), runId: accepted.runId,
+    placement, runId: accepted.runId,
     ...(queueReason.success ? { queueReason: queueReason.data } : readinessDetail.success
       ? { queueReason: "launch_runner_readiness_required" as const } : {}),
   };

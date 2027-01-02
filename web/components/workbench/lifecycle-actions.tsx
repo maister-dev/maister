@@ -101,8 +101,8 @@ const MENU_ICON: Partial<Record<UiActionId, typeof TrashIcon>> = {
 // ADR-181 D17: the slice of git-state the archive/drop guard renders.
 type GuardState = Pick<GitState,
   | "publishedRemote" | "publicBranch" | "suggestedPublicBranch" | "remotes"
-  | "dirty" | "unpushedCommits" | "aheadBehind" | "head" | "remoteReachable"
-  | "publicationReviews" | "pendingCreation" | "branchContinuation"
+  | "dirty" | "workspaceStatus" | "unpushedCommits" | "aheadBehind" | "head"
+  | "remoteReachable" | "publicationReviews" | "pendingCreation" | "branchContinuation"
 >;
 
 type GuardRead =
@@ -193,7 +193,11 @@ function unpushedCounts(state: GuardState | null): {
     : state.unpushedCommits ?? (state.publicBranch === null
       ? state.aheadBehind.base?.ahead ?? state.aheadBehind.target?.ahead ?? null
       : null);
-  const files = state.dirty ? state.dirty.tracked + state.dirty.untracked : 0;
+  const files = state.dirty
+    ? state.dirty.tracked + state.dirty.untracked
+    : state.workspaceStatus?.workingTree === "dirty"
+      ? 1
+      : 0;
 
   return { commits, files };
 }
@@ -587,7 +591,11 @@ export function WorkbenchLifecycleActions({
       const value = res.ok ? await readJson<GuardState>(res) : null;
 
       if (controller.signal.aborted) return;
-      setGuardRead(value?.aheadBehind && value.dirty && Array.isArray(value.remotes)
+      const treeKnown =
+        value?.dirty != null ||
+        value?.workspaceStatus?.workingTree === "clean" ||
+        value?.workspaceStatus?.workingTree === "dirty";
+      setGuardRead(value?.aheadBehind && treeKnown && Array.isArray(value.remotes)
         ? { kind: "ready", value }
         : { kind: "failed" });
     } catch {
