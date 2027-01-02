@@ -65,24 +65,28 @@ function RunReturnAction({ runId, labels }: TaskReturnProps): ReactElement {
   const requestKeyRef = useRef<string>(createRequestKey());
   const submitInFlight = useRef(false);
 
-  function keyFor(continueBranch: boolean): string {
-    return JSON.stringify([runId, selectedIds, continueBranch]);
+  function keyFor(ids: readonly string[], continueBranch: boolean): string {
+    return JSON.stringify([runId, ids, continueBranch]);
   }
 
-  const currentInputKey = keyFor(continueExistingBranch);
+  const currentInputKey = keyFor(selectedIds, continueExistingBranch);
   const invalidInstructions =
     instructions.length > REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH;
 
   function requestPreview(continueBranch: boolean): void {
+    // A reopened draft may be invalid. Load the current choices before
+    // sending any saved selection or instructions back for validation.
+    const ids = preview ? selectedIds : [];
+
     setError(null);
     setPreviewForKey(null);
     setLoadingPreview(true);
     setRequest({
       runId,
-      key: keyFor(continueBranch),
+      key: keyFor(ids, continueBranch),
       body: JSON.stringify({
-        ...(selectedIds.length > 0 ? { feedbackCommentIds: selectedIds } : {}),
-        ...(instructions.trim().length > 0 ? { instructions } : {}),
+        ...(ids.length > 0 ? { feedbackCommentIds: ids } : {}),
+        ...(preview && instructions.trim().length > 0 ? { instructions } : {}),
         ...(continueBranch ? { continueExistingBranch: true } : {}),
       }),
     });
@@ -101,6 +105,21 @@ function RunReturnAction({ runId, labels }: TaskReturnProps): ReactElement {
 
   const showPreviewError = useEffectEvent((failure: ApiErrorBody) => {
     setError(refusalMessage(failure, labels, labels.errorPreview));
+  });
+
+  const showPreview = useEffectEvent((data: ReturnPreviewResponse, key: string) => {
+    const available = new Set(data.availableComments.map(({ id }) => id));
+    const retained = selectedIds.filter((id) => available.has(id));
+    const removed = retained.length !== selectedIds.length;
+
+    if (removed) {
+      setSelectedIds(retained);
+      setConfirmedDigest(null);
+      setError(labels.refusalReasons.feedback_source_unavailable);
+    }
+    setPreview(data);
+    setPreviewForKey(removed ? null : key);
+    requestKeyRef.current = createRequestKey();
   });
 
   // Typing and comment selection are local. A full preview reads Git and
@@ -134,9 +153,7 @@ function RunReturnAction({ runId, labels }: TaskReturnProps): ReactElement {
         const data = (await res.json()) as ReturnPreviewResponse;
 
         if (signal.aborted) return;
-        setPreview(data);
-        setPreviewForKey(key);
-        requestKeyRef.current = createRequestKey();
+        showPreview(data, key);
       } catch {
         if (!signal.aborted) showPreviewError(null);
       } finally {

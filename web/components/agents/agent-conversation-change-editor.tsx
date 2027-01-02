@@ -32,8 +32,9 @@ import { EvidenceLabel } from "./conversation-evidence-label";
 import { conversationCommand } from "./conversation-request";
 import { useAgentWorkRead } from "./use-agent-work-read";
 
-export type ChangeReview = { value: ChangePreview; key: string };
-export type ChangeErrorKind = ConversationFailure | "missingNote" | "noOverride";
+type ChangeReview = { value: ChangePreview; key: string };
+type ChangeErrorKind = ConversationFailure | "missingNote" | "noOverride";
+export type RetainedConfirmation = { review: ChangeReview; form: ChangeForm };
 export type AgentConversationChangesProps = {
   base: string;
   context: ChangeSourceContext;
@@ -95,42 +96,47 @@ export function ChangeEditor({
   onRetainedConfirmChange,
   onDismiss,
 }: AgentConversationChangesProps & {
-  retainedConfirm: { review: ChangeReview; error: ChangeErrorKind } | null;
-  onRetainedConfirmChange: (
-    next: { review: ChangeReview; error: ChangeErrorKind } | null,
-  ) => void;
+  retainedConfirm: RetainedConfirmation | null;
+  onRetainedConfirmChange: (next: RetainedConfirmation | null) => void;
   onDismiss: () => void;
 }): ReactElement {
   const t = useTranslations("agentChange");
   const agentActivity = useTranslations("agentActivity");
   const activity = useTranslations("agentActivity.conversation");
-  const exportableSources = sources.filter(
-    (source) =>
-      !["human_answer", "transcript", "tool_activity"].includes(source.kind),
-  );
+  const exportableSources = sources.filter((source) => source.transferable);
   const initial =
     exportableSources.find((source) => source.kind === "result") ??
     exportableSources.find((source) => source.kind === "memory");
-  const [form, setForm] = useState<ChangeForm>({
-    action: "",
-    body: "",
-    path: "",
-    rationale: "",
-    sourceHandles: initial ? [initial.handle] : [],
-    destination: "knowledge_add",
-  });
+  const [draft, setForm] = useState<ChangeForm>(
+    retainedConfirm?.form ?? {
+      action: "",
+      body: "",
+      path: "",
+      rationale: "",
+      sourceHandles: initial ? [initial.handle] : [],
+      destination: "knowledge_add",
+    },
+  );
+  // Refreshes can withdraw a citation without invalidating the whole thread.
+  const form: ChangeForm = {
+    ...draft,
+    sourceHandles: draft.sourceHandles.filter((handle) =>
+      exportableSources.some((source) => source.handle === handle),
+    ),
+  };
   const [review, setReview] = useState<ChangeReview | undefined>(
     retainedConfirm?.review,
   );
   const [receipt, setReceipt] = useState<ChangeReceipt>();
   const [error, setError] = useState<ChangeErrorKind | undefined>(
-    retainedConfirm?.error,
+    retainedConfirm ? "uncertain" : undefined,
   );
   const [pending, setPending] = useState(false);
   const [loadingPrompt, setLoadingPrompt] = useState(false);
   const [showCurrent, setShowCurrent] = useState(false);
   const active = useRef<AbortController | null>(null);
-  const bodyTouched = useRef(false);
+  // A reviewed draft must stay frozen even when the original prompt was prefilled.
+  const bodyTouched = useRef(retainedConfirm !== null);
   const onUnavailableRef = useLatestRef(context.onUnavailable);
 
   useEffect(() => () => active.current?.abort(), []);
@@ -213,7 +219,7 @@ export function ChangeEditor({
           }
           if (result.error === "stale" && prompt) setShowCurrent(true);
           if (result.error === "uncertain") {
-            onRetainedConfirmChange({ review, error: "uncertain" });
+            onRetainedConfirmChange({ review, form: draft });
           } else {
             onRetainedConfirmChange(null);
             setReview(undefined);
@@ -365,6 +371,9 @@ export function ChangeEditor({
             onChange={(rationale) => update({ rationale })}
           />
           <p>{t("sources")}</p>
+          {exportableSources.length < sources.length ? (
+            <p className="text-xs text-mute">{t("excludedSources")}</p>
+          ) : null}
           {exportableSources.length ? (
             <ul className="max-h-52 space-y-1 overflow-y-auto">
               {exportableSources.map((source) => (

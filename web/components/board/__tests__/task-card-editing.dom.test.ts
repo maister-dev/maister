@@ -6,7 +6,11 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
-import { TaskCardEditModal } from "@/components/board/task-card-editing";
+import {
+  TaskCardEditModal,
+  TaskInlineEditableField,
+} from "@/components/board/task-card-editing";
+import { TaskDetailPromptEditor } from "@/components/social/task-detail-prompt-editor";
 
 const routerRefresh = vi.hoisted(() => vi.fn());
 
@@ -40,6 +44,73 @@ const task: TaskEditableTarget = {
   priority: "normal",
   relations: [],
 };
+
+it.each(["title", "prompt"] as const)(
+  "pins the inline %s revision through refresh and preserves a conflicting draft until cancelled",
+  async (field) => {
+    const request = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      Response.json(
+        { code: "CONFLICT", details: { reason: "stale_revision" } },
+        { status: 409 },
+      ),
+    );
+    vi.stubGlobal("fetch", request);
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const render = (expectedRevision: number, text: string) => {
+      const props = { slug: "maister", taskNumber: 7, canEdit: true, expectedRevision };
+
+      root.render(
+        field === "title"
+          ? createElement(TaskInlineEditableField, { ...props, field, value: text })
+          : createElement(TaskDetailPromptEditor, { ...props, prompt: text }),
+      );
+    };
+
+    document.body.append(host);
+    try {
+      act(() => render(2, "Opening value"));
+      await act(async () => host.querySelector("button")!.click());
+      if (field === "prompt") {
+        await act(async () =>
+          [...host.querySelectorAll("button")]
+            .find((button) => button.textContent === "board.markdownSource")!
+            .click(),
+        );
+      }
+      const input = host.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+        field === "title" ? "input" : "textarea",
+      )!;
+
+      act(() => {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value")!
+          .set!.call(input, "My draft");
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+      act(() => render(3, "Concurrent edit"));
+      await act(async () =>
+        host.querySelector<HTMLButtonElement>('button[type="submit"]')!.click(),
+      );
+      expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({
+        [field]: "My draft",
+        expectedRevision: 2,
+      });
+      expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+        "board.editInlineStale",
+      );
+      expect(input.value).toBe("My draft");
+      await act(async () =>
+        host.querySelector<HTMLButtonElement>('[aria-label="board.editCancel"]')!.click(),
+      );
+      expect(host.textContent).toContain("Concurrent edit");
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+      routerRefresh.mockClear();
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it("UT-UIB-14 opens without a transformed containing block and restores the opener after Escape", async () => {
   vi.stubGlobal(

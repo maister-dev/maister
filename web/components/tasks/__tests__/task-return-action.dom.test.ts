@@ -40,7 +40,7 @@ const labels = {
   branchReasons: { prior_head_changed: "Branch moved" },
   feedbackTooLong: "Shorten feedback",
   authorKinds: { former_user: "Former member", system: "System", agent: "Agent" },
-  refusalReasons: { return_preview_changed: "Updated preview needed", EXECUTOR_UNAVAILABLE: "Host unavailable" },
+  refusalReasons: { feedback_source_unavailable: "Review the remaining feedback", return_preview_changed: "Updated preview needed", EXECUTOR_UNAVAILABLE: "Host unavailable" },
   commentLimit: "Select up to 50 comments",
   deliveryLabel: "Delivery",
   automatic: "Automatic",
@@ -414,6 +414,61 @@ describe("TaskReturnAction existing-branch continuation UI (F21)", () => {
       instructions: "Also fix edge-case retry logging",
       reopenCompletedTask: true,
     });
+  });
+
+  it("reopens with a clean baseline so an invalid draft and withdrawn comment can be repaired before a fresh preview", async () => {
+    const kept = { id: "keep", kind: "task_comment", excerpt: "Update instructions", authorLabel: "Avery" };
+    const previous = { ...kept, id: "withdrawn", excerpt: "No longer available" };
+    const refreshed = makePreview({ availableComments: [kept] });
+    const request = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(makePreview({ availableComments: [kept, previous] })))
+      .mockImplementationOnce(async (_, options) =>
+        options?.body === "{}"
+          ? Response.json(refreshed)
+          : Response.json({ code: "CONFIG" }, { status: 422 }),
+      )
+      .mockResolvedValueOnce(Response.json({ ...refreshed, previewDigest: "f".repeat(64) }))
+      .mockResolvedValueOnce(Response.json({ kind: "transferred" }, { status: 201 }));
+
+    vi.stubGlobal("fetch", request);
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const control = (id: string) => host.querySelector<HTMLElement>(`[data-testid="task-return-${id}"]`)!;
+    const click = (node: HTMLElement) => act(async () => node.click());
+    const type = (text: string) => act(() => {
+      const textarea = control("instructions");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, text);
+      textarea.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    roots.push(root);
+    document.body.appendChild(host);
+    act(() => root.render(createElement(TaskReturnAction, { runId: "run-1", labels })));
+    await click(control("action"));
+    await click(control("comment-keep").querySelector("input")!);
+    await click(control("comment-withdrawn").querySelector("input")!);
+    const draft = "я".repeat(10_001);
+    type(draft);
+    await act(async () => {
+      control("instructions").dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }));
+    });
+    await click(control("action"));
+    expect(request.mock.calls[1][1]?.body).toBe("{}");
+    expect((control("instructions") as HTMLTextAreaElement).value).toBe(draft);
+    expect(control("error").textContent).toBe(labels.feedbackTooLong);
+    expect(control("comment-keep").querySelector("input")?.checked).toBe(true);
+    expect(control("comment-withdrawn")).toBeNull();
+    type("Updated feedback");
+    expect((control("confirm") as HTMLButtonElement).disabled).toBe(true);
+    await click(control("refresh"));
+    expect(JSON.parse(String(request.mock.calls[2][1]?.body))).toEqual({
+      instructions: "Updated feedback", feedbackCommentIds: ["keep"],
+    });
+    await click(control("confirm"));
+    expect(JSON.parse(String(request.mock.calls[3][1]?.body))).toMatchObject({
+      expectedPreviewDigest: "f".repeat(64), feedbackCommentIds: ["keep"],
+    });
+    expect(control("submitted").textContent).toBe("Queued");
   });
 
   it("intercepts Escape via native keydown, restores focus on Escape and submit, and preserves draft instructions across reopen", async () => {

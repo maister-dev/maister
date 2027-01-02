@@ -137,6 +137,7 @@ export function ChangeReviewPanel({
         {value.transferableSources.map((source) => (
           <SourceButton
             key={source.handle}
+            openInNewTab
             citation={{ handle: source.handle, span: null }}
             context={context}
             position="review-change"

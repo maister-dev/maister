@@ -2365,6 +2365,7 @@
     "unassignedTarget": "No Flow or agent assigned",
     "editTargetOnly": "After a failed attempt, only the Flow or project agent can be changed here.",
     "editStale": "The task changed while you were editing. Your draft is preserved. Reload latest to view the current version.",
+    "editInlineStale": "The task changed while you were editing. Copy any text you want to keep, then cancel to see the latest version.",
     "editTargetExclusiveHint": "Choose either a Flow or an eligible project agent.",
     "editBaseBranchPlaceholder": "default base",
     "editTargetBranchPlaceholder": "default target",
@@ -7697,6 +7698,17 @@
     "globalOff": "Disabled"
   },
   "taskDetail": {
+    "lessonVerification": {
+      "title": "Review lesson use",
+      "close": "Close review",
+      "eligible": "Compare the accepted result with this approved revision. Confirm only if you independently checked that the work follows the lesson.",
+      "confirm": "Confirm I verified the result",
+      "verified": "You verified this result against the lesson. Withdrawing permanently removes your verification for this result.",
+      "withdraw": "Withdraw my verification",
+      "withdrawn": "Verification withdrawn. The accepted result is unchanged.",
+      "unavailable": "The lesson or its evidence is unavailable.",
+      "retry": "Reopen the review to check the latest verification before continuing."
+    },
     "recordedExecutor": "Run executor",
     "currentAssignee": "Current assignee",
     "status": {
@@ -7838,7 +7850,7 @@
       "resultMissing": "The report is no longer available. Open the task to check the latest result.",
       "commitUnverified": "The delivered commit could not be verified. Check the publication in the Git panel.",
       "previewChanged": "The task or its source changed. Refresh the preview and review it again.",
-      "feedbackUnavailable": "A selected comment is no longer available. Deselect it and refresh the preview.",
+      "feedbackUnavailable": "A selected comment is no longer available. Review the remaining feedback and refresh the preview.",
       "promotionInProgress": "Delivery is in progress. Wait for it to finish, then refresh the preview.",
       "competingSuccessor": "A new attempt is already active. Open the task to see it.",
       "executorUnavailable": "The execution host is unavailable. Try again when it reconnects.",
@@ -9364,7 +9376,8 @@
     "private": "Write a standalone rule without private messages, credentials or one-time exceptions. Dismiss this draft to keep the discussion private.",
     "type": "Change",
     "selectAction": "Choose a change",
-    "noExportableSources": "No exportable sources are available for this turn. Private messages, transcripts, and tool activity cannot be exported.",
+    "noExportableSources": "No sources from this turn can be transferred.",
+    "excludedSources": "Private messages, transcripts, tool activity and sources without readable excerpts are excluded.",
     "completeFieldsHint": "Choose a change type and fill in all required fields to preview.",
     "receiptId": "Receipt ID",
     "action": {
@@ -9603,6 +9616,7 @@
         "retained_result": "Retained result",
         "verification": "Verification",
         "closure": "Acceptance",
+        "memory_search_hit": "Memory search hit",
         "memory_consulted": "Memory read",
         "transcript": "Transcript",
         "tool_activity": "Tool activity",
@@ -9650,7 +9664,7 @@
         "result_unavailable": "The retained result is unavailable.",
         "no_retained_verification": "No verification records were retained.",
         "excerpt_only": "Only an excerpt was read.",
-        "snippet_only": "Only a search snippet was read.",
+        "snippet_only": "Search returned a snippet. This does not confirm a note view.",
         "task_context_only": "Task context only. This does not establish who carried out the work.",
         "feedback_unavailable": "The feedback is unavailable.",
         "prior_result_unavailable": "The earlier result is unavailable.",
@@ -9658,6 +9672,7 @@
         "bytes_unavailable": "The retained file is unavailable.",
         "outcome_unconfirmed": "The outcome is unconfirmed.",
         "no_demonstrated_recurrence": "The selected records do not establish a recurring issue.",
+        "evidence_subset": "Some supporting records were left out to fit the conversation. Open an individual Run to inspect more evidence.",
         "historical_attachment_changed": "This Run used an earlier attachment. This conversation uses the current attachment and its permissions.",
         "comparisons_require_counterexamples": "Check for counterexamples before drawing conclusions.",
         "missing_verification": "Verification is missing."

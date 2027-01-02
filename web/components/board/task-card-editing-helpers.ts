@@ -100,7 +100,7 @@ export type TaskEditableTarget = {
 export interface TaskInlineEditableFieldProps {
   slug: string;
   taskNumber: number;
-  expectedRevision?: number;
+  expectedRevision: number;
   field: EditableTaskField;
   value: string;
   canEdit: boolean;

@@ -26,7 +26,7 @@ import {
 } from "@/components/social/task-markdown-editor";
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
-import { readApiError } from "@/lib/api-error";
+import { apiErrorText, readApiErrorBody } from "@/lib/api-error";
 
 import { taskApiPath } from "./task-card-editing-helpers";
 
@@ -46,7 +46,8 @@ export function TaskInlineEditableField({
   const tApiErrors = useTranslations("apiErrors");
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const [editing, setEditing] = useState(false);
+  const [editRevision, setEditRevision] = useState<number | null>(null);
+  const editing = editRevision !== null;
   const [draft, setDraft] = useState(value);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -71,10 +72,11 @@ export function TaskInlineEditableField({
     setDraft(value);
     setError(null);
     shouldRestoreFocus.current = true;
-    setEditing(false);
+    setEditRevision(null);
   }
 
   async function save(): Promise<void> {
+    if (editRevision === null) return;
     const trimmed = draft.trim();
 
     if (trimmed.length === 0) {
@@ -88,7 +90,7 @@ export function TaskInlineEditableField({
 
     const body = {
       ...(field === "title" ? { title: trimmed } : { prompt: trimmed }),
-      ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+      expectedRevision: editRevision,
     };
 
     try {
@@ -99,13 +101,20 @@ export function TaskInlineEditableField({
       });
 
       if (!res.ok) {
-        setError(await readApiError(res, tApiErrors));
+        const failure = await readApiErrorBody(res);
+
+        if (res.status === 409 && failure?.details?.reason === "stale_revision") {
+          setError(tBoard("editInlineStale"));
+          startTransition(() => router.refresh());
+        } else {
+          setError(apiErrorText(failure, tApiErrors));
+        }
 
         return;
       }
 
       shouldRestoreFocus.current = true;
-      setEditing(false);
+      setEditRevision(null);
       startTransition(() => router.refresh());
     } catch {
       setError(tBoard("editErrorGeneric"));
@@ -233,7 +242,7 @@ export function TaskInlineEditableField({
           variant="secondary"
           onClick={() => {
             setDraft(value);
-            setEditing(true);
+            setEditRevision(expectedRevision);
           }}
         >
           <PencilSquareIcon className="h-3.5 w-3.5" />

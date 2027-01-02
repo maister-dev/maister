@@ -3,8 +3,7 @@
 import type { ReactElement } from "react";
 import type {
   AgentConversationChangesProps,
-  ChangeErrorKind,
-  ChangeReview,
+  RetainedConfirmation,
 } from "./agent-conversation-change-editor";
 
 import { useTranslations } from "next-intl";
@@ -20,10 +19,8 @@ export function AgentConversationChanges(
 ): ReactElement | null {
   const t = useTranslations("agentChange");
   const [open, setOpen] = useState(false);
-  const [retainedConfirm, setRetainedConfirm] = useState<{
-    review: ChangeReview;
-    error: ChangeErrorKind;
-  } | null>(null);
+  const [retainedConfirm, setRetainedConfirm] =
+    useState<RetainedConfirmation | null>(null);
   const openerId = useId();
   const restore = useRef(false);
 

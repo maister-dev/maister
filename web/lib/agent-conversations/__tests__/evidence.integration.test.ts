@@ -8,6 +8,7 @@ import { expect, it } from "vitest";
 import { validateAnswer } from "../answer";
 import { readAuthorizedThread, readTurnSource } from "../citations";
 import { assembleTurnContext } from "../context";
+import { sourceSummary } from "../receipts";
 import {
   privateSessionFixture,
   commitConversationWrite,
@@ -289,6 +290,12 @@ it("IT-PAE-03 checks exact P8 feedback, prior result and retained public evidenc
         excerpt: null,
         limitation: "feedback_unavailable",
       }),
+    );
+    expect(packet.sources.map(sourceSummary)).toContainEqual(
+      expect.objectContaining({ kind: "review", transferable: true }),
+    );
+    expect(changed.sources.map(sourceSummary)).toContainEqual(
+      expect.objectContaining({ kind: "review", transferable: false }),
     );
     expect(JSON.stringify(changed)).not.toContain("Replacement feedback");
     expect(JSON.stringify(changed)).not.toContain(comment.body);

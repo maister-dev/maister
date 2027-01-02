@@ -40,6 +40,7 @@ import {
 } from "./promotion-change";
 import { sourceSummary } from "./receipts";
 import { retrySourceContention } from "./retry-contention";
+import { canReferenceChangeSource, isProtectedExcerpt } from "./source";
 import {
   applyVaultChange,
   previewVaultChange,
@@ -133,33 +134,11 @@ async function authorizeOrigin(tx: ExecutionDbTransaction, owner: ChangeOwner) {
         ]
       : [];
   });
-  const transferableExcerpts = prior.flatMap((row) =>
-    packets
-      .get(row.runId)!
-      .sources.filter(
-        (source) =>
-          source.excerpt !== null &&
-          ![
-            "human_answer",
-            "transcript",
-            "tool_activity",
-            "instructions",
-          ].includes(source.kind),
-      )
-      .map((source) => source.excerpt!),
+  const priorSources = prior.flatMap((row) => packets.get(row.runId)!.sources);
+  const transferableExcerpts = priorSources.flatMap((source) =>
+    source.excerpt !== null && !isProtectedExcerpt(source) ? [source.excerpt] : [],
   );
-  const protectedSources = prior.flatMap((row) =>
-    packets
-      .get(row.runId)!
-      .sources.filter((source) =>
-        [
-          "human_answer",
-          "transcript",
-          "tool_activity",
-          "instructions",
-        ].includes(source.kind),
-      ),
-  );
+  const protectedSources = priorSources.filter(isProtectedExcerpt);
 
   return {
     ctx,
@@ -180,10 +159,7 @@ function checkExport(origin: Origin, intent: ChangeIntent) {
     const source = ctx.sources.find((value) => value.handle === handle);
 
     if (!source) throw conversationRefusal("conversation_resource_not_found");
-    if (
-      !source.excerpt ||
-      ["human_answer", "transcript", "tool_activity"].includes(source.kind)
-    )
+    if (!canReferenceChangeSource(source))
       throw conversationRefusal("source_not_exportable");
 
     return sourceSummary(source);

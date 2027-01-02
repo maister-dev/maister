@@ -91,12 +91,18 @@ citation focus, then the original selection and page.
    [Project Brain](project-brain.md).
 
    On a completed reply, select transferable evidence, describe the change
-   and give a rationale. Preview the exact audience and diff. A memory
+   and give a rationale. Only references marked `transferable` are selectable.
+   The original turn still lets the owner inspect unavailable evidence and
+   its limitations. Exact source links in the editor and preview open in a
+   separate tab to preserve the draft. Preview the exact audience and diff. A memory
    proposal waits for vault review. An instruction confirmation applies the
    reviewed replacement or reset to the project attachment. Promotion
    requires an already approved note revision and a separate destination
    decision. Display the destination ID and actual state. On a stale preview
-   preserve the draft and require the user to compare it again.
+   preserve the draft and require the user to compare it again. When a
+   confirmation outcome is unknown, retain its proof, key and reviewed
+   form across dismissal. A stale retry restores the form for comparison
+   with the latest authorized version.
 
 ## States
 

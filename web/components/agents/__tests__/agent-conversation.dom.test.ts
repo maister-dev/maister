@@ -47,6 +47,7 @@ const source = {
   taskId: "task",
   runId: "original",
   truncated: false,
+  transferable: true,
 };
 const preview = {
   profileComparisons: [],
@@ -142,6 +143,37 @@ async function click(testId: string) {
 
   expect(button).toBeTruthy();
   await act(async () => button!.click());
+}
+
+async function selectChangeAction(key: "vault_create" | "vault_edit" | "prompt_replace"): Promise<void> {
+  const trigger = document.querySelector<HTMLButtonElement>(
+    '[data-testid="conversation-change-action"] [aria-haspopup="listbox"]',
+  )!;
+
+  await act(async () => trigger.click());
+  await act(async () =>
+    document.querySelector<HTMLElement>(`[role="option"][data-key="v:${key}"]`)!.click(),
+  );
+}
+
+type ChangeField = "path" | "body" | "rationale";
+
+function changeField(name: ChangeField): HTMLInputElement | HTMLTextAreaElement {
+  return document.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+    `[data-testid="conversation-change-${name}"] :is(textarea,input)`,
+  )!;
+}
+
+function setChangeField(name: ChangeField, value: string): void {
+  const input = changeField(name);
+
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      Object.getPrototypeOf(input),
+      "value",
+    )!.set!.call(input, value);
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
 }
 
 it("keeps a follow-up bound to one thread and wipes the draft and sources immediately on revocation", async () => {
@@ -625,33 +657,10 @@ it("keeps reviewed text out of the task and retries only the exact confirmed byt
       '[data-testid="conversation-change-preview"]',
     )?.disabled,
   ).toBe(true);
-  const actionTrigger = document.querySelector<HTMLButtonElement>(
-    '[data-testid="conversation-change-action"] [aria-haspopup="listbox"]',
-  )!;
-
-  await act(async () => actionTrigger.click());
-  const createOption = document.querySelector<HTMLElement>(
-    '[role="option"][data-key="v:vault_create"]',
-  )!;
-
-  await act(async () => createOption.click());
-  const field = async (id: string, value: string) => {
-    const control = document.querySelector<
-      HTMLInputElement | HTMLTextAreaElement
-    >(`[data-testid="conversation-change-${id}"] :is(textarea,input)`)!;
-
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        Object.getPrototypeOf(control),
-        "value",
-      )!.set!.call(control, value);
-      control.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-  };
-
-  await field("path", intent.path);
-  await field("body", intent.body);
-  await field("rationale", intent.rationale);
+  await selectChangeAction("vault_create");
+  setChangeField("path", intent.path);
+  setChangeField("body", intent.body);
+  setChangeField("rationale", intent.rationale);
   await click("conversation-change-preview");
   expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual(intent);
   expect(
@@ -776,7 +785,10 @@ it("shows 64-turn cap notice with new conversation CTA, lets uncertain drafts re
         ...baseThread.turns.items[0],
         ordinal: index + 1,
         actions: index === 0 ? ["preview_change"] : [],
-        sources: index === 0 ? [{ ...source, kind: "transcript" }] : [source],
+        sources: index === 0 ? [
+          { ...source, kind: "transcript", transferable: false },
+          { ...source, handle: "E2", kind: "review", transferable: false },
+        ] : [source],
         receipt: {
           ...baseThread.turns.items[0].receipt,
           turnId: `turn-${index + 1}`,
@@ -798,39 +810,19 @@ it("shows 64-turn cap notice with new conversation CTA, lets uncertain drafts re
     document.querySelector('[role="status"] button, [role="alert"] button'),
   ).toBeNull();
 
-  // Turn 1 only has non-exportable transcript sources -> explicit explanation.
+  // A private transcript and an unavailable review both remain inspectable only.
   await click("conversation-change-open");
+  expect(
+    document.querySelector('[data-testid="conversation-change-source-E2"]'),
+  ).toBeNull();
   expect(
     document.querySelector('[data-testid="conversation-change-no-sources"]'),
   ).not.toBeNull();
 
   // Switching vault_create -> vault_edit preserves the drafted note body.
-  const selectAction = async (key: string) => {
-    const trigger = document.querySelector<HTMLButtonElement>(
-      '[data-testid="conversation-change-action"] [aria-haspopup="listbox"]',
-    )!;
-
-    await act(async () => trigger.click());
-    const opt = document.querySelector<HTMLElement>(
-      `[role="option"][data-key="v:${key}"]`,
-    )!;
-
-    await act(async () => opt.click());
-  };
-
-  await selectAction("vault_create");
-  const bodyInput = document.querySelector<HTMLTextAreaElement>(
-    '[data-testid="conversation-change-body"] textarea',
-  )!;
-
-  await act(async () => {
-    Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
-      "value",
-    )!.set!.call(bodyInput, "Keep this note body.");
-    bodyInput.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-  await selectAction("vault_edit");
+  await selectChangeAction("vault_create");
+  setChangeField("body", "Keep this note body.");
+  await selectChangeAction("vault_edit");
   expect(
     document.querySelector<HTMLTextAreaElement>(
       '[data-testid="conversation-change-body"] textarea',
@@ -970,17 +962,7 @@ it("keeps the prompt draft beside refreshed instructions after a stale review, t
   );
   async function edit(expectPrefill?: string) {
     await click("conversation-change-open");
-    const trigger = document.querySelector<HTMLButtonElement>(
-      '[data-testid="conversation-change-action"] [aria-haspopup="listbox"]',
-    )!;
-    await act(async () => trigger.click());
-    await act(async () =>
-      document
-        .querySelector<HTMLElement>(
-          '[role="option"][data-key="v:prompt_replace"]',
-        )!
-        .click(),
-    );
+    await selectChangeAction("prompt_replace");
     const fields = document.querySelectorAll<HTMLTextAreaElement>(
       '[data-testid^="conversation-change-"] textarea',
     );
@@ -1026,6 +1008,7 @@ it("keeps the prompt draft beside refreshed instructions after a stale review, t
   expect(document.body.textContent).toContain("Current effective value");
   expect(draft[0].value).toBe("Reviewable draft");
   expect(draft[0].disabled).toBe(false);
+
   await act(async () => {
     draft[0].dispatchEvent(
       new KeyboardEvent("keydown", { bubbles: true, key: "Escape" }),
@@ -1037,6 +1020,89 @@ it("keeps the prompt draft beside refreshed instructions after a stale review, t
   await edit();
   expect(document.body.textContent).toContain("error.unavailable");
   expect(document.body.textContent).not.toContain("Retained report");
+});
+
+it("preserves the reviewed draft and compares the current prompt after a dismissed uncertain confirmation becomes stale", async () => {
+  const first = detail("7", "answered");
+  const item = first.turns.items[0];
+  const thread = {
+    ...first,
+    turns: {
+      ...first.turns,
+      items: [{ ...item, actions: ["preview_change"] }],
+    },
+  };
+  const definition = {
+    instance: {
+      review: {
+        installRevision: "r1",
+        linkId: "link",
+        expectedRevision: "r2",
+        schedulesRevision: 3,
+      },
+    },
+    prompt: "Earlier",
+  };
+  const intent = {
+    action: "prompt_replace",
+    sourceHandles: ["E1"],
+    prompt: "My override",
+    base: { ...definition.instance.review, priorPromptSha256: null },
+    rationale: "Address the review",
+  };
+  fetchMock
+    .mockResolvedValueOnce(Response.json(thread))
+    .mockResolvedValueOnce(Response.json(definition))
+    .mockResolvedValueOnce(Response.json(definition))
+    .mockResolvedValueOnce(Response.json({
+      ...preview,
+      intent,
+      before: definition.prompt,
+      after: intent.prompt,
+      destination: "prompt",
+      transferableSources: [source],
+    }))
+    .mockRejectedValueOnce(new TypeError("network drop"))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ prompt: "New effective instructions" }));
+  await act(async () =>
+    root.render(
+      createElement(AgentConversation, { base, conversationId: "private" }),
+    ),
+  );
+  await click("conversation-change-open");
+  await selectChangeAction("prompt_replace");
+  setChangeField("body", intent.prompt);
+  setChangeField("rationale", intent.rationale);
+  await click("conversation-change-preview");
+  await click("conversation-change-confirm");
+  await click("conversation-change-dismiss");
+  await click("conversation-change-open");
+  await click("conversation-change-confirm");
+  expect(document.body.textContent).toContain("New effective instructions");
+  expect(changeField("body").value).toBe(intent.prompt);
+  expect(changeField("rationale").value).toBe(intent.rationale);
+  expect(
+    document.querySelector<HTMLButtonElement>('[data-testid="conversation-change-preview"]')?.disabled,
+  ).toBe(false);
+  expect(fetchMock).toHaveBeenCalledTimes(7);
+
+  // A source withdrawn while the recovered draft is open must not stay selected invisibly.
+  fetchMock.mockResolvedValueOnce(Response.json({
+    ...thread,
+    turns: {
+      ...thread.turns,
+      items: [{ ...thread.turns.items[0], sources: [{ ...source, transferable: false }] }],
+    },
+  }));
+  await act(async () => {
+    stream.dispatchEvent(new Event("conversation.changed"));
+  });
+  expect(changeField("body").value).toBe(intent.prompt);
+  expect(document.querySelector('[data-testid="conversation-change-no-sources"]')).not.toBeNull();
+  expect(
+    document.querySelector<HTMLButtonElement>('[data-testid="conversation-change-preview"]')?.disabled,
+  ).toBe(true);
 });
 
 it("shows historical profile differences and replays the original send after reopening and an untyped 503", async () => {
@@ -1346,6 +1412,13 @@ it("retains an uncertain change confirmation across dismiss and reopen and repla
   fetchMock
     .mockResolvedValueOnce(Response.json(thread))
     .mockResolvedValueOnce(Response.json(proposed))
+    .mockResolvedValueOnce(Response.json({
+      ...source,
+      excerpt: "Retained report",
+      memoryEvidence: [],
+      provenance: "accepted_revision",
+      href: "/knowledge/results/original/7",
+    }))
     .mockRejectedValueOnce(new TypeError("network drop"))
     .mockResolvedValueOnce(
       Response.json({
@@ -1362,34 +1435,24 @@ it("retains an uncertain change confirmation across dismiss and reopen and repla
     ),
   );
   await click("conversation-change-open");
-  const actionTrigger = document.querySelector<HTMLButtonElement>(
-    '[data-testid="conversation-change-action"] [aria-haspopup="listbox"]',
-  )!;
-
-  await act(async () => actionTrigger.click());
-  await act(async () =>
-    document
-      .querySelector<HTMLElement>('[role="option"][data-key="v:vault_create"]')!
-      .click(),
-  );
-  for (const [id, value] of [
-    ["path", intent.path],
-    ["body", intent.body],
-    ["rationale", intent.rationale],
-  ]) {
-    const control = document.querySelector<
-      HTMLInputElement | HTMLTextAreaElement
-    >(`[data-testid="conversation-change-${id}"] :is(textarea,input)`)!;
-
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        Object.getPrototypeOf(control),
-        "value",
-      )!.set!.call(control, value);
-      control.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-  }
+  await selectChangeAction("vault_create");
+  setChangeField("path", intent.path);
+  setChangeField("body", intent.body);
+  setChangeField("rationale", intent.rationale);
   await click("conversation-change-preview");
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>(
+      '[data-testid="conversation-change-review"] [data-testid="conversation-citation"]',
+    )!.click();
+  });
+  const link = document.querySelector<HTMLAnchorElement>('[data-testid="conversation-source"] a')!;
+
+  expect(link.getAttribute("href")).toBe("/knowledge/results/original/7");
+  expect(link.target).toBe("_blank");
+  expect(link.rel).toContain("noopener");
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('button[aria-label="close"]')!.click();
+  });
   await click("conversation-change-confirm");
 
   // Dismiss while uncertain -> opener switches to "retry", reopen retains the exact confirm key and body.

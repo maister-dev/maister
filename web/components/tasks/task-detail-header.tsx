@@ -188,6 +188,7 @@ export function TaskDetailHeader({
         role="heading"
       >
         <TaskInlineEditableField
+          key={detail.task.id}
           canEdit={canAct}
           className="min-w-0"
           expectedRevision={detail.task.revision}
@@ -267,7 +268,9 @@ export function TaskDetailHeader({
         </summary>
         <div className="mt-2">
           <TaskDetailPromptEditor
+            key={detail.task.id}
             canEdit={canAct}
+            expectedRevision={detail.task.revision}
             prompt={detail.task.prompt}
             slug={slug}
             taskNumber={detail.task.number}
