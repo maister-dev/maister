@@ -139,7 +139,8 @@ export async function activateControlledConversation(
   const liveCapabilities = await defaultTransport().capabilities();
 
   expect(liveCapabilities?.isolation?.driver).toBe("linux_bwrap");
-  expect(liveCapabilities?.workspaceProtocol).toEqual([1]);
+  expect(liveCapabilities?.conversationWorkspace).toBe(1);
+  expect(liveCapabilities?.workspaceProtocol).toBeUndefined();
   const [runnerRow] = await db
     .select()
     .from(platformAcpRunners)
