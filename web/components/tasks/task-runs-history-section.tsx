@@ -1,13 +1,22 @@
+import type { TaskRunArtifactLabels } from "@/components/tasks/task-run-artifact";
 import type { ReactElement } from "react";
 import type { getTaskDetail } from "@/lib/queries/task-detail";
+import type { DeliveryPolicyStrategy } from "@/lib/runs/delivery-policy";
 
 type TaskDetail = NonNullable<Awaited<ReturnType<typeof getTaskDetail>>>;
 
 import Link from "next/link";
 
+import { isDeliveryPolicyStrategy } from "@/components/runs/delivery-strategy-label";
 import { RunTimingFacts } from "@/components/runs/run-timing-detail";
+import { ConversationEntry } from "@/components/agents/conversation-entry";
+import {
+  conversationBase,
+  runDiscussionKind,
+} from "@/components/agents/conversation-request";
 import { TaskRunArtifactView } from "@/components/tasks/task-run-artifact";
 import { LocalTime } from "@/components/ui/local-time";
+import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
 import { formatDurationMs } from "@/lib/format/duration";
 import { formatTokenCount } from "@/lib/runs/cost-summary-facts";
 
@@ -17,7 +26,10 @@ export type TaskRunsHistoryLabels = {
   tokensLine: string;
   empty: string;
   attempt: string;
+  legacyAttempt: string;
+  agent: string;
   flow: string;
+  agentTarget: string;
   runnerModel: string;
   status: string;
   delivery: string;
@@ -29,28 +41,27 @@ export type TaskRunsHistoryLabels = {
   links: string;
   open: string;
   resolvingBadge: string;
-  strategyPublishBranch: string;
+  returnedFrom: string;
+  strategies: Record<DeliveryPolicyStrategy, string>;
   durationUnits: { h: string; min: string; s: string };
-  artifactLabels: {
-    notDelivered: string;
-    merged: string;
-    pr: {
-      open: string;
-      merged: string;
-      closed: string;
-      conflicts: string;
-      reopen: string;
-    };
-  };
+  artifactLabels: TaskRunArtifactLabels;
 };
 
 export function TaskRunsHistorySection({
+  discussableAgentIds = [],
+  discussionTaskId,
+  slug,
+  taskNumber,
   runs,
   runCount,
   locale,
   statusLabelFor,
   labels,
 }: {
+  slug: string;
+  taskNumber: number;
+  discussableAgentIds?: readonly string[];
+  discussionTaskId?: string;
   runs: TaskDetail["runs"];
   runCount: number;
   locale: string;
@@ -108,10 +119,40 @@ export function TaskRunsHistorySection({
               </tr>
             </thead>
             <tbody>
-              {runs.map((run, index) => (
+              {runs.map((run) => (
                 <tr key={run.id} className="border-b border-line-soft">
-                  <td className="px-3 py-2 font-mono">#{runs.length - index}</td>
-                  <td className="px-3 py-2 font-mono">{run.flowRef ?? "—"}</td>
+                  <td className="px-3 py-2 font-mono">
+                    <div>
+                      {run.primaryAttemptNumber === null ||
+                      run.primaryAttemptNumber === undefined
+                        ? labels.legacyAttempt
+                        : `#${run.primaryAttemptNumber}`}
+                    </div>
+                    {run.predecessorRunId ? (
+                      <Link
+                        className="text-[10.5px] text-mute hover:text-amber hover:underline"
+                        data-testid="task-run-predecessor-link"
+                        href={`/runs/${run.predecessorRunId}`}
+                      >
+                        {labels.returnedFrom} {run.predecessorRunId.slice(0, 8)}
+                      </Link>
+                    ) : null}
+                  </td>
+                  <td className="px-3 py-2 font-mono">
+                    {run.runKind === "agent" && run.sourceAgentId ? (
+                      <Link
+                        className="underline underline-offset-2"
+                        href={`/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(run.sourceAgentId)}?tab=work&taskNumber=${taskNumber}`}
+                      >
+                        {labels.agent} · {run.agentName ?? run.sourceAgentId}
+                      </Link>
+                    ) : (
+                      (run.flowRef ??
+                      (run.agentName
+                        ? `${labels.agentTarget} · ${run.agentName}`
+                        : "—"))
+                    )}
+                  </td>
                   <td className="px-3 py-2 font-mono">
                     {run.runnerModel ?? "—"}
                   </td>
@@ -129,11 +170,15 @@ export function TaskRunsHistorySection({
                     ) : null}
                   </td>
                   <td className="px-3 py-2">
-                    <div className="font-mono text-[10.5px] text-mute">
-                      {run.delivery.strategy === "publish_branch"
-                        ? labels.strategyPublishBranch
-                        : (run.delivery.strategy ?? "—")}
-                    </div>
+                    {run.delivery.artifact.kind !== "report" ? (
+                      <div className="font-mono text-[10.5px] text-mute">
+                        {run.delivery.strategy === "local_merge"
+                          ? labels.strategies.merge
+                          : isDeliveryPolicyStrategy(run.delivery.strategy)
+                            ? labels.strategies[run.delivery.strategy]
+                            : (run.delivery.strategy ?? "—")}
+                      </div>
+                    ) : null}
                     <TaskRunArtifactView
                       artifact={run.delivery.artifact}
                       labels={labels.artifactLabels}
@@ -167,12 +212,30 @@ export function TaskRunsHistorySection({
                     <LocalTime iso={run.endedAt} />
                   </td>
                   <td className="px-3 py-2">
-                    <Link
-                      className="text-amber hover:underline"
-                      href={`/runs/${run.id}`}
-                    >
-                      {labels.open}
-                    </Link>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        className="text-amber hover:underline"
+                        href={`/runs/${run.id}`}
+                      >
+                        {labels.open}
+                      </Link>
+                      {discussionTaskId &&
+                      run.runKind === "agent" &&
+                      run.sourceAgentId &&
+                      discussableAgentIds.includes(run.sourceAgentId) &&
+                      isTerminalRunStatus(run.status) ? (
+                        <ConversationEntry
+                          base={conversationBase(slug, run.sourceAgentId)}
+                          id={`task-history-discuss-${run.id}`}
+                          scope={{
+                            kind: runDiscussionKind(run),
+                            taskId: discussionTaskId,
+                            runId: run.id,
+                          }}
+                          scopeLabels={{ runLabel: run.id.slice(0, 8) }}
+                        />
+                      ) : null}
+                    </div>
                   </td>
                 </tr>
               ))}

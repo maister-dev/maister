@@ -47,6 +47,15 @@ async function fileDelivery(db: Db, question: HitlRequest, successor?: string): 
 async function visibleSuccessor(db: Db, question: HitlRequest, actor: Reader, projectId: string | null) {
   if (question.successorRunId === question.runId)
     return { id: question.runId, outcome: question.continuationOutcome };
+  if (question.assignedQuestionVersion !== null && question.successorRunId && projectId) {
+    try {
+      await assertRunKnowledgeDisclosure(db, { kind: "token", tokenId: actor.tokenId }, question.successorRunId);
+      return { id: question.successorRunId, outcome: question.continuationOutcome ?? "queued" };
+    } catch (error) {
+      if (isRunKnowledgeUnavailable(error)) return undefined;
+      throw error;
+    }
+  }
   if (!projectId || !question.taskId || !question.retriggerEventId) return undefined;
   const next = await answerSuccessor(db, question.retriggerEventId, question.id);
   if (!next || next.projectId !== projectId || (question.successorRunId && next.id !== question.successorRunId))
@@ -74,7 +83,7 @@ export async function readHitlAnswer(
   await authorize();
   const [entry] = await db.select({
     question: hitlRequests, api: hitlApiAnswerReceipts, author: scratchRuns.createdByUserId,
-    runStatus: runs.status, dialog: scratchRuns.dialogStatus,
+    runStatus: runs.status, dialog: scratchRuns.dialogStatus, budgetState: runs.budgetState,
     currentStepId: runs.currentStepId, executionAssignmentId: runs.executionAssignmentId,
   }).from(hitlRequests).innerJoin(runs, eq(runs.id, hitlRequests.runId))
     .leftJoin(scratchRuns, eq(scratchRuns.runId, runs.id))
@@ -98,6 +107,13 @@ export async function readHitlAnswer(
       (entry.runStatus !== "NeedsInput" || entry.dialog !== "NeedsInput")))) throw unavailableScratchRun();
   const identity = question.answerAttribution;
   if (!question.acceptedId || !question.answerAcceptedAt || (!api && !identity)) {
+    if (!question.supersededAt && !question.respondedAt) {
+      if ((question.kind === "agent_question" && question.activationState === "pending_termination") ||
+          (question.kind === "permission" && entry.budgetState?.pauseCheckpoint))
+        return { state: "pending_termination", retryAllowed: false, nextAction: "wait" };
+      if (question.kind === "agent_question" && question.activationState === "failed")
+        return { state: "unanswered", retryAllowed: false, nextAction: "none" };
+    }
     const state = question.supersededAt ? "superseded"
       : question.response !== null || question.answerAcceptedAt ? "unknown"
       : question.respondedAt ? "unanswered" : "open";
@@ -121,6 +137,10 @@ export async function readHitlAnswer(
     !question.retriggerEventId && delivery === "delivered" && files !== "pending"
       ? "terminal" : question.continuationOutcome ?? "unknown");
   const reason = question.lastDeliveryErrorReason ?? question.continuationReason;
+  // A re-parked answer has no dispatch wake. Its files remain available for
+  // an explicit retry, but pending bytes alone cannot advance the checkpoint.
+  const needsRecovery = question.assignedQuestionVersion !== null &&
+    entry.runStatus === "NeedsInputIdle" && continuation === "refused";
   const retryAllowed = state === "accepted" && sameCredential && projectId !== null &&
     await canRecoverAnswer(db, question, {
     id: runId, status: entry.runStatus, projectId, currentStepId: entry.currentStepId,
@@ -134,7 +154,8 @@ export async function readHitlAnswer(
     winner: !winnerId ? "project_service" : winnerId === actor.ownerUserId ? "self" : "another_user",
     continuation, ...(successorRunId && { successorRunId }), ...(reason && { reason }),
     retryAllowed,
-    nextAction: retryAllowed ? "retry_delivery" : state !== "accepted" ? "none" : delivery === "failed" ? "open_web"
+    nextAction: retryAllowed ? "retry_delivery" : state !== "accepted" ? "none"
+      : needsRecovery || delivery === "failed" ? "open_web"
       : delivery === "pending" || files === "pending" || ["queued", "pending"].includes(continuation) ? "wait" : "none",
   };
 }

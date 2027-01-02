@@ -3,7 +3,6 @@ import "server-only";
 import type { NextResponse } from "next/server";
 import type { Db } from "@/lib/execution-host/db";
 
-import { eq } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -11,6 +10,7 @@ import {
   type WorkspacePreviewReason,
 } from "../../../runtime/workspace-change-preview";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { assertCompanyRunReadAccessInTransaction } from "@/lib/agents/company-run-read-access";
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
@@ -125,7 +125,7 @@ export async function handleExternalEvidence(
             const [run] = await tx
               .select()
               .from(runs)
-              .where(eq(runs.id, runId))
+              .where(sharedRunById(runId))
               .for("share");
 
             if (

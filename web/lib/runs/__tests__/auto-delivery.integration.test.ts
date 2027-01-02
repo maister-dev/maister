@@ -15,17 +15,47 @@ import {
   vi,
 } from "vitest";
 
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { NextRequest } from "next/server";
+
 import * as fullSchema from "@/lib/db/schema";
 import {
   testPlatformRunnerRow,
   testRunnerSnapshot,
 } from "@/lib/__tests__/runner-fixtures";
+import {
+  addRunWorktree,
+  commitFile,
+  gitIn,
+  initRepoWithBareRemote,
+  remoteHead,
+} from "@/test-support/git-remote-fixture";
+import { raceInLockOrder } from "@/test-support/fault-barriers";
+import { sourceLocatorDigest } from "@/lib/project-source";
 import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { promoteRun } from "@/lib/runs/promote";
+import * as worktree from "@/lib/worktree";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+
+vi.mock("@/lib/db/client", () => ({
+  getDb: () => db,
+}));
+
+vi.mock("@/lib/authz", async (orig) => {
+  const actual = await orig<typeof import("@/lib/authz")>();
+
+  return {
+    ...actual,
+    requireActiveSession: async () => ({ id: userId }),
+    requireProjectAction: async () => undefined,
+  };
+});
 
 const schema = fullSchema as unknown as Record<string, any>;
 
@@ -71,7 +101,11 @@ beforeEach(async () => {
 
   await db
     .insert(schema.users)
-    .values({ id: userId, email: `u-${userId.slice(0, 8)}@t.test` });
+    .values({
+      id: userId,
+      email: `u-${userId.slice(0, 8)}@t.test`,
+      accountStatus: "active",
+    });
   await db.insert(schema.projects).values({
     id: projectId,
     slug: `p-${projectId.slice(0, 8)}`,
@@ -82,6 +116,11 @@ beforeEach(async () => {
       .replace(/[^0-9A-Za-z]/g, "")
       .slice(0, 7)
       .toUpperCase()}`,
+  });
+  await db.insert(schema.projectMembers).values({
+    projectId,
+    userId,
+    role: "member",
   });
   await db
     .insert(schema.platformAcpRunners)
@@ -130,13 +169,19 @@ function mockPromote() {
 }
 
 describe("deliverRunIfAutoReady — C1 OR-combine with execution policy", () => {
-  it("auto-promotes when the EXECUTION policy is auto_on_ready even if delivery is manual", async () => {
+  it.each([manualDelivery.strategy, "pull_request"])("auto-promotes manual %s under execution policy only after the launch hold clears", async (strategy) => {
     const runId = await seedReviewRun({
       executionPolicy: { preset: "unattended" },
-      deliveryPolicySnapshot: manualDelivery,
+      deliveryPolicySnapshot: { ...manualDelivery, strategy },
     });
     const promote = mockPromote();
 
+    await db.update(schema.runs).set({
+      promotionHold: { source: "launch", createdAt: new Date().toISOString() },
+    }).where(eq(schema.runs.id, runId));
+    await deliverRunIfAutoReady(runId, db, promote);
+    expect(promote).not.toHaveBeenCalled();
+    await db.update(schema.runs).set({ promotionHold: null }).where(eq(schema.runs.id, runId));
     await deliverRunIfAutoReady(runId, db, promote);
 
     expect(promote).toHaveBeenCalledTimes(1);
@@ -310,4 +355,416 @@ describe("ADR-150 launched-lineage auto-promotion exclusion", () => {
     // with the launched-lineage refusal.
     expect(caught?.details?.launchedLineage).toBeUndefined();
   });
+});
+
+describe("ADR-255 P7 effect-time reauthorization and graph-lane isolation (IT-EDGE-DAD-02)", () => {
+  async function seedAgentReviewRun(args: {
+    deliveryPolicySnapshot: Record<string, unknown>;
+    executionPolicy?: ExecutionPolicy;
+    createdByUserId?: string | null;
+    promotionHold?: Record<string, unknown> | null;
+  }): Promise<string> {
+    const runId = randomUUID();
+
+    await db.insert(schema.runs).values({
+      id: runId,
+      projectId,
+      runKind: "agent",
+      agentKind: "code_delivery",
+      agentWorkspace: "worktree",
+      runnerId,
+      capabilityAgent: "claude",
+      runnerSnapshot: testRunnerSnapshot(runnerId),
+      flowVersion: "v1.0.0",
+      status: "Review",
+      createdByUserId:
+        args.createdByUserId === undefined ? userId : args.createdByUserId,
+      deliveryPolicySnapshot: args.deliveryPolicySnapshot,
+      executionPolicy: args.executionPolicy ?? { preset: "supervised" },
+      promotionHold: args.promotionHold ?? null,
+    });
+
+    return runId;
+  }
+
+  it("keeps a direct agent's PR manual even when the execution policy allows promotion", async () => {
+    const runId = await seedAgentReviewRun({
+      deliveryPolicySnapshot: { ...manualDelivery, strategy: "pull_request" },
+      executionPolicy: { preset: "unattended" },
+    });
+    const promote = mockPromote();
+
+    await deliverRunIfAutoReady(runId, db, promote);
+    expect(promote).not.toHaveBeenCalled();
+  });
+
+  it("preserves the reviewer's concurrent partial-resolution decision on automatic refusal", async () => {
+    const runId = await seedAgentReviewRun({
+      deliveryPolicySnapshot: { ...autoDelivery, strategy: "pull_request", resolvesTask: true },
+    });
+    const publish = vi.fn(async () => {
+      await pool.query(
+        "UPDATE runs SET delivery_policy_snapshot = delivery_policy_snapshot || '{\"resolvesTask\": false}'::jsonb WHERE id = $1",
+        [runId],
+      );
+      throw new Error("publication refused after policy change");
+    });
+
+    await deliverRunIfAutoReady(runId, db, publish);
+    expect(publish).toHaveBeenCalledOnce();
+    const [row] = await db.select().from(fullSchema.runs).where(eq(fullSchema.runs.id, runId));
+
+    expect(row.deliveryPolicySnapshot).toMatchObject({ trigger: "manual", resolvesTask: false });
+  });
+
+  it.each(["no actor", "addressed without host", "branch continuation"])("stops %s before publication and leaves manual review available", async (reason) => {
+    if (reason === "addressed without host") {
+      projectId = randomUUID();
+      const repoUrl = "https://example.org/org/repo.git";
+
+      await db.insert(fullSchema.projects).values({
+        id: projectId, name: "Remote", taskKey: "RMT", slug: "remote",
+        sourceKind: "remote", repoPath: null, maisterYamlPath: null,
+        repoUrl, sourceLocatorDigest: sourceLocatorDigest(repoUrl),
+      });
+      await db.insert(fullSchema.projectMembers).values({ projectId, userId, role: "member" });
+    }
+    const runId = await seedAgentReviewRun({
+      deliveryPolicySnapshot: { ...autoDelivery, strategy: "pull_request" },
+      createdByUserId: reason === "no actor" ? null : userId,
+    });
+    if (reason === "branch continuation") {
+      await db.insert(schema.workspaces).values({
+        id: randomUUID(), projectId, runId, branch: "work", worktreePath: "/tmp/work", parentRepoPath: "/tmp/repo",
+        promotionMode: "pull_request", branchDelivery: { continuationWitness: { version: 1 } },
+      });
+    }
+    const publish = mockPromote();
+
+    await deliverRunIfAutoReady(runId, db, publish);
+    expect(publish).not.toHaveBeenCalled();
+    const [row] = await db.select().from(fullSchema.runs).where(eq(fullSchema.runs.id, runId));
+
+    expect(row.deliveryPolicySnapshot?.trigger).toBe("manual");
+  });
+
+  it("reauthorizes durable principal on allowed agent publication, blocks direct-agent auto-merge, keeps graph lane Flow-scoped, and respects live project restrictions", async () => {
+    // 1. Authorized direct-agent publish_branch succeeds with real authorize callback.
+    const publishRunId = await seedAgentReviewRun({
+      deliveryPolicySnapshot: {
+        strategy: "publish_branch",
+        push: "on_success",
+        trigger: "auto_on_ready",
+        targetBranch: "main",
+      },
+    });
+    const promoteSpy = vi.fn<typeof promoteRun>(async (_id, _opts, ctx) => {
+      await ctx.authorize(projectId);
+
+      return { ok: true, mode: "publish_branch", pullRequestUrl: null };
+    });
+
+    await deliverRunIfAutoReady(publishRunId, db, promoteSpy);
+    expect(promoteSpy).toHaveBeenCalledTimes(1);
+
+    // 2. Direct-agent auto-merge (merge / rebase_merge / unattended auto_on_ready) is NEVER executed automatically.
+    const autoMergeRunId = await seedAgentReviewRun({
+      executionPolicy: { preset: "unattended" },
+      deliveryPolicySnapshot: {
+        strategy: "merge",
+        push: "never",
+        trigger: "auto_on_ready",
+        targetBranch: "main",
+      },
+    });
+    const blockedSpy = mockPromote();
+
+    await deliverRunIfAutoReady(autoMergeRunId, db, blockedSpy);
+    expect(blockedSpy).not.toHaveBeenCalled();
+
+    const [degradedMerge] = (await db
+      .select({ deliveryPolicySnapshot: schema.runs.deliveryPolicySnapshot })
+      .from(schema.runs)
+      .where(eq(schema.runs.id, autoMergeRunId))) as Array<Record<string, any>>;
+
+    expect(degradedMerge.deliveryPolicySnapshot).toMatchObject({
+      trigger: "manual",
+    });
+
+    // 3. Direct agent run with evidence_gated autonomousCompletion is NOT promoted on graph lane.
+    const graphAutoRunId = await seedAgentReviewRun({
+      executionPolicy: {
+        preset: "unattended",
+        overrides: { autonomousCompletion: "evidence_gated" },
+      },
+      deliveryPolicySnapshot: {
+        strategy: "merge",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+    });
+    const graphSpy = mockPromote();
+
+    await deliverRunIfAutoReady(graphAutoRunId, db, graphSpy);
+    expect(graphSpy).not.toHaveBeenCalled();
+
+    // 4. Live project delivery restrictions (allowAutoPush=false) halt agent publication & degrade to manual.
+    await db
+      .update(schema.projects)
+      .set({ deliveryPolicyRestrictions: { allowAutoPush: false } })
+      .where(eq(schema.projects.id, projectId));
+    const restrictedRunId = await seedAgentReviewRun({
+      deliveryPolicySnapshot: {
+        strategy: "publish_branch",
+        push: "on_success",
+        trigger: "auto_on_ready",
+        targetBranch: "main",
+      },
+    });
+    const restrictedSpy = mockPromote();
+
+    await deliverRunIfAutoReady(restrictedRunId, db, restrictedSpy);
+    expect(restrictedSpy).not.toHaveBeenCalled();
+
+    // 5. F02: automatic pull_request with push='never' is ALSO blocked by allowAutoPush=false.
+    const autoPrRestrictedRunId = await seedAgentReviewRun({
+      deliveryPolicySnapshot: {
+        strategy: "pull_request",
+        push: "never",
+        trigger: "auto_on_ready",
+        targetBranch: "main",
+      },
+    });
+    const autoPrSpy = mockPromote();
+
+    await deliverRunIfAutoReady(autoPrRestrictedRunId, db, autoPrSpy);
+    expect(autoPrSpy).not.toHaveBeenCalled();
+  });
+
+  it("IT-EDGE-DAD-02: serializes cancellation/hold against real promoteRun claim and revalidates before external Git push (F03)", async () => {
+    const { PATCH: patchDeliveryPolicy } = await import(
+      "@/app/api/runs/[runId]/delivery-policy/route"
+    );
+    const { PUT: putPromotionHold } = await import(
+      "@/app/api/runs/[runId]/promotion-hold/route"
+    );
+
+    // 1. Revoked project grant (downgraded to viewer) halts publication with zero promote calls!
+    await db
+      .update(schema.projectMembers)
+      .set({ role: "viewer" })
+      .where(eq(schema.projectMembers.userId, userId));
+
+    const revokedRunId = await seedAgentReviewRun({
+      deliveryPolicySnapshot: {
+        strategy: "publish_branch",
+        push: "on_success",
+        trigger: "auto_on_ready",
+        targetBranch: "main",
+      },
+    });
+    const revokedSpy = mockPromote();
+
+    await deliverRunIfAutoReady(revokedRunId, db, revokedSpy);
+    expect(revokedSpy).not.toHaveBeenCalled();
+    const [afterRevoked] = (await db
+      .select({ deliveryPolicySnapshot: schema.runs.deliveryPolicySnapshot })
+      .from(schema.runs)
+      .where(eq(schema.runs.id, revokedRunId))) as Array<Record<string, any>>;
+
+    expect(afterRevoked.deliveryPolicySnapshot).toMatchObject({
+      trigger: "manual",
+    });
+
+    // Restore member role for hold & real interleaving checks.
+    await db
+      .update(schema.projectMembers)
+      .set({ role: "member" })
+      .where(eq(schema.projectMembers.userId, userId));
+
+    // 2. Active promotionHold halts automated publication cleanly with zero promote calls!
+    const heldRunId = await seedAgentReviewRun({
+      deliveryPolicySnapshot: {
+        strategy: "publish_branch",
+        push: "on_success",
+        trigger: "auto_on_ready",
+        targetBranch: "main",
+      },
+      promotionHold: {
+        source: "user",
+        reason: "manual_hold",
+        createdAt: new Date().toISOString(),
+      },
+    });
+    const heldSpy = mockPromote();
+
+    await deliverRunIfAutoReady(heldRunId, db, heldSpy);
+    expect(heldSpy).not.toHaveBeenCalled();
+
+    // 3. Real lock-serialized interleaving between claim (promotionState='claiming')
+    //    and PATCH switch_to_manual / PUT promotion-hold:
+    //    Once publication acquires the run+workspace lock and marks claiming,
+    //    cancellation and hold MUST fail 409 delivery_already_started (never 200!).
+    const root = await mkdtemp(join(tmpdir(), "f03-auto-delivery-"));
+
+    try {
+      const repo = await initRepoWithBareRemote(root);
+      const seedRealBranchRun = async (branchName: string, number: number) => {
+        // Publication names derive from the task key, even for distinct worktrees.
+        const taskId = randomUUID();
+
+        await db.insert(schema.tasks).values({
+          id: taskId,
+          projectId,
+          number,
+          title: "F03 interleaving",
+          prompt: "verify cancellation vs claim",
+          status: "Review",
+        });
+        const wtPath = await addRunWorktree(root, repo.parent, branchName);
+        const head = await commitFile(wtPath, "change.txt", `fix ${branchName}\n`, "commit");
+        const runId = randomUUID();
+
+        await db.insert(schema.runs).values({
+          id: runId,
+          projectId,
+          taskId,
+          runKind: "agent",
+          agentKind: "code_delivery",
+          agentWorkspace: "worktree",
+          runnerId,
+          capabilityAgent: "claude",
+          runnerSnapshot: testRunnerSnapshot(runnerId),
+          flowVersion: "v1.0.0",
+          status: "Review",
+          createdByUserId: userId,
+          deliveryPolicySnapshot: {
+            strategy: "publish_branch",
+            push: "on_success",
+            trigger: "auto_on_ready",
+            targetBranch: "main",
+          },
+          executionPolicy: { preset: "supervised" },
+        });
+        await db.insert(schema.workspaces).values({
+          id: randomUUID(),
+          runId,
+          projectId,
+          branch: branchName,
+          worktreePath: wtPath,
+          parentRepoPath: repo.parent,
+          baseBranch: "main",
+          targetBranch: "main",
+          promotionMode: "local_merge",
+          promotionState: "none",
+        });
+
+        return { runId, head };
+      };
+
+      const claim = (runId: string) => promoteRun(
+        runId,
+        { targetBranch: "main", autoOnReady: true },
+        {
+          sessionUser: { id: userId },
+          actor: { kind: "system" },
+          authorize: async () => undefined,
+        },
+        db,
+      );
+      const origin = new URL(process.env.AUTH_URL || "http://localhost").origin;
+      const headers = { "content-type": "application/json", origin };
+      const cancel = (runId: string) => patchDeliveryPolicy(
+        new NextRequest(`http://localhost/api/runs/${runId}/delivery-policy`, {
+          method: "PATCH", headers, body: JSON.stringify({ action: "switch_to_manual" }),
+        }),
+        { params: Promise.resolve({ runId }) },
+      );
+      const hold = (runId: string) => putPromotionHold(
+        new NextRequest(`http://localhost/api/runs/${runId}/promotion-hold`, {
+          method: "PUT", headers, body: JSON.stringify({ reason: "too late" }),
+        }),
+        { params: Promise.resolve({ runId }) },
+      );
+      const contest = "SELECT id FROM workspaces WHERE run_id = $1 FOR UPDATE";
+      const orderA = await seedRealBranchRun("maister/f03-order-a", 101);
+
+      // Demand an observed PostgreSQL waiter for each writer before starting the next.
+      const [published, ...refusals] = await raceInLockOrder<unknown>(pool, contest, [orderA.runId], [
+        () => claim(orderA.runId), () => cancel(orderA.runId), () => hold(orderA.runId),
+      ]);
+
+      if (published.status === "rejected") throw published.reason;
+      const remoteHeads = () => gitIn(repo.remote, ["for-each-ref", "--format=%(objectname)", "refs/heads"]);
+      const afterClaim = await remoteHeads();
+
+      expect(afterClaim.split("\n")).toContain(orderA.head);
+      for (const result of refusals) {
+        if (result.status === "rejected") throw result.reason;
+        const response = result.value;
+
+        if (!(response instanceof Response)) throw new Error("Missing policy response");
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({
+          code: "CONFLICT", details: { reason: "delivery_already_started" },
+        });
+      }
+
+      // In reverse order, the queued worker observes manual delivery under the same lock.
+      const orderB = await seedRealBranchRun("maister/f03-order-b", 102);
+      const [cancelled, refused] = await raceInLockOrder<unknown>(pool, contest, [orderB.runId], [
+        () => cancel(orderB.runId), () => claim(orderB.runId),
+      ]);
+
+      expect(cancelled).toMatchObject({ status: "fulfilled", value: { status: 200 } });
+      expect(refused).toMatchObject({ status: "rejected", reason: { code: "CONFLICT" } });
+      expect(await remoteHeads()).toBe(afterClaim);
+
+      // Order C: revoke real membership after the committed claim, during the
+      // last worktree inspection. Exercise the worker's production authority callback.
+      const orderC = await seedRealBranchRun("maister/f03-order-c", 103);
+      const readStatus = worktree.statusPorcelain;
+      const inspection = vi.spyOn(worktree, "statusPorcelain");
+      let observedClaim: string | null = null;
+
+      inspection.mockImplementationOnce(async (args) => {
+        const [workspace] = await db
+          .select({ state: fullSchema.workspaces.promotionState })
+          .from(fullSchema.workspaces)
+          .where(eq(fullSchema.workspaces.runId, orderC.runId));
+
+        observedClaim = workspace.state;
+        await db
+          .update(fullSchema.projectMembers)
+          .set({ role: "viewer" })
+          .where(eq(fullSchema.projectMembers.userId, userId));
+        return readStatus(args);
+      });
+
+      try {
+        await deliverRunIfAutoReady(orderC.runId, db);
+      } finally {
+        inspection.mockRestore();
+      }
+      expect(observedClaim).toBe("claiming");
+      const [after] = await db
+        .select({
+          state: fullSchema.workspaces.promotionState,
+          branch: fullSchema.workspaces.branchDelivery,
+          published: fullSchema.workspaces.publishedAt,
+        })
+        .from(fullSchema.workspaces)
+        .where(eq(fullSchema.workspaces.runId, orderC.runId));
+
+      expect(after.state).toBe("failed");
+      expect(after.published).toBeNull();
+      const attempted = after.branch?.target?.remoteBranch;
+
+      if (!attempted) throw new Error("No publication destination was reserved");
+      expect(await remoteHead(repo.remote, attempted)).toBeNull();
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
 });

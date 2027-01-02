@@ -40,9 +40,14 @@ export async function readFullyReservedHosts(db: Pick<Db, "execute">): Promise<s
     configuredSelectedExecutionEndpoint(),
     ...configuredAdditionalExecutionEndpoints(),
   ];
-  const directCaps = Object.fromEntries(endpoints.flatMap((endpoint) =>
-    endpoint?.maxConcurrentRuns === undefined ? [] : [[endpoint.hostKey, endpoint.maxConcurrentRuns]],
-  ));
+  // Draining endpoints offer no fresh slots, even without a numeric cap.
+  // Retained owners still use the existing reservation exception.
+  const directCaps = Object.fromEntries(endpoints.flatMap((endpoint) => {
+    if (!endpoint) return [];
+    const slots = endpoint.draining ? 0 : endpoint.maxConcurrentRuns;
+
+    return slots === undefined ? [] : [[endpoint.hostKey, slots]];
+  }));
   const { rows } = await db.execute<{ id: string }>(sql`
     SELECT host.id FROM execution_hosts host
     LEFT JOIN execution_host_enrollments enrollment ON enrollment.host_id = host.id
@@ -51,7 +56,8 @@ export async function readFullyReservedHosts(db: Pick<Db, "execute">): Promise<s
       ${reservedHostOccupancy(sql`host.id`)} >= CASE
         WHEN host.kind = 'outbound' AND observed.owner_slots IS NOT NULL
           THEN LEAST(observed.owner_slots, enrollment.slot_ceiling)
-        WHEN host.kind = 'local_direct' AND jsonb_typeof(host.capabilities->'workspaceProtocol') = 'array'
+        WHEN host.kind = 'local_direct' AND (jsonb_typeof(host.capabilities->'workspaceProtocol') = 'array'
+          OR host.capabilities->'conversationWorkspace' = '1'::jsonb)
           THEN (${JSON.stringify(directCaps)}::jsonb->>host.host_key)::integer
       END
   `);
@@ -97,6 +103,25 @@ export async function readHostCapacityWaitReason(
     : null;
 }
 
+/** Non-locking host capacity probe for candidate pre-filtering (DTA-12). */
+export async function probeHostCapacityWaitReason(
+  tx: Db,
+  hostId: string,
+  assignmentId?: string,
+): Promise<HostCapacityWaitReason | null> {
+  const [host] = await tx.select().from(executionHosts)
+    .where(eq(executionHosts.id, hostId));
+  if (!host || host.retiredAt) return "launch_execution_host_unavailable";
+  const [owned] = assignmentId ? await tx.select({ id: executionHostSlotReservations.assignmentId })
+    .from(executionHostSlotReservations).where(eq(executionHostSlotReservations.assignmentId, assignmentId)) : [];
+  const availability = await hostSlotAvailability(tx, host, owned !== undefined);
+  if (availability.reason || availability.total === undefined)
+    return availability.reason ?? null;
+  return await hostSlotOccupancy(tx, hostId) >= availability.total
+    ? "launch_execution_host_capacity"
+    : null;
+}
+
 type SlotAvailability = Readonly<{ total?: number; reason?: HostCapacityWaitReason }>;
 
 async function hostSlotAvailability(tx: Db, host: ExecutionHost, alreadyReserved: boolean): Promise<SlotAvailability> {
@@ -120,7 +145,7 @@ async function hostSlotAvailability(tx: Db, host: ExecutionHost, alreadyReserved
         .from(executionHostPressure).where(eq(executionHostPressure.executionHostId, hostId));
       return pressure ? { reason: HOST_PRESSURED_REASON } : {};
     }
-    if (!Array.isArray(host.capabilities.workspaceProtocol)) return {};
+    if (!Array.isArray(host.capabilities.workspaceProtocol) && host.capabilities.conversationWorkspace !== 1) return {};
     const settings = configuredExecutionEndpointForHost(host.hostKey);
     if (!settings || host.readiness !== "ready") return { reason: "launch_execution_host_unavailable" };
     if (alreadyReserved) return {};
@@ -160,20 +185,22 @@ export async function reserveRunHostCapacity(tx: Db, runId: string): Promise<Hos
   }).from(executionAssignments)
     .where(and(eq(executionAssignments.runId, runId), eq(executionAssignments.state, "active")));
   if (!assignment) return null;
+  // Host capacity is shared with private turns. Keep reservation logs at host scope.
+  const diagnostic = { hostId: assignment.hostId, epoch: assignment.epoch };
   const reason = await readHostCapacityWaitReason(tx, assignment.hostId, assignment.id);
   if (reason) {
-    log.info({ runId, ...assignment, reason }, "selected execution host admission deferred");
+    log.info({ ...diagnostic, reason }, "selected execution host admission deferred");
     return reason;
   }
   const inserted = await tx.execute(sql`
     INSERT INTO execution_host_slot_reservations (assignment_id, reserved_at)
     SELECT a.id, clock_timestamp() FROM execution_assignments a JOIN execution_hosts h ON h.id=a.execution_host_id
     WHERE a.id=${assignment.id} AND a.state='active'
-      AND (h.kind = 'outbound' OR (${usesHostCapacityReservations()} AND h.capabilities ? 'workspaceProtocol'))
+      AND (h.kind = 'outbound' OR (${usesHostCapacityReservations()} AND (h.capabilities ? 'workspaceProtocol' OR h.capabilities->'conversationWorkspace' = '1'::jsonb)))
     ON CONFLICT (assignment_id) DO NOTHING RETURNING assignment_id`
   );
   if (inserted.rows.length)
-    log.info({ runId, ...assignment }, "selected execution host slot reserved");
+    log.info(diagnostic, "selected execution host slot reserved");
 
   return null;
 }

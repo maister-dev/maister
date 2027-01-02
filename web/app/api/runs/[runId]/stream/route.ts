@@ -15,6 +15,7 @@ import {
   requireActiveUserById,
   requireProjectRoleForUser,
 } from "@/lib/authz";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { streamAbortSignal } from "@/lib/api/stream-abort-signal";
 import { readRunIsolationProjection } from "@/lib/execution-isolation/run-projection";
 import {
@@ -87,7 +88,7 @@ async function isRunGoverned(runId: string): Promise<boolean> {
       }),
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
   return rows[0]?.isGoverned === true;
 }
@@ -111,7 +112,7 @@ async function loadRunLite(runId: string): Promise<RunLite | null> {
       }),
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
   const row: RunLite | undefined = rows[0];
 
@@ -157,7 +158,7 @@ async function refreshRunStatus(
         : baseColumns,
     )
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const row = rows[0];
 
   if (!row) return null;

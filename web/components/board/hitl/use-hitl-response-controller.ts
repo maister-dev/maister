@@ -3,6 +3,7 @@
 import { useIsClient } from "@/lib/use-is-client";
 import type { ReviewSchema } from "@/components/board/hitl-decision-controls";
 import type { RunHitlResponseProps } from "@/components/board/run-hitl-response";
+import type { AssignedQuestionChosenDisposition } from "@/lib/hitl-assigned-question-view";
 import type { SessionPolicy, WorkspacePolicy } from "@/lib/config.schema";
 import type { HitlStoredResponse } from "@/lib/hitl-response-contract";
 import type { BudgetBreachParkMode } from "@/lib/runs/budget-breach-fork";
@@ -97,6 +98,7 @@ export function useHitlResponseController({
   onRespond,
   restoreFocusAfterResponse = false,
   additionalNote,
+  assignedContinuation,
 }: RunHitlResponseProps) {
   const t = useTranslations("run");
   const ready = useIsClient();
@@ -187,6 +189,35 @@ export function useHitlResponseController({
 
   const [json, setJson] = useState("{}");
   const [formValues, setFormValues] = useState<Record<string, string>>({});
+  const [chosenDispositionState, setChosenDispositionState] = useState<{
+    requestKey: string;
+    disposition: AssignedQuestionChosenDisposition | null;
+  } | null>(null);
+  const defaultChosenDisposition: AssignedQuestionChosenDisposition | null =
+    !assignedContinuation
+      ? null
+      : assignedContinuation.requestedDisposition === "human_choice"
+        ? null
+        : assignedContinuation.feasibleDispositions.includes(
+              assignedContinuation.requestedDisposition,
+            )
+          ? assignedContinuation.requestedDisposition
+          : (assignedContinuation.feasibleDispositions[0] ?? null);
+  const chosenDisposition: AssignedQuestionChosenDisposition | null =
+    !assignedContinuation
+      ? null
+      : chosenDispositionState?.requestKey === requestKey &&
+          chosenDispositionState.disposition !== null &&
+          assignedContinuation.feasibleDispositions.includes(
+            chosenDispositionState.disposition,
+          )
+        ? chosenDispositionState.disposition
+        : defaultChosenDisposition;
+  const setChosenDisposition = (
+    next: AssignedQuestionChosenDisposition | null,
+  ): void => {
+    setChosenDispositionState({ requestKey, disposition: next });
+  };
   const [comments, setComments] = useState("");
   const [pendingReviewRework, setPendingReviewRework] =
     useState<PendingReviewRework | null>(null);
@@ -506,7 +537,16 @@ export function useHitlResponseController({
       return;
     }
 
-    void post({ response: parsed });
+    if (assignedContinuation && !chosenDisposition) {
+      setError(t("assignedQuestion.chooseDispositionRequired"));
+
+      return;
+    }
+
+    void post({
+      response: parsed,
+      ...(chosenDisposition ? { chosenDisposition } : {}),
+    });
   }
 
   function handleFormFieldChange(name: string, value: string): void {
@@ -514,6 +554,12 @@ export function useHitlResponseController({
   }
 
   function submitForm(): void {
+    if (assignedContinuation && !chosenDisposition) {
+      setError(t("assignedQuestion.chooseDispositionRequired"));
+
+      return;
+    }
+
     const fields = formFieldsFromSchema(schema) ?? [];
     const response: Record<string, unknown> = {};
 
@@ -525,7 +571,10 @@ export function useHitlResponseController({
       response[field.name] = coerceFormFieldValue(field.type, raw);
     }
 
-    void post({ response });
+    void post({
+      response,
+      ...(chosenDisposition ? { chosenDisposition } : {}),
+    });
   }
 
   const activeBudgetClaim =
@@ -533,13 +582,15 @@ export function useHitlResponseController({
     claimStage != null &&
     claimStage !== "failed" &&
     claimStage !== "relaunch_failed";
-  const disabled =
+  // A saved restart can be retried while its claim excludes new choices.
+  // Both actions require a hydrated, idle controller.
+  const retryDisabled =
     (kind === "budget_breach" && !ready) ||
     busy ||
     pending ||
     loadingBudgetRestart ||
-    !canAct ||
-    activeBudgetClaim;
+    !canAct;
+  const disabled = retryDisabled || activeBudgetClaim;
 
   const reviewSchema =
     schema &&
@@ -688,6 +739,7 @@ export function useHitlResponseController({
     kind,
     busy,
     nodeQuestionAgent,
+    assignedDisposition: assignedContinuation ? chosenDisposition : undefined,
   });
 
   const specialized =
@@ -702,7 +754,6 @@ export function useHitlResponseController({
   return {
     requestKey,
     busy,
-    pending,
     responseInProgress,
     responseSlow,
     error,
@@ -713,11 +764,14 @@ export function useHitlResponseController({
     currentAnswer,
     isStored,
     retryPayload,
+    retryDisabled,
     storedActionRef,
     json,
     setJson,
     formValues,
     handleFormFieldChange,
+    chosenDisposition,
+    setChosenDisposition,
     comments,
     setComments,
     pendingReviewRework,

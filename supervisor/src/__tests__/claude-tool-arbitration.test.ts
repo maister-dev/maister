@@ -6,10 +6,56 @@ import { describe, expect, it } from "vitest";
 import {
   addressedClaudeSettings,
   claudeModeToPin,
+  conversationClaudeSettings,
   reportedSessionMode,
 } from "../claude-tool-arbitration";
 
 describe("addressed Claude permission mode", () => {
+  it("seals the project conversation SDK surface and disables persistent and discovered state", () => {
+    const options = conversationClaudeSettings("claude-test");
+
+    expect(options).toMatchObject({
+      model: "claude-test",
+      tools: [],
+      allowedTools: [],
+      mcpServers: {},
+      strictMcpConfig: true,
+      agents: {},
+      settingSources: [],
+      persistSession: false,
+      permissionMode: "default",
+      allowDangerouslySkipPermissions: false,
+      settings: {
+        permissions: {
+          allow: [],
+          ask: ["*"],
+          defaultMode: "default",
+          disableBypassPermissionsMode: "disable",
+          disableAutoMode: "disable",
+        },
+      },
+    });
+    expect(options.disallowedTools).toEqual(options.settings.permissions.deny);
+    expect(options.disallowedTools).toEqual(
+      expect.arrayContaining([
+        "Read",
+        "Glob",
+        "Grep",
+        "WebSearch",
+        "WebFetch",
+        "Write",
+        "Edit",
+        "Bash",
+        "Task",
+        "Agent",
+        "Subagent",
+        "Skill",
+        "ToolSearch",
+        "TodoWrite",
+        "AskUserQuestion",
+      ]),
+    );
+  });
   it("falls back to default when the node declares no mode", () => {
     expect(addressedClaudeSettings({ mustArbitrate: false })).toMatchObject({
       mode: undefined,

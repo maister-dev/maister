@@ -14,7 +14,6 @@ import { createTask, updateTask } from "@/lib/services/tasks";
 import {
   isValidGitBranchName,
   sendTaskToTriage,
-  updateTaskVerdict,
 } from "@/lib/services/triage";
 import {
   startMainPostgresTestDb,
@@ -25,7 +24,7 @@ const schema = schemaModule as unknown as Record<string, any>;
 
 let testDatabase: StartedPostgresTestDb;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: NodePgDatabase<typeof schemaModule>;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 
@@ -57,6 +56,12 @@ beforeAll(async () => {
     repoPath: "/tmp/triage-svc",
     maisterYamlPath: "/tmp/triage-svc/maister.yaml",
     taskKey: "TRS",
+  });
+  await db.insert(schema.projectMembers).values({
+    id: randomUUID(),
+    userId: fx.userId,
+    projectId: fx.projectId,
+    role: "member",
   });
   // ADR-112 (D9): a verdict flow must be launchable NOW (enablement + trust) —
   // updateTaskVerdict/applyTriageVerdict refuse a non-launchable flow. Seed
@@ -98,24 +103,21 @@ afterAll(async () => {
   await testDatabase?.stop();
 });
 
-describe("updateTaskVerdict (web card PATCH semantics)", () => {
-  it("sets fields, then clears them with explicit nulls — never touching triage_status", async () => {
+describe("updateTask (web card PATCH semantics)", () => {
+  it("sets fields, then clears them with explicit nulls — preserving triage_status on non-target updates", async () => {
+    await updateTask(
+      fx.taskId,
+      fx.projectId,
+      {
+        flowId: fx.flowId,
+        targetBranch: "main",
+        promotionMode: "local_merge",
+      },
+      db,
+    );
     await pool.query(
       `UPDATE tasks SET triage_status = 'triaged' WHERE id = $1`,
       [fx.taskId],
-    );
-
-    await updateTaskVerdict(
-      {
-        taskId: fx.taskId,
-        projectId: fx.projectId,
-        patch: {
-          flowId: fx.flowId,
-          targetBranch: "main",
-          promotionMode: "local_merge",
-        },
-      },
-      db,
     );
 
     let row = (
@@ -132,12 +134,10 @@ describe("updateTaskVerdict (web card PATCH semantics)", () => {
       triage_status: "triaged",
     });
 
-    await updateTaskVerdict(
-      {
-        taskId: fx.taskId,
-        projectId: fx.projectId,
-        patch: { targetBranch: null, promotionMode: null },
-      },
+    await updateTask(
+      fx.taskId,
+      fx.projectId,
+      { targetBranch: null, promotionMode: null },
       db,
     );
 
@@ -158,37 +158,16 @@ describe("updateTaskVerdict (web card PATCH semantics)", () => {
 
   it("rejects an empty patch and an unknown flow with CONFIG", async () => {
     await expect(
-      updateTaskVerdict(
-        { taskId: fx.taskId, projectId: fx.projectId, patch: {} },
-        db,
-      ),
+      updateTask(fx.taskId, fx.projectId, {}, db),
     ).rejects.toMatchObject({ code: "CONFIG" });
 
     await expect(
-      updateTaskVerdict(
-        {
-          taskId: fx.taskId,
-          projectId: fx.projectId,
-          patch: { flowId: randomUUID() },
-        },
-        db,
-      ),
+      updateTask(fx.taskId, fx.projectId, { flowId: randomUUID() }, db),
     ).rejects.toMatchObject({ code: "CONFIG" });
   });
 
-  // Regression for the pre-built-patch trap: this writer snapshots its column
-  // set BEFORE validating, so resolution has to reach the value that is
-  // actually WRITTEN. If validateVerdictRefs ever reverts to void/in-place
-  // mutation, the raw ref lands in tasks.flow_id and this goes red.
   it("resolves a flowId given as a ref and persists the flows.id, never the ref", async () => {
-    await updateTaskVerdict(
-      {
-        taskId: fx.taskId,
-        projectId: fx.projectId,
-        patch: { flowId: "bugfix" },
-      },
-      db,
-    );
+    await updateTask(fx.taskId, fx.projectId, { flowId: "bugfix" }, db);
 
     const row = await pool.query(`SELECT flow_id FROM tasks WHERE id = $1`, [
       fx.taskId,
@@ -338,4 +317,57 @@ describe("isValidGitBranchName", () => {
     expect(isValidGitBranchName("tilde~1")).toBe(false);
     expect(isValidGitBranchName("ends.")).toBe(false);
   });
+});
+
+it("replays exact requeue consent after abandonment without mutating the task again", async () => {
+  const task = await createTask(
+    { title: "Consent", prompt: "Check replay" },
+    { projectId: fx.projectId, actorUserId: fx.userId },
+    db,
+  );
+  const input = {
+    taskId: task.taskId, projectId: fx.projectId, taskRef: `TRS-${task.number}`,
+    title: "Consent", actor: { type: "user" as const, id: fx.userId },
+    allowReassignment: true, idempotencyKey: randomUUID(),
+    expectedInputRevision: 1, expectedTargetRevision: 0,
+  };
+
+  await sendTaskToTriage(input, db);
+  await pool.query("UPDATE tasks SET status='Abandoned' WHERE id=$1", [task.taskId]);
+  await sendTaskToTriage(input, db);
+  await expect(sendTaskToTriage({ ...input, expectedInputRevision: 2 }, db)).rejects.toMatchObject({
+    code: "CONFLICT", details: { reason: "reassignment_idempotency_conflict" },
+  });
+  await expect(sendTaskToTriage({ ...input, idempotencyKey: randomUUID() }, db)).rejects.toMatchObject({
+    code: "PRECONDITION", details: { reason: "task_terminal" },
+  });
+  const result = await pool.query(
+    `SELECT t.status, t.qualification_input_revision, count(*)::int AS requeues
+       FROM tasks t JOIN task_activity a ON a.task_id = t.id
+      WHERE t.id = $1 AND a.event_kind = 'triage_requeued' GROUP BY t.id`,
+    [task.taskId],
+  );
+  expect(result.rows).toEqual([{ status: "Abandoned", qualification_input_revision: 2, requeues: 1 }]);
+});
+
+it("refuses a revoked triage actor before reminting reassignment consent", async () => {
+  const task = await createTask(
+    { title: "Revoked", prompt: "No mutation" },
+    { projectId: fx.projectId, actorUserId: fx.userId },
+    db,
+  );
+
+  await pool.query("DELETE FROM project_members WHERE user_id=$1 AND project_id=$2", [fx.userId, fx.projectId]);
+  await expect(sendTaskToTriage({
+    taskId: task.taskId, projectId: fx.projectId, taskRef: `TRS-${task.number}`,
+    title: "Revoked", actor: { type: "user", id: fx.userId },
+    allowReassignment: true, idempotencyKey: randomUUID(),
+    expectedInputRevision: 1, expectedTargetRevision: 0,
+  }, db)).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+  const result = await pool.query(
+    "SELECT qualification_input_revision, reassignment_consent FROM tasks WHERE id=$1",
+    [task.taskId],
+  );
+
+  expect(result.rows[0]).toEqual({ qualification_input_revision: 1, reassignment_consent: null });
 });

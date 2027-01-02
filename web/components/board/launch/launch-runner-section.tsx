@@ -12,6 +12,7 @@ import type { ReactElement } from "react";
 
 import { ArrowPathIcon, CheckIcon } from "@heroicons/react/24/outline";
 import clsx from "clsx";
+import Link from "next/link";
 import { useTranslations } from "next-intl";
 
 import {
@@ -85,6 +86,7 @@ export function LaunchRunnerSection({
   onCheckRunnerBinding: (slot: FlowRunnerSlotPreview, choice: string) => void;
 }): ReactElement {
   const t = useTranslations("launch");
+  const tAgent = useTranslations("agentsAttach");
 
   return (
     <>
@@ -129,35 +131,93 @@ export function LaunchRunnerSection({
           </div>
         ) : null}
 
-        <div className="flex flex-col gap-1">
-          <span className={FIELD_LABEL_CLASS}>
-            {t("flow")}
-            {flowId !== options.selectedFlowId ? (
-              <b className="ml-2 text-amber">{t("override")}</b>
-            ) : null}
-          </span>
-          <LaunchSelect
-            disabled={busy || pending || savingBinding !== null}
-            label={t("flow")}
-            options={flowOptions}
-            value={flowId}
-            onChange={onFlowChange}
-          />
-          {options.selectedFlowRevisionId ? (
-            <span className="break-all font-mono text-[10px] text-mute">
-              {t("selectedFlowRevision", {
-                revision: options.selectedFlowRevisionId,
-              })}
+        {options.assignedAgent ? (
+          <div
+            className="flex flex-col gap-1 rounded-[8px] border border-line-soft bg-ivory/60 px-3 py-2"
+            data-testid="launch-assigned-agent"
+          >
+            <span className={FIELD_LABEL_CLASS}>{t("assignedAgentTitle")}</span>
+            <span className="font-mono text-[12px] font-semibold text-ink">
+              {options.assignedAgent.name}
             </span>
-          ) : null}
-        </div>
+            <span className="break-all font-mono text-[10px] text-mute">
+              {options.assignedAgent.agentId} ·{" "}
+              {t(
+                "workspace." + (options.assignedAgent.workspace ?? "worktree"),
+              )}
+            </span>
+            {!options.assignedAgent.eligible &&
+            options.assignedAgent.blockers.length > 0 ? (
+              <p className="text-xs text-attention" role="alert">
+                {tAgent("taskParticipationIneligible", {
+                  blockers: options.assignedAgent.blockers
+                    .map((reason) => tAgent("blockerReason_" + reason))
+                    .join(", "),
+                })}{" "}
+                <Link
+                  className="underline"
+                  href={
+                    "/projects/" +
+                    encodeURIComponent(options.task.projectSlug) +
+                    "?tab=agents"
+                  }
+                >
+                  {t("manageAgents")}
+                </Link>
+              </p>
+            ) : null}
+            {options.launchability.reason === "launch_target_unavailable" ? (
+              <p className="break-all text-xs text-attention" role="alert">
+                {t("fixedSourceCorrection", { branch: options.defaultBaseBranch ?? "" })}{" "}
+                <Link
+                  className="underline"
+                  href={`/projects/${encodeURIComponent(options.task.projectSlug)}?tab=agents`}
+                >
+                  {t("manageAgents")}
+                </Link>
+              </p>
+            ) : null}
+            {options.assignedAgent.eligible &&
+            options.assignedAgent.continuationSupport === "resume_unsupported" ? (
+              <span
+                className="text-[11px] leading-snug text-attention"
+                data-testid="launch-assigned-agent-resume-unsupported"
+              >
+                {t("writableResumeUnsupportedNotice")}
+              </span>
+            ) : null}
+          </div>
+        ) : (
+          <div className="flex flex-col gap-1">
+            <span className={FIELD_LABEL_CLASS}>
+              {t("flow")}
+              {flowId !== options.selectedFlowId ? (
+                <b className="ml-2 text-attention">{t("override")}</b>
+              ) : null}
+            </span>
+            <LaunchSelect
+              disabled={busy || pending || savingBinding !== null}
+              label={t("flow")}
+              options={flowOptions}
+              value={flowId}
+              onChange={onFlowChange}
+            />
+            {options.selectedFlowRevisionId ? (
+              <span className="break-all font-mono text-[10px] text-mute">
+                {t("selectedFlowRevision", {
+                  revision: options.selectedFlowRevisionId,
+                })}
+              </span>
+            ) : null}
+          </div>
+        )}
 
         {options.runners.length > 0 ? (
           <div className="flex flex-col gap-1">
             <span className={FIELD_LABEL_CLASS}>
               {t("runnerModel")} · {t("thisLaunch")}
               {runnerId !== (options.selectedRunnerId ?? "") ? (
-                <b className="ml-2 text-amber">{t("override")}</b>
+                <b className="ml-2 text-attention">{t("override")}</b>
               ) : null}
             </span>
             <LaunchSelect

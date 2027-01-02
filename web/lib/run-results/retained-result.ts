@@ -10,6 +10,13 @@ import { z } from "zod";
 import { projectNativeFindings } from "./findings-projection";
 import { evidenceFindingsV1Schema } from "./findings-types";
 
+export {
+  computeRetainedResultDigest,
+  nonCodeResultAcceptanceSchema,
+  retainedArtifactVersionToken,
+  type NonCodeResultAcceptance,
+} from "./retained-result-digest";
+
 import { requireProjectActionForUser } from "@/lib/authz";
 import {
   assertCompanyRunReadAccess,
@@ -158,9 +165,17 @@ export async function loadRetainedResultForUser(
     if (projectId === null && typeof metadata.company_id !== "string")
       return null;
     const recipient = { kind: "user" as const, userId };
+    const resultContract = metadata.result_contract as RunResultContract | null;
+    const requiredAction =
+      resultContract?.kind === "agent_task" ? "readRepoFiles" : "readBoard";
 
     if (projectId !== null)
-      await requireProjectActionForUser(userId, projectId, "readBoard");
+      await requireProjectActionForUser(
+        userId,
+        projectId,
+        requiredAction,
+        db as unknown as Parameters<typeof requireProjectActionForUser>[3],
+      );
     const result = await db.transaction(async (tx) => {
       if (metadata.run_kind === "scratch") {
         const scratchRow = (
@@ -196,13 +211,18 @@ export async function loadRetainedResultForUser(
       return inspectAuthorizedRetainedRunResult(
         tx,
         { runId, revision },
-        metadata.result_contract as RunResultContract | null,
+        resultContract,
       );
     });
 
     if (projectId === null) await assertCompanyRunReadAccess(db, userId, runId);
     else {
-      await requireProjectActionForUser(userId, projectId, "readBoard");
+      await requireProjectActionForUser(
+        userId,
+        projectId,
+        requiredAction,
+        db as unknown as Parameters<typeof requireProjectActionForUser>[3],
+      );
       await assertRunKnowledgeDisclosure(db, recipient, runId);
     }
 

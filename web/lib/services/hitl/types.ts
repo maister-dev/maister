@@ -94,6 +94,7 @@ export type RespondInput = {
   // strips unknown fields before the kind-specific decision contract can reject
   // them. Direct service callers omit it and use the typed body keys instead.
   bodyKeys?: readonly string[];
+  bodyBytes?: number;
   body: {
     optionId?: string;
     response?: unknown;
@@ -109,6 +110,8 @@ export type RespondInput = {
     // canonical HITL response or input artifact.
     reviewSourceFingerprint?: unknown;
     reviewFeedbackFingerprint?: unknown;
+    // ADR-256: chosen continuation disposition for assigned primary agent_question.
+    chosenDisposition?: unknown;
     [key: string]: unknown;
   };
 };
@@ -227,4 +230,8 @@ export type AgentQuestionResponseOutcome = (
       reTriggerMode: "agent" | "triage";
       supersededCount: number;
     }
-) & { continuesSourceRun?: boolean; sourceRunStatus?: string };
+) & {
+  continuesSourceRun?: boolean;
+  sourceRunStatus?: string;
+  chosenDisposition?: "resume" | "new_attempt" | "record_only" | null;
+};

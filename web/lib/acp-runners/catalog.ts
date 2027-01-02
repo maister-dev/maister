@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { RunnerCatalogEntry, RunnerSlotBinding } from "./resolve";
+import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 
 import { and, eq } from "drizzle-orm";
 
@@ -19,7 +20,10 @@ const {
 // transaction; both satisfy this.
 type Db = { select: (...args: any[]) => any };
 
-function runnerProviderKind(provider: unknown): string {
+function runnerProviderKind(
+  provider: unknown,
+  fallback?: string,
+): string {
   if (
     provider &&
     typeof provider === "object" &&
@@ -29,13 +33,18 @@ function runnerProviderKind(provider: unknown): string {
     return (provider as { kind: string }).kind;
   }
 
+  if (fallback !== undefined) return fallback;
+
   throw new MaisterError(
     "CONFIG",
     `platform ACP runner has invalid provider payload: ${JSON.stringify(provider)}`,
   );
 }
 
-export function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
+function buildRunnerCatalogEntry(
+  row: Record<string, any>,
+  fallbackProviderKind?: string,
+): RunnerCatalogEntry {
   return {
     id: row.id,
     adapter: row.adapter,
@@ -43,7 +52,7 @@ export function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry
     model: row.model,
     env: row.env,
     provider: row.provider,
-    providerKind: runnerProviderKind(row.provider),
+    providerKind: runnerProviderKind(row.provider, fallbackProviderKind),
     permissionPolicy: row.permissionPolicy,
     readOnlyCapable:
       getAdapterSupportById(row.capabilityAgent)?.readOnlyCapable === true,
@@ -52,13 +61,28 @@ export function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry
   };
 }
 
+export function runnerCatalogEntry(
+  row: Record<string, any>,
+): RunnerCatalogEntry {
+  return buildRunnerCatalogEntry(row);
+}
+
+export function runnerCatalogEntryWithFallback(
+  row: Record<string, any>,
+  fallbackProviderKind = "unknown",
+): RunnerCatalogEntry {
+  return buildRunnerCatalogEntry(row, fallbackProviderKind);
+}
+
 // M42 (ADR-114): the single source for the platform ACP runner catalog used by
 // every launch-time resolution site (flow sessions, consensus slots, scratch,
 // task-launch preview).
 export async function loadRunnerCatalog(db: Db): Promise<RunnerCatalogEntry[]> {
   const runnerRows = await db.select().from(platformAcpRunners);
 
-  return (runnerRows as Record<string, any>[]).map(runnerCatalogEntry);
+  return (runnerRows as Record<string, any>[]).map((row) =>
+    runnerCatalogEntry(row),
+  );
 }
 
 /** Resolve identities before a supervisor is chosen. Admission separately requires its readiness evidence. */
@@ -73,11 +97,15 @@ export async function loadProjectRunnerCatalog(
     defaultExecutionHostId?: string | null;
     executionHostAutoPlacement?: boolean;
   },
-  opts?: { executionHostId?: string | null },
+  opts?: {
+    executionHostId?: string | null;
+    placement?: TaskLaunchPlacementPolicy;
+  },
 ): Promise<RunnerCatalogEntry[]> {
-  if (project.sourceKind === "remote" || project.executionHostAutoPlacement)
+  if (project.sourceKind === "remote" || project.executionHostAutoPlacement ||
+      opts?.placement?.kind === "anyEligible")
     return loadAddressedRunnerCatalog(db);
-  const hostId = opts?.executionHostId ?? project.defaultExecutionHostId ?? null;
+  const hostId = opts?.placement?.executionHostId ?? opts?.executionHostId ?? project.defaultExecutionHostId ?? null;
   if (hostId) {
     const [host] = await db
       .select({ kind: schemaModule.executionHosts.kind })

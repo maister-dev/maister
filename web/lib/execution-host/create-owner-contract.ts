@@ -121,9 +121,19 @@ export const SessionCreateOwnerSchema = z.discriminatedUnion("variant", [
       promptOrdinal: z.number().int().nonnegative(),
     })
     .strict(),
+  z.strictObject({
+    variant: z.literal("project_agent_conversation"),
+    conversationId: id,
+    turnRunId: id,
+    promptOrdinal: z.literal(0),
+  }),
 ]);
 
 export type SessionCreateOwner = z.infer<typeof SessionCreateOwnerSchema>;
+export type ProjectAgentConversationCreateOwner = Extract<
+  SessionCreateOwner,
+  { variant: "project_agent_conversation" }
+>;
 export type SpaceDiscussionCreateOwner = Extract<
   SessionCreateOwner,
   { variant: "space_discussion" }
@@ -197,6 +207,10 @@ const additionalOperationParts: Readonly<
   space_discussion: {
     prefix: "space-discussion-create:",
     fields: ["turnId", "promptOrdinal"],
+  },
+  project_agent_conversation: {
+    prefix: "project-agent-conversation-create:",
+    fields: ["turnRunId", "promptOrdinal"],
   },
 };
 

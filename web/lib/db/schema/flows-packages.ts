@@ -147,6 +147,7 @@ export const flows = pgTable(
       .defaultNow(),
   },
   (t) => ({
+    uniqProjectId: unique("flows_project_id_uq").on(t.projectId, t.id),
     uniqFlowRefPerProject: unique("flows_project_ref_uq").on(
       t.projectId,
       t.flowRefId,

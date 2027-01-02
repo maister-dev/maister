@@ -33,6 +33,9 @@ export type AdmissionCandidate = {
   // `undefined` and the guard silently never fires.
   ref: {
     runId?: string;
+    attachmentId?: string | null;
+    ownsAttachmentDebit?: boolean;
+    slotHostId?: string | null;
     taskId?: string;
     parentRunId?: string | null;
     waitId?: string | null;
@@ -56,7 +59,12 @@ export function orderAdmissions(
 
     if (ra !== rb) return ra - rb;
 
-    return a.fifoMs - b.fifoMs;
+    if (a.fifoMs !== b.fifoMs) return a.fifoMs - b.fifoMs;
+
+    const idA = String(a.ref.intentId ?? a.ref.runId ?? a.ref.taskId ?? "");
+    const idB = String(b.ref.intentId ?? b.ref.runId ?? b.ref.taskId ?? "");
+
+    return idA.localeCompare(idB);
   });
 }
 

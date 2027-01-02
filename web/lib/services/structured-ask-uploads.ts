@@ -1,5 +1,6 @@
 import "server-only";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import type { Db } from "@/lib/execution-host/db";
 import type {
   ExecutionAssignment,
@@ -276,7 +277,10 @@ async function openTaskOwner(tx: Db, run: Run, question: HitlRequest, userId: st
     !run.executionAssignmentId
   ) unavailable();
   const operational = run.agentKind === "operational";
-  if (operational) {
+  const checkpointedPrimary =
+    run.executionRole === "primary" &&
+    question.assignedQuestionVersion !== null;
+  if (operational || checkpointedPrimary) {
     if (run.status !== "NeedsInputIdle" || !proof.success ||
         proof.data.kind !== "agent_question" || proof.data.agentPrompt.assignmentId !== run.executionAssignmentId)
       unavailable();
@@ -291,7 +295,7 @@ async function openTaskOwner(tx: Db, run: Run, question: HitlRequest, userId: st
     assignmentId: run.executionAssignmentId,
     assignmentEpoch: null,
     open: work.status === "open" || work.status === "claimed",
-    releasedReason: operational ? "checkpointed" : "run_terminal",
+    releasedReason: operational || checkpointedPrimary ? "checkpointed" : "run_terminal",
   };
 }
 
@@ -387,7 +391,7 @@ async function lockQuestionUploadOwner(tx: Db, owner: QuestionUploadOwner) {
   if (owner.personalTokenId &&
       await lockPersonalMediaGrant(tx, owner.personalTokenId, PERSONAL_ANSWER_UPLOAD_SCOPE) !== owner.userId)
     unavailable();
-  const [run] = await tx.select().from(runs).where(eq(runs.id, owner.runId));
+  const [run] = await tx.select().from(runs).where(sharedRunById(owner.runId));
   if (
     !run ||
     (run.runKind !== "scratch" && run.runKind !== "flow" && run.runKind !== "agent")

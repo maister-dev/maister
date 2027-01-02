@@ -21,10 +21,12 @@ choosing task configuration alone never authorizes execution.
   transferred to a bound Pending Run and then its Running slot without double count.
 - **Automatic task arm** — current accepted Ready assessment plus independent
   `launchMode=auto`, triaged state and compatible launch intent.
-- **Queue settings** — project `edgeDrain` / `maxInFlightAuto` overrides and
-  configured manual reserve; `triageConfidence` remains advisory.
+- **Queue settings** — project `edgeDrain` / `maxInFlightAuto` overrides, explicit project opt-in `allowAgentAutoLaunch` (default `false`, never inferred from `edgeDrain`; migration `0560`, [ADR-255](../decisions/adr-255.md) P5), and configured Flow-only manual reserve; `triageConfidence` remains advisory.
+- **Pool-scoped C2 claims and shared automatic footprint** (Implemented — [ADR-255](../decisions/adr-255.md) P5, migration `0561`) — `countOutstandingC2Claims(db, pool)` scopes outstanding C2 claims to `flow` or `agent`; `tasks.queue_claim_generation` fences `clearC2Claim` and `sweepStaleQueueClaims` against delayed cleanup after claim replacement on the same task ID; `maxInFlightAuto` counts nonterminal qualified automatic Flow and direct-agent primary work combined (through Review and parking, excluding delegated children and source-owned `serverExecution` work, subtracting own debit once across transfer/resume), while `MAISTER_TASK_QUEUE_AUTO_RESERVE` remains Flow-only.
+- **Actionable launch blockers** (Implemented — [ADR-255](../decisions/adr-255.md) P5 `DAR-09`) — `classifyTaskLaunchStatus` (`web/lib/tasks/task-next-action.ts`), Board (`web/lib/queries/board.ts`), Work (`web/lib/queries/work-table.ts`), Task Detail, and Launch Status controls project `assigned_manual_start` (“Assigned · manual start”), `launch_pending` (an active manual request, including V2 source preparation), `automatic_queued`, `paused`, `stale_qualification`, `stale_routing`, `capacity_wait`, and `attachment_capacity_wait` consistently in EN/RU without spurious comments or repeated activity. A repin that removes the assigned agent’s manual trigger marks the route stale while the accepted assessment stays current. Restoring the eligible pin restores the unused automatic arm. An active request stays visible for tracking and authorized cancellation even if new settings prevent a replacement preview. Next directs users to track a pending request, review a paused queue or revisit stale qualification.
 - **Pause** — `queuePaused` holds new manual/automatic dispatch and automatic
   continuation until explicitly cleared.
+- **Per-attachment concurrency cap** (`agent_project_links.max_concurrent_runs`, Implemented — [ADR-255](../decisions/adr-255.md) P2) — optional positive integer ceiling on concurrent project standalone sessions attributed to one attachment, debited once across `preparing`, uncommitted `run_bound` `Pending`, and live `Running` slots (`web/lib/scheduler/attachment-capacity.ts`). Saturated attachments report `launch_attachment_capacity_wait`, are filtered before bounded candidate windows (`limit(poolCap)` / `limit(100)`), and wake automatically on slot release or limit expansion without preempting live sessions.
 - **Resume request** — existing `resumeRequestedAt` FIFO intent for idle work;
   failed-child wake retains its separate owner and cannot answer open HITL.
 
@@ -132,9 +134,25 @@ authorization, cap, retry and fencing assertions remain required.
   ordering, enforced by `admission-selector.ts` and the scheduler candidate sorter.
   Priority cannot override a blocker, pause, capacity limit or missing authority;
   confidence is read by the Observatory, not routing.
-- `edgeDrain=false` disables fresh C2 task-drain selection, while existing Pending
-  work and requested idle continuation retain their cap-safe paths. The scheduler,
-  `resumeRun` and agent idle-resume checks enforce the same pool cap.
+- Automatic drain intents rank as `C2` (below manual `C1` requests at equal
+  priority), and `edgeDrain=false` pauses both fresh C2 task-drain selection
+  (both Flow and direct-agent pools in production `auto-launch-triaged` and
+  `promoteNextPending`) and queued automatic drain intents (`acceptedInPool` and
+  `tryStartRun`), while manual `C1` work, already-bound non-auto Pending work,
+  and explicit idle continuation (`C3`) retain their cap-safe paths. The
+  scheduler, `resumeRun` and agent idle-resume checks enforce the same pool cap.
+  A new idle claim competes against eligible work by live priority, with
+  C3 before C1 before C2 at equal priority and FIFO within a class. A live
+  session continuing in its existing slot needs no new claim.
+- The project queue editor submits its original `expectedTaskQueueSettings`
+  alongside the replacement. A conflicting save returns 409
+  `task_queue_settings_changed` before any setting or armed task changes.
+  Reloading discards the draft. Turning off automatic agent launch disarms
+  waiting agent tasks. Turning it back on requires a fresh arm.
+- When automatic drain pauses, reconciliation releases an undispatched
+  retained host reservation once no attempted command or session owns it.
+  The same Pending Run, preparation and selected host remain pinned.
+  A retry needs fresh capacity on that host before it can continue.
 - Gating relation writes cannot create a new cycle, enforced by the relation
   service's transaction/advisory lock and cycle check. Existing mutually blocked
   work remains visible and requires explicit relation repair.
@@ -147,6 +165,14 @@ authorization, cap, retry and fencing assertions remain required.
   Pending Run can return to queued ownership without a new attempt or workspace.
 - Parent fanout full: keep the child queued with `launch_parent_capacity_wait`,
   before allocation, without consuming the preparation failure budget.
+- Attachment concurrency limit full: keep queued work with
+  `launch_attachment_capacity_wait` without preempting live work; per-pool
+  reconciliation (`reconcileTaskLaunchIntents`) and the per-pool launch worker
+  (`readPoolWork`) filter saturated attachments so blocked rows in the `agent`
+  pool never starve the `flow` pool or unsaturated peer attachments. Expired
+  `preparing` leases return cleanly to `queued` without clearing an unverified
+  host owner, and non-capacity preparation errors advance with bounded retries
+  and exponential backoff.
 - Current assessment/evidence stale: automatic launch refuses or holds;
   authorized manual admission remains independent of qualification.
 - Lost acceptance response: replay the exact key/body; changing payload with the

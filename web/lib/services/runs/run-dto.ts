@@ -5,6 +5,7 @@ import type { RunDTO, RunsDb } from "./types";
 
 import { and, desc, eq } from "drizzle-orm";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { getDb } from "@/lib/db/client";
 import { runs, runSyncAttempts, workspaces } from "@/lib/db/schema";
 import { loadRunTerminalCause } from "@/lib/runs/terminal-cause";
@@ -27,12 +28,14 @@ export async function getRunDTO(
       currentStepId: runs.currentStepId,
       startedAt: runs.startedAt,
       finishedAt: runs.endedAt,
+      executionWitness: runs.executionWitness,
       prState: workspaces.prState,
       prHasConflicts: workspaces.prHasConflicts,
+      branchDelivery: workspaces.branchDelivery,
     })
     .from(runs)
     .leftJoin(workspaces, eq(workspaces.runId, runs.id))
-    .where(and(eq(runs.id, runId), eq(runs.projectId, projectId)));
+    .where(and(sharedRunById(runId), eq(runs.projectId, projectId)));
 
   if (rows.length === 0) return null;
 
@@ -52,6 +55,39 @@ export async function getRunDTO(
     .limit(1);
   const sync = syncRows[0];
   const terminalCause = await loadRunTerminalCause(activeDb, runId, row.status);
+  const witness = row.executionWitness;
+  const handoff = witness?.predecessorHandoff ?? null;
+  const predecessorRunId =
+    handoff?.predecessorRunId ?? witness?.predecessorRunId ?? null;
+  const returnLineage = predecessorRunId
+    ? {
+        predecessorRunId,
+        handoffKind:
+          handoff?.kind === "return_for_corrections" ||
+          handoff?.kind === "question_new_attempt"
+            ? handoff.kind
+            : null,
+        feedbackCount: Array.isArray(handoff?.feedbackIds)
+          ? handoff.feedbackIds.length
+          : 0,
+        reopenedCompletedTask: handoff?.reopenedCompletedTask === true,
+      }
+    : undefined;
+
+  const contWitness = row.branchDelivery?.continuationWitness ?? null;
+  const contReceipt = row.branchDelivery?.continuationReceipt ?? null;
+  const branchContinuation = contWitness
+    ? {
+        predecessorRunId: contWitness.predecessor.runId,
+        remote: contWitness.published.remote,
+        remoteBranch: contWitness.published.branch,
+        expectedPriorHead: contWitness.published.expectedPriorHead,
+        targetBranch: contWitness.target.branch,
+        originalPrUrl: contWitness.predecessor.pr?.url ?? null,
+        originalPrNumber: contWitness.predecessor.pr?.number ?? null,
+        receiptState: contReceipt?.state ?? null,
+      }
+    : undefined;
 
   return {
     id: row.id,
@@ -76,5 +112,7 @@ export async function getRunDTO(
         }
       : null,
     terminalCause,
+    ...(returnLineage ? { returnLineage } : {}),
+    ...(branchContinuation ? { branchContinuation } : {}),
   };
 }

@@ -8,6 +8,7 @@ import pino from "pino";
 import { requireActiveSession, type ProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { isJsonBodyTooLargeError } from "@/lib/http/bounded-json";
 import {
   authorizeProjectScratchRun,
   isRunUnavailableError,
@@ -160,14 +161,14 @@ export async function guardOperationalScratchRoute(
 
 export function errorResponse(
   err: unknown,
-  ctx: { runId: string; route: string },
+  ctx: { runId?: string; route: string },
 ): NextResponse {
   const unavailable = runUnavailableTo404(err);
 
   if (unavailable) {
     log.warn(
       {
-        ...ctx,
+        route: ctx.route,
         code: "PRECONDITION",
         reason: "run_unavailable",
         status: 404,
@@ -179,7 +180,9 @@ export function errorResponse(
   }
 
   if (isMaisterError(err)) {
-    const status = httpStatusForCode(err.code, err.details?.reason);
+    const status = isJsonBodyTooLargeError(err)
+      ? 413
+      : httpStatusForCode(err.code, err.details?.reason);
 
     log.warn(
       {

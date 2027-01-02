@@ -15,6 +15,7 @@ import pino from "pino";
 
 import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { loadRunScheduledRequest } from "@/lib/agents/activity-queries";
+import { isProjectAgentDiscussable } from "@/lib/agents/discussion-eligibility";
 import { getProjectRole, projectRolesForActions } from "@/lib/authz";
 import { loadRunInjectedMemoryForViewer } from "@/lib/brain/injected-memory-read";
 import {
@@ -61,7 +62,7 @@ import { loadRunManifest } from "@/lib/queries/run-manifest";
 import { getRunNodeStatusesFromTimeline } from "@/lib/queries/run-node-status";
 import { loadRunTimings } from "@/lib/queries/run-timing";
 import { getReviewGateThreadCounts } from "@/lib/review-comments/run-diff-source";
-import { loadOperationalOutcome } from "@/lib/run-results/operational-projection";
+import { loadOperationalOutcome, loadPrimaryContinuationAttention } from "@/lib/run-results/operational-projection";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
 import { getRunChangeSummary } from "@/lib/runs/change-summary";
 import { deliveryPolicyFromLegacyPromotionMode } from "@/lib/runs/delivery-policy";
@@ -89,6 +90,7 @@ import { readServerClockMs } from "@/lib/server-clock";
 import { PENDING_HITL_RUN_STATUS } from "@/lib/services/hitl/types";
 import { readPersonalReviewAnswer } from "@/lib/services/personal-hitl-review";
 import { loadTaskLaunchIntegrityLimit } from "@/lib/tasks/launch-events";
+import { canOfferTaskReturn } from "@/lib/tasks/return-eligibility";
 import { latestRunWaitId } from "@/lib/waits/session";
 import { statusPorcelain } from "@/lib/worktree";
 
@@ -207,7 +209,12 @@ export async function loadRunDetailLayoutData(
       : null,
     getRunPackageProvenance(runId),
     readRunPeekChildren(user.id, runId, {}),
-    loadRunPublicResult(db, runId, { kind: "user", userId: user.id }),
+    loadRunPublicResult(
+      db,
+      runId,
+      { kind: "user", userId: user.id },
+      { canReadRepoFiles },
+    ),
     detail.runKind === "flow" ? loadRunManifest(runId) : null,
     loadRunTimings(db, [detail.runId]).then((m) => m.get(detail.runId)),
   ]);
@@ -224,16 +231,18 @@ export async function loadRunDetailLayoutData(
   const hasReviewGate = isFlowReviewGate(detail.runKind, detail.pendingHitl);
   const showReview =
     detail.status === "Review" &&
-    (detail.runKind === "flow" || detail.runKind === "agent") &&
-    (!detail.addressedCheckout || canReadRepoFiles);
+    canReadRepoFiles &&
+    (detail.runKind === "flow" || detail.runKind === "agent");
   const isCutoverHistory = detail.cutoverFailure !== null;
   const flowResultDegradations: FlowResultDegradationCode[] = [];
 
   const [
+    canReturn,
     productRunner,
     artifactLinks,
     handoff,
     rawOperational,
+    primaryContinuationAttention,
     admissionLimit,
     flowGraphNodeStatuses,
     dirtySummaryOutcome,
@@ -243,7 +252,9 @@ export async function loadRunDetailLayoutData(
     nextPending,
     restartTarget,
     attentionProjects,
+    canDiscussRunAgent,
   ] = await Promise.all([
+    canOfferTaskReturn(db, role, user.id, runId, detail),
     productPresentation
       ? loadActiveRunSession(db, detail.runId).then(
           (active) => active?.runnerSnapshot ?? null,
@@ -262,6 +273,10 @@ export async function loadRunDetailLayoutData(
           { includeEvidence: canReadRepoFiles },
         ))
       : null,
+    detail.runKind === "agent" && detail.agentKind === "code_delivery" &&
+      detail.executionRole === "primary" && detail.status === "Running"
+      ? loadPrimaryContinuationAttention(db, runId, { kind: "user", userId: user.id })
+      : undefined,
     detail.status === "Pending" && detail.taskNumber !== null
       ? loadTaskLaunchIntegrityLimit(db, runId)
       : undefined,
@@ -269,8 +284,10 @@ export async function loadRunDetailLayoutData(
       ? getRunNodeStatusesFromTimeline(runId, timeline)
       : null,
     // ADR-071 D5 & M30 (ADR-082): pre-review dirty detection ONLY when the
-    // pending gate is a human review gate; every other run pays nothing.
+    // pending gate is a human review gate and viewer can read repo files; every
+    // other run pays nothing and never leaks local dirty paths to viewers.
     hasReviewGate &&
+    canReadRepoFiles &&
     (detail.status === "NeedsInput" || detail.status === "NeedsInputIdle")
       ? (async (): Promise<{
           summary: DirtySummary | null;
@@ -345,7 +362,7 @@ export async function loadRunDetailLayoutData(
           try {
             const data = detail.addressedCheckout
               ? await buildAddressedReviewPanelData(detail, db)
-              : await buildReviewPanelData(detail);
+              : await buildReviewPanelData(detail, db);
 
             return { data, degraded: false };
           } catch (err) {
@@ -400,6 +417,15 @@ export async function loadRunDetailLayoutData(
     structuredAskIds.length === 0
       ? readRunAttentionProjects(user, initialChildPage)
       : null,
+    canAct &&
+    canReadRepoFiles &&
+    detail.runKind === "agent" &&
+    detail.sourceAgentId &&
+    detail.taskId &&
+    !isOperational &&
+    ["Done", "Failed", "Crashed", "Abandoned"].includes(detail.status)
+      ? isProjectAgentDiscussable(db, detail.projectId, detail.sourceAgentId)
+      : false,
   ]);
 
   if (dirtySummaryOutcome.degraded) {
@@ -489,19 +515,24 @@ export async function loadRunDetailLayoutData(
           return null;
         })()
       : null,
-    getRunChangeSummary({
-      runId: detail.runId,
-      scope: inspectorChangeScope,
-    })
-      .then((value) => ({
-        value: value as RunInspectorChangeSummary | null,
-        unavailable: false,
-      }))
-      .catch((err: unknown) => {
-        if (!isMaisterError(err)) throw err;
+    !canReadRepoFiles
+      ? Promise.resolve({
+          value: null as RunInspectorChangeSummary | null,
+          unavailable: false,
+        })
+      : getRunChangeSummary({
+          runId: detail.runId,
+          scope: inspectorChangeScope,
+        })
+          .then((value) => ({
+            value: value as RunInspectorChangeSummary | null,
+            unavailable: false,
+          }))
+          .catch((err: unknown) => {
+            if (!isMaisterError(err)) throw err;
 
-        return { value: null, unavailable: true };
-      }),
+            return { value: null, unavailable: true };
+          }),
   ]);
 
   const capabilityNodes: CapabilityProfileNodeView[] =
@@ -682,8 +713,21 @@ export async function loadRunDetailLayoutData(
 
   const viewerLifecycleActions = lifecycleActionsForViewer(detail, user.id);
 
+  log.debug(
+    {
+      runId: detail.runId,
+      runKind: detail.runKind,
+      canReadRepoFiles,
+      hasPublicResult: publicResult !== null,
+      resultStatus: publicResult?.resultStatus ?? null,
+      showReview,
+    },
+    "run detail layout projected",
+  );
+
   return {
     kind: "ok" as const,
+    canReturn,
     detail,
     role,
     canAct,
@@ -712,6 +756,7 @@ export async function loadRunDetailLayoutData(
     publicResult,
     isOperational,
     operational,
+    primaryContinuationAttention,
     admissionLimit,
     flowGraph,
     hasReviewGate,
@@ -732,6 +777,7 @@ export async function loadRunDetailLayoutData(
     nextPending,
     restartTarget,
     attentionProjects,
+    canDiscussRunAgent,
     canRetryIsolationVerification: isolationSnapshot.canRetryVerification,
     isolationEvidence: isolationSnapshot.isolation,
     initialMemoryContext,

@@ -873,6 +873,31 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
   // `oneOf` (there is no single branch to pick), so comparing `.properties` alone
   // would compare `{}` with `{}` and PASS while checking nothing — a guard that
   // stopped looking is worse than no guard. Compare the ARM SETS instead.
+  it("mirrors the closed task executionTarget union on create, preview and update tools", () => {
+    const createSpec = deref<JsonSchema>({
+      $ref: "#/components/schemas/ExtCreateTaskBody",
+    });
+    const updateSpec = deref<JsonSchema>({
+      $ref: "#/components/schemas/ExtUpdateTaskBody",
+    });
+
+    expectTargetUnionMirrors(
+      createSpec.properties!.executionTarget,
+      toolSpec("task_create").properties!.executionTarget,
+      "task_create.executionTarget",
+    );
+    expectTargetUnionMirrors(
+      createSpec.properties!.executionTarget,
+      toolSpec("task_creation_preview").properties!.executionTarget,
+      "task_creation_preview.executionTarget",
+    );
+    expectTargetUnionMirrors(
+      updateSpec.properties!.executionTarget,
+      toolSpec("task_update").properties!.executionTarget,
+      "task_update.executionTarget",
+    );
+  });
+
   it("ask_human exposes the versioned recursive form grammar, including json and typed array items", () => {
     const union = toolSpec("ask_human").properties!.schema.anyOf ?? [];
     const advertised = union.find(
@@ -1038,9 +1063,13 @@ describe("TOOL_SPECS ↔ external OpenAPI contract", () => {
     expect(props.ifHash.nullable).toBeUndefined();
   });
 
-  it("triage_set priority/confidence accept null (the clear path)", () => {
-    const props = toolSpec("triage_set").properties!;
+  it("triage_set mirrors the external verdict and qualification variants and accepts queue clears", () => {
+    const triage = toolSpec("triage_set");
+    const body = deref<JsonSchema>({ $ref: "#/components/schemas/ExtTriageBody" });
+    const props = triage.properties!;
 
+    expect(triage.oneOf).toHaveLength(2);
+    expect(triage.oneOf).toEqual(body.oneOf);
     expect(baseTypeSet({ type: props.priority.type }).has("string")).toBe(true);
     expect(props.priority.enum).toContain(null);
 

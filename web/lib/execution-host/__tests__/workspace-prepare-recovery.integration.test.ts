@@ -2185,7 +2185,7 @@ async function assertAddressedRequirement({
     const stop = (await import("@/app/api/runs/[runId]/stop/route")).POST;
     const stopped = await (async () => {
       try {
-        return await stop(new Request(`${web.origin}/api/runs/${runId}/stop`, { method: "POST" }), {
+        return await stop(new Request(`${web.origin}/api/runs/${runId}/stop`, { method: "POST", headers: { origin: new URL(process.env.AUTH_URL || web.origin).origin } }), {
           params: Promise.resolve({ runId }),
         });
       } finally {

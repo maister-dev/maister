@@ -36,7 +36,7 @@ export function LaunchConflictBanner({
 
   return (
     <p
-      className="mb-3 rounded-md border border-amber-line bg-amber-soft p-3 text-sm"
+      className="mb-3 rounded-md border border-attention/40 bg-attention-soft p-3 text-sm text-attention"
       role="alert"
     >
       {t("admission.conflictNotAccepted")}{" "}
@@ -68,6 +68,7 @@ export function LaunchTrackingView({
   busy,
   assignedName,
   intent,
+  replacementBlocker,
   onReplaceVersioned,
   onReplaceLegacy,
   onReset,
@@ -75,12 +76,15 @@ export function LaunchTrackingView({
   open: boolean;
   busy: boolean;
   assignedName?: string;
+  replacementBlocker?: string;
   intent: ReturnType<typeof useTaskLaunchIntent>;
-  onReplaceVersioned: (
-    receipt: NonNullable<ReturnType<typeof useTaskLaunchIntent>["versionedReceipt"]>,
+  onReplaceVersioned?: (
+    receipt: NonNullable<
+      ReturnType<typeof useTaskLaunchIntent>["versionedReceipt"]
+    >,
   ) => void;
-  onReplaceLegacy: () => void;
-  onReset: () => void;
+  onReplaceLegacy?: () => void;
+  onReset?: () => void;
 }): ReactElement {
   if (intent.versionedReceipt) {
     return (
@@ -90,6 +94,7 @@ export function LaunchTrackingView({
         intent={intent}
         open={open}
         receipt={intent.versionedReceipt}
+        replacementBlocker={replacementBlocker}
         onReplace={onReplaceVersioned}
         onReset={onReset}
       />
@@ -111,7 +116,7 @@ export function LaunchTrackingView({
       }}
       onNewLaunch={onReset}
       onRefresh={intent.refresh}
-      onReplace={onReplaceLegacy}
+      onReplace={replacementBlocker ? undefined : onReplaceLegacy}
       onRetryRequest={intent.retryRequest}
     />
   );
@@ -134,7 +139,11 @@ export function LaunchQualificationAndAlerts({
   onRetryPreview,
 }: {
   options: LaunchOptions;
-  replacement: { intentId: string; stateVersion: number; versioned?: boolean } | null;
+  replacement: {
+    intentId: string;
+    stateVersion: number;
+    versioned?: boolean;
+  } | null;
   intent: ReturnType<typeof useTaskLaunchIntent>;
   busy: boolean;
   pending: boolean;
@@ -159,6 +168,15 @@ export function LaunchQualificationAndAlerts({
 
   return (
     <>
+      {options.launchStatus ? (
+        <p
+          className="rounded-md border border-line bg-ivory px-3 py-1.5 font-mono text-xs font-semibold text-ink-2"
+          data-testid="launch-dialog-status-badge"
+          role="status"
+        >
+          {t(`launchStatus.${options.launchStatus}`)}
+        </p>
+      ) : null}
       <p
         className="rounded-md border border-line-soft bg-ivory/50 px-3 py-2 text-sm text-ink-2"
         role="note"
@@ -233,7 +251,7 @@ export function LaunchQualificationAndAlerts({
       {previewPending && !optionsError ? (
         <p role="status">{t("loading")}</p>
       ) : null}
-      {optionsError || options.branchesUnavailable ? (
+      {optionsError || (options.branchesUnavailable && options.assignedAgent?.workspace !== "none") ? (
         <div
           className={
             optionsError
@@ -261,7 +279,7 @@ export function LaunchQualificationAndAlerts({
         </div>
       ) : null}
       {!launchVerdict?.launchable ? (
-        <p className="rounded-[8px] border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] text-amber">
+        <p className="rounded-[8px] border border-attention/40 bg-attention-soft px-3 py-2 font-mono text-[11px] text-attention">
           {unconfigured
             ? t("unconfiguredHint")
             : t("disabledReason", { reason: launchUnavailableReason })}
@@ -321,7 +339,9 @@ export function LaunchDialogFooter({
   return (
     <>
       {showOverride ? (
-        <p className="font-mono text-[10.5px] text-amber">{t("overrideHint")}</p>
+        <p className="font-mono text-[10.5px] text-amber">
+          {t("overrideHint")}
+        </p>
       ) : null}
 
       {error ? (
@@ -393,29 +413,31 @@ export function LaunchDialogFooter({
           </>
         ) : (
           <>
-            <Button
-              isDisabled={
-                busy ||
-                pending ||
-                hasRunnerDraft ||
-                options.flowPublicationRequired ||
-                createDisabled
-              }
-              size="sm"
-              type="button"
-              variant="secondary"
-              onClick={() => {
-                onToggleScheduleMode(true);
-                scheduleUiDebug("launch-popover", "scheduleModeToggle", {
-                  taskId,
-                  timezone: scheduleTimezone,
-                  isAmbiguous,
-                  open: true,
-                });
-              }}
-            >
-              {t("scheduleRun")}
-            </Button>
+            {!options.assignedAgent ? (
+              <Button
+                isDisabled={
+                  busy ||
+                  pending ||
+                  hasRunnerDraft ||
+                  options.flowPublicationRequired ||
+                  createDisabled
+                }
+                size="sm"
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  onToggleScheduleMode(true);
+                  scheduleUiDebug("launch-popover", "scheduleModeToggle", {
+                    taskId,
+                    timezone: scheduleTimezone,
+                    isAmbiguous,
+                    open: true,
+                  });
+                }}
+              >
+                {t("scheduleRun")}
+              </Button>
+            ) : null}
             <Button
               isDisabled={createDisabled}
               size="sm"

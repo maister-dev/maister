@@ -311,6 +311,15 @@ it("API-HPL-04 reserves one source-pending automatic task request and replays it
   expect(await (await GET(new Request(url, { headers: { Accept: media } }), params)).json()).toMatchObject({
     requestId: receipt.requestId, kind: "cancelled", stateVersion: 2,
   });
+  // A restored cancellation needs the original request's role even after
+  // its reservation has gone away. A different task cannot claim it.
+  const readRole = (taskId: string) => GET(new Request(`${url}?roleForTaskId=${taskId}`, {
+    headers: { Accept: TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE },
+  }), params);
+  const recovered = await readRole(input.taskId);
+  expect(await recovered.json()).toMatchObject({ receipt: { requestId: receipt.requestId, kind: "cancelled" } });
+  expect(recovered.headers.get("X-Maister-Launch-Role")).toBe("primary");
+  expect((await readRole(randomUUID())).headers.has("X-Maister-Launch-Role")).toBe(false);
 });
 
 it("IT-EDGE-HPL-11 IT-ONB-11 preserves the concurrent placement and discovers the authorized ordinary request", async () => {
@@ -388,10 +397,14 @@ it("IT-EDGE-HPL-11 IT-ONB-11 preserves the concurrent placement and discovers th
     gitBlocked = false;
     await reconcilePendingTaskLaunchSources(db);
     const [stored] = (await database.pool.query(`
-      SELECT request.reservation_lane, intent.reservation_lane AS intent_lane
+      SELECT request.reservation_lane, intent.reservation_lane AS intent_lane,
+        request.execution_witness->>'role' AS request_role, intent.execution_witness->>'role' AS intent_role
       FROM task_launch_requests request JOIN task_launch_intents intent USING(id) WHERE request.id=$1
     `, [receipt.requestId])).rows;
-    expect(stored).toEqual({ reservation_lane: "concurrent", intent_lane: "concurrent" });
+    expect(stored).toEqual({
+      reservation_lane: "concurrent", intent_lane: "concurrent",
+      request_role: "primary", intent_role: "primary",
+    });
     expect(await claimTaskLaunchIntent(db, receipt.requestId)).toMatchObject({ identity: { executionHostId: fixtureHostId } });
     const forceBound = await (await reading(receipt.requestId, media)).json();
     const forceCancel = await CANCEL(write(`/${receipt.requestId}/cancel`, { expectedStateVersion: forceBound.stateVersion }, randomUUID()),
@@ -1331,12 +1344,15 @@ it("LA08/13 cancels accepted work exactly once, replays the cancellation key and
   expect(
     await (await CANCEL(request(cancellation, key), params)).json(),
   ).toEqual(receipt);
+  const readRole = () => GET(new Request(`http://localhost/status?roleForTaskId=${input.taskId}`), params);
+  expect((await readRole()).headers.get("X-Maister-Launch-Role")).toBe("primary");
   await database.pool.query(
     "UPDATE users SET account_status='disabled' WHERE id=$1",
     [fixture.userId],
   );
   try {
     expect((await CANCEL(request(cancellation, key), params)).status).toBe(404);
+    expect((await readRole()).headers.has("X-Maister-Launch-Role")).toBe(false);
   } finally {
     await database.pool.query(
       "UPDATE users SET account_status='active' WHERE id=$1",
@@ -2505,6 +2521,7 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
   const previewRequest = async (
     selectedFlow: string,
     policy: TaskLaunchPlacementPolicy = placement,
+    saved?: { flowId: string | null; targetRevision: number },
   ) => {
     const taskId = randomUUID();
     await db.insert(tasks).values({
@@ -2513,10 +2530,12 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
       number: ++seq,
       title: "Protected Flow",
       prompt: "Repair offline",
-      flowId: selectedFlow,
+      flowId: saved ? saved.flowId : selectedFlow,
+      ...(saved ? { targetRevision: saved.targetRevision, targetSource: "explicit" as const } : {}),
       runnerId,
     });
     const query = new URLSearchParams({ taskId, placement: policy.kind });
+    if (saved) query.set("flowId", selectedFlow);
     if (policy.kind === "pinned")
       query.set("executionHostId", policy.executionHostId);
     const options = await TASK_OPTIONS(
@@ -2540,6 +2559,7 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
           body: JSON.stringify({
             taskId,
             placement: policy,
+            ...(saved ? { flowId: selectedFlow } : {}),
             expectedTaskRevision: preview.taskRevision,
             expectedSettingsToken: preview.settingsToken,
           }),
@@ -2781,6 +2801,32 @@ it("T16 freezes an offline Flow slot through board preview and source promotion"
         }],
       },
     });
+
+    // A one-shot Flow keeps the explicit unassignment. Replacing a saved
+    // Flow advances its target revision when the verified source is promoted.
+    for (const savedFlowId of [null, commandFlowId]) {
+      const selected = await previewRequest(named.flowId, placement, {
+        flowId: savedFlowId, targetRevision: 3,
+      });
+      const id = await pendingRequestId(await selected.submit());
+      const targetRevision = savedFlowId === null ? 3 : 4;
+      const readWitness = async () => (await pool.query(
+        `SELECT r.execution_witness AS request, i.execution_witness AS intent,
+                t.flow_id AS flow, t.target_revision AS revision
+         FROM task_launch_requests r JOIN tasks t ON t.id = r.task_id
+         LEFT JOIN task_launch_intents i ON i.id = r.id WHERE r.id = $1`, [id],
+      )).rows[0];
+      const pending = await readWitness();
+      expect(pending).toMatchObject({
+        request: { role: "primary", targetKind: "flow", flowId: named.flowId, targetRevision },
+        intent: null, flow: savedFlowId, revision: 3,
+      });
+      await reconcilePendingTaskLaunchSources(db);
+      expect(await readWitness()).toEqual({
+        request: pending.request, intent: pending.request,
+        flow: savedFlowId === null ? null : named.flowId, revision: targetRevision,
+      });
+    }
   } finally {
     setDefaultTransportForTests(fixtureTransport);
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);

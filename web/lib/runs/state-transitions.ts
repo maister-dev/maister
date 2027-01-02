@@ -32,6 +32,7 @@ import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { closedAnswerResponse } from "@/lib/hitl-closed-answer";
+import { settleSourceQuestionContinuations, supersedeOpenAssignedQuestions } from "@/lib/services/hitl/assigned-question-state";
 import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import { RUN_SYNC_TERMINAL_PHASES } from "@/lib/db/schema";
 import {
@@ -71,8 +72,12 @@ import {
   consumeUndeliveredFlowPermission,
 } from "@/lib/flows/graph/permission-resume";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
+import { reconcileResumeCheckpoint } from "@/lib/runs/agent-pause-checkpoint";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { admitCompletedAgentResume } from "@/lib/agents/resume";
+import { revokeAgentRunTokensForRun } from "@/lib/agents/tokens";
+import { prepareAgentPermissionCheckpoint } from "@/lib/agents/writable-resume-snapshot";
+import { blockDriftedAssignedResume, blockedWritablePressurePark } from "@/lib/agents/writable-resume-verify";
 import {
   readAgentPermissionResume,
   authorizeAgentPermissionResume,
@@ -102,6 +107,7 @@ export type StateTransitionResult =
         | "not-found"
         | "capacity"
         | "pending-evidence"
+        | "disposition-suppressed"
         | "assignment-budget";
     };
 
@@ -217,24 +223,67 @@ async function mintForClaim(
 
 // NeedsInput → NeedsInputIdle CAS + the ADR-166 assignment release in ONE tx:
 // the checkpoint ends this driver incarnation (the resume mints the next epoch).
-async function idleFromNeedsInput(db: Db, runId: string): Promise<boolean> {
+async function idleFromNeedsInput(
+  db: Db,
+  runId: string,
+  { expiryId, assertCommit }: { expiryId?: string; assertCommit?: (tx: Db) => Promise<void> } = {},
+): Promise<boolean> {
+  const permission = await prepareAgentPermissionCheckpoint(db, runId);
+
   return db.transaction(async (tx: Db) => {
+    await assertCommit?.(tx);
     const rows = await tx
       .update(runs)
       .set({
         status: "NeedsInputIdle",
         checkpointAt: new Date(),
         keepaliveUntil: null,
+        ...(expiryId ? { budgetState: sql`${runs.budgetState} - 'pauseCheckpoint'` } : {}),
       })
-      .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInput")))
+      .where(and(
+        eq(runs.id, runId),
+        eq(runs.status, "NeedsInput"),
+        // An issued checkpoint owns this pause until its HITL supersedes
+        // any permission that arrived on the same prompt during checkpoint.
+        expiryId ? and(
+          sql`${runs.budgetState}->'pauseCheckpoint'->>'permissionExpiry' = 'true'`,
+          sql`${runs.budgetState}->'pauseCheckpoint'->>'checkpointCommandId' = ${expiryId}`,
+          sql`${runs.budgetState}->'pauseCheckpoint'->>'haltRule' IS NULL`,
+        ) : sql`${runs.budgetState}->'pauseCheckpoint' IS NULL`,
+        permission ? eq(runs.executionAssignmentId, permission.assignmentId) : undefined,
+      ))
       .returning({ id: runs.id });
 
     if (rows.length === 0) return false;
+
+    if (permission) {
+      const captured = await tx.update(hitlRequests)
+        .set({
+          schema: sql`jsonb_set(${hitlRequests.schema}, '{parkedWorkspaceSnapshot}', ${JSON.stringify(permission.snapshot)}::jsonb)`,
+        })
+        .where(and(
+          eq(hitlRequests.runId, runId),
+          eq(hitlRequests.kind, "permission"),
+          isNull(hitlRequests.respondedAt),
+          isNull(hitlRequests.supersededAt),
+          sql`${hitlRequests.schema}->'agentPrompt'->>'assignmentId' = ${permission.assignmentId}`,
+          sql`${hitlRequests.schema}->'agentPrompt'->>'commandId' = ${permission.commandId}`,
+        ))
+        .returning({ id: hitlRequests.id });
+
+      log.debug({ runId, count: captured.length }, "captured parked permission worktree");
+    }
 
     await releaseAssignmentForRun(tx, runId, "checkpointed");
 
     return true;
   });
+}
+
+/** Clear only our acknowledged permission checkpoint. A hook arriving during
+ * delivery retains the command and owns superseding the permission. */
+export function settleExpiredPermission(db: Db, runId: string, commandId: string): Promise<boolean> {
+  return idleFromNeedsInput(db, runId, { expiryId: commandId });
 }
 
 // ADR-180: FIVE paths now perform NeedsInput → NeedsInputIdle — the sweeper's
@@ -256,10 +305,10 @@ async function idleFromNeedsInput(db: Db, runId: string): Promise<boolean> {
 // `{ok: false, reason: "status-guard-mismatch"}`.
 export async function markCheckpointed(
   runId: string,
-  opts: StateTransitionOptions = {},
+  opts: StateTransitionOptions & { assertCommit?: (tx: Db) => Promise<void> } = {},
 ): Promise<StateTransitionResult> {
   const db = opts.db ?? getDb();
-  const idled = await idleFromNeedsInput(db, runId);
+  const idled = await idleFromNeedsInput(db, runId, { assertCommit: opts.assertCommit });
 
   if (!idled) {
     log.warn(
@@ -420,14 +469,37 @@ export async function claimAgentIdleResumeInTransaction(
 ): Promise<StateTransitionResult> {
   // NO KEY UPDATE matches claimNextPromotionInTx and avoids upgrading to
   // FOR UPDATE behind a concurrent child-table FK check (FOR KEY SHARE).
-  await tx
-    .select({ id: runs.id })
+  const [current] = await tx
+    .select({
+      status: runs.status,
+      executionRole: runs.executionRole,
+      agentWorkspace: runs.agentWorkspace,
+      assignmentId: runs.executionAssignmentId,
+    })
     .from(runs)
     .where(eq(runs.id, runId))
     .for("no key update");
   const permission = await readAgentPermissionResume(tx, runId);
+  const blockedPressure = current?.status === "NeedsInputIdle" &&
+    current.executionRole === "primary" && current.agentWorkspace === "worktree" &&
+    current.assignmentId && await blockedWritablePressurePark(tx, runId, current.assignmentId);
 
-  if (permission?.kind === "pending") {
+  if (permission?.kind === "suppressed" || blockedPressure) {
+    await tx
+      .update(runs)
+      .set({ resumeRequestedAt: null })
+      .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
+    log.warn(
+      { runId, reason: permission?.kind === "suppressed" ? permission.reason : "writable_pressure_checkpoint_unproven" },
+      "agent-resume-suppressed-by-checkpoint",
+    );
+
+    return { ok: false, reason: "disposition-suppressed" };
+  }
+
+  const waitReason = await reconcileResumeCheckpoint(tx, runId, permission);
+
+  if (waitReason) {
     await tx
       .update(runs)
       .set({
@@ -435,12 +507,17 @@ export async function claimAgentIdleResumeInTransaction(
       })
       .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInputIdle")));
     log.info(
-      { runId, reason: permission.reason },
+      { runId, reason: waitReason },
       "agent-resume-awaits-checkpoint-evidence",
     );
 
     return { ok: false, reason: "pending-evidence" };
   }
+  if (
+    permission?.kind === "ready" &&
+    permission.source.hitl.assignedQuestionVersion !== null &&
+    await blockDriftedAssignedResume(tx, runId, permission.source.hitl.id)
+  ) return { ok: false, reason: "disposition-suppressed" };
   const rows = await tx
     .update(runs)
     .set({
@@ -1234,6 +1311,7 @@ export async function failResumedRun(
       .where(
         and(
           eq(runs.id, runId),
+          isNull(runs.agentConversationId),
           inArray(runs.status, ["NeedsInputIdle", "NeedsInput"]),
         ),
       )
@@ -1250,6 +1328,8 @@ export async function failResumedRun(
 
     if (rows[0].runKind === "flow")
       await closeFlowNodeQuestions(tx, runId, "run failed during resume");
+    if (rows[0].runKind === "agent")
+      await retireAgentSession(tx, runId, new Date());
     await releaseAssignmentForRun(tx, runId, "failed");
 
     await emitWebhookEvent({
@@ -1503,7 +1583,7 @@ export async function abandonRunInTransaction(
     .update(runs)
     .set({ status: "Abandoned", endedAt, resumeRequestedAt: null })
     .where(
-      and(eq(runs.id, runId), inArray(runs.status,
+      and(eq(runs.id, runId), isNull(runs.agentConversationId), inArray(runs.status,
         hostLost ? [...ABANDONABLE_STATUSES, "HumanWorking"] : [...ABANDONABLE_STATUSES])),
     )
     .returning({
@@ -1521,6 +1601,8 @@ export async function abandonRunInTransaction(
     await closeConditionWaitsForRun(tx, runId, "run_abandoned");
     await closeFlowNodeQuestions(tx, runId, "run abandoned");
   }
+  if (rows[0].runKind === "agent")
+    await retireAgentSession(tx, runId, endedAt);
   if (!hostLost) {
     await releaseSyncClaimOnTerminal(tx, runId, "CRASH");
     await releaseAssignmentForRun(
@@ -1638,11 +1720,12 @@ export async function crashResumedRun(
       .where(eq(runs.id, runId))
       .for("no key update");
 
+    if (current?.agentConversationId) return false;
     if (current && (await currentBudgetTermination(tx, current))) return false;
     const rows = await tx
       .update(runs)
       .set({ status: "Crashed", endedAt: new Date(), resumeRequestedAt: null })
-      .where(and(eq(runs.id, runId), eq(runs.status, "NeedsInput")))
+      .where(and(eq(runs.id, runId), isNull(runs.agentConversationId), eq(runs.status, "NeedsInput")))
       .returning({
         id: runs.id,
         projectId: runs.projectId,
@@ -1656,6 +1739,8 @@ export async function crashResumedRun(
 
     if (rows[0].runKind === "flow")
       await closeFlowNodeQuestions(tx, runId, "resumed run crashed");
+    if (rows[0].runKind === "agent")
+      await retireAgentSession(tx, runId, new Date());
     await releaseSyncClaimOnTerminal(tx, runId, reason ?? "CRASH");
     await releaseAssignmentForRun(tx, runId, "crashed");
 
@@ -1740,6 +1825,13 @@ export type CrashReason =
   // the sub-reason rides `node_attempts.error_code` and the structured log.
   | "owner-poisoned";
 
+/** Retire all authority for this generation before releasing its assignment. */
+async function retireAgentSession(tx: Db, runId: string, closedAt: Date): Promise<void> {
+  await settleSourceQuestionContinuations(tx, runId);
+  await supersedeOpenAssignedQuestions(tx, runId, closedAt);
+  await revokeAgentRunTokensForRun(runId, tx);
+}
+
 export async function crashRunningRun(
   runId: string,
   reason: CrashReason,
@@ -1769,6 +1861,7 @@ export async function crashRunningRun(
       .where(eq(runs.id, runId))
       .for("no key update");
 
+    if (current?.agentConversationId) return false;
     if (current && (await currentBudgetTermination(tx, current))) return false;
     // M19 crash-recover (ADR-034): retain the crashed node id in
     // resume_target_step_id BEFORE nulling current_step_id, so Recover can resolve
@@ -1786,7 +1879,7 @@ export async function crashRunningRun(
         resumeRequestedAt: null,
         resumeStartedAt: null,
       })
-      .where(and(eq(runs.id, runId), inArray(runs.status, fromStatuses)))
+      .where(and(eq(runs.id, runId), isNull(runs.agentConversationId), inArray(runs.status, fromStatuses)))
       .returning({
         id: runs.id,
         projectId: runs.projectId,
@@ -1816,9 +1909,11 @@ export async function crashRunningRun(
           eq(hitlRequests.runId, runId),
           isNull(hitlRequests.respondedAt),
           isNull(hitlRequests.flowNodeAttemptId),
+          isNull(hitlRequests.assignedQuestionVersion),
         ),
       );
-
+    if (rows[0].runKind === "agent")
+      await retireAgentSession(tx, runId, closedAt);
     if (rows[0].runKind === "flow")
       await closeFlowNodeQuestions(tx, runId, "run crashed");
     await releaseSyncClaimOnTerminal(tx, runId, reason ?? "CRASH");

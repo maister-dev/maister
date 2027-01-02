@@ -35,63 +35,59 @@ import {
   expandExecutionPolicy,
 } from "@/lib/runs/execution-policy";
 
-type ExecutionEditKey =
-  | "preset"
-  | "checks"
-  | "humanGate"
-  | "promotion"
-  | "budget"
-  | "autonomousCompletion";
+type PolicyDraft = {
+  baseBranch?: string;
+  targetBranch?: string;
+  strategy?: DeliveryPolicyStrategy;
+  push?: DeliveryPolicyPush;
+  trigger?: DeliveryPolicyTrigger;
+};
 
-export function useLaunchPolicy() {
-  const [baseBranch, setBaseBranch] = useState("");
-  const [targetBranch, setTargetBranch] = useState("");
-  const [policyStrategy, setPolicyStrategy] =
-    useState<DeliveryPolicyStrategy>("merge");
-  const [policyPush, setPolicyPush] = useState<DeliveryPolicyPush>("never");
-  const [policyTrigger, setPolicyTrigger] =
-    useState<DeliveryPolicyTrigger>("manual");
-  const [execPreset, setExecPreset] = useState<ExecutionPreset>("supervised");
-  const [execChecks, setExecChecks] = useState<CheckStrictness>("strict");
-  const [execHumanGate, setExecHumanGate] = useState<HumanGateAutonomy>("stop");
-  const [execPromotion, setExecPromotion] =
-    useState<PromotionTrigger>("manual");
-  const [execCompletion, setExecCompletion] = useState(false);
+type ExecutionDraft = {
+  preset?: ExecutionPreset;
+  checks?: CheckStrictness;
+  humanGate?: HumanGateAutonomy;
+  promotion?: PromotionTrigger;
+  autonomousCompletion?: boolean;
+  budget?: BudgetTextAxis;
+};
+
+export function useLaunchPolicy(options: LaunchOptions | null) {
+  // Placement can resolve an attachment for the first time. Keep only
+  // operator edits in state so untouched fields follow the current preview.
+  const [draft, setDraft] = useState<PolicyDraft>({});
+  const [execution, setExecution] = useState<ExecutionDraft>({});
   const [execAdvancedOpen, setExecAdvancedOpen] = useState(false);
-  const [execBudget, setExecBudget] = useState<BudgetTextAxis>({});
   const [execBudgetOpen, setExecBudgetOpen] = useState(false);
-  const [executionBaseline, setExecutionBaseline] =
-    useState<ExecutionPolicy | null>(null);
-  const [executionEdits, setExecutionEdits] = useState<
-    ReadonlySet<ExecutionEditKey>
-  >(new Set());
-  const [budgetChanges, setBudgetChanges] = useState<BudgetTextAxis>({});
-
-  const applyPolicyDefaults = useCallback((payload: LaunchOptions): void => {
-    const fallback = branchFallback(payload);
-    const base = payload.defaultBaseBranch ?? fallback;
-    const target = payload.defaultTargetBranch ?? fallback;
-
-    setBaseBranch(base);
-    setTargetBranch(target);
-    setPolicyStrategy(payload.deliveryPolicyDefault.strategy);
-    setPolicyPush(payload.deliveryPolicyDefault.push);
-    setPolicyTrigger(payload.deliveryPolicyDefault.trigger);
-
-    const eff = expandExecutionPolicy(payload.executionPolicyDefault);
-
-    setExecutionBaseline(payload.executionPolicyDefault);
-    setExecutionEdits(new Set());
-    setBudgetChanges({});
-    setExecBudget(launchBudgetText(eff.budget));
-    setExecPreset(eff.preset);
-    setExecChecks(eff.checks);
-    setExecHumanGate(eff.humanGate);
-    setExecPromotion(eff.promotion);
-    setExecCompletion(eff.autonomousCompletion === "evidence_gated");
+  const resetDraft = useCallback((): void => {
+    setDraft({});
+    setExecution({});
   }, []);
 
+  const fallback = options ? branchFallback(options) : "";
+  const defaultBase = options?.defaultBaseBranch ?? fallback;
+  const baseBranch = options?.assignedAgent?.baseBranchFixed ? defaultBase : draft.baseBranch ?? defaultBase;
+  const inheritedTarget = options?.assignedAgent?.targetBranchOrigin === "base_derived"
+    ? baseBranch
+    : options?.defaultTargetBranch ?? fallback;
+  const targetBranch = draft.targetBranch ?? inheritedTarget;
+  const policyStrategy = draft.strategy ?? options?.deliveryPolicyDefault.strategy ?? "merge";
+  const policyPush = draft.push ?? options?.deliveryPolicyDefault.push ?? "never";
+  const policyTrigger = draft.trigger ?? options?.deliveryPolicyDefault.trigger ?? "manual";
+  const executionBaseline = options?.executionPolicyDefault;
+  const defaults = expandExecutionPolicy(executionBaseline ?? { preset: "supervised" });
+  const execPreset = execution.preset ?? defaults.preset;
+  const execChecks = execution.checks ?? defaults.checks;
+  const execHumanGate = execution.humanGate ?? defaults.humanGate;
+  const execPromotion = execution.promotion ?? defaults.promotion;
+  const execCompletion = execution.autonomousCompletion ?? (defaults.autonomousCompletion === "evidence_gated");
+  const execBudget = launchBudgetText(defaults.budget);
+  for (const scope of Object.keys(execution.budget ?? {}) as BudgetScope[]) {
+    execBudget[scope] = { ...execBudget[scope], ...execution.budget?.[scope] };
+  }
+
   const publishesBranch = policyStrategy === "publish_branch";
+  const requireManualReview = options?.assignedAgent?.automaticDeliverySupported === false;
   const currentPolicy = useMemo<DeliveryPolicy>(
     () =>
       deliveryPolicyForLaunch({
@@ -99,46 +95,32 @@ export function useLaunchPolicy() {
         push: policyPush,
         trigger: policyTrigger,
         targetBranch: targetBranch || baseBranch,
-      }),
-    [baseBranch, policyPush, policyStrategy, policyTrigger, targetBranch],
+      }, { requireManualReview }),
+    [baseBranch, policyPush, policyStrategy, policyTrigger, targetBranch, requireManualReview],
   );
 
   const onExecPresetChange = useCallback((preset: ExecutionPreset): void => {
     const eff = expandExecutionPolicy({ preset });
 
-    setExecPreset(preset);
-    setExecChecks(eff.checks);
-    setExecHumanGate(eff.humanGate);
-    setExecPromotion(eff.promotion);
-    setExecCompletion(false);
-    setExecutionEdits(
-      (current) =>
-        new Set([
-          ...current,
-          "preset",
-          "checks",
-          "humanGate",
-          "promotion",
-          "autonomousCompletion",
-        ]),
-    );
-  }, []);
-
-  const markExecutionEdit = useCallback((key: ExecutionEditKey): void => {
-    setExecutionEdits((current) => new Set([...current, key]));
+    setExecution((current) => ({
+      ...current,
+      preset,
+      checks: eff.checks,
+      humanGate: eff.humanGate,
+      promotion: eff.promotion,
+      autonomousCompletion: false,
+    }));
   }, []);
 
   const onBudgetChange = useCallback(
     (scope: BudgetScope, field: BudgetField, value: string): void => {
-      setExecBudget((prev) => ({
-        ...prev,
-        [scope]: { ...(prev[scope] ?? {}), [field]: value },
+      setExecution((current) => ({
+        ...current,
+        budget: {
+          ...current.budget,
+          [scope]: { ...current.budget?.[scope], [field]: value },
+        },
       }));
-      setBudgetChanges((prev) => ({
-        ...prev,
-        [scope]: { ...(prev[scope] ?? {}), [field]: value },
-      }));
-      setExecutionEdits((current) => new Set([...current, "budget"]));
     },
     [],
   );
@@ -147,58 +129,47 @@ export function useLaunchPolicy() {
     () =>
       editedLaunchBudget(
         executionBaseline?.overrides?.budget ?? {},
-        budgetChanges,
+        execution.budget ?? {},
       ),
-    [executionBaseline, budgetChanges],
+    [executionBaseline, execution.budget],
   );
 
   const currentExecutionPolicy = useMemo<ExecutionPolicy>(() => {
-    if (executionBaseline && executionEdits.size === 0)
+    if (executionBaseline && Object.keys(execution).length === 0)
       return executionBaseline;
-    const base = expandExecutionPolicy({ preset: execPreset });
+    const preset = execution.preset ?? executionBaseline?.preset ?? "supervised";
+    const base = expandExecutionPolicy({ preset });
     const overrides: ExecutionPolicyOverrides = {
       ...executionBaseline?.overrides,
     };
 
-    if (executionEdits.has("checks")) {
-      if (execChecks === base.checks) delete overrides.checks;
-      else overrides.checks = execChecks;
+    if (execution.checks !== undefined) {
+      if (execution.checks === base.checks) delete overrides.checks;
+      else overrides.checks = execution.checks;
     }
-    if (executionEdits.has("humanGate")) {
-      if (execHumanGate === base.humanGate) delete overrides.humanGate;
-      else overrides.humanGate = execHumanGate;
+    if (execution.humanGate !== undefined) {
+      if (execution.humanGate === base.humanGate) delete overrides.humanGate;
+      else overrides.humanGate = execution.humanGate;
     }
-    if (executionEdits.has("promotion")) {
-      if (execPromotion === base.promotion) delete overrides.promotion;
-      else overrides.promotion = execPromotion;
+    if (execution.promotion !== undefined) {
+      if (execution.promotion === base.promotion) delete overrides.promotion;
+      else overrides.promotion = execution.promotion;
     }
-    if (executionEdits.has("budget")) {
+    if (execution.budget !== undefined) {
       if (budgetAxis) overrides.budget = budgetAxis;
       else delete overrides.budget;
     }
-    if (executionEdits.has("autonomousCompletion")) {
-      if (execCompletion) overrides.autonomousCompletion = "evidence_gated";
+    if (execution.autonomousCompletion !== undefined) {
+      if (execution.autonomousCompletion) overrides.autonomousCompletion = "evidence_gated";
       else delete overrides.autonomousCompletion;
     }
 
     return Object.keys(overrides).length
-      ? { preset: execPreset, overrides }
-      : { preset: execPreset };
-  }, [
-    budgetAxis,
-    execChecks,
-    execHumanGate,
-    execPreset,
-    execPromotion,
-    execCompletion,
-    executionBaseline,
-    executionEdits,
-  ]);
+      ? { preset, overrides }
+      : { preset };
+  }, [budgetAxis, executionBaseline, execution]);
 
-  const budgetInvalid = useMemo(
-    () => budgetTextHasInvalid(execBudget),
-    [execBudget],
-  );
+  const budgetInvalid = budgetTextHasInvalid(execBudget);
   const unattendedUnbounded =
     execPreset === "unattended" && budgetAxis === null;
 
@@ -215,26 +186,28 @@ export function useLaunchPolicy() {
 
   return {
     baseBranch,
-    setBaseBranch,
+    setBaseBranch: (baseBranch: string) => setDraft((current) => ({ ...current, baseBranch })),
     targetBranch,
-    setTargetBranch,
+    targetBranchEdited: draft.targetBranch !== undefined,
+    setTargetBranch: (targetBranch: string) => setDraft((current) => ({ ...current, targetBranch })),
     policyStrategy,
-    setPolicyStrategy,
+    setPolicyStrategy: (strategy: DeliveryPolicyStrategy) => setDraft((current) => ({ ...current, strategy })),
     policyPush,
-    setPolicyPush,
+    setPolicyPush: (push: DeliveryPolicyPush) => setDraft((current) => ({ ...current, push })),
     policyTrigger,
-    setPolicyTrigger,
+    setPolicyTrigger: (trigger: DeliveryPolicyTrigger) => setDraft((current) => ({ ...current, trigger })),
     publishesBranch,
+    requireManualReview,
     currentPolicy,
     execPreset,
     execChecks,
-    setExecChecks,
+    setExecChecks: (checks: CheckStrictness) => setExecution((current) => ({ ...current, checks })),
     execHumanGate,
-    setExecHumanGate,
+    setExecHumanGate: (humanGate: HumanGateAutonomy) => setExecution((current) => ({ ...current, humanGate })),
     execPromotion,
-    setExecPromotion,
+    setExecPromotion: (promotion: PromotionTrigger) => setExecution((current) => ({ ...current, promotion })),
     execCompletion,
-    setExecCompletion,
+    setExecCompletion: (autonomousCompletion: boolean) => setExecution((current) => ({ ...current, autonomousCompletion })),
     execAdvancedOpen,
     setExecAdvancedOpen,
     execBudget,
@@ -244,9 +217,9 @@ export function useLaunchPolicy() {
     unattendedUnbounded,
     execLocks,
     currentExecutionPolicy,
-    applyPolicyDefaults,
+    executionPolicyEdited: Object.keys(execution).length > 0,
+    resetDraft,
     onExecPresetChange,
-    markExecutionEdit,
     onBudgetChange,
   };
 }

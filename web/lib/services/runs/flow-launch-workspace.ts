@@ -4,7 +4,6 @@ import type { TasklessAgentFlowCarrierAdmission } from "@/lib/agents/carrier-lau
 import type { AcceptedTaskLaunchExecution } from "@/lib/tasks/launch-execution";
 import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
 import type { Flow, FlowRevision, Project, Task } from "@/lib/db/schema";
-import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import type { compileManifest } from "@/lib/flows/graph/compile";
 import type { ResolvedFlowPlan } from "./flow-launch-resolve";
 import type { LaunchRunContext, LaunchRunInput, PromotionMode, RunsDb } from "./types";
@@ -36,9 +35,9 @@ import { runDirPath } from "@/lib/flows/graph/mutation-check";
 import { worktreesRoot } from "@/lib/instance-config";
 import { runtimeRoot } from "@/lib/runtime-root";
 import {
-  deliveryPolicyForLaunch,
+  assertDeliveryPolicyRestrictions,
   legacyPromotionModeFromStrategy,
-  resolveDeliveryPolicy,
+  resolveFlowDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
 import {
   captureWorkspaceBundles,
@@ -190,23 +189,25 @@ export async function resolveBranchAndAllocateAttempt(args: {
 
   const base =
     input.baseBranch ?? task.baseBranch ?? project.mainBranch;
-  const target =
-    input.targetBranch ??
-    input.deliveryPolicy?.targetBranch ??
-    task.targetBranch ??
-    base;
-  const deliveryPolicy = deliveryPolicyForLaunch(
-    resolveDeliveryPolicy({
-      projectDefault:
-        project.deliveryPolicyDefault as StoredDeliveryPolicy | null,
-      projectPromotionMode: project.promotionMode,
-      projectMainBranch: project.mainBranch,
-      launchOverride: {
-        ...input.deliveryPolicy,
-        targetBranch: target,
-      },
-    }),
-  );
+  // A previously accepted task already owns the resolved destination and origin.
+  const deliveryPolicy = accepted
+    ? { ...accepted.settings.deliveryPolicy, targetBranch: accepted.settings.targetBranch }
+    : resolveFlowDeliveryPolicy({
+        project,
+        baseBranch: base,
+        agentDeliveryPolicyOverride: input.agentDeliveryPolicyOverride,
+        launchOverride: {
+          ...input.deliveryPolicy,
+          targetBranch: input.targetBranch ?? input.deliveryPolicy?.targetBranch ?? task.targetBranch,
+        },
+      });
+  const { targetBranch: target } = deliveryPolicy;
+
+  assertDeliveryPolicyRestrictions({
+    policy: deliveryPolicy,
+    projectMainBranch: project.mainBranch,
+    projectRestrictions: project.deliveryPolicyRestrictions ?? null,
+  });
 
   const requestedBaseCommit =
     input.baseCommit ?? taskAdmissionBaseCommit ?? undefined;

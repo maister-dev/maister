@@ -74,6 +74,7 @@ BEGIN
     WHEN 'launch.changed','result.changed','hitl.delivery_changed' THEN
       required_grant:=CASE WHEN fact='hitl.delivery_changed' THEN 'hitl:read' ELSE 'runs:read' END;
       IF NOT EXISTS(SELECT FROM runs r WHERE r.id=rid AND r.project_id=pid AND r.company_id IS NULL
+         AND r.agent_conversation_id IS NULL
          AND (r.run_kind IN ('agent','flow') OR (r.run_kind='scratch' AND EXISTS(
            SELECT FROM scratch_runs sr WHERE sr.run_id=rid AND sr.project_id=pid AND sr.created_by_user_id=viewer)))) THEN RETURN NULL; END IF;
       IF fact='launch.changed' AND resource IS DISTINCT FROM rid THEN RETURN NULL; END IF;

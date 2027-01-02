@@ -2,7 +2,7 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 
-import { inArray } from "drizzle-orm";
+import { and, inArray, isNull } from "drizzle-orm";
 import pino from "pino";
 
 import { recoverInterruptedProjectIntakes } from "@/lib/specialist-assignments/project-source-recovery";
@@ -88,8 +88,31 @@ export async function runAutoLaunchTriagedJob(
     gaveUp: 0,
   };
 
+  const projectIds = [...new Set(candidates.map((c) => c.projectId))];
+  const projectRows: Array<{
+    id: string;
+    taskQueueSettings: TaskQueueSettings | null;
+  }> = projectIds.length
+    ? await db
+        .select({
+          id: projects.id,
+          taskQueueSettings: projects.taskQueueSettings,
+        })
+        .from(projects)
+        .where(and(inArray(projects.id, projectIds), isNull(projects.archivedAt)))
+    : [];
+  const settingsByProject = new Map(
+    projectRows.map((r) => [r.id, { taskQueueSettings: r.taskQueueSettings }]),
+  );
+
   if (!opts.launch) {
     for (const candidate of candidates) {
+      const projectSettings = settingsByProject.get(candidate.projectId);
+
+      if (!projectSettings) {
+        summary.skipped += 1;
+        continue;
+      }
       try {
         const eligibility = await evaluateC2Candidate(
           db,
@@ -107,10 +130,28 @@ export async function runAutoLaunchTriagedJob(
           summary.skipped += 1;
           continue;
         }
+        if (!resolveEdgeDrain(projectSettings)) {
+          log.debug(
+            { taskId: candidate.taskId, projectId: candidate.projectId },
+            "auto-launch-triaged: edgeDrain off for project — skip (INV-7)",
+          );
+          summary.skipped += 1;
+          continue;
+        }
         if (await enqueueQualifiedAutomaticTaskLaunch(db, candidate.taskId))
           summary.launched += 1;
         else summary.skipped += 1;
       } catch (error) {
+        if (isTerminalLaunchRefusal(error)) {
+          const held = await giveUpC2Task(db, candidate, {
+            reason: candidate.assignedAgentLinkId ? "auto_launch_agent_ineligible" : "auto_launch_stale_flow",
+            detail: error instanceof Error ? error.message : String(error),
+          });
+
+          if (held) summary.gaveUp += 1;
+          else summary.skipped += 1;
+          continue;
+        }
         summary.skipped += 1;
         log.warn(
           {
@@ -137,24 +178,9 @@ export async function runAutoLaunchTriagedJob(
   // Count live flow runs PLUS outstanding slot-free-gate C2 claims (Codex-2), so
   // the poll's reserve guard is consistent with the gate's when both run.
   let liveFlow =
-    (await countLiveRuns(db, "flow")) + (await countOutstandingC2Claims(db));
+    (await countLiveRuns(db, "flow")) +
+    (await countOutstandingC2Claims(db, "flow"));
 
-  const projectIds = [...new Set(candidates.map((c) => c.projectId))];
-  const projectRows: Array<{
-    id: string;
-    taskQueueSettings: TaskQueueSettings | null;
-  }> = projectIds.length
-    ? await db
-        .select({
-          id: projects.id,
-          taskQueueSettings: projects.taskQueueSettings,
-        })
-        .from(projects)
-        .where(inArray(projects.id, projectIds))
-    : [];
-  const settingsByProject = new Map(
-    projectRows.map((r) => [r.id, { taskQueueSettings: r.taskQueueSettings }]),
-  );
   const liveAutoByProject = new Map<string, number>();
 
   async function liveAutoFor(projectId: string): Promise<number> {
@@ -171,6 +197,12 @@ export async function runAutoLaunchTriagedJob(
   const nowMs = Date.now();
 
   for (const candidate of candidates) {
+    const projectSettings = settingsByProject.get(candidate.projectId);
+
+    if (!projectSettings) {
+      summary.skipped += 1;
+      continue;
+    }
     try {
       const eligibility = await evaluateC2Candidate(db, candidate, nowMs);
 
@@ -190,10 +222,6 @@ export async function runAutoLaunchTriagedJob(
       // ADR-121 C2 capacity guards (the slot-free gate applies these identically).
       // edgeDrain is per-project; the reserve + share guards keep auto-drain inside
       // its budget. These are stateful per-admission, so they live in this loop.
-      const projectSettings = settingsByProject.get(candidate.projectId) ?? {
-        taskQueueSettings: null,
-      };
-
       if (!resolveEdgeDrain(projectSettings)) {
         log.debug(
           { taskId: candidate.taskId, projectId: candidate.projectId },

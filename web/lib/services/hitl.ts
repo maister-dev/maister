@@ -10,7 +10,7 @@ import type {
   RespondInput,
 } from "./hitl/types";
 
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import {
@@ -37,8 +37,11 @@ import {
   log,
 } from "./hitl/shared";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { hitlRequests, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { STRUCTURED_ASK_RESPONSE_MAX_BYTES } from "@/lib/hitl-response-contract";
+import { structuredAskDeclaration } from "@/lib/structured-ask";
 import {
   createExecutionHosts,
   type ExecutionHosts,
@@ -82,36 +85,30 @@ export async function respondToHitl(
   const bodyKeys = input.bodyKeys ?? Object.keys(body);
   const startedAt = Date.now();
 
-  log.info(
-    { runId, hitlRequestId, actorKind: actor.kind, actorLabel: actor.label },
-    "respondToHitl",
-  );
-
-  const runRows = await db.select().from(runs).where(eq(runs.id, runId));
+  const runRows = await db.select().from(runs).where(sharedRunById(runId));
   const runRow = runRows[0];
 
   if (!runRow) throw unavailableScratchRun();
   await authorizeRespondToHitlRunAccess(db, runRow, runId, actor);
+  log.info({ runId, hitlRequestId, actorKind: actor.kind }, "respondToHitl");
 
   const hitlRows = await db
     .select()
     .from(hitlRequests)
-    .where(eq(hitlRequests.id, hitlRequestId));
+    .where(and(eq(hitlRequests.runId, runId), eq(hitlRequests.id, hitlRequestId)));
   const hitlRow = hitlRows[0];
 
-  if (!hitlRow) {
+  if (!hitlRow || hitlRow.runId !== runId) {
     throw new MaisterError(
       "PRECONDITION",
       `hitl request not found: ${hitlRequestId}`,
     );
   }
-  if (hitlRow.runId !== runId) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `hitl request ${hitlRequestId} does not belong to run ${runId}`,
-    );
-  }
-
+  if (input.bodyBytes !== undefined && input.bodyBytes > STRUCTURED_ASK_RESPONSE_MAX_BYTES &&
+      structuredAskDeclaration(hitlRow.schema) !== undefined)
+    throw new MaisterError("CONFIG", "Structured answer exceeds its byte limit", {
+      details: { reason: "json_body_too_large" },
+    });
   const { retryStoredStructuredAnswer } = authorizeRespondToHitlRequest({
     hitlRow,
     actor,

@@ -24,12 +24,14 @@ export interface TaskCardProps {
   launchLabel: string;
   launchDisabledLabel: string;
   launchDisabledReason?: string;
+  launchStatusLabel?: string;
   blockedByLabel: string;
   // ADR-163: provenance chip label for a delegated child, and the warning shown
   // beside a relaunch affordance (a launch from the card leaves the tree).
   delegatedByLabel: string;
   delegatedRelaunchHint?: string;
   unconfiguredLabel: string;
+  agentTargetLabel?: (name: string) => string;
   triagedLabel: string;
   flaggedLabel: string;
   awaitingClarificationLabel: string;
@@ -61,11 +63,13 @@ export function TaskCard({
   canAct,
   launchDisabledLabel,
   launchDisabledReason,
+  launchStatusLabel,
   launchLabel,
   blockedByLabel,
   delegatedByLabel,
   delegatedRelaunchHint,
   unconfiguredLabel,
+  agentTargetLabel,
   triagedLabel,
   flaggedLabel,
   awaitingClarificationLabel,
@@ -74,19 +78,32 @@ export function TaskCard({
   queueControlsLabels,
   relationCandidates,
 }: TaskCardProps): ReactElement {
-  // M34: a flowless simple-intent task renders the `unconfigured` chip — the
-  // launch popover collects the missing fields.
+  // M34 / ADR-255: an assigned project agent displays its own target chip;
+  // only a targetless simple-intent task renders the `unconfigured` chip.
+  const targetLabel = card.flowRef
+    ? card.flowRef
+    : card.assignedAgentName
+      ? (agentTargetLabel
+          ? agentTargetLabel(card.assignedAgentName)
+          : `Agent · ${card.assignedAgentName}`)
+      : unconfiguredLabel;
   const chip = card.flowRef
     ? (FLOW_CHIP[card.flowRef] ?? "text-mute bg-ivory border-line")
-    : "text-danger bg-ivory border-line";
+    : card.assignedAgentName
+      ? "text-accent-2 bg-accent-2-soft border-[color-mix(in_oklab,var(--accent-2)_30%,var(--line))]"
+      : "text-danger bg-ivory border-line";
 
   const editableTarget: TaskEditableTarget = {
     taskId: card.taskId,
+    revision: card.revision,
+    targetOnly: card.targetOnly,
     number: card.number,
     keyRef: card.keyRef,
     title: card.title,
     prompt: card.prompt,
     flowId: card.flowId,
+    assignedAgentLinkId: card.assignedAgentLinkId ?? null,
+    targetRevision: card.targetRevision,
     runnerId: card.runnerId,
     baseBranch: card.baseBranch,
     targetBranch: card.targetBranch,
@@ -120,8 +137,11 @@ export function TaskCard({
               "rounded border px-1.5 py-px font-mono text-[9.5px] font-bold uppercase tracking-[0.08em]",
               chip,
             )}
+            data-testid={
+              card.assignedAgentName ? "task-card-agent-target" : undefined
+            }
           >
-            {card.flowRef ?? unconfiguredLabel}
+            {targetLabel}
           </span>
         </div>
         <div className="flex flex-none items-center gap-1.5">
@@ -157,7 +177,7 @@ export function TaskCard({
         </span>
       ) : null}
       <CollapsibleDescription text={card.prompt} />
-      {card.blockedBy.length > 0 ? (
+      {card.relationBlocked ? (
         <div className="flex flex-wrap items-center gap-1 font-mono text-[10px] text-danger">
           <span>{blockedByLabel}</span>
           {card.blockedBy.map((blocker) => (
@@ -199,21 +219,29 @@ export function TaskCard({
             </span>
           ) : null}
           {card.triageStatus === "flagged" ? (
-            <span className="rounded border border-amber-line bg-amber-soft px-1.5 py-px font-semibold text-amber">
+            <span className="rounded border border-attention/40 bg-attention-soft px-1.5 py-px font-semibold text-attention">
               {flaggedLabel}
             </span>
           ) : null}
           {card.awaitingClarification ? (
             <span
-              className="ml-1 rounded border border-amber-line bg-amber-soft px-1.5 py-px font-semibold text-amber"
+              className="ml-1 rounded border border-attention/40 bg-attention-soft px-1.5 py-px font-semibold text-attention"
               data-testid="task-card-awaiting-clarification"
             >
               {awaitingClarificationLabel}
             </span>
           ) : null}
+          {launchStatusLabel ? (
+            <span
+              className="mt-1 inline-block rounded border border-line bg-ivory px-1.5 py-px font-semibold text-ink-2"
+              data-testid="task-card-launch-status"
+            >
+              {launchStatusLabel}
+            </span>
+          ) : null}
           {launchDisabledReason ? (
             <span
-              className="block break-words text-[9px] leading-[1.35] text-amber"
+              className="block break-words text-[9px] leading-[1.35] text-attention"
               data-testid="task-card-launch-unavailable-reason"
             >
               {launchDisabledReason}
@@ -224,7 +252,7 @@ export function TaskCard({
           card.parentTask &&
           delegatedRelaunchHint ? (
             <span
-              className="block break-words text-[9px] leading-[1.35] text-amber"
+              className="block break-words text-[9px] leading-[1.35] text-attention"
               data-testid="task-card-delegated-relaunch-hint"
             >
               {delegatedRelaunchHint}
@@ -235,6 +263,7 @@ export function TaskCard({
           <LaunchPopover
             disabledLabel={launchDisabledLabel}
             disabledReason={launchDisabledReason}
+            trackingOnly={Boolean(launchDisabledReason && card.hasPrimaryReservation)}
             hasRuns={card.runCount > 0}
             label={launchLabel}
             taskId={card.taskId}

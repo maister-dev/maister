@@ -5,7 +5,7 @@ import type { DomainEventActor } from "@/lib/domain-events/outbox";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type { TokenTaskLaunchPrincipal } from "./launch-token";
 
-import { and, asc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import pino from "pino";
 
@@ -17,7 +17,10 @@ import {
   assertTaskLaunchRecoveryTokenAuthority,
   taskLaunchTokenActorUserId,
 } from "./launch-token";
-import { lockTaskLaunchReservation } from "./launch-locks";
+import {
+  lockTaskLaunchProject,
+  lockTaskLaunchReservation,
+} from "./launch-locks";
 import { emitTaskLaunchChanged } from "./launch-events";
 import {
   taskLaunchHostSelection,
@@ -26,10 +29,29 @@ import {
 
 import {
   executionAssignments,
+  projects,
+  runPublications,
   runs,
   tasks,
   taskLaunchIntents,
+  workspaces,
 } from "@/lib/db/schema";
+import {
+  matchesPublicationPullRequest,
+  normalizePublicationOrigin,
+} from "../../../runtime/workspace-publication";
+import {
+  assertContinuationBranchAllowed,
+  branchContinuationReferenceDigests,
+  buildAndVerifyBranchContinuationWitness,
+  type BranchContinuationWitnessV1,
+} from "@/lib/workbench-git/branch-continuation";
+import { requireLocalProjectPath } from "@/lib/project-source";
+import {
+  getRemotePushUrls,
+  getRemoteUrl,
+  remoteBranchHead,
+} from "@/lib/worktree";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import {
   loadFlowScheduledRequestSource,
@@ -250,6 +272,7 @@ export function hostRestartTaskLaunchRecoveryAuthority(
     [recoveryAuthority]: true,
     actor: { type: "system", id: null },
     assert: async (db, projectId) => {
+      await lockTaskLaunchProject(db, projectId);
       const witness = await findHostRestartRecovery(db, {
         runId,
         assignmentId,
@@ -291,8 +314,16 @@ export async function prepareTaskLaunchRecovery(
   }
   if (!navigation.taskId || !navigation.projectId)
     return { kind: "unresumable" };
+  await lockTaskLaunchProject(db, navigation.projectId);
   await authority.assert(db, navigation.projectId);
   await lockTaskLaunchReservation(db, navigation.taskId);
+  // Canonical lock order: projects -> lockTaskLaunchReservation -> workspaces -> runs.
+  await db
+    .select({ id: workspaces.id })
+    .from(workspaces)
+    .where(eq(workspaces.runId, runId))
+    .orderBy(asc(workspaces.id))
+    .for("update");
   const [run] = await db
     .select()
     .from(runs)
@@ -317,6 +348,14 @@ export async function prepareTaskLaunchRecovery(
     .where(eq(tasks.id, navigation.taskId))
     .for("update");
   if (!run || run.status !== fromStatus) return null;
+  if (run.runKind === "agent" && run.executionRole === "primary") {
+    log.warn(
+      { runId: run.id, taskId: run.taskId, fromStatus },
+      "refusing Flow same-run recovery for primary agent run",
+    );
+
+    return { kind: "unresumable" };
+  }
   if (
     !intent ||
     intent.runId !== run.id ||
@@ -426,4 +465,422 @@ export async function prepareTaskLaunchRecovery(
       );
     },
   };
+}
+
+export type CaptureBranchContinuationWitnessInput = Readonly<{
+  projectId: string;
+  predecessorRunId: string;
+  localBranch: string | null;
+  localDetached: boolean;
+  logicalRunId: string;
+  targetBranch: string;
+  expectedTargetCommit?: string | null;
+  observedRemoteHead?: string | null;
+  observedRepositoryIdentity?: string | null;
+}>;
+
+/**
+ * ADR-257 (P9 / T44 / XRB-01): build and verify a four-ref cross-run branch
+ * continuation witness from attributable predecessor publication evidence.
+ *
+ * Prior publication is identity only, never authorization to write; protected
+ * base/main/target branches and unattributable legacy publications are refused.
+ */
+export async function captureBranchContinuationWitness(
+  db: Db,
+  input: CaptureBranchContinuationWitnessInput,
+): Promise<BranchContinuationWitnessV1> {
+  const [[predecessorRun], [predecessorWorkspace], [project]] =
+    await Promise.all([
+      db.select().from(runs).where(eq(runs.id, input.predecessorRunId)),
+      db
+        .select()
+        .from(workspaces)
+        .where(eq(workspaces.runId, input.predecessorRunId)),
+      db.select().from(projects).where(eq(projects.id, input.projectId)),
+    ]);
+
+  if (!predecessorRun || !predecessorWorkspace || !project) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Predecessor run, workspace, or project is unavailable for branch continuation",
+      { details: { reason: "predecessor_unavailable" } },
+    );
+  }
+
+  if (
+    predecessorRun.projectId !== project.id ||
+    predecessorWorkspace.projectId !== project.id
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Predecessor publication does not belong to the target project",
+      { details: { reason: "repository_identity_mismatch" } },
+    );
+  }
+
+  const [latestPub] = await db
+    .select()
+    .from(runPublications)
+    .where(
+      and(
+        eq(runPublications.projectId, project.id),
+        eq(runPublications.runId, predecessorRun.id),
+        eq(runPublications.phase, "observed"),
+      ),
+    )
+    .orderBy(desc(runPublications.generation))
+    .limit(1);
+
+  // The supervisor's approved source is the publication destination. A local
+  // project served by that host may have no upstream, or a different one.
+  const addressed = predecessorWorkspace.ownershipKind === "host_owned";
+  const localRepoPath = addressed
+    ? null
+    : predecessorWorkspace.parentRepoPath ??
+      (project.sourceKind === "local" && project.repoPath
+        ? requireLocalProjectPath(project.repoPath, "tasks/launch-continuation")
+        : null);
+  const locator = project.repoUrl ?? (addressed ? project.repoPath : null);
+  let canonicalRepoIdentity = locator ? normalizePublicationOrigin(locator) : null;
+  const localPushUrls = localRepoPath
+    ? await getRemotePushUrls({
+        projectRepoPath: localRepoPath,
+        name: "origin",
+      }).catch(() => [])
+    : [];
+  const localFetchUrl = localRepoPath
+    ? await getRemoteUrl({
+        projectRepoPath: localRepoPath,
+        name: "origin",
+      }).catch(() => null)
+    : null;
+
+  if (!canonicalRepoIdentity && localFetchUrl) {
+    canonicalRepoIdentity = normalizePublicationOrigin(localFetchUrl);
+  }
+  if (!addressed && !canonicalRepoIdentity && input.observedRepositoryIdentity) {
+    canonicalRepoIdentity = normalizePublicationOrigin(
+      input.observedRepositoryIdentity,
+    );
+  }
+  if (!addressed && !canonicalRepoIdentity && latestPub?.repoIdentity) {
+    canonicalRepoIdentity = latestPub.repoIdentity;
+  }
+
+  if (!canonicalRepoIdentity) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Cannot verify canonical repository identity for existing-branch continuation",
+      { details: { reason: "repository_identity_mismatch" } },
+    );
+  }
+
+  if (localRepoPath) {
+    const normalizedLocalPushes = localPushUrls.map((url) =>
+      normalizePublicationOrigin(url),
+    );
+
+    if (
+      normalizedLocalPushes.length !== 1 ||
+      normalizedLocalPushes[0] !== canonicalRepoIdentity ||
+      !localFetchUrl ||
+      normalizePublicationOrigin(localFetchUrl) !== canonicalRepoIdentity
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Origin fetch and push URLs must match the project repository",
+        { details: { reason: "repository_identity_mismatch" } },
+      );
+    }
+  }
+
+  if (input.observedRepositoryIdentity) {
+    const normalizedObserved =
+      normalizePublicationOrigin(input.observedRepositoryIdentity) ??
+      input.observedRepositoryIdentity;
+    if (normalizedObserved !== canonicalRepoIdentity) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Observed repository identity does not match the project repository",
+        { details: { reason: "repository_identity_mismatch" } },
+      );
+    }
+  }
+
+  if (
+    latestPub?.repoIdentity &&
+    latestPub.repoIdentity !== canonicalRepoIdentity
+  ) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Predecessor publication receipt belongs to a different repository",
+      { details: { reason: "repository_identity_mismatch" } },
+    );
+  }
+
+  const priorReceiptRepo =
+    predecessorWorkspace.branchDelivery?.continuationReceipt
+      ?.canonicalRepository ??
+    predecessorWorkspace.branchDelivery?.continuationWitness?.predecessor
+      .repositoryIdentity ??
+    null;
+
+  if (priorReceiptRepo && priorReceiptRepo !== canonicalRepoIdentity) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Predecessor continuation receipt repository identity does not match",
+      { details: { reason: "repository_identity_mismatch" } },
+    );
+  }
+
+  // Verify attributable publication evidence: either an observed `run_publications`
+  // generation row or a complete `workspaces.published_*` triple paired with an
+  // attributable commit SHA (never an unverified legacy branch or bare PR URL).
+  const hasWorkspacePublication = Boolean(
+    predecessorWorkspace.publishedBranch &&
+      predecessorWorkspace.publishedRemote &&
+      predecessorWorkspace.publishedAt,
+  );
+
+  if (!latestPub && !hasWorkspacePublication) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Predecessor run has no attributable publication receipt for existing-branch continuation",
+      { details: { reason: "prior_publication_unattributable" } },
+    );
+  }
+
+  const publishedRemote =
+    latestPub?.remoteName ?? predecessorWorkspace.publishedRemote ?? "";
+  const publishedBranch =
+    latestPub?.headRef.replace(/^refs\/heads\//, "") ??
+    predecessorWorkspace.publishedBranch ??
+    "";
+  const publishedAt = (
+    latestPub?.observedAt ??
+    latestPub?.createdAt ??
+    predecessorWorkspace.publishedAt
+  )?.toISOString();
+
+  if (publishedRemote !== "origin" || !publishedBranch || !publishedAt) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Predecessor publication must target the approved origin remote with a recorded publication timestamp",
+      { details: { reason: "prior_publication_unattributable" } },
+    );
+  }
+
+  const protectedBranches = [
+    project.mainBranch,
+    predecessorWorkspace.baseBranch,
+    predecessorWorkspace.targetBranch,
+    input.targetBranch,
+  ];
+  assertContinuationBranchAllowed(publishedBranch, protectedBranches);
+  // The live checkout or a later archive can contain someone else's update.
+  // Compare the remote against immutable evidence from the publication itself.
+  let attributableSha: string | null = null;
+  let publicationReceiptKind:
+    | "workspace_published"
+    | "run_publication_generation" = "workspace_published";
+  let publicationGeneration: number | null = null;
+
+  const priorReceipt = predecessorWorkspace.branchDelivery?.continuationReceipt;
+  if (latestPub) {
+    if (latestPub.observedHead && latestPub.observedHead !== latestPub.sourceHead)
+      throw new MaisterError("CONFLICT", "Publication observation does not match its source commit", {
+        details: { reason: "prior_head_changed" },
+      });
+    attributableSha = latestPub.observedHead ?? latestPub.sourceHead;
+    publicationReceiptKind = "run_publication_generation";
+    publicationGeneration = latestPub.generation;
+  } else {
+    const source = predecessorWorkspace.branchDelivery?.publishedSource;
+    if (
+      source &&
+      (source.repositoryDigest !== retryDigest(canonicalRepoIdentity) ||
+        source.remote !== publishedRemote ||
+        source.branch !== publishedBranch)
+    )
+      throw new MaisterError(
+        "PRECONDITION",
+        "The recorded publication belongs to another repository or branch",
+        { details: { reason: "repository_identity_mismatch" } },
+      );
+
+    if (
+      priorReceipt?.state === "verified" &&
+      priorReceipt.remote === publishedRemote &&
+      priorReceipt.remoteBranch === publishedBranch &&
+      priorReceipt.observedHead === priorReceipt.expectedNewHead
+    ) {
+      attributableSha = priorReceipt.observedHead;
+    } else if (source) {
+      attributableSha = source.head;
+    }
+    if (
+      attributableSha &&
+      predecessorWorkspace.promotionState === "done" &&
+      predecessorRun.promotedHeadSha &&
+      attributableSha !== predecessorRun.promotedHeadSha
+    )
+      throw new MaisterError(
+        "CONFLICT",
+        "The recorded publication no longer matches the promoted Run",
+        { details: { reason: "prior_head_changed" } },
+      );
+  }
+
+  if (!attributableSha) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Older publication lacks verifiable commit attribution; start a fresh branch instead",
+      { details: { reason: "prior_publication_unattributable" } },
+    );
+  }
+
+  // Verify live remote head matches attributable prior SHA.
+  const liveRemoteHead =
+    input.observedRemoteHead !== undefined
+      ? input.observedRemoteHead
+      : localRepoPath
+        ? await remoteBranchHead({
+            projectRepoPath: localRepoPath,
+            remote: publishedRemote,
+            branch: publishedBranch,
+          })
+        : null;
+
+  if (!liveRemoteHead) {
+    throw new MaisterError(
+      "CONFLICT",
+      `Published remote branch ${publishedRemote}/${publishedBranch} no longer exists`,
+      { details: { reason: "target_ref_missing" } },
+    );
+  }
+
+  if (liveRemoteHead.toLowerCase() !== attributableSha.toLowerCase()) {
+    throw new MaisterError(
+      "CONFLICT",
+      `Published remote branch ${publishedRemote}/${publishedBranch} moved past the attributable predecessor head`,
+      {
+        details: {
+          reason: "prior_head_changed",
+          expectedPriorHead: attributableSha.toLowerCase(),
+          observedRemoteHead: liveRemoteHead.toLowerCase(),
+        },
+      },
+    );
+  }
+
+  // Freeze optional open PR identity.
+  let prIdentity: BranchContinuationWitnessV1["predecessor"]["pr"] = null;
+  const verifiedPr = priorReceipt?.state === "verified" ? priorReceipt : null;
+  const prUrl = latestPub?.prUrl ?? verifiedPr?.confirmedPrUrl ?? predecessorWorkspace.prUrl ?? null;
+  const prNumber = latestPub?.prNumber ?? verifiedPr?.confirmedPrNumber ?? predecessorWorkspace.prNumber ?? null;
+
+  if (prUrl !== null || prNumber !== null) {
+    if (
+      predecessorWorkspace.prState === "merged" ||
+      predecessorWorkspace.prState === "closed"
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        `Original pull request is already ${predecessorWorkspace.prState} and cannot receive continuation updates`,
+        {
+          details: {
+            reason: "pr_not_open",
+            prState: predecessorWorkspace.prState,
+          },
+        },
+      );
+    }
+    // Local Git transports identify the bare repository by path. Validate the
+    // provider URL and number there, and also match the origin for network Git.
+    const provider = canonicalRepoIdentity.startsWith("file:")
+      ? prUrl?.match(/^https:\/\/(.+)\/(?:pulls?|-\/merge_requests)\/[1-9][0-9]*$/u)?.[1]
+      : canonicalRepoIdentity;
+    if (
+      !prUrl ||
+      !prNumber ||
+      !provider ||
+      !matchesPublicationPullRequest(provider, prUrl, prNumber) ||
+      (predecessorWorkspace.prUrl && predecessorWorkspace.prUrl !== prUrl) ||
+      (predecessorWorkspace.prNumber && predecessorWorkspace.prNumber !== prNumber)
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Predecessor pull request identity is incomplete or inconsistent",
+        { details: { reason: "pr_identity_mismatch" } },
+      );
+    }
+    const prBaseBranch =
+      latestPub?.baseRef.replace(/^refs\/heads\//, "") ??
+      predecessorWorkspace.targetBranch ??
+      input.targetBranch;
+
+    prIdentity = {
+      url: prUrl,
+      number: prNumber,
+      baseBranch: prBaseBranch,
+      headBranch: publishedBranch,
+    };
+  }
+
+  const expectedTargetCommit = input.expectedTargetCommit !== undefined
+    ? input.expectedTargetCommit
+    : localRepoPath
+      ? await remoteBranchHead({
+          projectRepoPath: localRepoPath,
+          remote: "origin",
+          branch: input.targetBranch,
+        })
+      : null;
+
+  if (!expectedTargetCommit) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Verify the integration target on the publication remote before continuing the branch",
+      { details: { reason: "target_ref_missing" } },
+    );
+  }
+
+  const witness = buildAndVerifyBranchContinuationWitness({
+    preparationRemote: publishedRemote,
+    preparationBranch: publishedBranch,
+    preparationCommitSha: attributableSha.toLowerCase(),
+    localBranch: input.localDetached ? null : input.localBranch,
+    localDetached: input.localDetached,
+    logicalRunId: input.logicalRunId,
+    publishedRemote,
+    publishedBranch,
+    expectedPriorHead: attributableSha.toLowerCase(),
+    targetRemote: "origin",
+    targetBranch: input.targetBranch,
+    expectedTargetCommit: expectedTargetCommit.toLowerCase(),
+    protectedBranches,
+    predecessor: {
+      runId: predecessorRun.id,
+      workspaceId: predecessorWorkspace.id,
+      publicationReceiptKind,
+      publicationGeneration,
+      repositoryIdentity: canonicalRepoIdentity,
+      publishedAt,
+      pr: prIdentity,
+    },
+  });
+
+  log.debug(
+    {
+      projectId: project.id,
+      predecessorRunId: predecessorRun.id,
+      ...branchContinuationReferenceDigests(witness),
+      localDetached: witness.local.detached,
+      hasPr: witness.predecessor.pr !== null,
+    },
+    "verified cross-run branch continuation reference digests",
+  );
+
+  return witness;
 }

@@ -1,6 +1,7 @@
 import "server-only";
 
-import type { FlowDeliverySnapshot } from "@/lib/capabilities/package-delivery";
+import type { BoundDeliveryPin, FlowDeliverySnapshot } from "@/lib/capabilities/package-delivery";
+import type { SqlTransaction } from "@/lib/db/sql-types";
 
 import { readFile } from "node:fs/promises";
 
@@ -40,6 +41,32 @@ const log = pino({
 export type FlowBoundAgentResolution =
   | { mode: "session"; prompt: string }
   | { mode: "subagent"; materializedPath: string };
+
+/** Pre-control captures mixed optional and required MCPs in mcpRefs.
+ * Only the original, digest-verified definition proves a requirement. */
+export async function retainedFlowSessionAuthority(
+  db: SqlTransaction,
+  bound: BoundDeliveryPin,
+) {
+  if (bound.authority || bound.mode !== "session" || bound.linkRevision === null)
+    return bound.authority;
+
+  const { parsed } = await resolveInstalledAgentDefinition(db, {
+    agentId: bound.agentId,
+    packageInstallId: bound.installId,
+  });
+  if (parsed.mode !== "session" || bound.definitionDigest !== agentDefinitionSha256(parsed))
+    throw new MaisterError("PRECONDITION", "The captured agent definition has changed");
+
+  // Legacy sessions had unrestricted tools and inherited skills. A narrower
+  // live grant is checked against that original ceiling, never adopted.
+  return {
+    packageMcpRefs: parsed.capabilityProfile?.mcps ?? [],
+    selectedSkillPins: null,
+    toolAuthorityOverride: null,
+    nativeSubagentPolicy: "inherited" as const,
+  };
+}
 
 // Resolves a node's `settings.agent` binding (ADR-089) at dispatch time.
 // mode=session → the caller substitutes the agent's .md body as the system

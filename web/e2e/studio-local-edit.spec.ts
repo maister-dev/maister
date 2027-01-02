@@ -527,6 +527,7 @@ async function registerWizardProject(page: Page) {
 }
 
 test("canonical Studio wizard creates a package Flow and adds another Flow in the same editor", async ({
+  baseURL,
   page,
 }) => {
   test.setTimeout(180_000);
@@ -680,6 +681,7 @@ test("canonical Studio wizard creates a package Flow and adds another Flow in th
   const task = await page.request.post(
     `/api/projects/${fx.projectSlug}/tasks`,
     {
+      headers: { Origin: new URL(baseURL!).origin },
       data: {
         title: taskTitle,
         prompt: "Run the canonical all-cli Flow.",

@@ -8,6 +8,7 @@ import { NextResponse } from "next/server";
 
 import { claimAndResumeAgentRun, scheduleResume } from "./resume-slots";
 import {
+  assertHitlOwnsCurrentParkedTurnInTx,
   isRecord,
   lockHitlRow,
   lockHitlRunForAssignmentClose,
@@ -78,6 +79,12 @@ export async function handleInfraRecoveryResponse(args: {
         runStatus,
       } as const;
     }
+
+    await assertHitlOwnsCurrentParkedTurnInTx(tx, {
+      runId,
+      runStatus,
+      locked,
+    });
 
     await tx
       .update(hitlRequests)
@@ -220,6 +227,12 @@ export async function handleHookTripResponse(args: {
         runStatus,
       } as const;
     }
+
+    await assertHitlOwnsCurrentParkedTurnInTx(tx, {
+      runId,
+      runStatus,
+      locked,
+    });
 
     await tx
       .update(hitlRequests)

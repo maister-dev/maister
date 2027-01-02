@@ -20,14 +20,16 @@ import {
   WRITER_CAPABILITY_SETTING,
 } from "@/lib/db/writer-capability";
 import { nextRetainedWorkspaceFence } from "@/lib/execution-host/workspace-retained-operation";
-import { mintAssignment } from "@/lib/execution-host/assignments";
+import {
+  seedHistoricalAssignment,
+  seedHistoricalCommand,
+} from "@/test-support/historical-host-workspace";
 import * as schema from "@/lib/db/schema";
 import { evaluateRuntimeObjectHold } from "@/lib/execution-host/runtime-object-holds";
 import { storePrivateRequest } from "@/lib/execution-host/private-command-request";
 import { readPrivateLedgerRequest } from "@/lib/execution-host/transports/ledger-control";
 import {
   getCommand,
-  insertCommand,
   insertPrivateCommand,
 } from "@/lib/execution-host/commands";
 import {
@@ -63,7 +65,7 @@ it("IT-RPC-02 IT-EDGE-RPC-02 preserves populated 0507 and refuses fabricated pri
     const runId = await seedRun(db, { projectId, status: "Running" });
     const { id: hostId } = await seedLocalHost(db);
     const assignment = await db.transaction((tx) =>
-      mintAssignment(tx, { runId, hostId, reason: "launch" }),
+      seedHistoricalAssignment(tx, { runId, hostId }),
     );
     const owner = {
       runId,
@@ -77,7 +79,7 @@ it("IT-RPC-02 IT-EDGE-RPC-02 preserves populated 0507 and refuses fabricated pri
       parentCommandId: randomUUID(),
       contentBlocks: [{ type: "text", text: "privacy-canary-не-для-журнала" }],
     };
-    const legacy = await insertCommand(db, {
+    const legacy = await seedHistoricalCommand(db, {
       ...owner,
       kind: "session.steer",
       payload: steer,
@@ -319,7 +321,7 @@ it("IT-RPC-11 upgrades the physical fence of a 0509 owner even when its last com
     const projectId = await seedProject(db);
     const runId = await seedRun(db, { projectId, status: "Running" });
     const { id: hostId } = await seedLocalHost(db);
-    const assignment = await db.transaction((tx) => mintAssignment(tx, { runId, hostId, reason: "launch" }));
+    const assignment = await db.transaction((tx) => seedHistoricalAssignment(tx, { runId, hostId }));
     const workspaceId = randomUUID();
     const handle = "ws_" + randomUUID().replaceAll("-", "");
     const claimId = randomUUID();
@@ -331,7 +333,7 @@ it("IT-RPC-11 upgrades the physical fence of a 0509 owner even when its last com
       VALUES ($1,$2,$3,'fixture','host_owned',$4,$5,1,$6,$7,'claiming',$8,now())`,
       [workspaceId, runId, projectId, hostId, assignment.id, "a".repeat(64), handle, claimId],
     );
-    const command = await insertCommand(db, {
+    const command = await seedHistoricalCommand(db, {
       assignmentId: assignment.id, hostId, runId, assignmentEpoch: assignment.epoch,
       kind: "workspace.publish", targetSessionId: handle, maxAttempts: 3, driverless: true,
       payload: {
@@ -387,7 +389,7 @@ it("IT-RPC-11 IT-EDGE-RPC-07 upgrades Pending agents and fences Git writes under
     const { id: hostId } = await seedLocalHost(db);
     const reserve = async (runKind: "agent" | "flow" | "scratch", handle: string | null) => {
       const runId = await seedRun(db, { projectId, status: handle ? "Running" : "Pending", runKind });
-      const assignment = await db.transaction((tx) => mintAssignment(tx, { runId, hostId, reason: "launch" }));
+      const assignment = await db.transaction((tx) => seedHistoricalAssignment(tx, { runId, hostId }));
       if (handle) await pool.query("UPDATE execution_assignments SET execution_workspace_id=$1 WHERE id=$2", [handle, assignment.id]);
       await pool.query(
         `INSERT INTO workspaces(id, run_id, project_id, branch, ownership_kind, execution_host_id,

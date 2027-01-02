@@ -1,6 +1,6 @@
 import "server-only";
 
-import type { Project, Workspace } from "@/lib/db/schema";
+import type { Workspace } from "@/lib/db/schema";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type {
   FlowClaim,
@@ -22,9 +22,12 @@ import {
   readRetainedParkedPullRequestHead,
   requireReleasedPublicationOwner,
   stalePromotion,
+  verifiedAddressedContinuation,
 } from "./addressed";
 import { squashForCommitPolicy, squashesRunHistory } from "./merge-delivery";
 import {
+  assertAgentTaskPromotionResultReady,
+  authorizePromotionEffect,
   loadProject,
   loadPromotionWorkspaceForUpdate,
   loadRun,
@@ -32,6 +35,7 @@ import {
   markPromotionFailed,
   prBody,
   prTitle,
+  assertDedicatedPublicBranch,
   publicBranchForPromotion,
   recordPrArtifact,
   releaseTerminalRunMounts,
@@ -66,10 +70,15 @@ import { assertPushKeepsPublication } from "@/lib/runs/publication-guard";
 import { assertScratchRunVisibleForActor } from "@/lib/scratch-runs/visibility";
 import { closingReferenceForRun } from "@/lib/tasks/external-source/service";
 import {
+  createFreshPublication,
   recordPublished,
+  requiresNewPublication,
+  updateCorrectionPublication,
+  verifyPublishedSource,
   type PublishedTarget,
 } from "@/lib/workbench-git/publication";
 import {
+  createPublicationPullRequest,
   mergedPullRequestBehind,
   preflightedPrAdapter,
   readRecordedPullRequest,
@@ -85,20 +94,20 @@ import {
   remoteBranchHead,
   resolveBaseCommit,
   resolveBaseRef,
+  setBranchUpstream,
 } from "@/lib/worktree";
+import { publicationRepositoryDigest } from "@/lib/worktree/remotes";
 
 // ADR-181 (C): read the PR branch's head once and ask the publication guard
 // whether a forced update would drop commits only it has. A refusal releases
 // the claim (terminal: nothing moved, the operator updates onto the
 // publication first); a transient read leaves it `claiming` for the retry.
-export async function guardForcedPrPush(
-  db: ExecutionDb,
+async function guardForcedPrPush(
   claim: FlowClaim,
   runId: string,
-  project: Project | null,
-): Promise<{ publicBranch: string; leaseSha: string | null }> {
+  publicBranch: string,
+): Promise<{ leaseSha: string | null }> {
   const workspace = requireLegacyWorkspacePaths(claim.workspace);
-  const publicBranch = await publicBranchForPromotion(db, claim, project);
   const leaseSha = await remoteBranchHead({
     projectRepoPath: workspace.parentRepoPath,
     remote: "origin",
@@ -119,7 +128,7 @@ export async function guardForcedPrPush(
     fetchRemotes: ["origin"],
   });
 
-  return { publicBranch, leaseSha };
+  return { leaseSha };
 }
 
 // ADR-181 (Codex F4): the adapters find only OPEN pull requests, so a recorded
@@ -148,9 +157,11 @@ export async function finalizeMergedRecordedPullRequest(args: {
       project: await loadProject(db, claim.run.projectId),
       parentRepoPath: workspace.parentRepoPath,
       prNumber,
+      prUrl: workspace.prUrl,
     });
   } catch (err) {
-    if (claim.workspace.prState !== "merged") return null;
+    if (claim.workspace.prState !== "merged" &&
+        isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE") return null;
     // Transient: the claim stays `claiming` for the retry, as a push does.
     if (!(isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE")) {
       await markPromotionFailed(db, claim.workspace.id, claim.attemptId);
@@ -159,6 +170,32 @@ export async function finalizeMergedRecordedPullRequest(args: {
   }
 
   if (pr.state !== "merged") return null;
+
+  const expectedBaseRef = `refs/heads/${claim.resolvedTarget}`;
+
+  if (pr.baseRef !== expectedBaseRef) {
+    log.info(
+      {
+        runId,
+        prNumber,
+        prBaseRef: pr.baseRef,
+        expectedBaseRef,
+      },
+      "promotion refused — the recorded merged PR targeted a different base branch",
+    );
+    await markPromotionFailed(db, claim.workspace.id, claim.attemptId);
+    throw new MaisterError(
+      "PRECONDITION",
+      `pull request #${prNumber} was merged into ${pr.baseRef}, not ${expectedBaseRef}`,
+      {
+        details: {
+          reason: "pr_base_mismatch",
+          expectedBaseRef,
+          observedBaseRef: pr.baseRef,
+        },
+      },
+    );
+  }
 
   const head = await headCommit({
     worktreePath: workspace.worktreePath,
@@ -197,7 +234,7 @@ export async function finalizeMergedRecordedPullRequest(args: {
     ctx: args.ctx,
     db,
     claim,
-    pr: { url: claim.workspace.prUrl, number: prNumber },
+    pr: { url: claim.workspace.prUrl, number: prNumber, state: pr.state },
     sourceHead: head,
     attribution: args.attribution,
   });
@@ -224,15 +261,22 @@ export async function promotePullRequestSideEffect(args: {
 
   try {
     const project = await loadProject(db, claim.run.projectId);
+    const { parentRepoPath, worktreePath } = workspace;
+    const correction = claim.run.executionWitness?.predecessorHandoff;
+    const repositoryDigest = await publicationRepositoryDigest(parentRepoPath, "origin");
+
+    if (!repositoryDigest)
+      throw new MaisterError("PRECONDITION", "A pull request requires one verifiable Git destination", {
+        details: { reason: "repository_identity_mismatch" },
+      });
 
     // ADR-181 D11: the ONE provider resolution, shared with the git panel's
     // Open PR.
     const adapter = await preflightedPrAdapter({
       project,
-      parentRepoPath: workspace.parentRepoPath,
+      parentRepoPath,
+      repositoryDigest,
     });
-
-    const { parentRepoPath, worktreePath } = workspace;
 
     await fetchRemote({ projectRepoPath: parentRepoPath, name: "origin" });
     const [head, target, checkedOutBranch] = await Promise.all([
@@ -270,20 +314,17 @@ export async function promotePullRequestSideEffect(args: {
       );
     }
 
-    // Check credentials and the published history before rewriting the branch.
-    // Use the immutable policy for the lease even when a retry has no squash left.
-    const forcedPr = squashesRunHistory(claim)
-      ? await guardForcedPrPush(db, claim, runId, project)
+    // An existing upstream outranks the template. Check the resolved name
+    // before any squash, then use this same name for the lease and the push.
+    const publicBranch = await publicBranchForPromotion(db, claim, project);
+
+    assertDedicatedPublicBranch(publicBranch, project?.mainBranch, workspace.baseBranch, claim.resolvedTarget);
+    const createOnly = requiresNewPublication(claim.run, workspace, "origin", publicBranch);
+    const forcedPr = !createOnly && squashesRunHistory(claim)
+      ? await guardForcedPrPush(claim, runId, publicBranch)
       : null;
 
     await squashForCommitPolicy(claim, runId, delivery.base);
-
-    // ADR-181 D4/D11: the PR branch is the PUBLIC name — the same core the run
-    // git panel's publish uses, so a promotion and a panel publish → open PR →
-    // finalize converge on identical rows.
-    const publicBranch =
-      forcedPr?.publicBranch ??
-      (await publicBranchForPromotion(db, claim, project));
 
     // Push then open/update the PR. Transport failures leave the claim retryable.
     const sourceHead = await headCommit({ worktreePath });
@@ -303,44 +344,90 @@ export async function promotePullRequestSideEffect(args: {
       );
     }
 
-    await assertNativeProjectPublication(() => db, claim.run);
-    await pushBranch({
-      projectRepoPath: workspace.parentRepoPath,
-      remote: "origin",
-      branch: workspace.branch,
-      remoteBranch: publicBranch,
-      setUpstream: true,
-      // Only force when a squash rewrote base..HEAD — keeps a plain (keep_all)
-      // PR push a non-forced fast-forward. The lease is the head the
-      // publication guard checked BEFORE the squash (ADR-141 + ADR-181 C).
-      ...(forcedPr ? { force: true, leaseSha: forcedPr.leaseSha } : {}),
+    const authorize = async (): Promise<void> => {
+      await assertNativeProjectPublication(() => db, claim.run);
+      await authorizePromotionEffect(db, claim, ctx);
+    };
+    const projectRepoPath = workspace.parentRepoPath;
+
+    let source: PublishedTarget["source"];
+
+    if (createOnly) {
+      await createFreshPublication({
+        database: db, workspaceId: workspace.id,
+        fence: { kind: "promotion", attemptId: claim.attemptId },
+        projectRepoPath, remote: "origin", branch: publicBranch, localBranch: workspace.branch, head: sourceHead,
+        expectedRepositoryDigest: repositoryDigest,
+        observedHead: await remoteBranchHead({ projectRepoPath, remote: "origin", branch: publicBranch, repositoryDigest }),
+        authorize, push: pushBranch,
+      });
+      source = await verifyPublishedSource(projectRepoPath, "origin", publicBranch, sourceHead);
+    } else if (correction) {
+      source = await updateCorrectionPublication({
+        database: db, workspaceId: workspace.id,
+        fence: { kind: "promotion", attemptId: claim.attemptId },
+        projectRepoPath, remote: "origin", branch: publicBranch, localBranch: workspace.branch,
+        head: sourceHead, prior: workspace.branchDelivery?.publishedSource, authorize, push: pushBranch,
+      });
+    } else {
+      await authorize();
+      await pushBranch({
+        projectRepoPath,
+        remote: "origin",
+        branch: workspace.branch,
+        remoteBranch: publicBranch,
+        sourceCommit: sourceHead,
+        repositoryDigest,
+        ...(forcedPr ? { force: true, leaseSha: forcedPr.leaseSha } : {}),
+      });
+      source = await verifyPublishedSource(projectRepoPath, "origin", publicBranch, sourceHead);
+    }
+    if (!source || source.repositoryDigest !== repositoryDigest)
+      throw new MaisterError("CONFLICT", "The pull request publication destination changed", {
+        details: { reason: "repository_identity_mismatch" },
+      });
+    // Pinned Git pushes address an ephemeral remote by commit. Keep the
+    // upstream on the verified, durable alias rather than that temporary name.
+    if (!correction) await setBranchUpstream(projectRepoPath, workspace.branch, {
+      remote: "origin", branch: publicBranch,
     });
     await recordPublished({
       database: db,
       workspaceId: workspace.id,
       remote: "origin",
       branch: publicBranch,
+      source,
       at: new Date(),
       fence: { kind: "promotion", attemptId: claim.attemptId },
     });
 
     // A promotion opens a ready PR; a draft is the panel's Open PR choice.
-    const body = prBody(
-      claim,
-      await closingReferenceForRun(db, claim.run, project ?? {}),
+    const closingReference = await closingReferenceForRun(
+      db,
+      claim.run,
+      project ?? {},
     );
+    const body = prBody(claim, closingReference);
 
     if (claim.run.runKind === "scratch")
       await assertNativeProjectPublication(() => db, claim.run);
 
-    const pr = await adapter.createOrUpdatePr({
-      repoPath: workspace.parentRepoPath,
-      remote: "origin",
-      sourceBranch: publicBranch,
-      targetBranch: claim.resolvedTarget,
-      title: prTitle(claim),
-      body,
-      draft: false,
+    await authorizePromotionEffect(db, claim, ctx);
+
+    const pr = await createPublicationPullRequest({
+      adapter, source, authorize, project,
+      run: claim.run, closingReference,
+      database: db, workspaceId: workspace.id, worktreePath,
+      fence: { kind: "promotion", attemptId: claim.attemptId },
+      request: {
+        repoPath: parentRepoPath,
+        remote: "origin",
+        sourceBranch: publicBranch,
+        targetBranch: claim.resolvedTarget,
+        title: prTitle(claim),
+        body,
+        draft: false,
+      },
     });
 
     return finalizePullRequest({
@@ -348,7 +435,7 @@ export async function promotePullRequestSideEffect(args: {
       ctx,
       db,
       claim,
-      pr,
+      pr: { ...pr, state: "open" },
       sourceHead,
       attribution: args.attribution,
     });
@@ -371,9 +458,8 @@ async function verifyHostOwnedPullRequestFinalize(args: {
   ws: Workspace;
   claim: FlowClaim;
   pr: { url: string; number: number | null };
-  addressedPublication?: PublishedTarget;
 }): Promise<{ replayed: true } | null> {
-  const { tx, runId, ws, claim, pr, addressedPublication } = args;
+  const { tx, runId, ws, claim, pr } = args;
   const current = await loadRunForUpdate(tx, runId);
 
   if (
@@ -405,16 +491,6 @@ async function verifyHostOwnedPullRequestFinalize(args: {
       "The Run or its recorded PR changed during finalization",
     );
 
-  if (addressedPublication)
-    await recordPublished({
-      database: tx,
-      workspaceId: ws.id,
-      remote: addressedPublication.remote,
-      branch: addressedPublication.remoteBranch,
-      at: new Date(),
-      fence: { kind: "promotion", attemptId: claim.attemptId },
-    });
-
   return null;
 }
 
@@ -426,11 +502,11 @@ export async function finalizePullRequest(args: {
   ctx: PromoteRunContext;
   db: ExecutionDb;
   claim: FlowClaim;
-  pr: { url: string; number: number | null };
+  pr: { url: string; number: number | null; state?: "open" | "merged" };
   sourceHead: string;
   attribution: PromotionAttribution | null;
   autonomousObservation?: WorkspacePublicationSnapshot | null;
-  addressedPublication?: PublishedTarget;
+  publication?: PublishedTarget;
 }): Promise<PromoteRunResult> {
   const { runId, ctx, db, claim, pr, sourceHead, attribution } = args;
   const promotionLane =
@@ -446,7 +522,6 @@ export async function finalizePullRequest(args: {
         ws,
         claim,
         pr,
-        addressedPublication: args.addressedPublication,
       });
 
       if (replay) return replay;
@@ -542,15 +617,41 @@ export async function finalizePullRequest(args: {
         .where(eq(scratchRuns.runId, runId));
     }
 
+    // Provider observations belong to one PR. A replacement must enter the scan
+    // even when the previous Workbench PR was already closed.
+    const changedPr = ws.prNumber !== pr.number || ws.prUrl !== pr.url;
+    // The scanner owns merge evidence and the exactly-once completion event.
+    // Re-arm a stale closed observation even when the PR already merged again.
+    const rescan = changedPr || (ws.prState === "closed" && pr.state !== undefined);
+
+    if (changedPr && ws.prUrl)
+      log.info(
+        { runId, previousPrNumber: ws.prNumber, prNumber: pr.number },
+        "tracking replacement pull request",
+      );
+    if (args.publication) {
+      await recordPublished({
+        database: tx,
+        workspaceId: ws.id,
+        remote: args.publication.remote,
+        branch: args.publication.remoteBranch,
+        source: args.publication.source,
+        at: now,
+        fence: { kind: "promotion", attemptId: claim.attemptId },
+      });
+    }
+
     await tx
       .update(workspaces)
       .set({
         promotionState: "done",
+        branchDelivery: verifiedAddressedContinuation(claim, sourceHead, pr),
         promotedAt: now,
         scheduledRemovalAt,
         prUrl: pr.url,
         prNumber: pr.number,
-        ...(args.addressedPublication ? { prState: "open" as const } : {}),
+        ...(rescan || args.publication ? { prState: pr.state === "merged" ? null : "open" as const } : {}),
+        ...(rescan ? { prHasConflicts: null, prMergedAt: null, prMergeCommitSha: null } : {}),
         // ADR-126 T11: the "auto" glyph datum (null for human/scratch callers).
         promotionLane,
       })
@@ -708,6 +809,7 @@ async function inspectParkedPullRequest(
   const liveRun = await loadRunForUpdate(tx, runId);
 
   await assertNativeProjectPublication(() => tx, liveRun);
+  await assertAgentTaskPromotionResultReady(tx, liveRun);
 
   if (!PARKED_FINALIZE_STATUSES.has(liveRun.status)) {
     throw new MaisterError(
@@ -839,26 +941,29 @@ async function mintParkedPullRequestClaim(
 export async function finalizeParkedPullRequest(args: {
   runId: string;
   ctx: PromoteRunContext;
-  sourceHead?: string;
+  localObservation?: { url: string; number: number; baseRef: string | null; head: string };
   db?: PromoteDb;
 }): Promise<PromoteRunResult> {
-  const { runId, ctx, sourceHead } = args;
+  const { runId, ctx, localObservation } = args;
   const db = asExecutionDb(args.db);
 
   const first = await db.transaction(async (tx) => {
     const snapshot = await inspectParkedPullRequest(tx, runId, ctx);
 
-    return snapshot.reader
-      ? ({ snapshot } as const)
-      : ({
-          claim: await mintParkedPullRequestClaim(
-            tx,
-            runId,
-            ctx,
-            snapshot,
-            sourceHead,
-          ),
-        } as const);
+    if (snapshot.reader) return { snapshot } as const;
+    if (!localObservation || localObservation.url !== snapshot.prUrl ||
+        localObservation.number !== snapshot.workspace.prNumber) {
+      throw new MaisterError("CONFLICT", "The recorded pull request changed during verification", {
+        details: { reason: "pr_missing" },
+      });
+    }
+    if (localObservation.baseRef !== `refs/heads/${snapshot.resolvedTarget}`) {
+      throw new MaisterError("PRECONDITION", "The pull request does not target the reviewed branch", {
+        details: { reason: "pr_base_mismatch" },
+      });
+    }
+
+    return { claim: await mintParkedPullRequestClaim(tx, runId, ctx, snapshot, localObservation.head) } as const;
   });
 
   const reserve = async (before: ParkedInspection): Promise<ParkedClaim> => {

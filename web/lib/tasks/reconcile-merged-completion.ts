@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { MergeCompletionDecision } from "@/lib/tasks/completion-evidence";
 
 import { sql } from "drizzle-orm";
@@ -7,9 +8,10 @@ import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import { completeTaskFromConfirmedMerge } from "@/lib/services/task-completion";
-
-// FIXME(any): narrow after the repository converges on one drizzle peer.
-type Db = any;
+import {
+  primaryAttemptOrderSql,
+  primaryExecutionFilterSql,
+} from "@/lib/tasks/primary-execution";
 
 const log = pino({
   name: "reconcile-merged-completion",
@@ -44,15 +46,16 @@ export async function reconcileMergedTaskCompletion(
   options: { apply: boolean },
   db: Db = getDb(),
 ): Promise<MergedCompletionReport> {
-  const result = await db.execute(sql`
+  const result = await db.execute<{ task_id: string; run_id: string; task_key: string }>(sql`
     SELECT t.id AS task_id, newest.id AS run_id,
            p.task_key || '-' || t.number AS task_key
     FROM tasks t
     JOIN projects p ON p.id = t.project_id
     JOIN LATERAL (
       SELECT r.id FROM runs r
-      WHERE r.task_id = t.id AND r.run_kind = 'flow'
-      ORDER BY r.started_at DESC, r.id DESC
+      WHERE r.task_id = t.id
+        AND ${primaryExecutionFilterSql("r")}
+      ORDER BY ${primaryAttemptOrderSql("r")}
       LIMIT 1
     ) newest ON true
     JOIN workspaces w ON w.run_id = newest.id
@@ -65,7 +68,7 @@ export async function reconcileMergedTaskCompletion(
     tasks: [],
   };
 
-  for (const row of result.rows as Array<Record<string, string>>) {
+  for (const row of result.rows) {
     const evaluate = (tx: Db) =>
       completeTaskFromConfirmedMerge(row.task_id, row.run_id, tx);
     const decision: MergeCompletionDecision = options.apply

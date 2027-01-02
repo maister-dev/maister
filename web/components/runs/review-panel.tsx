@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReadinessDTO } from "@/lib/queries/readiness";
+import type { ExistingBranchUpdateConfirmation } from "@/lib/workbench-git/branch-continuation";
 import type { ReactElement, ReactNode } from "react";
 
 import { ArrowPathIcon } from "@heroicons/react/24/outline";
@@ -13,6 +14,8 @@ import clsx from "clsx";
 import { CheckboxField } from "@/components/ui/checkbox-field";
 import { Button } from "@/components/ui/button";
 import { SelectField } from "@/components/ui/select-field";
+import { TextField } from "@/components/ui/text-field";
+import { branchNameSchema } from "@/lib/git-ref-names";
 import {
   DiffView,
   type PreparedFile,
@@ -133,6 +136,7 @@ export interface ReviewPanelProps {
   addressedReviewUnavailable?: boolean;
   addressedDirty?: boolean;
   reviewedSource?: ReviewedPromotionSource;
+  continuation?: ExistingBranchUpdateConfirmation;
   // ADR-141: behind/ahead of the run branch vs its target (null when
   // the count could not be derived); branch-sync dialog seed + in-progress state.
   aheadBehind?: { ahead: number; behind: number } | null;
@@ -216,6 +220,7 @@ export function ReviewPanel({
   addressedReviewUnavailable = false,
   addressedDirty = false,
   reviewedSource,
+  continuation,
   aheadBehind = null,
   sync = null,
   updateHref = null,
@@ -223,11 +228,23 @@ export function ReviewPanel({
   const t = useTranslations("run");
   const tWorkbench = useTranslations("workbench");
   const tGit = useTranslations("workbenchGit.errors");
+  const tPublish = useTranslations("workbenchGit.publish");
+  const tContinuation = useTranslations("workbenchGit.continuation");
   const router = useRouter();
-  const [mode, setMode] = useState<PromotionMode>(promotionMode);
+  const [selectedMode, setMode] = useState<PromotionMode>(promotionMode);
+  const mode = continuation ? promotionMode : selectedMode;
   const publishesBranch = promotionMode === "publish_branch";
+  const [freshName, setFreshName] = useState<{ runId: string; value: string } | null>(null);
+  const freshBranchName = freshName?.runId === runId && reviewedSource && !continuation &&
+    (publishesBranch || mode === "pull_request") ? freshName.value : undefined;
+  const nameError = freshBranchName === undefined ? null
+    : !branchNameSchema.safeParse(freshBranchName).success ? t("invalidFreshBranch")
+    : freshBranchName === targetBranch || freshBranchName === baseBranch
+      ? tGit("protected_publication_target") : null;
   const needsPushConsent =
-    !!reviewedSource && !publishesBranch && deliveryPolicy.push === "never";
+    freshBranchName !== undefined ||
+    !!continuation ||
+    (!!reviewedSource && !publishesBranch && deliveryPolicy.push === "never");
   const [approvedPush, setApprovedPush] = useState<string | null>(null);
   const pushKey = JSON.stringify([
     runId,
@@ -236,8 +253,10 @@ export function ReviewPanel({
     reviewedTargetCommit,
     reviewedSource?.fingerprint,
     reviewedSource?.head,
+    freshBranchName,
+    continuation,
   ]);
-  const awaitingConsent = needsPushConsent && approvedPush !== pushKey;
+  const awaitingConsent = needsPushConsent && (approvedPush !== pushKey || !!nameError);
   const [busy, setBusy] = useState(false);
   const [promotionSlow, setPromotionSlow] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -269,12 +288,14 @@ export function ReviewPanel({
   const promotionInput = {
     targetBranch,
     deliveryPolicy:
-      needsPushConsent && !awaitingConsent
+      needsPushConsent && !continuation && !awaitingConsent
         ? { ...deliveryPolicy, push: "on_success" as const }
         : deliveryPolicy,
     mode,
     reviewedTargetCommit,
     reviewedSource,
+    freshBranchName,
+    continuation,
     canPromote,
     reviewReady: readinessReady,
     diffTruncated: diff.truncated,
@@ -361,6 +382,21 @@ export function ReviewPanel({
 
       const reason = data?.details?.reason;
 
+      if (reason === "fresh_branch_required" && reviewedSource && !continuation) {
+        setFreshName({ runId, value: "" });
+        setApprovedPush(null);
+        setError(tGit(reason));
+
+        return;
+      }
+
+      if (reason === "protected_publication_target" || reason === "public_name_fixed") {
+        setApprovedPush(null);
+        setError(tGit(reason));
+
+        return;
+      }
+
       if (reason === "workspace_protocol_unsupported") {
         setError(t("addressedDeliveryUnsupported"));
 
@@ -389,6 +425,14 @@ export function ReviewPanel({
         reason === "publication_base_changed"
       ) {
         setError(tGit(reason));
+
+        return;
+      }
+
+      if (continuation && isTargetDriftResponse(data)) {
+        setApprovedPush(null);
+        setError(tContinuation("reviewTargetChanged"));
+        router.refresh();
 
         return;
       }
@@ -719,7 +763,7 @@ export function ReviewPanel({
             />
           ) : null}
 
-          {!publishesBranch ? (
+          {!publishesBranch && !continuation ? (
             <SelectField
               className="w-full max-w-[260px]"
               label={labels.promotionMode}
@@ -740,15 +784,55 @@ export function ReviewPanel({
             />
           ) : null}
 
+          {freshBranchName !== undefined ? (
+            <TextField
+              inputTestId="review-fresh-branch"
+              label={tPublish("name")}
+              value={freshBranchName}
+              maxLength={255}
+              isRequired
+              isDisabled={busy}
+              isInvalid={!!freshBranchName && !!nameError}
+              errorMessage={freshBranchName ? nameError : null}
+              onChange={(value) => {
+                setApprovedPush(null);
+                setFreshName({ runId, value });
+              }}
+            />
+          ) : null}
+
           {needsPushConsent ? (
             <CheckboxField
+              isDisabled={busy || !!nameError}
               isSelected={!awaitingConsent}
               testId="review-push-consent"
               onChange={(checked) => setApprovedPush(checked ? pushKey : null)}
             >
-              {mode === "pull_request"
-                ? t("addressedPushPr")
-                : t("addressedPushMerge", { branch: targetBranch ?? "" })}
+              {continuation ? (
+                <>
+                  {tContinuation("dialogBody", {
+                    candidate: reviewedSource?.head.slice(0, 12) ?? "—",
+                    ref: `${continuation.remote}/${continuation.remoteBranch}`,
+                    head: continuation.expectedPriorHead.slice(0, 12),
+                    target: targetBranch ?? "",
+                  })}
+                  {continuation.expectedPrNumber
+                    ? " " +
+                      tContinuation("confirmPrAction", {
+                        number: continuation.expectedPrNumber,
+                      })
+                    : null}
+                </>
+              ) : freshBranchName !== undefined ? (
+                nameError ? tPublish("reviewRequired") :
+                  t(mode === "pull_request" ? "addressedFreshPr" : "addressedFreshBranch", {
+                    branch: freshBranchName, head: reviewedSource?.head.slice(0, 12) ?? "", target: targetBranch ?? "",
+                  })
+              ) : mode === "pull_request" ? (
+                t("addressedPushPr")
+              ) : (
+                t("addressedPushMerge", { branch: targetBranch ?? "" })
+              )}
             </CheckboxField>
           ) : null}
 
@@ -778,7 +862,7 @@ export function ReviewPanel({
             </div>
           ) : null}
 
-          {drift ? (
+          {drift && !continuation ? (
             <div
               className="rounded-[10px] border border-amber-line bg-amber-soft p-4"
               data-testid="review-drift"
@@ -853,7 +937,11 @@ export function ReviewPanel({
                         : "promotionPublishBranch",
                     )
                   : mode === "pull_request"
-                    ? t("inspectorActionPromotePullRequest")
+                    ? continuation?.expectedPrNumber
+                      ? tContinuation("confirmPrAction", {
+                          number: continuation.expectedPrNumber,
+                        })
+                      : t("inspectorActionPromotePullRequest")
                     : `${labels.promoteTo} ${targetBranch}`}
             </Button>
           )}

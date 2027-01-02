@@ -1,6 +1,7 @@
 import "server-only";
 
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 
 import { currentBranchName } from "./branches";
@@ -28,6 +29,8 @@ import {
 import { statusPorcelain } from "./working-tree";
 
 import { MaisterError } from "@/lib/errors";
+import { retryDigest } from "@/lib/agents/retry-digest";
+import { normalizePublicationOrigin, readPublicationPushResult } from "../../../runtime/workspace-publication";
 import { executeRepositoryGit } from "@/lib/project-config-persistence/git-process";
 import { redactUrl } from "@/lib/repo-source";
 import {
@@ -47,11 +50,21 @@ export type PushBranchArgs = {
   // Always pushed as the refspec `refs/heads/<branch>:refs/heads/<remoteBranch>`,
   // so a run's internal branch can be published under a public name.
   remoteBranch?: string;
+  /** A reviewed correction may only push to this single fetch/push identity. */
+  repositoryDigest?: string;
   force?: boolean;
   // ADR-181 D4 / ADR-141: with `force`, an EXPLICIT-SHA lease on the remote ref,
   // captured by the caller BEFORE the push (`null` = expect the ref absent).
   // Omitted, `force` falls back to the tracking-ref `--force-with-lease`.
   leaseSha?: string | null;
+  // ADR-257 (P9 / T46): update-existing-only lease. Requires an exact non-null
+  // prior SHA on the remote ref; refuses both missing refs (create-on-miss) and
+  // any drifted remote head without allowing an unconditional force push.
+  requireExistingLeaseSha?: string;
+  // ADR-257 (F04): when supplied, push this exact verified immutable commit SHA
+  // (`<sourceCommit>:refs/heads/<remoteBranch>`) instead of the mutable local
+  // branch ref so a concurrent local ref change cannot alter what is pushed.
+  sourceCommit?: string;
   // ADR-093: `git push -u` — sets the branch's upstream while pushing; with a
   // refspec, `branch.<branch>.merge` names `<remoteBranch>`.
   setUpstream?: boolean;
@@ -105,6 +118,47 @@ function isNonFastForwardPush(stderrText: string): boolean {
   );
 }
 
+async function publicationDestination(projectRepoPath: string, remote: string) {
+  const [destinations, fetchUrl] = await Promise.all([
+    getRemotePushUrls({ projectRepoPath, name: remote }),
+    getRemoteUrl({ projectRepoPath, name: remote }),
+  ]);
+  const identity = destinations.length === 1 && normalizePublicationOrigin(destinations[0]);
+
+  if (!identity || !fetchUrl || normalizePublicationOrigin(fetchUrl) !== identity) return undefined;
+
+  return { digest: retryDigest(identity), url: destinations[0] };
+}
+
+export async function publicationRepositoryDigest(projectRepoPath: string, remote: string): Promise<string | undefined> {
+  return (await publicationDestination(projectRepoPath, remote))?.digest;
+}
+
+// Pin reads and pushes to the verified URL even if the alias is changed
+// before Git starts. Keep raw URLs out of argv, diagnostics and receipts.
+async function reviewedDestination(repo: string, remote: string, digest: string) {
+  const destination = await publicationDestination(repo, remote);
+
+  if (!destination || destination.digest !== digest)
+    throw new MaisterError("CONFLICT", "The correction publication destination changed", {
+      details: { reason: "repository_identity_mismatch" },
+    });
+  const name = `maister-${randomUUID()}`;
+  const index = Number(NETWORK_GIT_ENV.GIT_CONFIG_COUNT ?? 0);
+
+  return {
+    name,
+    env: {
+      ...NETWORK_GIT_ENV,
+      GIT_CONFIG_COUNT: String(index + 2),
+      [`GIT_CONFIG_KEY_${index}`]: `remote.${name}.url`,
+      [`GIT_CONFIG_VALUE_${index}`]: destination.url,
+      [`GIT_CONFIG_KEY_${index + 1}`]: `remote.${name}.pushurl`,
+      [`GIT_CONFIG_VALUE_${index + 1}`]: destination.url,
+    },
+  };
+}
+
 // THE push primitive (ADR-181 D4): publish, branch sync and promotion all put a
 // branch on a remote through here, using the host git credential helper (no
 // token in argv). A non-fast-forward rejection — or an explicit lease that went
@@ -123,16 +177,42 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       ? branch
       : validate(branchNameSchema, args.remoteBranch, "remoteBranch");
   const force = args.force === true;
-  const explicitLease = force && args.leaseSha !== undefined;
-  const leaseSha =
-    explicitLease && args.leaseSha !== null && args.leaseSha !== undefined
-      ? validate(gitCommitSchema, args.leaseSha, "leaseSha")
+  const requireExistingLease =
+    args.requireExistingLeaseSha !== undefined
+      ? validate(
+          gitCommitSchema,
+          args.requireExistingLeaseSha,
+          "requireExistingLeaseSha",
+        )
       : null;
+  if (requireExistingLease && force) {
+    throw new MaisterError(
+      "PRECONDITION",
+      "Update-existing lease push cannot be combined with unconditional force push",
+      { details: { reason: "force_push_forbidden" } },
+    );
+  }
+  const explicitLease =
+    requireExistingLease !== null || (force && args.leaseSha !== undefined);
+  const leaseSha =
+    requireExistingLease !== null
+      ? requireExistingLease
+      : explicitLease && args.leaseSha !== null && args.leaseSha !== undefined
+        ? validate(gitCommitSchema, args.leaseSha, "leaseSha")
+        : null;
+  const requireCreation = explicitLease && leaseSha === null;
   const leaseArgs = explicitLease
     ? [`--force-with-lease=refs/heads/${remoteBranch}:${leaseSha ?? ""}`]
     : force
       ? ["--force-with-lease"]
       : [];
+  const sourceCommit =
+    args.sourceCommit !== undefined
+      ? validate(gitCommitSchema, args.sourceCommit, "sourceCommit")
+      : null;
+  const sourceRef = sourceCommit ?? `refs/heads/${branch}`;
+  const targetRef = `refs/heads/${remoteBranch}`;
+  const setUpstream = args.setUpstream === true && sourceCommit === null;
   const target =
     remoteBranch === branch
       ? `${remote} ${branch}`
@@ -143,13 +223,18 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       projectRepoPath: repo,
       remote,
       branch,
+      sourceCommit: sourceCommit ?? undefined,
       remoteBranch,
       force,
       leaseSha: explicitLease ? leaseSha : undefined,
-      setUpstream: args.setUpstream === true,
+      setUpstream,
     },
     "pushBranch",
   );
+
+  const destination = args.repositoryDigest
+    ? await reviewedDestination(repo, remote, args.repositoryDigest)
+    : { name: remote, env: NETWORK_GIT_ENV };
 
   try {
     const pushArgs = [
@@ -157,29 +242,65 @@ export async function pushBranch(args: PushBranchArgs): Promise<void> {
       repo,
       "push",
       ...leaseArgs,
-      ...(args.setUpstream === true ? ["--set-upstream"] : []),
+      // Only the requested ref may change, even if Git rejects its lease.
+      "--no-follow-tags",
+      "--recurse-submodules=no",
+      ...(requireCreation ? ["--porcelain"] : []),
+      ...(setUpstream ? ["--set-upstream"] : []),
       "--end-of-options",
-      remote,
-      `refs/heads/${branch}:refs/heads/${remoteBranch}`,
+      destination.name,
+      `${sourceRef}:${targetRef}`,
     ];
     const { stdout, stderr } = await execFileAsync("git", pushArgs, {
       signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
       maxBuffer: EXEC_MAX_BUFFER,
-      env: NETWORK_GIT_ENV,
+      env: destination.env,
     });
 
-    log.debug({ stdout, stderr }, "pushBranch done");
+    // An equal existing head yields a successful "up to date" even with an
+    // empty lease. Only Git's new-ref receipt proves this Run created it.
+    if (requireCreation) {
+      const result = readPublicationPushResult(stdout, sourceRef, targetRef);
+
+      if (result === "unchanged" || result === "rejected") {
+        throw new GitPushRejectedError("The destination branch already exists", {
+          canForce: false,
+          retryHint: "Choose a new branch name.",
+        });
+      }
+      if (result !== "created")
+        throw new MaisterError("EXECUTOR_UNAVAILABLE", "Git did not confirm creation of the reviewed branch");
+    }
+
+    log.debug({ stdout: redactUrl(stdout), stderr: redactUrl(stderr) }, "pushBranch done");
   } catch (err) {
+    if (err instanceof GitPushRejectedError) throw err;
     // git stderr embeds the resolved remote URL mid-message, which may carry
     // `https://user:token@host/…` creds (validateUrl accepts cred-bearing
     // remotes). redactUrl scrubs them before the message reaches the client/log.
     const stderrText = errorText(err) || asError(err).message;
     const redacted = redactUrl(stderrText);
 
+    // In porcelain mode Git puts the per-ref outcome on stdout even on
+    // failure. A transport error without a rejected ref stays uncertain.
+    if (requireCreation) {
+      const stdout = gitErrorFields(err)?.stdout;
+      const result = typeof stdout === "string"
+        ? readPublicationPushResult(stdout, sourceRef, targetRef)
+        : "unknown";
+
+      if (result === "rejected" || result === "unchanged") {
+        log.info({ remote, remoteBranch }, "received definitive branch creation rejection");
+        throw new GitPushRejectedError("The remote refused to create the reviewed branch", {
+          cause: asError(err), canForce: false, retryHint: "Check the destination and choose a fresh branch name.",
+        });
+      }
+    }
+
     // A tracking-ref lease (`force` without `leaseSha`) keeps its historical
     // transient classification; an explicit lease's rejection means the remote
     // moved off the SHA the caller saw — a conflict, like a non-fast-forward.
-    if ((!force || explicitLease) && isNonFastForwardPush(stderrText)) {
+    if (!requireCreation && (!force || explicitLease) && isNonFastForwardPush(stderrText)) {
       throw new GitPushRejectedError(
         `git push ${target} rejected: ${redacted}`,
         { cause: asError(err) },
@@ -529,6 +650,50 @@ export async function getRemoteUrl(
   return inspectRemoteUrl((args) => runGit(repo, args), name);
 }
 
+/**
+ * Effective push URLs for a Git remote (`git remote get-url --push --all`),
+ * resolving `remote.<name>.pushurl`, `remote.<name>.url`, and any configured
+ * `url.<base>.pushInsteadOf` rewrites. Returns `[]` if the remote does not
+ * exist. Callers binding publication authority must require an exact single
+ * expected push endpoint rather than trusting the fetch URL alone (ADR-257 F04).
+ */
+export async function getRemotePushUrls(
+  args: RemoteNameArgs,
+): Promise<string[]> {
+  const repo = validate(
+    absolutePathSchema,
+    args.projectRepoPath,
+    "projectRepoPath",
+  );
+  const name = validate(remoteNameSchema, args.name, "remote");
+
+  try {
+    const { stdout } = await runGit(repo, [
+      "remote",
+      "get-url",
+      "--push",
+      "--all",
+      "--end-of-options",
+      name,
+    ]);
+
+    return stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+  } catch (err) {
+    const stderrText = errorText(err);
+
+    if (stderrText.includes("No such remote")) return [];
+
+    throw new MaisterError(
+      "CONFLICT",
+      `git remote get-url --push --all ${name} failed: ${redactUrl(stderrText || asError(err).message)}`,
+      { cause: asError(err) },
+    );
+  }
+}
+
 // `git fetch <remote>` — a NETWORK op via host-ambient auth (NETWORK_GIT_ENV,
 // no token in argv). A failure is EXECUTOR_UNAVAILABLE (redacted); the
 // orchestrator surfaces it as an advisory, nothing to roll back.
@@ -668,6 +833,7 @@ export type RemoteBranchHeadArgs = {
   projectRepoPath: string;
   remote: string;
   branch: string;
+  repositoryDigest?: string;
 };
 
 export async function remoteBranchHead(
@@ -682,26 +848,61 @@ export async function remoteBranchHead(
   const branch = validate(branchNameSchema, args.branch, "branch");
 
   log.debug({ projectRepoPath: repo, remote, branch }, "remoteBranchHead");
+  const destination = args.repositoryDigest
+    ? await reviewedDestination(repo, remote, args.repositoryDigest)
+    : { name: remote, env: NETWORK_GIT_ENV };
 
   try {
     const { stdout } = await execFileAsync(
       "git",
-      ["-C", repo, "ls-remote", "--exit-code", "--heads", remote, branch],
+      ["-C", repo, "ls-remote", "--exit-code", "--heads", "--", destination.name, `refs/heads/${branch}`],
       {
         signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
         maxBuffer: EXEC_MAX_BUFFER,
-        env: NETWORK_GIT_ENV,
+        env: destination.env,
       },
     );
-    const [commit] = stdout.trim().split(/\s+/, 1);
+    const exact = stdout.split("\n").find((line) => line.endsWith(`\trefs/heads/${branch}`));
 
-    return validate(gitCommitSchema, commit, "commit");
+    if (!exact) return null;
+
+    return validate(gitCommitSchema, exact.split("\t", 1)[0], "commit");
   } catch (err) {
     if (isGitMissingRef(err)) return null;
 
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
       `git ls-remote ${remote} ${branch} failed: ${redactUrl(errorText(err) || asError(err).message)}`,
+      { cause: asError(err) },
+    );
+  }
+}
+
+export async function isCommitAncestor(args: {
+  projectRepoPath: string;
+  ancestor: string;
+  descendant: string;
+}): Promise<boolean> {
+  const repo = validate(
+    absolutePathSchema,
+    args.projectRepoPath,
+    "projectRepoPath",
+  );
+  const ancestor = validate(gitCommitSchema, args.ancestor, "ancestor");
+  const descendant = validate(gitCommitSchema, args.descendant, "descendant");
+
+  try {
+    await runGit(repo, ["merge-base", "--is-ancestor", ancestor, descendant]);
+
+    return true;
+  } catch (err) {
+    const code = (err as { code?: unknown }).code;
+
+    if (code === 1) return false;
+
+    throw new MaisterError(
+      "CONFLICT",
+      `git merge-base --is-ancestor failed: ${errorText(err) || asError(err).message}`,
       { cause: asError(err) },
     );
   }

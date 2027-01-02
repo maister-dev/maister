@@ -1,168 +1,56 @@
 import "server-only";
 
+import type {
+  CompleteTaskInput,
+  CompleteTaskResult,
+} from "./task-completion-guards";
+import type { Db } from "@/lib/execution-host/db";
 import type { SocialActor } from "@/lib/social/activity";
+import type { MergeCompletionDecision } from "@/lib/tasks/completion-evidence";
 
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
-import { MaisterError } from "@/lib/errors";
-import {
-  insertTaskActivityOnce,
-  recordTaskActivity,
-} from "@/lib/social/activity";
+import { runs, tasks, workspaces } from "@/lib/db/schema";
+import { insertTaskActivityOnce } from "@/lib/social/activity";
 import { fanoutToSubscribers } from "@/lib/social/inbox";
-import { cancelClarificationsForCompletedTasks } from "@/lib/tasks/clarification-requests";
 import {
   evaluateMergeCompletion,
-  taskCompletionEvidence,
-  type MergeCompletionDecision,
-  type TaskCompletionRunEvidence,
+  isNonCodeReportRunEvidence,
 } from "@/lib/tasks/completion-evidence";
+import {
+  lockTaskLaunchProject,
+  lockTaskLaunchReservation,
+} from "@/lib/tasks/launch-locks";
+import { findCompetingOrdinaryReservation } from "@/lib/tasks/primary-execution";
 
-// FIXME(any): dual drizzle-orm peer-dep variants (matches services/tasks.ts).
-const { runs, tasks, workspaces } = schemaModule as unknown as Record<
-  string,
-  any
->;
+import {
+  assertCodeDeliveryCompletionEvidence,
+  assertLatestPrimaryRunNotBlocked,
+  assertTaskCompletablePreconditions,
+  authorizeAndLockCompletionProject,
+  loadNewestPrimaryRun,
+  lockTask,
+  markTaskDone,
+  verifyNonCodeReportAcceptance,
+} from "./task-completion-guards";
 
-// FIXME(any): narrow after the repository converges on one drizzle peer.
-type Db = any;
+export type {
+  CompleteTaskInput,
+  CompleteTaskResult,
+} from "./task-completion-guards";
 
 const log = pino({
   name: "service-task-completion",
   level: process.env.LOG_LEVEL ?? "info",
 });
 
-export type CompleteTaskInput = {
-  expectedRevision?: number;
-  actor: SocialActor;
-};
-
-export type CompleteTaskResult = {
-  taskId: string;
-  status: "Done";
-  revision: number;
-  runId: string | null;
-  alreadyDone: boolean;
-};
-
-async function lockTask(
-  tx: Db,
-  taskId: string,
-  projectId?: string,
-): Promise<{
-  id: string;
-  projectId: string;
-  status: string;
-  revision: number;
-}> {
-  const taskRows = await tx
-    .select({
-      id: tasks.id,
-      projectId: tasks.projectId,
-      status: tasks.status,
-      revision: tasks.revision,
-    })
-    .from(tasks)
-    .where(
-      projectId
-        ? and(eq(tasks.id, taskId), eq(tasks.projectId, projectId))
-        : eq(tasks.id, taskId),
-    )
-    .for("update");
-  const task = taskRows[0];
-
-  if (!task) {
-    throw new MaisterError("PRECONDITION", `task not found: ${taskId}`);
-  }
-
-  return task;
-}
-
-// Read only AFTER the task lock: a concurrent launch either committed first
-// (and is the newest Run here) or is parked behind the lock.
-async function loadNewestFlowRun(
-  tx: Db,
-  taskId: string,
-  projectId: string,
-): Promise<TaskCompletionRunEvidence | undefined> {
-  const latestRows = await tx
-    .select({
-      id: runs.id,
-      status: runs.status,
-      deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
-      promotionMode: workspaces.promotionMode,
-      promotionState: workspaces.promotionState,
-      prState: workspaces.prState,
-    })
-    .from(runs)
-    .leftJoin(workspaces, eq(workspaces.runId, runs.id))
-    .where(
-      and(
-        eq(runs.taskId, taskId),
-        eq(runs.projectId, projectId),
-        eq(runs.runKind, "flow"),
-      ),
-    )
-    .orderBy(desc(runs.startedAt), desc(runs.id))
-    .limit(1);
-
-  return latestRows[0];
-}
-
-async function markTaskDone(
-  tx: Db,
-  task: { id: string; projectId: string; status: string },
-  actor: SocialActor,
-  payload: Record<string, unknown>,
-): Promise<number> {
-  const [updated] = await tx
-    .update(tasks)
-    .set({
-      status: "Done",
-      revision: sql`${tasks.revision} + 1`,
-      queuePaused: false,
-      queueClaimedAt: null,
-      updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(tasks.id, task.id),
-        eq(tasks.projectId, task.projectId),
-        eq(tasks.status, task.status),
-      ),
-    )
-    .returning({ revision: tasks.revision });
-
-  if (!updated) {
-    throw new MaisterError(
-      "CONFLICT",
-      "task changed while it was being completed",
-    );
-  }
-
-  await recordTaskActivity(tx, {
-    taskId: task.id,
-    projectId: task.projectId,
-    actor,
-    eventKind: "task_completed",
-    payload,
-  });
-  await cancelClarificationsForCompletedTasks(tx, [task.id]);
-
-  return updated.revision;
-}
-
 /**
- * Complete a task only after its newest flow run has terminal delivery evidence.
- *
- * A run reaching Done is not sufficient: result-only runs have no promoted
- * changes, while pull-request delivery is not complete until the provider has
- * observed the PR as merged. The task row is locked before evidence is read so
- * a concurrent launch either lands first (and becomes the newest run) or hits
- * the terminal-state fence in launchRunStaged.
+ * Complete the newest primary Flow or assigned agent attempt under a live write grant.
+ * Code delivery needs confirmed promotion and a merged PR when applicable. A
+ * non-code report needs explicit session acceptance of the current evidence.
+ * Lock the task before reading either so a concurrent launch cannot overtake it.
  */
 export async function completeTaskInTransaction(
   taskId: string,
@@ -170,6 +58,8 @@ export async function completeTaskInTransaction(
   input: CompleteTaskInput,
   tx: Db,
 ): Promise<CompleteTaskResult> {
+  await authorizeAndLockCompletionProject(tx, taskId, projectId, input);
+  await lockTaskLaunchReservation(tx, taskId);
   const task = await lockTask(tx, taskId, projectId);
 
   // Idempotent retries succeed even when they carry the pre-completion
@@ -184,42 +74,53 @@ export async function completeTaskInTransaction(
     };
   }
 
-  if (task.status === "Abandoned") {
-    throw new MaisterError(
-      "PRECONDITION",
-      "an abandoned task cannot be completed",
-    );
-  }
+  assertTaskCompletablePreconditions(task, input);
 
-  if (
-    input.expectedRevision !== undefined &&
-    input.expectedRevision !== task.revision
-  ) {
-    throw new MaisterError(
-      "CONFLICT",
-      "task has changed; reload before completing",
-      {
-        details: {
-          reason: "stale_revision",
-          actualRevision: task.revision,
-        },
-      },
-    );
-  }
+  const latest = await loadNewestPrimaryRun(tx, taskId, projectId);
 
-  const evidence = taskCompletionEvidence(
-    await loadNewestFlowRun(tx, taskId, projectId),
-  );
+  await assertLatestPrimaryRunNotBlocked(tx, task, latest);
 
-  if (!evidence.ok) {
-    throw new MaisterError("PRECONDITION", evidence.message, {
-      details: {
-        reason: evidence.reason,
-        ...evidence.details,
-      },
+  if (latest && isNonCodeReportRunEvidence(latest)) {
+    const { actorUserId, acceptance, newest, computedDigest } =
+      await verifyNonCodeReportAcceptance(tx, task, latest, input);
+    const acceptedAt = new Date().toISOString();
+    const revision = await markTaskDone(tx, task, input.actor, {
+      runId: latest.id,
+      cause: "non_code_acceptance",
+      decision: "accepted",
+      acceptedAt,
+      actorUserId,
+      targetRevision: task.targetRevision,
+      resultRevision: newest.revision,
+      resultSha256: computedDigest,
+      ...(acceptance.artifactVersion
+        ? { artifactVersion: acceptance.artifactVersion }
+        : {}),
     });
+
+    log.info(
+      {
+        taskId,
+        projectId,
+        runId: latest.id,
+        revision,
+        targetRevision: task.targetRevision,
+        resultRevision: newest.revision,
+        actorUserId,
+      },
+      "task completed via explicit human non-code report acceptance",
+    );
+
+    return {
+      taskId,
+      status: "Done",
+      revision,
+      runId: latest.id,
+      alreadyDone: false,
+    };
   }
 
+  const evidence = assertCodeDeliveryCompletionEvidence(task, latest, input);
   const revision = await markTaskDone(tx, task, input.actor, {
     runId: evidence.runId,
   });
@@ -255,21 +156,41 @@ export async function completeTaskFromConfirmedMerge(
   runId: string,
   tx: Db,
 ): Promise<MergeCompletionDecision> {
+  const [taskNav] = await tx
+    .select({ projectId: tasks.projectId })
+    .from(tasks)
+    .where(eq(tasks.id, taskId));
+
+  if (taskNav) {
+    await lockTaskLaunchProject(tx, taskNav.projectId);
+  }
+  await lockTaskLaunchReservation(tx, taskId);
   const task = await lockTask(tx, taskId);
   const [mergedRun] = await tx
     .select({
       id: runs.id,
       runKind: runs.runKind,
+      executionRole: runs.executionRole,
       prState: workspaces.prState,
       prNumber: workspaces.prNumber,
     })
     .from(runs)
     .leftJoin(workspaces, eq(workspaces.runId, runs.id))
     .where(and(eq(runs.id, runId), eq(runs.taskId, taskId)));
+  const newest =
+    (await loadNewestPrimaryRun(tx, taskId, task.projectId)) ?? null;
+  const competing = await findCompetingOrdinaryReservation(
+    tx,
+    taskId,
+    newest?.taskLaunchIntentId ?? null,
+  );
   const decision = evaluateMergeCompletion({
     taskStatus: task.status,
+    taskTargetRevision: task.targetRevision,
+    hasCompetingReservation:
+      competing !== null || newest?.supersededByCorrection === true,
     mergedRun: mergedRun ?? null,
-    newest: (await loadNewestFlowRun(tx, taskId, task.projectId)) ?? null,
+    newest,
   });
   const system: SocialActor = { type: "system", id: null };
 

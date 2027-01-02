@@ -44,7 +44,12 @@ import {
 import { materializeCompanyFlowNodeCapabilities } from "@/lib/agents/company-flow-materialization";
 import { witnessCompanyFlowMaterialization } from "@/lib/agents/company-flow-workspace";
 import { agentFacadeMcpServerForRun } from "@/lib/agents/facade-mcp";
-import { resolveFlowBoundAgent } from "@/lib/agents/flow-binding";
+import { resolveFlowBoundAgent, retainedFlowSessionAuthority } from "@/lib/agents/flow-binding";
+import {
+  assertCurrentAgentGrants,
+  assertRetainedAgentSkillPins,
+} from "@/lib/agents/project-instance-profile";
+import { resolveAgentSessionGuard } from "@/lib/agents/tool-authority";
 import {
   issueCompanyFlowNodeRunToken,
   issueNativeNodeRunToken,
@@ -55,7 +60,10 @@ import {
   materializeCapabilityProfile,
   prepareAddressedCapabilityProfile,
 } from "@/lib/capabilities/materialize";
-import { resolvePackageSession } from "@/lib/capabilities/package-delivery";
+import {
+  resolvePackageSession,
+  sessionNameForPackageNode,
+} from "@/lib/capabilities/package-delivery";
 import { retainedNodeSkillIds } from "@/lib/capabilities/package-skill-tokens";
 import {
   materializePackageSessionSkills,
@@ -77,6 +85,7 @@ import {
   admitFacadeServer,
   deriveSessionEnforcementProfile,
   foldEnforcementProfileIntoDigest,
+  intersectSessionGuards,
 } from "@/lib/flows/enforcement-profile";
 import { loadProjectMcpBindings } from "@/lib/mcp/binding-service";
 import {
@@ -181,6 +190,11 @@ export async function materializeNodeCapabilities(
   db: Db,
   logger: pino.Logger,
   checkDiagnostics: () => Promise<SupervisorDiagnosticsStatus>,
+  session: {
+    runner: RunnerSnapshot;
+    isResume: boolean;
+    ensureExecution: () => Promise<AgentExecution>;
+  },
 ): Promise<MaterializedNodeCapabilities | undefined> {
   if (isCompanyFlowRun(loaded)) {
     const addressedCompany = isAddressedCompanyFlow(loaded);
@@ -292,7 +306,12 @@ export async function materializeNodeCapabilities(
   // back to getDb(), which would query a different connection.
   const mcpBindings = await loadProjectMcpBindings(loaded.run.projectId, db);
 
-  const required = normalizeNodeMcps(settings?.mcps).required;
+  const bound = delivery?.bindings[node.id];
+  const authority = bound ? await retainedFlowSessionAuthority(db, bound) : undefined;
+  const required = [...new Set([
+    ...normalizeNodeMcps(settings?.mcps).required,
+    ...(authority?.packageMcpRefs ?? []),
+  ])];
   const current =
     scoped && delivery && loaded.run.resolvedCapabilitySet
       ? await resolveCurrentPackageSessionCatalog(db, {
@@ -311,6 +330,17 @@ export async function materializeNodeCapabilities(
       { nodeId: node.id, refs: current.withheld },
       "Optional MCP targets are unavailable under their captured identity",
     );
+  if (bound && authority && current && scoped) {
+    const retained = {
+      ...authority,
+      agentId: bound.agentId,
+      packageInstallId: bound.installId,
+      projectId: loaded.run.projectId,
+      effectiveExternalMcps: session.isResume ? scoped.mcps : current.mcps,
+    };
+    await assertCurrentAgentGrants(db, retained);
+    await assertRetainedAgentSkillPins(db, retained);
+  }
   const profile = resolveCapabilityProfile({
     projectId: loaded.run.projectId,
     executorAgent: agent,
@@ -392,11 +422,50 @@ export async function materializeNodeCapabilities(
   // node settings filtered to strict + enforceable tools/mcps. The mcps allow-set
   // is the resolved (exec-trust-gated + overlaid) server namespaces. A strict tools
   // class with no declared allow-set throws CONFIG here (never enforce-nothing).
-  const enforcementProfile = deriveSessionEnforcementProfile({
+  const mcpServerNames = mcpServers.map((s) => s.name);
+  const nodeGuard = deriveSessionEnforcementProfile({
     settings,
     agent,
-    mcpServerNames: mcpServers.map((s) => s.name),
+    mcpServerNames,
   });
+  const flowSessionSlotName = sessionNameForPackageNode(
+    delivery,
+    node.id,
+    node.session ?? "default",
+  );
+  const requiredIsolationSlot =
+    loaded.run.isolationCaptureVersion === 1
+      ? (loaded.run.isolationDecisions?.slots.find(
+          (slot) =>
+            slot.required &&
+            (slot.slot === flowSessionSlotName ||
+              slot.slot === (node.session ?? "default")),
+        ) ??
+        loaded.run.isolationDecisions?.slots.find((slot) => slot.required))
+      : undefined;
+  const personaGuard = bound && authority &&
+    (authority.toolAuthorityOverride || authority.nativeSubagentPolicy === "forbidden")
+    ? await resolveAgentSessionGuard({
+        projectId: loaded.run.projectId,
+        agentId: bound.agentId,
+        hostId: (await session.ensureExecution()).client.host.id,
+        runner: session.runner,
+        isResume: session.isResume,
+        mode: requiredIsolationSlot ? "isolated" : "native",
+        isolationPolicyCeiling: requiredIsolationSlot
+          ? {
+              toolIds: requiredIsolationSlot.policy.toolIds,
+              mcpIds: requiredIsolationSlot.policy.mcpIds,
+            }
+          : null,
+        nativeSubagentPolicy: authority.nativeSubagentPolicy,
+        toolAuthorityOverride: authority.toolAuthorityOverride,
+        effectiveExternalMcps: bound.mcpRefs,
+        platformFacadeEnabled: false,
+        checkDiagnostics,
+      })
+    : undefined;
+  const enforcementProfile = intersectSessionGuards(nodeGuard, personaGuard, mcpServerNames);
 
   const nativePolicy =
     addressed && agent === "claude"
@@ -677,6 +746,7 @@ export type PrepareNodeCapabilitiesAndEnforcementResult =
 export async function prepareNodeCapabilitiesAndEnforcement(args: {
   node: CompiledNode;
   loaded: LoadedRun;
+  isResume: boolean;
   nodeAttemptId: string;
   completedAction: NodeAttempt["actionCompletion"];
   nodeExecutor: RunnerExecutor;
@@ -840,6 +910,7 @@ export async function prepareNodeCapabilitiesAndEnforcement(args: {
         log2,
         async () =>
           (await ensureExecution()).admin.diagnostics({ refresh: true }),
+        { runner: nodeRunnerSnapshot, isResume: args.isResume, ensureExecution },
       );
       if (isCompanyFlowRun(loaded) && !addressedCompany)
         await witnessCompanyFlowMaterialization(db, runId);

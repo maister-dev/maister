@@ -29,6 +29,7 @@ import {
   assertScratchLessonWitnessSource,
   isScratchLessonWitness,
 } from "./lesson-source-authority";
+import { assertPromotionSources } from "./promotion-source-authority";
 import { bindWorkspaceLinks } from "./knowledge-workspace-links";
 import { authorizeKnowledge, knowledgeOwner } from "./knowledge-access";
 import {
@@ -1239,6 +1240,13 @@ export async function reviewKnowledgeProposal(
       );
 
       await authorizeKnowledge(tx, input.principal, owner, "knowledge:read");
+      await assertPromotionSources(
+        tx,
+        "knowledge_add",
+        input.proposalId,
+        authority.actor.kind === "user" ? authority.actor.id : null,
+        proposal.source_restrictions,
+      );
       if (proposal.status !== "pending") {
         const access = await authorizeSourceRestrictions(
           tx,

@@ -378,6 +378,7 @@ definitions:
         minItems: 1
         maxItems: 1
       workspaceGitRecovery: { type: integer, enum: [1], description: "Supports claim-bound workspace.git.recovery.v1 on the addressed host." }
+      workspaceBranchUpdate: { type: integer, enum: [1], description: "Supports verified existing-branch update workspace.retained.branch-update.v1 (ADR-257)." }
       workspaceOutputVerification: { type: integer, enum: [1], description: "Supports host-authoritative session.output-verification.v1 (ADR-252)." }
       workspaceSyncResolver:
         type: integer
@@ -397,14 +398,14 @@ definitions:
       generation: *a1
       base: { $ref: "#/definitions/GitObjectId" }
       checkpointId: { type: string, format: uuid }
-      fingerprint: { enum: [review, restart, current] }
+      fingerprint: { enum: [review, restart, current, writable] }
     not: { required: [base, checkpointId] }
     allOf:
       - if: { required: [fingerprint], properties: { fingerprint: {const: review} } }
         then: { required: [base] }
       - if: { required: [fingerprint], properties: { fingerprint: {const: restart} } }
         then: { required: [checkpointId] }
-      - if: { required: [fingerprint], properties: { fingerprint: {const: current} } }
+      - if: { required: [fingerprint], properties: { fingerprint: {enum: [current, writable]} } }
         then: { not: { anyOf: [{required: [base]}, {required: [checkpointId]}] } }
   WorkspaceChangeSummary:
     type: object
@@ -417,6 +418,9 @@ definitions:
       baseCommit: { $ref: "#/definitions/GitObjectId" }
       checkpointId: { type: string, format: uuid }
       sha256: { $ref: "#/definitions/Digest" }
+      writableFingerprintVersion:
+        const: 1
+        description: Returned by current when the host supports a separate writable read.
       files: { $ref: "#/definitions/WorkspaceGitReview/properties/files" }
       restart:
         type: object
@@ -425,8 +429,18 @@ definitions:
         properties:
           checkpointHead: { $ref: "#/definitions/GitObjectId" }
           head: { $ref: "#/definitions/GitObjectId" }
+          headRef:
+            type: string
+            maxLength: 1024
+            pattern: '^(?:HEAD|refs/heads/[^\s\x00]+)$'
+            description: Symbolic branch or HEAD for a detached checkout. Older hosts can omit this field. Missing identity permits recording an assigned answer and blocks writable Resume.
           tree: { $ref: "#/definitions/GitObjectId" }
           indexDigest: { $ref: "#/definitions/Digest" }
+          nestedDigest:
+            anyOf: [{ $ref: "#/definitions/Digest" }, { type: "null" }]
+            description: Legacy nested-only fingerprint. Insufficient for writable Resume.
+          writableDigest:
+            $ref: "#/definitions/Digest"
   ReviewFingerprintQuery:
     type: object
     additionalProperties: false
@@ -588,23 +602,39 @@ definitions:
         anyOf:
           - { type: string, minLength: 1, maxLength: 512 }
           - { type: "null" }
+  RetainedArchiveRef:
+    type: string
+    pattern: '^refs/maister/retained-archives/ws_[0-9a-f]{32}/[1-9][0-9]{0,15}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    description: Private preservation ref bound to the released workspace, generation and preservation command on the same host.
   SourceQuery:
     type: object
     additionalProperties: false
     required: [ repositoryId, ref ]
     properties:
       repositoryId: *a3
-      ref: { $ref: "#/definitions/GitRef" }
+      ref: &sourceOrArchiveRef
+        oneOf:
+          - { $ref: "#/definitions/GitRef" }
+          - { $ref: "#/definitions/RetainedArchiveRef" }
       pinnedCommit: { type: string, pattern: '^[0-9a-fA-F]{7,64}$' }
+    allOf: &requireArchivePin
+      - if:
+          properties:
+            ref: { $ref: "#/definitions/RetainedArchiveRef" }
+        then:
+          required: [ pinnedCommit ]
+          properties:
+            pinnedCommit: *a4
   SourceRevision:
     type: object
     additionalProperties: false
     required: [ repositoryId, ref, commit ]
     properties:
       repositoryId: *a3
-      ref: { $ref: "#/definitions/GitRef" }
+      ref: *sourceOrArchiveRef
       commit: *a4
       pinnedCommit: *a4
+    allOf: *requireArchivePin
   GitWorktree:
     type: object
     additionalProperties: false
@@ -615,6 +645,7 @@ definitions:
       repositoryId: *a3
       commit: *a4
       inputDigest: &a6 { $ref: "#/definitions/Digest" }
+      retainedRef: { $ref: "#/definitions/RetainedArchiveRef" }
       branch:
         type: object
         additionalProperties: false
@@ -623,7 +654,7 @@ definitions:
           ref: { type: string, pattern: "^refs/heads/maister-op/[A-Za-z0-9._-]{1,128}$" }
           exclusive: { const: true }
     allOf:
-      - if: { required: [ branch ] }
+      - if: { anyOf: [ { required: [ branch ] }, { required: [ retainedRef ] } ] }
         then:
           properties:
             mode: { const: ownWorktree }
@@ -989,7 +1020,50 @@ definitions:
           title: { type: string, minLength: 1, maxLength: 256 }
           body: { type: string, maxLength: 32768 }
           draft: { type: boolean }
+      updateExisting:
+        type: object
+        additionalProperties: false
+        description: |
+          ADR-257 update-existing-only push under workspace.retained.branch-update.v1.
+          The prior head leases the destination. The separate baseRef and baseCommit
+          pair binds the reviewed integration branch, which must differ from the
+          destination and agree with any linked PR base. A new effect requires
+          both fields. An older command without the pair can reconcile an observed
+          push but cannot authorize another one.
+        required: [mode, predecessorRunId, expectedPriorHead]
+        dependencies:
+          baseRef: [baseCommit]
+          baseCommit: [baseRef]
+        properties:
+          mode:
+            enum: [existing_only]
+          predecessorRunId: *a3
+          expectedPriorHead: { $ref: "#/definitions/GitObjectId" }
+          baseRef: { $ref: "#/definitions/GitRef" }
+          baseCommit: { $ref: "#/definitions/GitObjectId" }
+          pullRequest:
+            type: object
+            additionalProperties: false
+            required: [number, url, baseRef]
+            properties:
+              number: *stageCPrNumber
+              url: &stageCExistingPrUrl
+                type: string
+                format: uri
+                maxLength: 2048
+                pattern: '^https://[^/?#@]+/(?:[^?#]*/)?[1-9][0-9]*$'
+                description: Canonical credential-free HTTPS URL with no query or fragment. The final path segment must equal the decimal PR number.
+              baseRef: { $ref: "#/definitions/GitRef" }
     allOf:
+      - if: { required: [updateExisting] }
+        then:
+          properties:
+            publication: { enum: [push] }
+            integration: false
+            pullRequest: false
+            expected:
+              properties:
+                priorTarget: { $ref: "#/definitions/GitObjectId" }
       - if: { required: [integration] }
         then:
           properties:
@@ -1167,7 +1241,7 @@ definitions:
       generation: *a1
       head: *a4
       priorTarget: *a7
-      observedTarget: *a7
+      observedTarget: *a4
   SyncResult:
     type: object
     additionalProperties: false
@@ -1742,6 +1816,25 @@ definitions:
       publication:
         enum: [ push, promote ]
       git: { $ref: "#/definitions/GitResult" }
+  UpdatedPullRequest:
+    type: object
+    additionalProperties: false
+    description: Only for an updateExisting push that named this exact open PR. Match the original number and URL, priorTarget and requested head. The observed target must equal that head.
+    required: [publication, git, pullRequest]
+    properties:
+      publication: { const: push }
+      git:
+        allOf:
+          - { $ref: "#/definitions/GitResult" }
+          - properties: { priorTarget: *a4 }
+      pullRequest:
+        type: object
+        additionalProperties: false
+        required: [url, number, reused]
+        properties:
+          url: *stageCExistingPrUrl
+          number: *stageCPrNumber
+          reused: { const: true }
   OpenedPullRequest:
     type: object
     additionalProperties: false
@@ -1761,6 +1854,7 @@ definitions:
   PublicationResult:
     oneOf:
       - { $ref: "#/definitions/PublishedRef" }
+      - { $ref: "#/definitions/UpdatedPullRequest" }
       - { $ref: "#/definitions/OpenedPullRequest" }
   RuntimeObjectRangeMetadata:
     type: object

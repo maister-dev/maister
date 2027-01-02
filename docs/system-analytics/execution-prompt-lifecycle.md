@@ -1973,6 +1973,10 @@ Invariants and their enforcement:
 (This document is at the 12-bullet Expectations cap, so these invariants live
 here rather than as new `PRM` ids.)
 
+### Private project agent conversations
+
+The private generation has one session create and one initial prompt under the launch assignment. Use ordinal zero and a locked incarnation. Reject input, steering, ordinary continuation and missing owners before delivery. Retain command receipts under the original host epoch for recovery. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-258](../decisions/adr-258.md).
+
 ## Expectations
 
 - **PRM-01:** `session.prompt` is accepted only after the host durably records its Stage A receipt and accepted event, and is admitted against an incarnation in `ADMISSIBLE_PROMPT_INCARNATION_STATES` (`created | active`) that `applyCreateAck` wrote in the ACK transaction — never by waiting for lifecycle projection (Implemented, 2026-09-23; `prompt-admission-incarnation.integration.test.ts`).

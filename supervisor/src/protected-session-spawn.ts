@@ -14,6 +14,7 @@ import {
 import { isSupervisorError, SupervisorError } from "./types";
 
 type ProtectedSpawnAddress = Readonly<{
+  driver?: IsolationProcessScope["driver"];
   state: HostState;
   target: IsolationTarget;
   sessionId: string;
@@ -62,7 +63,7 @@ export function assertProtectedSpawnOwner(
     !scope ||
     scope.phase !== phase ||
     scope.owner_kind !== "acp_session" ||
-    scope.driver !== "darwin_seatbelt" ||
+    scope.driver !== (address.driver ?? "darwin_seatbelt") ||
     scope.run_id !== runId ||
     scope.assignment_id !== assignmentId ||
     scope.epoch !== epoch ||
@@ -210,10 +211,23 @@ export async function rejectProtectedSpawn(input: {
     } finally {
       clearTimeout(timer);
     }
+    let disposeTimer: ReturnType<typeof setTimeout> | undefined;
+
     try {
-      await transport.dispose();
+      await Promise.race([
+        transport.dispose(),
+        new Promise<never>((_resolve, reject) => {
+          disposeTimer = setTimeout(
+            () => reject(new Error("Protected spawn dispose timed out")),
+            Math.max(1, input.killGraceMs),
+          );
+          disposeTimer.unref();
+        }),
+      ]);
     } catch (error) {
       failures.push(error);
+    } finally {
+      clearTimeout(disposeTimer);
     }
   }
   let current: IsolationProcessScope | null = null;

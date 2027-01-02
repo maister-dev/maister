@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import {
   afterAll,
@@ -29,7 +28,7 @@ import {
 
 let testDatabase: StartedPostgresTestDb;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 let projectId: string;
 
 vi.mock("@/lib/db/client", async (importOriginal) => {

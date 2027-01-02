@@ -15,7 +15,10 @@ polling (that is [PR lifecycle tracking](../decisions.md#adr-140-pr-lifecycle-tr
 ADR-140) beyond consuming the
 conflict signal, and it explicitly excludes scratch runs, shared-tree runs
 (`runs.workspace_mode='shared'`), experiment members, and orchestrator children
-(`parent_run_id` set) in v1.
+(`parent_run_id` set) in v1. Direct-agent task runs (`ADR-255` P7, Implemented)
+preserve `promotion_hold` across every unattended delivery lane, enforce live
+`projects.delivery_policy_restrictions` before publication, and keep automated
+merge integration disabled.
 
 ## Domain entities
 

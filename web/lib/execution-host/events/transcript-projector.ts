@@ -11,6 +11,8 @@ import { performance } from "node:perf_hooks";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { recordMemoryConsultation } from "@/lib/agent-memory-vault/consultation";
+
 import {
   acpContextUpdateType,
   clipCompactionText,
@@ -86,6 +88,7 @@ async function projectSingleWithUnstorableMapping(
 
 export const canonicalTranscriptProjector: ExecutionEventProjector = {
   consumerName: CANONICAL_PROJECTION_CONSUMERS.transcript,
+  sharedRunOnly: true,
   prepare: prepareTranscriptContent,
   afterCommit(events) {
     const relevant = events.find((event) => {
@@ -339,7 +342,7 @@ export async function projectTranscriptEvent(
 ): Promise<boolean> {
   if (!isTranscriptRelevantEvent(event)) return false;
   const [run] = await tx
-    .select({ kind: runs.runKind })
+    .select({ kind: runs.runKind, conversation: runs.agentConversationId })
     .from(runs)
     .where(eq(runs.id, event.runId))
     .limit(1);
@@ -349,7 +352,12 @@ export async function projectTranscriptEvent(
   // ADR-185 / ADR-229: a librarian or space_librarian transcript belongs to
   // its conversation (`librarian_messages` / `space_discussion_messages`), not
   // `run_messages`.
-  if (run.kind === "librarian" || run.kind === "space_librarian") return false;
+  if (
+    run.conversation !== null ||
+    run.kind === "librarian" ||
+    run.kind === "space_librarian"
+  )
+    return false;
   if (
     (event.eventType === "session.exited" ||
       event.eventType === "session.crashed") &&
@@ -557,6 +565,7 @@ export async function projectTranscriptEvent(
       break;
     }
     case "tool_update": {
+      if (run.kind === "agent") await recordMemoryConsultation(tx, event);
       const key = createHash("sha256").update(update.toolCallId).digest("hex");
       const [existing] = await tx
         .select({ sequence: runMessages.sequence })
@@ -675,7 +684,8 @@ type PlannedTranscriptBatch = {
 };
 
 function isTranscriptRelevantEvent(event: ExecutionEvent): boolean {
-  if (isPrunedContextEvent(event) || isCreateRejectionEvent(event)) return false;
+  if (isPrunedContextEvent(event) || isCreateRejectionEvent(event))
+    return false;
 
   return (
     event.eventType === "session.update" ||
@@ -1240,7 +1250,7 @@ async function projectTranscriptBatch(
 
   const runId = firstRelevant.runId;
   const [run] = await tx
-    .select({ kind: runs.runKind })
+    .select({ kind: runs.runKind, conversation: runs.agentConversationId })
     .from(runs)
     .where(eq(runs.id, runId))
     .limit(1);
@@ -1249,7 +1259,11 @@ async function projectTranscriptBatch(
     onProgress(firstRelevant);
     throw new ExecutionEventProjectionError("transcript run is missing", true);
   }
-  if (run.kind === "librarian" || run.kind === "space_librarian") {
+  if (
+    run.conversation !== null ||
+    run.kind === "librarian" ||
+    run.kind === "space_librarian"
+  ) {
     onProgress(events[events.length - 1]!);
 
     return events.length;
@@ -1309,9 +1323,14 @@ async function projectTranscriptBatch(
   }
 
   try {
-    const sqlWrites = await tx.transaction((sp) =>
-      applyPlannedTranscriptOps(sp, runId, plan.ops),
-    );
+    const sqlWrites = await tx.transaction(async (sp) => {
+      // Verify the original, uncoalesced tool replies in the same savepoint.
+      if (run.kind === "agent") {
+        for (const event of events) await recordMemoryConsultation(sp, event);
+      }
+
+      return applyPlannedTranscriptOps(sp, runId, plan.ops);
+    });
 
     onProgress(events[events.length - 1]!);
     logger.debug(

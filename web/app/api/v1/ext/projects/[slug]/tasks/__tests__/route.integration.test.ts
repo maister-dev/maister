@@ -23,6 +23,16 @@ import {
 } from "@/test-support/pg-container";
 
 const schema = schemaModule as unknown as Record<string, any>;
+const featureStatement = {
+  context: "Existing project",
+  goal: "Ship the feature",
+  acceptance: ["Tests pass"],
+  constraints: [],
+  outOfScope: [],
+  links: [],
+  openQuestions: [],
+};
+
 const auditMockState = vi.hoisted(() => ({
   failSuccessScopes: new Set<string>(),
 }));
@@ -419,6 +429,15 @@ describe("POST /api/v1/ext/projects/[slug]/tasks", () => {
       await import("@/app/api/v1/ext/projects/[slug]/tasks/creation-preview/route");
     const params = Promise.resolve({ slug });
 
+    for (const handler of [POST, preview]) {
+      const req = makeRequest("POST", { title: body.title, statement: featureStatement });
+      req.headers.set("authorization", `Bearer ${token.secret}`);
+      const refusal = await handler(req, { params });
+
+      expect(refusal.status).toBe(422);
+      expect(await refusal.json()).toMatchObject({ code: "CONFIG", message: expect.stringMatching(/prompt/) });
+    }
+
     expect(await (await preview(request(), { params })).json()).toEqual({
       mayTrigger: "yes",
       visibleRules: ["eligible"],
@@ -514,15 +533,7 @@ describe("POST /api/v1/ext/projects/[slug]/tasks", () => {
     );
     const body = {
       title: "Ship the feature",
-      statement: {
-        context: "Existing project",
-        goal: "Ship the feature",
-        acceptance: ["Tests pass"],
-        constraints: [],
-        outOfScope: [],
-        links: [],
-        openQuestions: [],
-      },
+      statement: featureStatement,
     };
     const request = () => {
       const req = makeRequest("POST", body);
@@ -725,6 +736,16 @@ describe("POST /api/v1/ext/projects/[slug]/tasks", () => {
     const triageParams = {
       params: Promise.resolve({ slug, taskId: configuredBody.taskId }),
     };
+    // An oversized first request cannot spend the valid retry key.
+    const tooLarge = await sendToTriage(new NextRequest("http://localhost/send-to-triage", {
+      method: "POST",
+      headers: triageRequest().headers,
+      body: JSON.stringify({ launchIntent: "x".repeat(4096) }),
+    }), triageParams);
+
+    expect(tooLarge.status).toBe(413);
+    expect(await tooLarge.json()).toMatchObject({ code: "CONFIG", details: { reason: "json_body_too_large" } });
+
     const sent = await sendToTriage(triageRequest(), triageParams);
     const sentBody = await sent.json();
     const sentAgain = await sendToTriage(triageRequest(), triageParams);

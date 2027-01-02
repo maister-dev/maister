@@ -9,7 +9,7 @@ BEGIN
     SELECT DISTINCT r.project_id, r.company_id,
       CASE WHEN TG_ARGV[0] = 'activity' THEN r.id END AS run_id
     FROM runs r
-    WHERE r.id IN (OLD.run_id, NEW.run_id)
+    WHERE r.id IN (OLD.run_id, NEW.run_id) AND r.agent_conversation_id IS NULL
       AND (TG_ARGV[0] <> 'activity' OR r.status IN
         ('Running','NeedsInput','NeedsInputIdle','Review','Crashed','HumanWorking','WaitingOnChildren','Waiting','Failed'))
   LOOP

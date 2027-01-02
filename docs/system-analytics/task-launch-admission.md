@@ -103,7 +103,7 @@ Restart validation reconstructs that source through a closed registry.
 
 | Source                                                           | Durable operation identity and additional authority                                                                            | Capacity policy                                                                                                                           |
 | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| Qualified task drain                                             | Task's current accepted assessment and independent automatic arm                                                               | Global Flow cap, manual reserve and per-project automatic share                                                                           |
+| Qualified task drain                                             | The scheduler keys a qualified automatic launch by `qualification:<id>:target:<targetRevision>:attempt:<attemptNumber>:arm:<epochMilliseconds>`. [Automatic routing](direct-agent-routing-automation.md) defines replay, direct-agent opt-in, attachment-derived runner selection and synchronous pre-`pending_source` readiness checks. | Global pool cap (`flow` or `agent`), Flow-only manual reserve, shared Flow+Agent per-project `maxInFlightAuto` (stamping `queue_admitted_at` without setting `runs.launch_mode='auto'`), and per-attachment concurrency cap |
 | Scheduler job, recurring run schedule, one-time scheduled launch | Stored job attempt or schedule fire; source revision/policy; original fixed allocation where present                           | Existing global delivery cap and source limits; these explicit scheduled operations do not consume the task-drain reserve/share allowance |
 | Evaluation participant                                           | Stored study/batch/item and pinned recipe, runner and form inputs                                                              | Global delivery cap and evaluation limits; current qualification is still required for a task-bound new root                              |
 | Agent trigger                                                    | Current registered definition, attachment, declared mechanical trigger and durable trigger reservation where required          | Global pool cap and the agent's technical/workspace protections                                                                           |
@@ -229,10 +229,19 @@ reservation lane. It requires the same active-session and project/policy grants,
 plus the existing explicit relaunch eligibility. An ordinary Launch, token flag,
 or repeated click cannot select that lane. It changes duplicate policy only;
 capacity, technical gates and immutable execution input remain mandatory.
+A concurrent primary Flow receives a new numbered attempt at binding.
+Both launch protocols include it in current-attempt selection. Earlier
+attempts can finish independently but cannot resolve the newer attempt.
 
-Intent reservation is not execution capacity. A held intent retains task reservation but consumes no slot. Automatic intents retain reserve/per-project/retry/qualification policy even when ordered in C1; ordering never changes authority. Counters include token-owned preparation reservations exactly once until run handoff. Existing root/child/pool limits remain enforced.
+A held intent reserves the task without consuming an execution slot. Counters
+include token-owned preparation reservations exactly once until Run handoff.
+Existing root, child and pool limits remain enforced.
 
-Accepted requests join C1 using live task priority and immutable acceptance time.
+Accepted requests use live task priority and immutable acceptance time.
+Manual and source-owned requests join C1. Automatic task drain in both pools
+joins C2 and keeps its reserve, project share, retry and qualification checks.
+An explicit `serverExecution` source retains its own policy. The
+[task queue](task-queue.md) owns pause, priority and idle continuation rules.
 Capacity and origin quota eligibility are applied before the bounded candidate
 page; an ineligible automatic prefix cannot hide manual headroom. An expired
 preparation reservation remains eligible for reconciliation even when the pool
@@ -508,6 +517,17 @@ reason. An ineligible saved default is held for correction. Save the
 requested ID, effective ID and provenance on first acceptance. Include an
 explicit ID in the request digest. Exact replay under current read authority
 uses the saved selection and receipt even if preview or defaults changed.
+An accepted helper request remains replayable after attachment disablement.
+A new submission must still pass the current eligibility checks.
+
+For an older browser entry with a pending cancellation or replacement,
+the client requests the original receipt with `roleForTaskId`. The authorized
+status response identifies the matching ordinary request in
+`X-Maister-Launch-Role`, even after the request terminates. Only the owning
+dialog can retry the saved key and body. An unresolved role keeps retry
+unavailable. A version conflict requires a new decision using the refreshed
+version. Compatible edits are retained for the same request.
+
 A different explicit ID under the same key returns 409. Launch, force,
 concurrent and replacement flows use the same selection and preview rules.
 Replacement uses a new intent key and requires quiescence of any prior owner.
@@ -595,10 +615,14 @@ payloads or a different live reservation produce a typed conflict.
 Queued task editing shares the reservation lock, then locks bound runs, intents
 and the task. Its hold and edit commit together. Semantic input and saved settings
 are compared independently of priority/status and qualification counters. An edit
-holds an undispatched request with `launch_input_changed`, `launch_settings_changed`
-or `queue_paused`, preserves its original snapshot, and emits no source content.
+holds an undispatched request with the first applicable reason in this order
+of precedence — `queue_paused`, `launch_input_changed`, `launch_settings_changed`,
+then `launch_task_held` for a manual triage hold. It preserves the original
+snapshot and emits no source content.
 A held reservation continues to occupy the ordinary task slot until the user
 cancels or explicitly replaces it. Dispatched runs retain their frozen request.
+For a dispatched intent without a role witness, the locked bound Run determines
+primary ownership. A historical helper Run does not block ordinary edits.
 
 The session HTTP cancellation and replacement adapters enforce the same origin,
 opaque principal and live grants as acceptance. Run recovery, individual retry
@@ -834,3 +858,7 @@ covers these unbound obligations and receipts. There is no new queue or table.
 ## Product workspace (Implemented)
 
 The Product overview admits no work. It opens the protected intent receipt until reservation binds a Run. Reservation changes the destination to that Run under current authority. See the [Product workspace contract](product-workspace.md).
+
+## Direct task assignment (Implemented)
+
+Exclusive project-agent execution targets, server-derived primary witnesses, `maister.direct_task_assignment_writer = 'v1'`, reopened-`Review` reservations, and atomic predecessor-to-successor transfers are owned by [Direct task assignment](direct-task-assignment.md) ([ADR-255](../decisions/adr-255.md)) and [Direct agent continuation](direct-agent-continuation.md).

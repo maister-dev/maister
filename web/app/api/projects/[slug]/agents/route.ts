@@ -1,6 +1,8 @@
 import "server-only";
 
 import { eq } from "drizzle-orm";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
@@ -8,6 +10,7 @@ import {
   agentsErrorResponse,
   projectAgentSummary,
 } from "@/lib/agents/admin-shared";
+import { agentRouteWhenSchema } from "@/lib/agents/definition";
 import {
   bindingReviewSchema,
   readBindingImpact,
@@ -21,6 +24,16 @@ import {
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import {
+  agentSelectedSkillPinsSchema,
+  agentToolAuthorityOverrideSchema,
+  nativeSubagentPolicySchema,
+} from "@/lib/agents/capability-controls-schema";
+import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
+import {
+  agentMaxConcurrentRunsSchema,
+  agentTaskParticipationSchema,
+} from "@/lib/tasks/execution-target-schema";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { projects } = schemaModule as unknown as Record<string, any>;
@@ -36,6 +49,15 @@ const postBodySchema = z
     review: bindingReviewSchema,
     enabled: z.boolean().optional(),
     runnerOverrideId: z.string().min(1).max(128).nullable().optional(),
+    taskParticipation: agentTaskParticipationSchema.optional(),
+    maxConcurrentRuns: agentMaxConcurrentRunsSchema.optional(),
+    routeWhenOverride: agentRouteWhenSchema.nullable().optional(),
+    selectedSkillPins: agentSelectedSkillPinsSchema.nullable().optional(),
+    toolAuthorityOverride: agentToolAuthorityOverrideSchema
+      .nullable()
+      .optional(),
+    nativeSubagentPolicy: nativeSubagentPolicySchema.optional(),
+    deliveryPolicyOverride: deliveryPolicyOverrideSchema.nullable().optional(),
   })
   .strict();
 
@@ -65,9 +87,12 @@ export async function GET(
     const project = await resolveProject(slug);
 
     await requireProjectRole(project.id, "member");
-    await requireProjectAction(project.id, "readRepoFiles");
+    const { user } = await requireProjectAction(project.id, "readRepoFiles");
 
-    const view = await reviewedProjectAgents(project.id);
+    const view = await reviewedProjectAgents(project.id, {
+      userId: user.id,
+      canReadRepoFiles: true,
+    });
 
     return NextResponse.json({
       attached: view.attached.map((row) => ({
@@ -94,11 +119,13 @@ export async function POST(
   try {
     await requireActiveSession();
 
+    assertInteractiveLaunchOrigin(req);
+
     const project = await resolveProject(slug);
 
     await requireProjectAction(project.id, "editSettings");
 
-    const parsed = postBodySchema.safeParse(await req.json());
+    const parsed = postBodySchema.safeParse(await readBoundedJson(req, 1_048_576));
 
     if (!parsed.success) {
       throw new MaisterError(
@@ -115,6 +142,13 @@ export async function POST(
           review: parsed.data.review,
           enabled: parsed.data.enabled,
           runnerOverrideId: parsed.data.runnerOverrideId,
+          taskParticipation: parsed.data.taskParticipation,
+          maxConcurrentRuns: parsed.data.maxConcurrentRuns,
+          routeWhenOverride: parsed.data.routeWhenOverride,
+          selectedSkillPins: parsed.data.selectedSkillPins,
+          toolAuthorityOverride: parsed.data.toolAuthorityOverride,
+          nativeSubagentPolicy: parsed.data.nativeSubagentPolicy,
+          deliveryPolicyOverride: parsed.data.deliveryPolicyOverride,
         },
         tx,
       );

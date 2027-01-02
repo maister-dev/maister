@@ -13,10 +13,12 @@ import { canonicalCommandJson } from "../../../runtime/command-json";
 
 /** Keep role identity byte-compatible across launch and durable assignment snapshots. */
 export function agentDefinitionSha256(parsed: ParsedAgentDefinition): string {
-  const { taskQualification, ...legacyDefinition } = parsed;
-  const definition = taskQualification
-    ? { ...legacyDefinition, taskQualification }
-    : legacyDefinition;
+  const { taskQualification, routeWhen, ...legacyDefinition } = parsed;
+  const definition = {
+    ...legacyDefinition,
+    ...(taskQualification != null && { taskQualification }),
+    ...(routeWhen != null && { routeWhen }),
+  };
 
   return createHash("sha256")
     .update(canonicalCommandJson(definition))

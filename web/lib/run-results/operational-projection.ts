@@ -10,7 +10,7 @@ import type {
   OperationalTerminal,
   OperationalOutcome,
 } from "@/lib/run-results/operational-types";
-import type { AgentWorkspace } from "@/lib/db/schema";
+import type { AgentContinuationEpisode, AgentWorkspace } from "@/lib/db/schema";
 import type { RunResultContract } from "@/lib/run-results/types";
 
 import { and, eq, inArray, sql } from "drizzle-orm";
@@ -46,6 +46,48 @@ const log = pino({
 export type OperationalProjectionOptions = Readonly<{
   includeEvidence?: boolean;
 }>;
+
+const continuationColumns = {
+  assignmentEpoch: agentContinuationEpisodes.assignmentEpoch,
+  failure: agentContinuationEpisodes.failure,
+  observation: continuationObservation,
+};
+
+function projectContinuationAttention(
+  row: (Pick<AgentContinuationEpisode, "assignmentEpoch" | "failure"> & { observation: string }) | null,
+): OperationalOutcome["continuationAttention"] {
+  if (!row?.failure?.blockedReason) return undefined;
+  return {
+    assignmentEpoch: row.assignmentEpoch,
+    reason: row.failure.reason,
+    blockedReason: row.failure.blockedReason,
+    observation: row.observation,
+    integrityLimit: parseWorkspaceIntegrityLimit(row.failure.infrastructureFailure?.integrityLimit),
+  };
+}
+
+/** Expose only recovery details for a primary delivery Run, preserving its task result contract. */
+export async function loadPrimaryContinuationAttention(
+  db: Db,
+  runId: string,
+  recipient: KnowledgeRecipient,
+): Promise<OperationalOutcome["continuationAttention"]> {
+  return db.transaction(async (tx) => {
+    await authorizeRunsKnowledgeDisclosure(tx, recipient, [runId]);
+    const [row] = await tx.select(continuationColumns)
+      .from(agentContinuationEpisodes)
+      .innerJoin(runs, eq(runs.id, agentContinuationEpisodes.runId))
+      .where(and(
+        eq(runs.id, runId),
+        eq(runs.executionRole, "primary"),
+        eq(runs.agentKind, "code_delivery"),
+        eq(runs.status, "Running"),
+        eq(agentContinuationEpisodes.state, "attention"),
+      ));
+
+    return projectContinuationAttention(row);
+  });
+}
 
 /** Diagnostic plane: a failed operation never becomes an ordinary usable result. */
 export async function loadOperationalOutcome(
@@ -175,11 +217,7 @@ export async function inspectOperationalOutcomes(
           ))
         )
       )`,
-      continuation: {
-        assignmentEpoch: agentContinuationEpisodes.assignmentEpoch,
-        failure: agentContinuationEpisodes.failure,
-        observation: continuationObservation,
-      },
+      continuation: continuationColumns,
     })
     .from(runs)
     .leftJoin(
@@ -287,20 +325,9 @@ export async function inspectOperationalOutcomes(
       row.id,
       {
         ...outcome,
-        ...(row.continuation?.failure?.blockedReason
-          ? {
-              continuationAttention: {
-                assignmentEpoch: row.continuation.assignmentEpoch,
-                reason: row.continuation.failure.reason,
-                blockedReason: row.continuation.failure.blockedReason,
-                observation: row.continuation.observation,
-                integrityLimit: parseWorkspaceIntegrityLimit(
-                  row.continuation.failure.infrastructureFailure
-                    ?.integrityLimit,
-                ),
-              },
-            }
-          : {}),
+        ...(row.continuation?.failure?.blockedReason && {
+          continuationAttention: projectContinuationAttention(row.continuation),
+        }),
         referenceLinks:
           outcome.reportedResult?.references.flatMap((reference) => {
             const href =

@@ -3,19 +3,23 @@ import "server-only";
 import type { Db } from "./db";
 import type {
   PreparedPromptOwner,
+  PromptOwnerAdapter,
   PromptOwnerOutcome,
   PromptOwnerRegistry,
 } from "./prompt-owner-adapter";
 import type { ExecutionCommand, ExecutionEvent } from "@/lib/db/schema";
 
+import { eq } from "drizzle-orm";
+
 import { commandStreamLost } from "./events/stream-health";
-import { PromptOwnerSchema } from "./prompt-owner-contract";
+import { isConversationPromptOwner, PromptOwnerSchema } from "./prompt-owner-contract";
 import { readPromptOutput } from "./prompt-output";
 import {
   PromptOwnerDeferred,
   PromptOwnerInvariantError,
 } from "./prompt-owner-errors";
 
+import { runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 
 export {
@@ -45,6 +49,29 @@ export function assertTerminalEventConfirmed(
 ): void {
   if (command.terminalEventId === null && command.settledFrom === "host_span")
     throw new PromptOwnerDeferred("terminal_event_unconfirmed");
+}
+
+/** The Run marker decides authority before looking at caller-supplied adapters.
+ * Both successful and exhausted claims take the same private application path.
+ */
+export async function promptOwnerForCommand(
+  db: Db,
+  command: ExecutionCommand,
+  registry: PromptOwnerRegistry,
+): Promise<PromptOwnerAdapter | undefined> {
+  if (!command.ownerKind) return undefined;
+  const [run] = await db.select({ conversationId: runs.agentConversationId })
+    .from(runs).where(eq(runs.id, command.runId));
+
+  if (!run) return undefined;
+  if (run.conversationId !== null) {
+    const owner = PromptOwnerSchema.safeParse({ kind: command.ownerKind, ref: command.ownerRef });
+
+    if (!owner.success || !isConversationPromptOwner(owner.data, command.logicalOperationKey))
+      return undefined;
+  }
+
+  return registry.get(command.ownerKind);
 }
 
 /** ADR-167 D5 amendment: a turn settled from the host's span can reach its
@@ -87,7 +114,7 @@ export async function preparePromptOwner(input: {
 
   if (!parsed.success) throw new PromptOwnerInvariantError("owner_shape");
   const owner = parsed.data;
-  const adapter = input.registry.get(owner.kind);
+  const adapter = await promptOwnerForCommand(db, command, input.registry);
 
   if (!adapter) throw new PromptOwnerInvariantError("adapter_missing");
   let outputComplete = command.state !== "succeeded";

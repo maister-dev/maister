@@ -25,6 +25,7 @@ export type ClarificationQueryDb = Pick<ReturnType<typeof getDb>, "select">;
 
 export type TaskClarificationHistory = ClarificationHistoryRow & {
   sourceHitlRequestId: string | null;
+  activeQuestion?: boolean;
   originRunId: string | null;
   originAgentId: string | null;
   originKind: "agent_run" | "user";
@@ -37,6 +38,17 @@ export type TaskClarificationHistory = ClarificationHistoryRow & {
   status: "open" | "answered" | "cancelled" | "superseded";
   cancelReason: string | null;
   answerAttribution?: HumanAnswerAttribution | null;
+  chosenDisposition?: "resume" | "new_attempt" | "record_only" | null;
+  continuationOutcome?:
+    | "pending"
+    | "queued"
+    | "continued"
+    | "refused"
+    | "skipped"
+    | "terminal"
+    | null;
+  continuationReason?: string | null;
+  successorRunId?: string | null;
 };
 
 export type TaskClarificationProjection = {
@@ -57,6 +69,8 @@ export async function getTaskClarificationProjection(
         id: taskClarifications.id,
         seq: taskClarifications.seq,
         sourceHitlRequestId: taskClarifications.sourceHitlRequestId,
+        activeQuestion: sql<boolean>`coalesce(${hitlRequests.activationState} = 'active'
+          AND ${hitlRequests.respondedAt} IS NULL AND ${hitlRequests.supersededAt} IS NULL, false)`,
         originRunId: taskClarifications.originRunId,
         originAgentId: taskClarifications.originAgentId,
         originKind: taskClarifications.originKind,
@@ -74,10 +88,17 @@ export async function getTaskClarificationProjection(
         blocking: taskClarifications.blocking,
         status: taskClarifications.status,
         cancelReason: taskClarifications.cancelReason,
+        chosenDisposition: hitlRequests.chosenDisposition,
+        continuationOutcome: hitlRequests.continuationOutcome,
+        continuationReason: hitlRequests.continuationReason,
+        successorRunId: hitlRequests.successorRunId,
       })
       .from(taskClarifications)
       .leftJoin(hitlRequests, eq(hitlRequests.id, taskClarifications.sourceHitlRequestId))
-      .where(eq(taskClarifications.taskId, taskId))
+      .where(and(
+        eq(taskClarifications.taskId, taskId),
+        sql`(${hitlRequests.assignedQuestionVersion} IS NULL OR ${hitlRequests.activationState} = 'active')`,
+      ))
       .orderBy(asc(taskClarifications.seq), asc(taskClarifications.id)),
     db
       .select({

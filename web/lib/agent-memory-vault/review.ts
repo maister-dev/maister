@@ -1,12 +1,26 @@
 import "server-only";
 
+import { assertChangeOriginAvailable } from "@/lib/agent-conversations/change-origin";
+import { reviewedVaultPrincipalPrefix } from "@/lib/agent-memory-vault/reviewed-principal";
+
 import type { PendingVaultProposal } from "./proposals";
 import type { AgentMemoryRestriction } from "./types";
 import type { VaultAccess, VaultRevision } from "./store";
 import type { Db } from "@/lib/execution-host/db";
 
+import { createHash } from "node:crypto";
+
 import { and, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
+
+import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions";
+import {
+  agentMemoryProposalPayloads as payloads,
+  agentMemoryOperations as operations,
+  agentMemoryProposals as proposals,
+  agentMemoryRevisionPayloads as revisionPayloads,
+} from "@/lib/db/schema";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
@@ -14,21 +28,16 @@ import { lockVaultSources } from "./source-redaction-fence";
 import { parseAgentMemoryMutation } from "./commands";
 import { authorizeHumanInstallationVault } from "./installation-access";
 import { agentMemoryVaultLimits } from "./limits";
-import { authorizeRetainedProjectVault } from "./project-access";
+import {
+  authorizeRetainedProjectVault,
+  vaultReviewAttachmentPolicy,
+} from "./project-access";
 import { vaultOperationRevisions, vaultProposalBases } from "./proposals";
 import {
   applyVaultMutationInTransaction,
   lockVault,
   unavailableMemory,
 } from "./store";
-
-import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions";
-import {
-  agentMemoryProposalPayloads as payloads,
-  agentMemoryProposals as proposals,
-  agentMemoryRevisionPayloads as revisionPayloads,
-} from "@/lib/db/schema";
-import { isMaisterError, MaisterError } from "@/lib/errors";
 
 const log = pino({
   name: "agent-memory-review",
@@ -76,10 +85,13 @@ async function loadVaultReview(
       vault_id: string;
       binding_id: string | null;
       location_id: string | null;
+      reviewed_export: boolean;
     }>(sql`
     SELECT p.slug,v.agent_id,v.id AS vault_id,b.id AS binding_id,
+      starts_with(op.principal_key,${reviewedVaultPrincipalPrefix}) AS reviewed_export,
       CASE WHEN p.id IS NOT NULL THEN 'project:'||link.id ELSE 'installation:'||b.id END AS location_id
     FROM agent_memory_proposals proposal JOIN agent_memory_vaults v ON v.id=proposal.vault_id
+    JOIN agent_memory_operations op ON op.vault_id=v.id AND op.id=proposal.operation_id
     LEFT JOIN projects p ON p.id=v.project_id
     LEFT JOIN agent_project_links link ON link.project_id=v.project_id AND link.agent_id=v.agent_id
     LEFT JOIN company_specialist_bindings b ON b.company_id=v.company_id AND b.agent_id=v.agent_id AND b.detached_at IS NULL
@@ -131,6 +143,10 @@ async function loadVaultReview(
         and(
           eq(proposals.id, proposalId),
           eq(proposals.vaultId, owner.vault_id),
+          vaultReviewAttachmentPolicy(
+            sql`${proposals.operationId}`,
+            sql`${proposals.vaultId}`,
+          ),
         ),
       )
       .for(access === "review" ? "update" : "share");
@@ -142,6 +158,12 @@ async function loadVaultReview(
     )
       throw unavailableMemory();
 
+    if (owner.reviewed_export) {
+      await assertChangeOriginAvailable(tx, "vault", proposalId, {
+        required: true,
+        reviewerId: userId,
+      });
+    }
     const bases = await vaultProposalBases(
       tx,
       owner.vault_id,
@@ -232,8 +254,19 @@ export async function readVaultProposalCommand(
   proposal: PendingVaultProposal,
 ) {
   const [payload] = await tx
-    .select({ command: payloads.command })
+    .select({
+      command: payloads.command,
+      digest: operations.commandDigest,
+      principal: operations.principalKey,
+    })
     .from(payloads)
+    .innerJoin(
+      operations,
+      and(
+        eq(operations.vaultId, payloads.vaultId),
+        eq(operations.id, proposal.operationId),
+      ),
+    )
     .where(
       and(
         eq(payloads.vaultId, proposal.vaultId),
@@ -241,7 +274,14 @@ export async function readVaultProposalCommand(
       ),
     );
 
-  if (!payload) throw unavailableMemory();
+  if (
+    !payload ||
+    (payload.principal.startsWith(reviewedVaultPrincipalPrefix) &&
+      createHash("sha256")
+        .update(canonicalCommandJson(payload.command))
+        .digest("hex") !== payload.digest)
+  )
+    throw unavailableMemory();
 
   return parseAgentMemoryMutation(payload.command);
 }

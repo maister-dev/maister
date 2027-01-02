@@ -76,4 +76,32 @@ describe("promotion operation", () => {
 
     expect(aiOff).not.toHaveProperty("autoFinalize");
   });
+
+  it("R03: binds existing-branch confirmation to both the target and the source", () => {
+    const continuation = {
+      predecessorRunId: "run-pred",
+      remote: "origin",
+      remoteBranch: "feat/original",
+      expectedPriorHead: "a".repeat(40),
+      expectedPrNumber: 42,
+    };
+
+    const reviewedSource = {
+      head: "b".repeat(40),
+      fingerprint: "sha256:abc",
+    };
+
+    expect(
+      buildPromotionRequestBody({
+        ...input,
+        mode: "pull_request",
+        continuation,
+        reviewedSource,
+      }),
+    ).toMatchObject({
+      reviewedTargetCommit: "target-tip",
+      confirmExistingBranchUpdate: continuation,
+      reviewedSource,
+    });
+  });
 });

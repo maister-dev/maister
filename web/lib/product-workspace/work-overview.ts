@@ -39,6 +39,7 @@ import {
 import { buildFlightProgress } from "@/lib/queries/board-progress";
 import { scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
 import { assertTaskLaunchReadAuthority } from "@/lib/tasks/launch-authority";
+import { hasNewerPrimaryRunSql } from "@/lib/tasks/primary-execution";
 
 const log = pino({
   name: "product-work-overview",
@@ -201,10 +202,7 @@ export async function loadProductWorkOverviewForProjects(
         "Review",
         "Crashed",
       ]),
-    )} AND (${runs.status} <> 'Crashed' OR NOT EXISTS (
-      SELECT 1 FROM runs newer WHERE newer.task_id = ${runs.taskId}
-        AND (newer.started_at, newer.id) > (${runs.startedAt}, ${runs.id})
-    ))`),
+    )} AND ${runs.executionRole} IS DISTINCT FROM 'auxiliary' AND (${runs.status} <> 'Crashed' OR NOT ${hasNewerPrimaryRunSql()})`),
     queryBatchRuns(eq(runs.status, "Pending")),
     queryBatchRuns(sql`${runs.status} = 'Running' AND
       (${runs.runKind} <> 'scratch' OR ${scratchRuns.dialogStatus} = 'Running')`),
@@ -496,10 +494,7 @@ export async function getProductWorkOverview(projectId: string) {
         "Review",
         "Crashed",
       ]),
-    )} AND (${runs.status} <> 'Crashed' OR NOT EXISTS (
-      SELECT 1 FROM runs newer WHERE newer.task_id = ${runs.taskId}
-        AND (newer.started_at, newer.id) > (${runs.startedAt}, ${runs.id})
-    ))`),
+    )} AND ${runs.executionRole} IS DISTINCT FROM 'auxiliary' AND (${runs.status} <> 'Crashed' OR NOT ${hasNewerPrimaryRunSql()})`),
     readCategory(eq(runs.status, "Pending")),
     readCategory(sql`${runs.status} = 'Running' AND
       (${runs.runKind} <> 'scratch' OR ${scratchRuns.dialogStatus} = 'Running')`),

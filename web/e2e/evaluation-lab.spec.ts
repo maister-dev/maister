@@ -55,6 +55,7 @@ const KNOWN_ITEM_STATUS = new Set([
 // drives off the Study's task, not this ref.
 
 test("E2E-UIB-16 evaluation lab: study, observed participant, controlled batch, start affordance, verdict", async ({
+  baseURL,
   page,
 }) => {
   test.setTimeout(120_000);
@@ -66,6 +67,7 @@ test("E2E-UIB-16 evaluation lab: study, observed participant, controlled batch, 
   const taskRes = await page.request.post(
     `/api/projects/${fx.projectSlug}/tasks`,
     {
+      headers: { Origin: new URL(baseURL!).origin },
       data: {
         title: `Eval lab task ${suffix}`,
         prompt: "Compare two runs through an evaluation study.",

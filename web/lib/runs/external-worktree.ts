@@ -16,6 +16,7 @@ import { z } from "zod";
 import { isLiteralRepositoryPath } from "../../../runtime/workspace-change-preview";
 import { GIT_OBJECT_ID } from "../../../runtime/wait-head";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { runs, workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -179,7 +180,7 @@ export async function assertRunRepositoryCatalogSource(
   db: Db,
   runId: string,
 ): Promise<void> {
-  const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+  const [run] = await db.select().from(runs).where(sharedRunById(runId));
 
   if (!run?.projectId)
     throw new MaisterError(
@@ -249,7 +250,7 @@ export async function captureRunWorktreeReference(
   db: Db,
   runId: string,
 ): Promise<{ workspaceId: string; sourceWitness: string } | null> {
-  const [run] = await db.select().from(runs).where(eq(runs.id, runId));
+  const [run] = await db.select().from(runs).where(sharedRunById(runId));
 
   if (!run?.projectId) return null;
   const candidates = (await listRunEvidenceWorkspaces(db, run)).filter(

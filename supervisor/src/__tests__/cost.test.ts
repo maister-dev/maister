@@ -1,10 +1,15 @@
 import type { CostRecord } from "../cost";
 
+import { EventEmitter } from "node:events";
+
+import pino from "pino";
 import { describe, expect, it } from "vitest";
 
 import {
+  attachCost,
   createTurnUsageRecorder,
   extractCost,
+  extractCostFromPromptResult,
   extractCostWithSource,
 } from "../cost";
 
@@ -275,5 +280,56 @@ describe("createTurnUsageRecorder", () => {
     recorder.flush();
 
     expect(records.map((r) => r.output_tokens)).toEqual([900]);
+  });
+
+  it("extracts and records end-turn prompt result.usage without raw session.line", async () => {
+    expect(
+      extractCostFromPromptResult(
+        {
+          stopReason: "end_turn",
+          usage: {
+            inputTokens: 120,
+            outputTokens: 45,
+            cachedReadTokens: 30,
+          },
+        },
+        "conv-1",
+        { runId: "run-1", stepId: "conversation" },
+      ),
+    ).toMatchObject({
+      sessionId: "conv-1",
+      runId: "run-1",
+      stepId: "conversation",
+      input_tokens: 120,
+      output_tokens: 45,
+      cache_read_input_tokens: 30,
+    });
+    expect(
+      extractCostFromPromptResult({ stopReason: "end_turn" }, "conv-1"),
+    ).toBeNull();
+
+    const emitter = new EventEmitter();
+    const recorded: CostRecord[] = [];
+    const handle = await attachCost({
+      sessionId: "conv-1",
+      projectSlug: "demo",
+      runId: "run-1",
+      stepId: "conversation",
+      emitter,
+      logger: pino({ level: "silent" }),
+      onRecorded: (r) => recorded.push(r),
+    });
+
+    handle.recordResultUsage({
+      stopReason: "end_turn",
+      usage: { input_tokens: 80, output_tokens: 20 },
+    });
+    await handle.detach();
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      input_tokens: 80,
+      output_tokens: 20,
+      runId: "run-1",
+    });
   });
 });

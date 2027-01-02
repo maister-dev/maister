@@ -1,5 +1,6 @@
 import "server-only";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import type { UnsupportedAcpMessage } from "../../../../runtime/unsupported-acp-message";
 import type { DomainEventActor } from "@/lib/domain-events/outbox";
 import type { RunReviewCause } from "@/lib/domain-events/taxonomy";
@@ -42,6 +43,7 @@ import {
 import { applyAgentTerminalIncidents } from "@/lib/runs/agent-incidents";
 import { parseOperationalResult } from "@/lib/run-results/operational-schema";
 import { validateOperationalEvidenceReferences } from "@/lib/run-results/operational-evidence";
+import { validateAgentTaskEvidenceReferences } from "@/lib/run-results/agent-task-evidence";
 import { closedAnswerResponse } from "@/lib/hitl-closed-answer";
 import {
   actorIdentities,
@@ -59,6 +61,7 @@ import {
   systemCloseActiveAssignmentsForRun,
 } from "@/lib/assignments/service";
 import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { agentPauseEnvelopeSchema, releasedQuestionCheckpoint } from "@/lib/execution-host/agent-pause-source";
 import {
   emitDomainEvent,
   runDomainEventScope,
@@ -81,6 +84,7 @@ import {
   preparationFenced,
 } from "@/lib/agents/preparation-ownership";
 import { currentBudgetTermination } from "@/lib/runs/budget-termination";
+import { settleSourceQuestionContinuations, supersedeOpenAssignedQuestions } from "@/lib/services/hitl/assigned-question-state";
 
 import {
   finalizationProvenance,
@@ -141,11 +145,12 @@ export async function applyAgentFinalizationInTx(args: {
       companyCancellationIntent: runs.companyCancellationIntent,
       budgetState: runs.budgetState,
       executionAssignmentId: runs.executionAssignmentId,
+      executionRole: runs.executionRole,
       currentStepId: runs.currentStepId,
       flowDriverToken: runs.flowDriverToken,
     })
     .from(runs)
-    .where(eq(runs.id, runId))
+    .where(sharedRunById(runId))
     .for("update");
 
   const budgetTermination = locked
@@ -205,11 +210,14 @@ export async function applyAgentFinalizationInTx(args: {
         );
     }
   }
+  const ownsContinuation = preparedRun.projectId && (
+    preparedRun.agentKind === "operational" ||
+    (preparedRun.agentKind === "code_delivery" && locked.executionRole === "primary")
+  );
   if (
     outcome !== "Abandoned" &&
     !opts.continuationFailure &&
-    preparedRun.agentKind === "operational" &&
-    preparedRun.projectId &&
+    ownsContinuation &&
     (await hasAgentContinuationSettlement(tx, runId))
   )
     return { finalized: false };
@@ -326,7 +334,11 @@ export async function applyAgentFinalizationInTx(args: {
       },
     );
   const pendingHumanAskRows = await tx
-    .select({ id: hitlRequests.id })
+    .select({
+      id: hitlRequests.id,
+      version: hitlRequests.assignedQuestionVersion,
+      schema: hitlRequests.schema,
+    })
     .from(hitlRequests)
     .where(
       and(
@@ -339,24 +351,83 @@ export async function applyAgentFinalizationInTx(args: {
     )
     .limit(1);
 
-  if (pendingHumanAskRows[0]) {
+  const pending = pendingHumanAskRows[0];
+  if (pending) {
+    const source = agentPauseEnvelopeSchema.safeParse(pending.schema);
+    const canRetire =
+      outcome === "Abandoned" && locked.status === "NeedsInputIdle" &&
+      locked.executionRole === "primary" && pending.version !== null &&
+      source.success && source.data.kind === "agent_question" &&
+      source.data.agentPrompt.assignmentId === locked.executionAssignmentId &&
+      await releasedQuestionCheckpoint(tx, runId, locked.executionAssignmentId, source.data.supervisorSessionId);
     log.info(
       {
         runId,
         outcome,
-        hitlRequestId: pendingHumanAskRows[0].id,
+        hitlRequestId: pending.id,
+        canRetire: Boolean(canRetire),
       },
-      "agent finalization deferred to pending human-ask activation",
+      "checked pending question checkpoint before finalization",
     );
 
-    return { finalized: false };
+    if (!canRetire) return { finalized: false };
   }
 
-  const evidenceDecision = await validateOperationalEvidenceReferences(
+  // ADR-256 (T18): block late exit/finalization on an assigned primary run that
+  // is parking or parked in NeedsInput/NeedsInputIdle for an assigned human
+  // question checkpoint (only explicit operator Abandon, continuation
+  // settlement, or budget stop may terminate it).
+  if (
+    preparedRun.executionRole === "primary" &&
+    outcome !== "Abandoned" &&
+    !opts.continuationFailure &&
+    !opts.budgetTerminationId &&
+    (locked.status === "NeedsInput" || locked.status === "NeedsInputIdle")
+  ) {
+    const parkedAssignedQuestion = await tx
+      .select({ id: hitlRequests.id })
+      .from(hitlRequests)
+      .where(
+        and(
+          eq(hitlRequests.runId, runId),
+          eq(hitlRequests.kind, "agent_question"),
+          isNotNull(hitlRequests.assignedQuestionVersion),
+          isNull(hitlRequests.supersededAt),
+          inArray(hitlRequests.activationState, [
+            "pending_termination",
+            "active",
+          ]),
+        ),
+      )
+      .limit(1);
+
+    if (parkedAssignedQuestion[0]) {
+      log.info(
+        {
+          runId,
+          outcome,
+          status: locked.status,
+          hitlRequestId: parkedAssignedQuestion[0].id,
+        },
+        "agent finalization deferred to parked assigned-question checkpoint",
+      );
+
+      return { finalized: false };
+    }
+  }
+
+  const operationalEvidenceDecision =
+    await validateOperationalEvidenceReferences(
+      tx,
+      runId,
+      resultContract,
+      resultDecision,
+    );
+  const evidenceDecision = await validateAgentTaskEvidenceReferences(
     tx,
     runId,
     resultContract,
-    resultDecision,
+    operationalEvidenceDecision,
   );
   const referenceDecision = usesStructuredKnowledgeContext({
     resultContract,
@@ -504,7 +575,7 @@ export async function applyAgentFinalizationInTx(args: {
     })
     .where(
       and(
-        eq(runs.id, runId),
+        sharedRunById(runId),
         eq(runs.runKind, "agent"),
         inArray(runs.status, sourceStatuses),
       ),
@@ -552,7 +623,7 @@ export async function applyAgentFinalizationInTx(args: {
         ),
       );
   }
-  if (preparedRun.agentKind === "operational" && preparedRun.projectId)
+  if (ownsContinuation)
     await tx
       .update(agentContinuationEpisodes)
       .set({
@@ -608,6 +679,11 @@ export async function applyAgentFinalizationInTx(args: {
 
   await revokeAgentRunTokensForRun(runId, tx);
 
+  // A crashed primary can retain its checkout, but cannot deliver a queued answer.
+  // Reconcile any admitted prompt under the source lock before refusing the rest.
+  if (locked.executionRole === "primary")
+    await settleSourceQuestionContinuations(tx, runId);
+
   if (opts.closeOpenHitl) {
     await tx
       .update(hitlRequests)
@@ -616,8 +692,15 @@ export async function applyAgentFinalizationInTx(args: {
         response: closedAnswerResponse("session_ended", endedAt),
       })
       .where(
-        and(eq(hitlRequests.runId, runId), isNull(hitlRequests.respondedAt)),
+        and(
+          eq(hitlRequests.runId, runId),
+          isNull(hitlRequests.respondedAt),
+          isNull(hitlRequests.assignedQuestionVersion),
+        ),
       );
+  }
+  if (opts.closeOpenHitl || terminalStatus === "Abandoned") {
+    await supersedeOpenAssignedQuestions(tx, runId, endedAt);
   }
 
   if (opts.closeAssignments?.kind === "user") {

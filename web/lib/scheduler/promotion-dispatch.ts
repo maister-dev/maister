@@ -7,9 +7,11 @@ import type { SchedulerPool } from "@/lib/scheduler/capacity";
 
 import pino from "pino";
 
+import { startConversationTurn } from "@/lib/agent-conversations/dispatch";
 import { getDb } from "@/lib/db/client";
 import { isMaisterError } from "@/lib/errors";
 import { createExecutionHosts } from "@/lib/execution-host/client";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { promoteNextLibrarianTurn } from "@/lib/librarian/pool";
 import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
 import {
@@ -33,12 +35,16 @@ const log = pino({
 export type DispatchFn = (runId: string) => void | Promise<void>;
 
 export type PromoteNextPendingOptions = {
-  db?: HostDb | NodePgDatabase<Record<string, never>> | Pick<HostDb, "select" | "transaction">;
+  db?:
+    | HostDb
+    | NodePgDatabase<Record<string, never>>
+    | Pick<HostDb, "select" | "transaction">;
   runFlow?: DispatchFn;
   resumeRun?: DispatchFn;
   // M34: which budget pool to promote within (default flow).
   pool?: SchedulerPool;
   startAgentRun?: DispatchFn;
+  startConversationTurn?: DispatchFn;
   // The respawn half of a scratch idle resume the C3 gate claimed.
   resumeScratchRun?: (
     runId: string,
@@ -149,6 +155,14 @@ export async function promoteNextPending(
     return { promotedRunId: null };
   }
 
+  // Pending empty-workspace commands are driven by the existing addressed
+  // workspace worker. Shared launch workers must never see a private Run ID.
+  if (decision.kind === "conversation_preparation") {
+    runEventWakeBus.wakeProjection();
+    log.debug({ pool }, "Private turn workspace preparation queued");
+    return { promotedRunId: null, taskLaunchProgress: true };
+  }
+
   if (decision.kind === "task_intent") {
     const { driveClaimedTaskLaunchIntent } =
       await import("@/lib/tasks/launch-dispatch");
@@ -167,20 +181,29 @@ export async function promoteNextPending(
   }
 
   if (decision.kind === "c2") {
-    const candidate = decision.candidate;
+    const { candidate, claimGuard } = decision;
+    const targetPool: "flow" | "agent" = candidate.assignedAgentLinkId
+      ? "agent"
+      : "flow";
 
     if (!launchC2Fn) {
+      let queued: boolean;
+
       try {
         const { enqueueQualifiedAutomaticTaskLaunch } =
           await import("@/lib/tasks/launch-automatic-enqueue");
         const intent = await enqueueQualifiedAutomaticTaskLaunch(
           db,
           candidate.taskId,
+          claimGuard,
         );
+
+        queued = intent?.state === "queued";
 
         log.info(
           {
             taskId: candidate.taskId,
+            pool: targetPool,
             intentId: intent?.intentId ?? null,
             basis: intent?.basis ?? null,
             state: intent?.state ?? null,
@@ -188,47 +211,70 @@ export async function promoteNextPending(
           "automatic task acceptance reconciled",
         );
       } catch (error) {
-        log.warn(
-          {
-            taskId: candidate.taskId,
-            code: isMaisterError(error) ? error.code : "UNKNOWN",
-            reason: isMaisterError(error)
-              ? error.details?.reason
-              : "automatic_acceptance_failed",
-          },
-          "automatic task acceptance deferred",
-        );
-        await clearC2Claim(db, candidate.taskId);
+        if (isTerminalLaunchRefusal(error)) {
+          await giveUpC2Task(db, candidate, {
+            reason:
+              targetPool === "agent"
+                ? "auto_launch_agent_ineligible"
+                : "auto_launch_stale_flow",
+            detail: error instanceof Error ? error.message : String(error),
+          }, claimGuard);
+        } else {
+          await clearC2Claim(db, candidate.taskId, claimGuard);
+          log.warn(
+            {
+              taskId: candidate.taskId,
+              pool: targetPool,
+              code: isMaisterError(error) ? error.code : "UNKNOWN",
+              reason: isMaisterError(error)
+                ? error.details?.reason
+                : "automatic_acceptance_failed",
+            },
+            "automatic task acceptance deferred",
+          );
+        }
 
         return { promotedRunId: null };
       }
-      await clearC2Claim(db, candidate.taskId);
+      await clearC2Claim(db, candidate.taskId, claimGuard);
 
-      return promoteNextPending({ ...opts, db });
+      // Pending source verification has its own durable worker and wake.
+      // Recursing after a null result or replay can reselect the same arm.
+      if (!queued) return { promotedRunId: null };
+
+      return promoteNextPending({ ...opts, db, pool: targetPool });
     }
     const doLaunch = async (): Promise<string | null> => {
       try {
         const res = await launchC2Fn(candidate.taskId);
 
-        await clearC2Claim(db, candidate.taskId);
+        await clearC2Claim(db, candidate.taskId, claimGuard);
         log.info(
-          { taskId: candidate.taskId, runId: res.runId, status: res.status },
+          {
+            taskId: candidate.taskId,
+            pool: targetPool,
+            runId: res.runId,
+            status: res.status,
+          },
           "promoteNextPending → C2 launched fresh Backlog run",
         );
 
         return res.runId;
       } catch (err) {
-        await clearC2Claim(db, candidate.taskId);
-
         if (isTerminalLaunchRefusal(err)) {
           await giveUpC2Task(db, candidate, {
-            reason: "auto_launch_stale_flow",
+            reason:
+              targetPool === "agent"
+                ? "auto_launch_agent_ineligible"
+                : "auto_launch_stale_flow",
             detail: err instanceof Error ? err.message : String(err),
-          });
+          }, claimGuard);
         } else {
+          await clearC2Claim(db, candidate.taskId, claimGuard);
           log.warn(
             {
               taskId: candidate.taskId,
+              pool: targetPool,
               err: err instanceof Error ? err.message : String(err),
             },
             "promoteNextPending → C2 launch refused (transient) — claim cleared, re-eligible next tick",
@@ -248,6 +294,13 @@ export async function promoteNextPending(
   // catch for both sync throws and async rejections in one microtask.
   const dispatch = (fn: DispatchFn, runId: string, message: string) => {
     const onFailure = (err: unknown) => {
+      if (decision.kind === "conversation") {
+        log.error(
+          { pool, code: isMaisterError(err) ? err.code : "UNKNOWN" },
+          message,
+        );
+        return;
+      }
       log.error(
         {
           err: err instanceof Error ? err.message : String(err),
@@ -265,6 +318,16 @@ export async function promoteNextPending(
       }
     });
   };
+
+  if (decision.kind === "conversation") {
+    log.info({ pool, cls: "C1" }, "Private turn claimed");
+    dispatch(
+      opts.startConversationTurn ?? ((id) => startConversationTurn(db, id)),
+      decision.id,
+      "Private turn dispatch failed",
+    );
+    return { promotedRunId: null, taskLaunchProgress: true };
+  }
 
   if (decision.kind === "scratch_create") {
     log.info(
@@ -319,3 +382,7 @@ export async function promoteNextPending(
 
   return { promotedRunId: decision.id };
 }
+
+runEventWakeBus.registerPendingPromotionHandler((db, pool) =>
+  promoteNextPending({ db, pool }),
+);

@@ -1,11 +1,26 @@
 "use client";
 
+import type {
+  AttachedAgentProjectDeliveryContext,
+  AttachedAgentSkillDriftView,
+} from "@/components/board/panels/agents-attach-capability-controls";
 import type { BindingReview } from "@/lib/agents/binding-review";
+import type {
+  AgentSelectedSkillPin,
+  AgentToolAuthorityOverride,
+  NativeSubagentPolicy,
+} from "@/lib/agents/capability-controls-schema";
+import type { DeliveryPolicyOverride } from "@/lib/runs/delivery-policy";
 import type { AgentActivitySummary } from "@/lib/agents/activity-queries";
 import type { AgentEventMatchFilters } from "@/lib/agents/event-match";
 import type { ReactElement } from "react";
-import type { AgentConfigParam } from "@/lib/agents/definition";
+import type {
+  AgentConfigParam,
+  AgentRouteWhenSource,
+} from "@/lib/agents/definition";
 import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
+import type { AttachmentEligibilityBlocker } from "@/lib/tasks/execution-target-schema";
+import type { AgentTaskParticipation } from "@/lib/tasks/execution-witness-types";
 
 import { Tooltip } from "@heroui/react";
 import { useState, useTransition } from "react";
@@ -15,11 +30,13 @@ import Link from "next/link";
 import { useTranslations } from "next-intl";
 
 import { ConfirmDeleteDialog } from "@/components/feedback/confirm-delete-dialog";
+import { deliveryStrategyLabel } from "@/components/runs/delivery-strategy-label";
 import { formatCronSummary } from "@/components/schedules/cron-summary-text";
 import { Button } from "@/components/ui/button";
 import { LocalTime } from "@/components/ui/local-time";
 import { SelectField } from "@/components/ui/select-field";
 import { AgentRetryBatchControl } from "@/components/agents/agent-retry-batch-control";
+import { isReportOnlyAttachment } from "@/components/board/panels/attachment-delivery-controls";
 import {
   AttachEditModal,
   sendJson,
@@ -68,10 +85,39 @@ export type AgentRecommendedView = {
 };
 
 export type AttachedAgentRow = {
+  definitionUnavailable?: boolean;
   review?: BindingReview;
   promptDiverged?: boolean;
   activity?: AgentActivitySummary;
   linkId: string;
+  linkRevision?: number;
+  taskParticipation?: AgentTaskParticipation;
+  maxConcurrentRuns?: number | null;
+  routeWhenOverride?: string | null;
+  selectedSkillPins?: AgentSelectedSkillPin[] | null;
+  toolAuthorityOverride?: AgentToolAuthorityOverride | null;
+  nativeSubagentPolicy?: NativeSubagentPolicy;
+  nativeSubagentProhibitionAvailable?: boolean | null;
+  nativeSubagentProhibitionByRunner?: Record<string, boolean>;
+  deliveryPolicyOverride?: DeliveryPolicyOverride | null;
+  availableSkills?: readonly AgentSelectedSkillPin[];
+  inheritedSkillPins?: readonly AgentSelectedSkillPin[];
+  selectedSkillDrift?: readonly AttachedAgentSkillDriftView[];
+  requiredMcpRefs?: readonly string[];
+  effectiveMcpRefs?: readonly string[];
+  optionalMcpRefs?: readonly string[];
+  projectDelivery?: AttachedAgentProjectDeliveryContext;
+  definitionRouteWhen?: string | null;
+  effectiveRouteWhen?: string | null;
+  routeWhenSource?: AgentRouteWhenSource;
+  packageVersionLabel?: string | null;
+  taskAssignment?: {
+    eligible: boolean;
+    canParticipate: boolean;
+    blockers: readonly AttachmentEligibilityBlocker[];
+    assignedTaskCount: number;
+    activeAssignedTaskCount: number;
+  };
   enabled: boolean;
   runnerOverrideId: string | null;
   // (ADR-106) Per-instance overrides; null → inherit the agent `recommended`.
@@ -100,6 +146,7 @@ export type AttachedAgentRow = {
     kind?: "code_delivery" | "operational";
     completion?: { contract: "operational_v1" } | null;
     workspace: string;
+    workspaceRef?: string | null;
     mode: string;
     triggers: string[];
     riskTier: string;
@@ -121,6 +168,10 @@ export type AttachedAgentRow = {
 };
 
 export type AvailableAgentRow = {
+  kind?: "code_delivery" | "operational";
+  workspace?: string;
+  workspaceRef?: string | null;
+  flowRef?: string | null;
   review?: BindingReview;
   id: string;
   name: string;
@@ -131,6 +182,9 @@ export type AvailableAgentRow = {
   // (ADR-111) Declared config params — the attach modal renders one control per
   // param seeded from each declared default.
   configSchema: AgentConfigParam[] | null;
+  availableSkills?: readonly AgentSelectedSkillPin[];
+  optionalMcpRefs?: readonly string[];
+  projectDelivery?: AttachedAgentProjectDeliveryContext;
 };
 
 type Props = {
@@ -186,7 +240,10 @@ function scheduleSummary(
 
 // (ADR-106) Terse view-only summary of the per-instance policy overrides; "—"
 // when every field inherits. Editing happens in the modal (view-only table).
-function policySummary(row: AttachedAgentRow): string {
+function policySummary(
+  row: AttachedAgentRow,
+  t: (key: string, values?: Record<string, string | number>) => string,
+): string {
   const parts: string[] = [];
 
   if (row.branchBase) parts.push(row.branchBase);
@@ -212,6 +269,33 @@ function policySummary(row: AttachedAgentRow): string {
   // not would be the dishonest reading.
   if (row.crossProjectReach) {
     parts.push(row.enabled ? "reach" : "reach!");
+  }
+  if (row.selectedSkillDrift && row.selectedSkillDrift.length > 0) {
+    parts.push(t("policyBadgeSkillsDrift"));
+  } else if (row.selectedSkillPins !== undefined && row.selectedSkillPins !== null) {
+    parts.push(t("policyBadgeSkillsPinned", { count: row.selectedSkillPins.length }));
+  }
+  if (row.toolAuthorityOverride) {
+    parts.push(t("policyBadgeToolsRestricted"));
+  }
+  if (row.nativeSubagentPolicy && row.nativeSubagentPolicy !== "inherited") {
+    const policyLabel =
+      row.nativeSubagentPolicy === "allowed"
+        ? t("nativeSubagentAllowed")
+        : t("nativeSubagentForbidden");
+
+    parts.push(t("policyBadgeSubagents", { policy: policyLabel }));
+  }
+  if (row.deliveryPolicyOverride && !isReportOnlyAttachment(row.agent)) {
+    const strategyLabel = row.deliveryPolicyOverride.strategy
+      ? deliveryStrategyLabel(
+          row.deliveryPolicyOverride.strategy,
+          (key) => t(key),
+          t("originOverride"),
+        )
+      : t("originOverride");
+
+    parts.push(t("policyBadgeDelivery", { strategy: strategyLabel }));
   }
 
   return parts.length > 0 ? parts.join(" · ") : "—";
@@ -267,6 +351,7 @@ export function AgentsAttachPanel({
 }: Props): ReactElement {
   const activityLabels = useTranslations("agentActivity");
   const t = useTranslations("agentsAttach");
+  const tLaunch = useTranslations("launch");
   const tBuilder = useTranslations("scheduleBuilder");
   const tApiErrors = useTranslations("apiErrors");
   const router = useRouter();
@@ -308,11 +393,16 @@ export function AgentsAttachPanel({
     if (!detaching) return;
     setPending(detaching.linkId);
     setDetachError(null);
+    const hasAssignedTasks =
+      (detaching.taskAssignment?.assignedTaskCount ?? 0) > 0;
     try {
       await sendJson(
-        `/api/projects/${slug}/agents/${detaching.agent.id}`,
+        `/api/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(detaching.agent.id)}`,
         "DELETE",
-        { review: detaching.review },
+        {
+          review: detaching.review,
+          ...(hasAssignedTasks ? { clearAssignedTasks: true } : {}),
+        },
         undefined,
         tApiErrors,
       );
@@ -394,7 +484,7 @@ export function AgentsAttachPanel({
                 <td className="px-4 py-3">
                   <Link
                     className="font-mono font-semibold text-ink underline underline-offset-2"
-                    href={`/projects/${slug}/agents/${encodeURIComponent(row.agent.id)}`}
+                    href={`/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(row.agent.id)}`}
                   >
                     {row.agent.id}
                   </Link>
@@ -403,7 +493,7 @@ export function AgentsAttachPanel({
                       <Link
                         aria-label={activityLabels("instanceDiverged")}
                         className="ml-2 inline-flex h-6 w-6 items-center justify-center rounded border border-line text-xs font-semibold text-ink"
-                        href={`/projects/${slug}/agents/${encodeURIComponent(row.agent.id)}?tab=definition&compare=1`}
+                        href={`/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(row.agent.id)}?tab=definition&compare=1`}
                       >
                         !
                       </Link>
@@ -423,7 +513,7 @@ export function AgentsAttachPanel({
                   {row.activity?.lastLaunched ? (
                     <Link
                       className="mt-1 block text-[11px] text-mute hover:underline"
-                      href={`/runs/${row.activity.lastLaunched.runId}`}
+                      href={`/runs/${encodeURIComponent(row.activity.lastLaunched.runId)}`}
                     >
                       {activityLabels("lastLaunched")}:{" "}
                       {activityLabels(
@@ -437,9 +527,35 @@ export function AgentsAttachPanel({
                       {t("quarantined")}
                     </span>
                   ) : null}
+                  {row.taskParticipation === "manual" ||
+                  row.taskParticipation === "automatic" ? (
+                    <span
+                      className="mt-1 inline-flex items-center gap-1 rounded-full border border-line bg-ivory px-2 py-0.5 font-mono text-[10px] font-semibold text-ink-2"
+                      data-testid={`agent-task-participation-${row.agent.id}`}
+                    >
+                      {row.taskParticipation === "automatic"
+                        ? t("taskParticipationBadgeAutomatic")
+                        : t("taskParticipationBadgeManual")}
+                      {row.taskAssignment &&
+                      row.taskAssignment.assignedTaskCount > 0
+                        ? ` · ${t("taskParticipationAssignedCount", { count: row.taskAssignment.assignedTaskCount })}`
+                        : ""}
+                    </span>
+                  ) : null}
+                  {!row.agent.flowRef && row.maxConcurrentRuns != null ? (
+                    <span
+                      className="ml-1 mt-1 inline-flex items-center rounded-full border border-line bg-ivory px-2 py-0.5 font-mono text-[10px] font-semibold text-ink-2"
+                      data-testid={`agent-max-concurrent-${row.agent.id}`}
+                    >
+                      {t("maxConcurrentRunsBadge", {
+                        count: row.maxConcurrentRuns,
+                      })}
+                    </span>
+                  ) : null}
                 </td>
                 <td className="px-4 py-3 text-ink-2">
-                  {row.agent.workspace} · {row.agent.mode} ·{" "}
+                  {tLaunch("workspace." + row.agent.workspace)} ·{" "}
+                  {row.agent.mode === "session" ? t("modeSession") : t("modeSubagent")} ·{" "}
                   {t(
                     row.agent.kind === "operational"
                       ? "kindOperational"
@@ -450,7 +566,7 @@ export function AgentsAttachPanel({
                   {row.runnerOverrideId ?? "—"}
                 </td>
                 <td className="px-4 py-3 font-mono text-[11px] text-ink-2">
-                  {policySummary(row)}
+                  {policySummary(row, (k, v) => t(k, v))}
                 </td>
                 <td className="px-4 py-3 font-mono text-[11px] text-ink-2">
                   {configSummary(row, (count) =>
@@ -483,7 +599,10 @@ export function AgentsAttachPanel({
                   {scheduleSummary(row.schedules, (k, v) => tBuilder(k, v))}
                 </td>
                 <td className="px-4 py-3 text-ink-2">
-                  {row.enabled ? "✓" : "—"}
+                  <span aria-hidden="true">{row.enabled ? "✓" : "—"}</span>
+                  <span className="sr-only">
+                    {row.enabled ? t("statusEnabled") : t("statusDisabled")}
+                  </span>
                 </td>
                 {canManage ? (
                   <td className="px-4 py-3 text-right">
@@ -570,9 +689,22 @@ export function AgentsAttachPanel({
       ) : null}
       {detaching ? (
         <ConfirmDeleteDialog
-          body={t("detachBody", { name: detaching.agent.name })}
+          body={
+            detaching.taskAssignment && detaching.taskAssignment.activeAssignedTaskCount > 0
+              ? t("detachBlockedActive", {
+                  name: detaching.agent.name,
+                  count: detaching.taskAssignment.activeAssignedTaskCount,
+                })
+              : detaching.taskAssignment && detaching.taskAssignment.assignedTaskCount > 0
+              ? t("detachBodyAssigned", {
+                  name: detaching.agent.name,
+                  count: detaching.taskAssignment.assignedTaskCount,
+                })
+              : t("detachBody", { name: detaching.agent.name })
+          }
           busy={pending !== null}
           cancelLabel={t("cancel")}
+          confirmDisabled={Boolean(detaching.taskAssignment?.activeAssignedTaskCount)}
           confirmLabel={t("detach")}
           error={detachError}
           testId="agent-detach-confirm"
@@ -598,6 +730,10 @@ function rowFromAvailable(agent: AvailableAgentRow): AttachedAgentRow {
     linkId: "",
     review: agent.review,
     enabled: true,
+    maxConcurrentRuns: null,
+    availableSkills: agent.availableSkills,
+    optionalMcpRefs: agent.optionalMcpRefs,
+    projectDelivery: agent.projectDelivery,
     runnerOverrideId: rec?.runner ?? null,
     branchBase: rec?.branchBase ?? null,
     executionPolicyOverride: rec?.executionPolicy ?? null,
@@ -643,13 +779,15 @@ function rowFromAvailable(agent: AvailableAgentRow): AttachedAgentRow {
       id: agent.id,
       name: agent.name,
       packageName: agent.packageName,
-      workspace: "",
+      kind: agent.kind,
+      workspace: agent.workspace ?? "",
+      workspaceRef: agent.workspaceRef,
       mode: "",
       triggers: [],
       riskTier: "",
       enabled: true,
       quarantinedAt: null,
-      flowRef: null,
+      flowRef: agent.flowRef ?? null,
       recommended: rec,
       configSchema: agent.configSchema,
       effectiveMcps: [],

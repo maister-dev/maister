@@ -10,6 +10,8 @@ import type { ExecutionCommand } from "@/lib/db/schema";
 import { and, eq, inArray, isNotNull, isNull, lte, or, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { runLogger } from "./run-logger";
+
 import { getCommand } from "./commands";
 import {
   depositPromptReceipt,
@@ -135,7 +137,7 @@ export async function reconcilePromptCommand(input: {
       };
     const failure = classifyPromptTransportFailure(error);
 
-    (input.logger ?? log).warn(
+    (await runLogger(input.db, row.runId, input.logger ?? log)).warn(
       { commandId: row.id, ...failure },
       "prompt-receipt-unavailable",
     );
@@ -255,10 +257,11 @@ async function attemptHostSpan(
   const command = await getCommand(db, commandId);
 
   if (!command || command.terminalEvidenceSha256) return null;
+  const commandLog = await runLogger(db, command.runId, log);
   const receipt = command.receiptEvidence?.evidenceV2;
 
   if (receipt?.phase !== "completed" || !receipt.terminal) {
-    log.debug(
+    commandLog.debug(
       { commandId, feed: "canonical", reason: "receipt_not_completed" },
       "prompt-evidence-feed-selected",
     );
@@ -272,7 +275,7 @@ async function attemptHostSpan(
   } catch (error) {
     if (signal.aborted) throw error;
     if (error instanceof HostSpanSignals) {
-      log.debug(
+      commandLog.debug(
         { commandId, feed: "none", reason: "span_has_signal_events" },
         "prompt-evidence-feed-selected",
       );
@@ -284,7 +287,7 @@ async function attemptHostSpan(
       (error.details?.reason === "command_in_progress" ||
         error.details?.reason === "runtime_object_read_busy")
     ) {
-      log.warn(
+      commandLog.warn(
         { commandId, attempts: HOST_SPAN_BUSY_ATTEMPTS },
         "prompt-host-span-busy",
       );
@@ -292,12 +295,12 @@ async function attemptHostSpan(
       return "busy";
     }
     if (error instanceof HostSpanUnavailable)
-      log.warn(
+      commandLog.warn(
         { commandId, reason: error.reason },
         "prompt-host-span-unavailable",
       );
     else
-      log.warn(
+      commandLog.warn(
         {
           commandId,
           causeCode: isMaisterError(error)
@@ -315,14 +318,14 @@ async function attemptHostSpan(
     return "refused";
   }
   if (terminal === "canonical_available") {
-    log.debug(
+    commandLog.debug(
       { commandId, feed: "canonical", reason: "frontier_covers_terminal" },
       "prompt-evidence-feed-selected",
     );
 
     return null;
   }
-  log.debug(
+  commandLog.debug(
     { commandId, feed: "host_span", reason: "span_verified" },
     "prompt-evidence-feed-selected",
   );
@@ -339,7 +342,7 @@ async function attemptHostSpan(
     const retryable =
       typeof sqlState === "string" && RETRYABLE_WRITE_SQLSTATE.test(sqlState);
 
-    log.warn(
+    commandLog.warn(
       {
         commandId,
         causeCode:
@@ -364,7 +367,7 @@ async function attemptHostSpan(
           .where(eq(executionEventStreams.id, terminal.eventStreamId))
       : [];
 
-    log.warn(
+    commandLog.warn(
       {
         commandId,
         runId: command.runId,

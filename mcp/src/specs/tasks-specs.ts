@@ -10,6 +10,136 @@ import {
   taskStatement,
 } from "./types";
 
+const taskExecutionTarget = {
+  description:
+    "Mutually exclusive execution target selector (ADR-255). Provide either executionTarget or legacy flowId, never both. Explicit target writes require a user-backed personal/user token with exact tasks:create/tasks:update scope.",
+  oneOf: [
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["kind"],
+      properties: {
+        kind: { type: "string", enum: ["unassigned"] },
+      },
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["kind", "flowId"],
+      properties: {
+        kind: { type: "string", enum: ["flow"] },
+        flowId: { type: "string", minLength: 1, maxLength: 128 },
+      },
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["kind", "attachmentId"],
+      properties: {
+        kind: { type: "string", enum: ["agent"] },
+        attachmentId: { type: "string", minLength: 1, maxLength: 128 },
+      },
+    },
+  ],
+};
+
+const taskQualificationRouting = {
+  description:
+    "Structured routing proposal (ADR-255) used alongside qualification. Mutually exclusive with legacy flowId/runnerId/enqueue fields. Agent proposals must not include runnerId or model.",
+  oneOf: [
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["targetKind", "flowId"],
+      properties: {
+        targetKind: { type: "string", enum: ["flow"] },
+        flowId: { type: "string", minLength: 1, maxLength: 256 },
+        runnerId: {
+          type: "string",
+          minLength: 1,
+          maxLength: 256,
+          description:
+            "Omit to keep the task runner for the same resolved Flow. A different Flow uses its normal runner selection when this field is omitted. A runner-only change advances the task revision and preserves the target revision.",
+        },
+        enqueue: { type: "boolean" },
+      },
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["targetKind", "attachmentId", "expectedLinkRevision"],
+      properties: {
+        targetKind: { type: "string", enum: ["agent"] },
+        attachmentId: { type: "string", format: "uuid" },
+        expectedLinkRevision: {
+          type: "integer",
+          minimum: 1,
+          maximum: 2147483647,
+        },
+        enqueue: { type: "boolean" },
+      },
+    },
+    {
+      type: "object",
+      additionalProperties: false,
+      required: ["targetKind"],
+      properties: {
+        targetKind: { type: "string", enum: ["none"] },
+      },
+    },
+  ],
+};
+
+// Match the external ExtTriageBody variants even when MCP adds path and operation fields.
+const triageVerdict = {
+  anyOf: [
+    ...["flowId", "runnerId", "baseBranch", "targetBranch", "promotionMode"].map(
+      (field) => ({ required: [field] }),
+    ),
+    { required: ["enqueue"], properties: { enqueue: { type: "boolean", enum: [true] } } },
+  ],
+};
+const triageHold = {
+  required: ["flag"],
+  properties: { flag: { type: "boolean", enum: [true] } },
+};
+const triageVariants = [
+  {
+    anyOf: [triageVerdict, triageHold, { required: ["priority"] }, { required: ["confidence"] }],
+    not: {
+      anyOf: [
+        ...["qualification", "routing", "expectedInputRevision", "expectedQualificationRevision",
+          "expectedTargetRevision", "requestKey"].map((field) => ({ required: [field] })),
+        { allOf: [triageHold, triageVerdict] },
+      ],
+    },
+  },
+  {
+    required: ["qualification", "expectedInputRevision", "expectedQualificationRevision", "requestKey"],
+    properties: {
+      flowId: { type: "string", maxLength: 256 },
+      runnerId: { type: "string", maxLength: 256 },
+    },
+    not: {
+      anyOf: [
+        { required: ["flag"] },
+        { required: ["targetBranch"] },
+        { required: ["promotionMode"] },
+        { required: ["routing", "flowId"] },
+        { required: ["routing", "runnerId"] },
+        { required: ["routing", "enqueue"] },
+        {
+          required: ["routing"],
+          properties: {
+            routing: { type: "object", properties: { targetKind: { type: "string", enum: ["flow", "agent"] } } },
+            qualification: { type: "object", properties: { decision: { type: "string", not: { enum: ["ready"] } } } },
+          },
+        },
+      ],
+    },
+  },
+];
+
 const taskListSelector = { slug: { type: "string" } } as const;
 const activityFilters = {
   projectId: { type: "string" },
@@ -73,6 +203,7 @@ const taskCreationProperties = {
   prompt: { type: "string", minLength: 1 },
   statement: taskStatement,
   flowId: { type: "string", minLength: 1 },
+  executionTarget: taskExecutionTarget,
   operationKey: {
     type: "string",
     minLength: 1,
@@ -93,11 +224,13 @@ const { operationKey: _createKey, ...previewFields } = taskCreationProperties;
 
 const taskCreation: ToolSpec = {
   description:
-    "Create a new task in a project (flowId optional — a flowless task is a simple-intent task awaiting triage). `flowId` accepts either the flow's UUID or its ref from `flow_list` (`id` or `ref`). Use a qualified ref such as `team-api:review` for a packaged Flow or its UUID for an ambiguous name.",
+    "Create a task with a title and prompt. Choose an executionTarget or legacy flowId, or omit both to leave routing open. `flowId` accepts either the flow's UUID or its ref from `flow_list` (`id` or `ref`). Use a qualified ref such as `team-api:review` for a packaged Flow or its UUID for an ambiguous name.",
   inputSchema: {
     type: "object",
     properties: taskCreationProperties,
-    required: ["slug", "title"],
+    additionalProperties: false,
+    required: ["slug", "title", "prompt"],
+    not: { required: ["flowId", "executionTarget"] },
   },
 };
 
@@ -294,7 +427,8 @@ export const TASKS_TOOL_SPECS: Record<string, ToolSpec> = {
     },
   },
   task_get: {
-    description: "Get a single task by ID",
+    description:
+      "Get a single task by ID, including optimistic task/target revisions (`revision`, `targetRevision`, `targetSource`, `executionTarget`) and qualification summary (`proposedRouting`, `routingStatus`).",
     inputSchema: {
       type: "object",
       properties: {
@@ -309,7 +443,7 @@ export const TASKS_TOOL_SPECS: Record<string, ToolSpec> = {
 export const TASK_UPDATE_TOOL_SPECS: Record<string, ToolSpec> = {
   task_update: {
     description:
-      "Update a task's title or prompt. Pass the revision from task_get as expectedRevision to guard against concurrent edits.",
+      "Update a task's title, prompt, or mutually exclusive execution target. Pass the revision from task_get as expectedRevision (and expectedTargetRevision for target edits) to guard against concurrent edits.",
     inputSchema: {
       type: "object",
       properties: {
@@ -317,7 +451,9 @@ export const TASK_UPDATE_TOOL_SPECS: Record<string, ToolSpec> = {
         taskId: { type: "string" },
         title: { type: "string", minLength: 1 },
         prompt: { type: "string", minLength: 1 },
+        executionTarget: taskExecutionTarget,
         expectedRevision: { type: "integer", minimum: 0 },
+        expectedTargetRevision: { type: "integer", minimum: 0 },
         operationKey: {
           type: "string",
           minLength: 1,
@@ -327,11 +463,13 @@ export const TASK_UPDATE_TOOL_SPECS: Record<string, ToolSpec> = {
         },
       },
       required: ["slug", "taskId"],
+      additionalProperties: false,
+      anyOf: [{ required: ["title"] }, { required: ["prompt"] }, { required: ["executionTarget"] }],
     },
   },
   task_complete: {
     description:
-      "Mark a task Done only after its newest Flow run has completed delivery. This does not promote a run: the latest run must already be Done with a completed merge, or with an observed merged pull request. The operation is idempotent and requires a global personal token; project, agent, service, run-bound, and librarian tokens are refused.",
+      "Mark a task Done only after its newest primary run has completed delivery. This does not promote a run: the latest run must already be Done with a completed merge, or with an observed merged pull request. Non-code report tasks require session-authenticated human acceptance in the web UI (refused here with non_code_acceptance_requires_session and a reviewUrl). The operation is idempotent and requires a global personal token; project, agent, service, run-bound, and librarian tokens are refused.",
     inputSchema: {
       type: "object",
       properties: {
@@ -381,7 +519,7 @@ export const PROJECT_WORK_TOOL_SPECS: Record<string, ToolSpec> = {
   },
   triage_set: {
     description:
-      "Submit a triage verdict for a task. Required requests need qualification, requestKey and both expected revisions from task_get; a bound qualifier receives a 202 candidate receipt, published only after clean validated completion. Legacy task behavior: any of flowId/runnerId/baseBranch/targetBranch/promotionMode stamps triage_status='triaged'; `flag: true` instead holds the task for a human (mutually exclusive with verdict fields). `flowId` accepts either the flow's UUID or its ref from `flow_list` (`id` or `ref`). Use a qualified ref such as `team-api:review` for a packaged Flow or its UUID for an ambiguous name. `enqueue: true` sets the auto-launch intent (valid only with a verdict that yields a flow). `priority` (queue admission order) and `confidence` (0..1, advisory) are independent and may accompany either shape — send `null` to clear (priority → 'normal', confidence → none).",
+      "Submit a triage verdict for a task. Required requests need qualification, requestKey, expectedInputRevision and expectedQualificationRevision from task_get. Use optional expectedTargetRevision and structured routing for a Flow, an agent attachment from task_target_list with expectedLinkRevision and no runnerId or model, or none. Set routing.enqueue to request automatic launch for an eligible Flow or an automatic attachment in a project that enables agent auto-launch. A bound qualifier receives a 202 candidate receipt published only after clean validated completion. Legacy verdicts use flowId, runnerId, baseBranch, targetBranch or promotionMode. Top-level enqueue requires a resulting Flow. The flowId field accepts either the flow's UUID or its ref from flow_list. Use a qualified ref like team-api:review for packaged Flows. Set flag to true alone to hold the task for a human. Either shape accepts priority for queue order and advisory confidence from 0 to 1. Send null to restore normal priority or clear confidence.",
     inputSchema: {
       type: "object",
       properties: {
@@ -414,9 +552,17 @@ export const PROJECT_WORK_TOOL_SPECS: Record<string, ToolSpec> = {
           minimum: 1,
           maximum: 2147483647,
         },
+        expectedTargetRevision: {
+          type: "integer",
+          minimum: 0,
+          maximum: 2147483647,
+        },
+        routing: taskQualificationRouting,
         qualification: taskQualificationSchema,
       },
       required: ["slug", "taskId"],
+      additionalProperties: false,
+      oneOf: triageVariants,
     },
   },
   relation_list: {

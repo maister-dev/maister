@@ -104,8 +104,30 @@ Proposals, tasks, Studio drafts, reviews, and delivery gates stay visible.
 A platform agent is a packaged actor with its own runner policy, workspace
 mode, tool profile, triggers, budget, and project attachment. Use platform
 agents for recurring routines such as task triage, log checks, dependency
-reviews, pull-request help, or knowledge upkeep. Use a Flow when you want a
-reusable delivery workflow that builds and verifies code changes.
+reviews, pull-request help, or knowledge upkeep. You can also assign a task
+directly to an eligible project agent that supports code delivery.
+
+Open the agent in the project and select **Work → Tasks**. Use the filters to
+narrow tasks by task key or title, responsibility (assigned, previously
+assigned, primary, helper, qualifier, Flow initiator, specialist, carrier task,
+or node participant), outcome, delivery status, and date range (**From** /
+**Through**; undated assignments remain discoverable when no date filter is
+set). The separate **Runs** and **Trigger attempts** views stay available
+alongside **Tasks**. Under **Detached agents with retained history**, you can
+also open previously attached agents whose link was removed and inspect their
+authorized task history without reattaching them.
+
+Expand a task to compare attempts and see who delivered the accepted result.
+Select **Discuss this Run** to [ask the agent about that attempt](/guides/project-agent-conversations), or choose
+**Compare work** to select finished Runs across up to **10 tasks** and
+**20 Runs** within a **90-day** UTC window. Multi-task comparisons inspect only
+the chosen Runs, surface contrary cases alongside repeated findings, and require
+at least two independent supporting tasks before reporting a recurring pattern.
+A private conversation requires a Linux supervisor in local-direct mode with
+verified Claude isolation; see
+[private project agent conversations on Linux](/operations/execution-hosts#private-project-agent-conversations-on-linux)
+for operator setup. You can still browse authorized work history without that
+setup.
 
 Built-in examples from the `core` package:
 
@@ -142,6 +164,70 @@ may stop working. Open the current note to edit it or propose shared knowledge.
 Click **Propose from this note** to inspect the target and exact source
 revision, then follow the receipt link to the pending review. Any published
 knowledge record links back to its exact source note under current access rules.
+
+## Review a lesson from a private conversation
+
+For a one-time exception, open the conversation from the task or its Run.
+Select **Only for this task** before previewing your question. To refer to
+the exception later, select the same option for that task in this conversation.
+Other questions leave it out. You can open the task to edit it separately.
+The exception stays private and cannot become a proposed improvement.
+
+To suggest a lasting rule, ask a separate question with the option cleared.
+Asking the agent to remember something leaves its notes and instructions unchanged.
+
+1. With access to repository files and project settings, open your
+   conversation with the agent. After a reply, click **Propose an improvement**.
+   Choose a note to create, correct or retire. Enter the path, such as
+   `deployment.md`, select at least one source you can share and explain the
+   change. Private messages, transcripts, and tool activity stay out of the proposal.
+2. For a new or revised note, write the full text without secrets. For
+   example, “Check the release manifest before deploying.” Click **Preview
+   change**, check the diff and audience, then **Submit for memory review**.
+   The proposal goes to **Inbox** even if automatic memory edits are enabled.
+3. Check **Memory → Revision history** after approval. Pending and rejected
+   changes leave the note unchanged. If someone edited it first, compare
+   against the current version and review the new diff.
+4. To share an approved note, enable Project Brain and use an account that
+   can propose knowledge in this project. Choose **Promote a reviewed note**,
+   enter the same path and confirm a separate proposal. **Brain state decision**
+   records the decision upon acceptance without publishing a searchable
+   Project Brain entry. For a searchable lesson, choose
+   **Searchable Project Brain record** and open the published revision after
+   approval.
+
+Reviewers see the proposed text and authorized sources. Your conversation
+stays private. If the source is withdrawn, its dependent record can become
+unavailable.
+
+## Check whether a later Run used the lesson
+
+Open **Discuss this Run** on the later primary attempt. Ask “Which version
+of `deployment.md` did you read? What confirms that you checked the release
+manifest?” Open the memory citation and compare its revision with the one
+you approved.
+
+| Label | What the Run confirms |
+| --- | --- |
+| **Memory was available** | The agent could see this revision. A path alone tells you nothing about whether it read the note. |
+| **Included in the context** | The text of this revision reached the session in its prompt. |
+| **Memory search hit** | Search returned a snippet. The agent may never have opened the note. |
+| **Consultation was recorded** | The agent opened this revision. A partial read confirms only the excerpt it received. |
+| **Evidence of application was recorded** | The agent read the full approved revision, the accepted result identified it as applied, and an independent check matched both the revision and the result. |
+
+If the agent named the lesson and its exact revision in an accepted report,
+open the completed task and choose **Review lesson use**. You need permission
+to edit the task and read the evidence. Compare the approved note with the
+result. For example, check that the report actually includes the release
+manifest check the note requires. Choose **Confirm I verified the result**
+only after you verify it yourself.
+
+**Withdraw my verification** permanently withdraws your check for that
+result and revision. The accepted report and other reviewers’ checks stay
+in place.
+
+If the evidence is missing, use of the note is unknown. A matching result
+alone cannot tell you why the agent made a decision.
 
 ## Personal librarian memory
 

@@ -5,11 +5,15 @@ import { z } from "zod";
 
 import {
   errorResponse,
-  parseJsonBody,
   parseRouteBody,
   type RouteParams,
 } from "../workbench-lifecycle/route-utils";
 
+import { requireActiveSession } from "@/lib/authz";
+import { getDb } from "@/lib/db/client";
+import { readOptionalBoundedJson } from "@/lib/http/bounded-json";
+import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { branchNameSchema, remoteNameSchema } from "@/lib/worktree";
 import {
   exportWorkbenchBranch,
@@ -25,6 +29,11 @@ const exportBodySchema = z
       .optional()
       .transform((value) => value ?? null),
     snapshotDirty: z.boolean().default(false),
+    publicationReview: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    reviewedCreation: z.strictObject({
+      attemptId: z.uuid(),
+      head: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/),
+    }).optional(),
     commitMessage: z
       .string()
       .min(1)
@@ -63,10 +72,23 @@ export async function POST(
   const { runId } = await params;
 
   try {
-    const parsed = parseRouteBody(exportBodySchema, await parseJsonBody(req));
+    const user = await requireActiveSession();
+    assertInteractiveLaunchOrigin(req);
+    await authorizeProjectScratchRun(getDb(), runId, user.id, "promoteRun", {
+      allowMissingScratchRowForNonScratch: true,
+      authMode: "session",
+    });
+    const parsed = parseRouteBody(
+      exportBodySchema,
+      await readOptionalBoundedJson(req, 16 * 1024, {
+        requireContentType: false,
+      }),
+    );
     const common = {
       remote: parsed.remote ?? "origin",
       branchName: parsed.branchName ?? null,
+      ...(parsed.publicationReview ? { publicationReview: parsed.publicationReview } : {}),
+      ...(parsed.reviewedCreation ? { reviewedCreation: parsed.reviewedCreation } : {}),
       snapshotDirty: parsed.snapshotDirty ?? false,
       commitMessage: parsed.commitMessage ?? null,
     };

@@ -12,6 +12,7 @@ export const FAKE_GH_STATE = browserStatePath("runtime/fake-gh-state.json");
 export type FakeGhState = {
   prs: {
     number: number;
+    repository: string;
     url: string;
     head: string;
     base: string;

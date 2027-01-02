@@ -17,6 +17,27 @@ Operational agent semantics are **Implemented** in the [operational lifecycle](o
 [result contract](operational-agent-results.md) and [definition contract](operational-agents.md).
 They preserve this domain's existing code-delivery behavior.
 
+Standalone assigned task results (`agent_task`, `schemaVersion: 1`) are **Implemented**
+(ADR-255) for primary direct-agent task runs: the server pins the `agent_task`
+contract digest at launch acceptance, validates exactly one bounded
+`json maister:output` block (`outcome: complete | partial | blocked`) plus
+recorded evidence references atomically at finalization, fails explicitly on
+missing or malformed output, and gates `agent_task` payload reads behind
+`readRepoFiles`. Valid `partial` and `blocked` outcomes stay readable in
+`Review` for writable Runs and `Done` for non-writing Runs. Neither outcome
+permits promotion or task completion.
+Eligible non-writing `code_delivery` sessions (`repo_read` or `none`) freeze a
+`non_code_report` delivery obligation before acceptance (which cannot be
+downgraded from a `code_delivery` obligation by a one-shot workspace override or
+empty diff) and close only through session-authenticated human acceptance bound
+to exact latest primary Run, `target_revision`, `run_results.revision`,
+canonical SHA-256 digest (`computeRetainedResultDigest`), and retained artifact
+version, audited atomically in `task_activity` (`cause: "non_code_acceptance"`).
+Retained reports stay readable on the task page even after workspace cleanup.
+In [historical discussions](project-agent-retrospectives.md), recheck the
+recorded result revision and canonical digest before citing a prior report.
+An accepted result and a later correction remain separately attributable.
+
 ## Domain entities
 
 - **Run result contract** — `runs.result_contract` (jsonb, NULL = none). Written
@@ -213,6 +234,23 @@ The `writer` node is the only worktree writer. Research flow children publish
 collects. Hidden adapter subagents are excluded by `enforcement.tools: strict`
 plus a `tools` allow-list that omits the subagent tool
 ([`guardrail-hooks.md`](guardrail-hooks.md), ADR-130).
+
+### Assigned task evidence and disclosure (Implemented)
+
+At finalization, the [evidence validator](../../web/lib/run-results/agent-task-evidence.ts)
+checks `knowledge`, `witness` and `result` references under the active Run's
+execution identity. A result reference must identify a retained `valid` or
+`superseded` revision of a Flow or agent Run in the same project. Any supplied
+version and SHA-256 must match. An unavailable or unauthorized reference
+invalidates the output with `reference_invalid`.
+
+The finalization transaction records the combined source restrictions in
+`runs.knowledge_access`, including governed evidence consumed by an assigned
+agent without a prior capture. Execution authority permits this internal
+check only. Readers and human report approvers need current authority over
+the sources. Run lists and result projections follow
+[predecessors](direct-agent-continuation.md#expectations) even when the
+successor's own capture is absent or empty.
 
 ### Structured specialist evidence (Implemented / Designed)
 

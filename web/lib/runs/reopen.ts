@@ -1,20 +1,32 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
+import { pgErrorOf } from "@/lib/db/pg-error";
 import * as schemaModule from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { workbenchClaimHoldsTree } from "@/lib/runs/lifecycle-claim";
 import { reviveWorktreeForWorkspace } from "@/lib/runs/revive-worktree";
 import { markReopenFromDone } from "@/lib/runs/state-transitions";
+import { ownsTaskTargetRevision } from "@/lib/tasks/completion-evidence";
+import { launchRefusal } from "@/lib/tasks/launch-refusal";
+import {
+  lockTaskLaunchProject,
+  lockTaskLaunchReservation,
+} from "@/lib/tasks/launch-locks";
+import {
+  acceptedCorrectionSql,
+  findCompetingOrdinaryReservation,
+  getLatestPrimaryRun,
+} from "@/lib/tasks/primary-execution";
 import { publishedTarget } from "@/lib/workbench-git/publication";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { removeWorktree } from "@/lib/worktree";
 
 // FIXME(any): dual drizzle-orm peer-dep variants — mirror sync-target.ts.
-const { runs, workspaces, tasks } = schemaModule as unknown as Record<
+const { runs, workspaces, tasks, executionAssignments } = schemaModule as unknown as Record<
   string,
   any
 >;
@@ -31,6 +43,7 @@ export type ReopenEligibilityRun = {
   runKind: string;
   parentRunId: string | null;
   workspaceMode: string | null;
+  executionRole?: string | null;
 };
 
 export type ReopenEligibilityWorkspace = {
@@ -86,6 +99,12 @@ export function assertReopenEligible(
       "a shared-tree run cannot be reopened",
     );
   }
+  if (run.executionRole === "auxiliary") {
+    throw new MaisterError(
+      "PRECONDITION",
+      "an auxiliary helper run cannot reopen a task",
+    );
+  }
 
   const prOpen = workspace.prState === "open";
   const prConflicted = workspace.prHasConflicts === true;
@@ -132,6 +151,10 @@ export async function reopenRun(args: {
       runKind: runs.runKind,
       parentRunId: runs.parentRunId,
       workspaceMode: runs.workspaceMode,
+      executionRole: runs.executionRole,
+      executionWitness: runs.executionWitness,
+      supersededByCorrection: acceptedCorrectionSql(),
+      taskLaunchIntentId: runs.taskLaunchIntentId,
       projectId: runs.projectId,
       taskId: runs.taskId,
     })
@@ -153,6 +176,68 @@ export async function reopenRun(args: {
 
   assertReopenEligible(run, ws);
   assertAddressedReopenEligible(ws);
+
+  if (run.taskId) {
+    const latestPrimary = await getLatestPrimaryRun(run.taskId, db);
+
+    if (run.supersededByCorrection || !latestPrimary || latestPrimary.id !== runId) {
+      log.warn(
+        {
+          runId,
+          taskId: run.taskId,
+          latestPrimaryRunId: latestPrimary?.id ?? null,
+        },
+        "reopen refused: run is not the latest primary attempt",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        "only the latest primary attempt for this task can be reopened",
+        { details: { reason: "reopen_superseded_by_newer_attempt" } },
+      );
+    }
+
+    const [taskRow] = await db
+      .select({ targetRevision: tasks.targetRevision })
+      .from(tasks)
+      .where(eq(tasks.id, run.taskId));
+
+    if (taskRow && !ownsTaskTargetRevision(run, taskRow.targetRevision)) {
+      log.warn(
+        {
+          runId,
+          taskId: run.taskId,
+          runTargetRevision: run.executionWitness?.targetRevision ?? null,
+          taskTargetRevision: taskRow.targetRevision,
+        },
+        "reopen refused: task execution target changed after run launch",
+      );
+      throw new MaisterError(
+        "CONFLICT",
+        "task execution target changed after this run was launched",
+        { details: { reason: "target_revision_changed" } },
+      );
+    }
+
+    const competing = await findCompetingOrdinaryReservation(
+      db,
+      run.taskId,
+      run.taskLaunchIntentId,
+    );
+
+    if (competing) {
+      log.warn(
+        {
+          runId,
+          taskId: run.taskId,
+          competingKind: competing.kind,
+          competingId: competing.id,
+        },
+        "reopen refused before revival: competing task launch reservation active",
+      );
+      throw launchRefusal("launch_already_reserved");
+    }
+  }
+
   if (ws.ownershipKind === "host_owned") {
     const { readAddressedWorkspaceStatus } = await import("@/lib/execution-host/workspace-preparation");
     await readAddressedWorkspaceStatus(db, ws);
@@ -177,38 +262,136 @@ export async function reopenRun(args: {
 
   try {
     await db.transaction(async (tx: Db) => {
-      // Re-assert the PR facts UNDER the workspace lock, on fresh data. The
-      // eligibility decision above was made on a lock-free read, and network I/O
-      // (fetchRemote + addWorktreeForBranch) has run since — a wide window in which
-      // `pr_state_scan`'s merged edge writes these very columns. `markReopenFromDone`
-      // re-asserts ONLY `status='Done'` and the workspace UPDATE below carries no PR
-      // predicate, so a PR that merged during that window was reopened onto anyway:
-      // re-promotion then opens a SECOND PR (`createOrUpdatePr` finds OPEN PRs only),
-      // which is exactly what the terminal-PR refusal above exists to prevent.
-      // Re-running the pure gate keeps ONE definition of "reusable PR" — a
-      // hand-written WHERE would have to re-encode it, and `pr_state` is nullable so
-      // an `eq()` predicate would silently never match on the conflicted-only case.
+      // Canonical lock order: projects -> lockTaskLaunchReservation -> workspaces -> runs.
+      if (run.projectId) await lockTaskLaunchProject(tx, run.projectId);
+      if (run.taskId) await lockTaskLaunchReservation(tx, run.taskId);
+
       const [live] = await tx
         .select()
         .from(workspaces)
-        .where(eq(workspaces.id, ws.id))
+        .where(and(eq(workspaces.id, ws.id), eq(workspaces.runId, runId)))
         .for("update");
 
-      if (!live) {
-        throw new MaisterError(
-          "PRECONDITION",
-          `run has no workspace: ${runId}`,
-        );
+      if (!live)
+        throw new MaisterError("PRECONDITION", `run has no workspace: ${runId}`);
+
+      const [liveRun] = await tx
+        .select({
+          id: runs.id,
+          status: runs.status,
+          runKind: runs.runKind,
+          parentRunId: runs.parentRunId,
+          workspaceMode: runs.workspaceMode,
+          executionRole: runs.executionRole,
+          executionWitness: runs.executionWitness,
+          supersededByCorrection: acceptedCorrectionSql(),
+          taskLaunchIntentId: runs.taskLaunchIntentId,
+          projectId: runs.projectId,
+          taskId: runs.taskId,
+        })
+        .from(runs)
+        .where(eq(runs.id, runId))
+        .for("update");
+
+      if (!liveRun) {
+        throw new MaisterError("PRECONDITION", `run not found: ${runId}`);
       }
 
-      assertReopenEligible(run, live);
+      await tx
+        .select({ id: executionAssignments.id })
+        .from(executionAssignments)
+        .where(eq(executionAssignments.runId, runId))
+        .orderBy(asc(executionAssignments.id))
+        .for("update");
+
+      if (liveRun.taskId) {
+        const competing = await findCompetingOrdinaryReservation(
+          tx,
+          liveRun.taskId,
+          liveRun.taskLaunchIntentId,
+        );
+
+        if (competing) {
+          log.warn(
+            {
+              runId,
+              taskId: liveRun.taskId,
+              competingKind: competing.kind,
+              competingId: competing.id,
+            },
+            "reopen lost race to competing task launch reservation",
+          );
+          throw launchRefusal("launch_already_reserved");
+        }
+
+        const [lockedTask] = await tx
+          .select({
+            id: tasks.id,
+            status: tasks.status,
+            targetRevision: tasks.targetRevision,
+          })
+          .from(tasks)
+          .where(eq(tasks.id, liveRun.taskId))
+          .for("update");
+
+        if (lockedTask?.status === "Abandoned") {
+          throw new MaisterError(
+            "CONFLICT",
+            "abandoned task cannot be reopened from a completed run",
+            { details: { reason: "task_abandoned" } },
+          );
+        }
+
+        const latestPrimary = await getLatestPrimaryRun(liveRun.taskId, tx);
+
+        if (liveRun.supersededByCorrection || !latestPrimary || latestPrimary.id !== runId) {
+          log.warn(
+            {
+              runId,
+              taskId: liveRun.taskId,
+              latestPrimaryRunId: latestPrimary?.id ?? null,
+            },
+            "reopen lost race to newer primary attempt",
+          );
+          throw new MaisterError(
+            "CONFLICT",
+            "only the latest primary attempt for this task can be reopened",
+            { details: { reason: "reopen_superseded_by_newer_attempt" } },
+          );
+        }
+
+        if (lockedTask && !ownsTaskTargetRevision(liveRun, lockedTask.targetRevision)) {
+          log.warn(
+            {
+              runId,
+              taskId: liveRun.taskId,
+              runTargetRevision: liveRun.executionWitness?.targetRevision ?? null,
+              taskTargetRevision: lockedTask.targetRevision,
+            },
+            "reopen lost race to execution target reassignment",
+          );
+          throw new MaisterError(
+            "CONFLICT",
+            "task execution target changed after this run was launched",
+            { details: { reason: "target_revision_changed" } },
+          );
+        }
+      }
+
+      // Recheck both locked rows after any network I/O or revival.
+      assertReopenEligible(liveRun, live);
       assertAddressedReopenEligible(live);
-      if (ws.ownershipKind === "host_owned" &&
-          (live.ownershipKind !== "host_owned" ||
-            live.executionHostId !== ws.executionHostId ||
-            live.executionWorkspaceId !== ws.executionWorkspaceId ||
-            live.workspaceGeneration !== ws.workspaceGeneration))
-        throw new MaisterError("CONFLICT", "The retained workspace changed while reopening");
+      if (
+        ws.ownershipKind === "host_owned" &&
+        (live.ownershipKind !== "host_owned" ||
+          live.executionHostId !== ws.executionHostId ||
+          live.executionWorkspaceId !== ws.executionWorkspaceId ||
+          live.workspaceGeneration !== ws.workspaceGeneration)
+      )
+        throw new MaisterError(
+          "CONFLICT",
+          "The retained workspace changed while reopening",
+        );
 
       const cas = await markReopenFromDone(runId, { db: tx });
 
@@ -235,17 +418,21 @@ export async function reopenRun(args: {
         })
         .where(eq(workspaces.id, ws.id));
 
-      if (run.taskId) {
+      if (liveRun.taskId) {
         await tx
           .update(tasks)
-          .set({ status: "InFlight" })
-          .where(eq(tasks.id, run.taskId));
+          .set({
+            status: "InFlight",
+            revision: sql`${tasks.revision} + 1`,
+            updatedAt: new Date(),
+          })
+          .where(eq(tasks.id, liveRun.taskId));
       }
 
       await emitWebhookEvent({
         db: tx,
         type: "run.review",
-        projectId: run.projectId,
+        projectId: liveRun.projectId,
         runId,
         data: { source: "workbench" },
       });
@@ -284,6 +471,15 @@ export async function reopenRun(args: {
           "[FIX:ADR-141] reopen refused AND the revived worktree could not be removed — it is now orphaned (removed_at set, worktree attached); `git worktree remove` it to make the run reopenable again",
         );
       });
+    }
+
+    const pgErr = pgErrorOf(err);
+
+    if (
+      pgErr?.code === "23514" &&
+      pgErr.constraint === "task_launch_shared_reservation"
+    ) {
+      throw launchRefusal("launch_already_reserved");
     }
 
     throw err;

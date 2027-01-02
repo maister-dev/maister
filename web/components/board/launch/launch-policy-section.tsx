@@ -38,6 +38,7 @@ import {
 } from "@/components/board/launch/launch-pure";
 import { Button } from "@/components/ui/button";
 import { CheckboxField } from "@/components/ui/checkbox-field";
+import { automaticDeliveryPushesRemote } from "@/lib/runs/delivery-policy";
 import { expandExecutionPolicy } from "@/lib/runs/execution-policy";
 
 export function LaunchPolicySection({
@@ -79,21 +80,79 @@ export function LaunchPolicySection({
   const t = useTranslations("launch");
   const tRun = useTranslations("run");
 
+  const isAssignedAgent = Boolean(options.assignedAgent);
+  const targetOverridden = isAssignedAgent
+    ? policy.targetBranchEdited
+    : policy.targetBranch !== (options.defaultTargetBranch ?? branchFallback(options));
+  const isAssignedNonCode =
+    options.assignedAgent?.workspace === "none" ||
+    options.assignedAgent?.workspace === "repo_read";
+  const isAssignedAutoMergeBlocked =
+    isAssignedAgent &&
+    (policy.policyStrategy === "merge" ||
+      policy.policyStrategy === "rebase_merge" ||
+      policy.policyStrategy === "ai_rebase_merge");
   const defaultPolicy = options.deliveryPolicyDefault;
+  const restrictions = options.deliveryPolicyRestrictions ?? null;
+  const strategyAllowed = (strategy: DeliveryPolicyStrategy): boolean =>
+    !restrictions?.allowedStrategies ||
+    restrictions.allowedStrategies.includes(strategy);
+  const autoPushDisallowed = restrictions?.allowAutoPush === false;
+  const autoTriggerDisallowed = restrictions?.allowAutoTrigger === false;
+  const strategyPushesRemote = automaticDeliveryPushesRemote(
+    policy.policyStrategy,
+    policy.currentPolicy.push,
+  );
   const strategyOptions: Array<SelectOption<DeliveryPolicyStrategy>> = [
-    { id: "merge", label: t("strategyMerge") },
-    { id: "rebase_merge", label: t("strategyRebaseMerge") },
-    { id: "pull_request", label: t("strategyPullRequest") },
-    { id: "ai_rebase_merge", label: t("strategyAiRebaseMerge") },
-    { id: "publish_branch", label: t("strategyPublishBranch") },
+    {
+      id: "merge",
+      label: t("strategyMerge"),
+      disabled: !strategyAllowed("merge"),
+    },
+    {
+      id: "rebase_merge",
+      label: t("strategyRebaseMerge"),
+      disabled: isAssignedNonCode || !strategyAllowed("rebase_merge"),
+    },
+    {
+      id: "pull_request",
+      label: t("strategyPullRequest"),
+      disabled: isAssignedNonCode || !strategyAllowed("pull_request"),
+    },
+    {
+      id: "ai_rebase_merge",
+      label: t("strategyAiRebaseMerge"),
+      disabled: isAssignedAgent || !strategyAllowed("ai_rebase_merge"),
+    },
+    {
+      id: "publish_branch",
+      label: t("strategyPublishBranch"),
+      disabled:
+        isAssignedNonCode ||
+        !strategyAllowed("publish_branch") ||
+        autoPushDisallowed ||
+        autoTriggerDisallowed,
+    },
   ];
   const pushOptions: Array<SelectOption<DeliveryPolicyPush>> = [
     { id: "never", label: t("pushNever") },
-    { id: "on_success", label: t("pushOnSuccess") },
+    {
+      id: "on_success",
+      label: t("pushOnSuccess"),
+      disabled: isAssignedNonCode || autoPushDisallowed,
+    },
   ];
   const triggerOptions: Array<SelectOption<DeliveryPolicyTrigger>> = [
     { id: "manual", label: t("triggerManual") },
-    { id: "auto_on_ready", label: t("triggerAutoOnReady") },
+    {
+      id: "auto_on_ready",
+      label: t("triggerAutoOnReady"),
+      disabled:
+        isAssignedNonCode ||
+        isAssignedAutoMergeBlocked ||
+        autoTriggerDisallowed ||
+        (autoPushDisallowed && strategyPushesRemote),
+    },
   ];
   const execPresetOptions: Array<SelectOption<ExecutionPreset>> = [
     { id: "supervised", label: t("execPresetSupervised") },
@@ -155,138 +214,162 @@ export function LaunchPolicySection({
 
   return (
     <>
-      <details
-        className="rounded-[10px] border border-line-soft bg-ivory/50 p-3"
-        data-testid="launch-advanced-options"
-      >
-        <summary className="cursor-pointer font-mono text-[11px] font-semibold text-mute hover:text-ink">
-          {t("advanced")}
-        </summary>
-        <div className="mt-3 grid gap-3 md:grid-cols-2">
-          <div className="flex flex-col gap-1">
-            <span className={FIELD_LABEL_CLASS}>
-              {tRun("baseBranch")}
-              {policy.baseBranch !==
-              (options.defaultBaseBranch ?? branchFallback(options)) ? (
-                <b className="ml-2 text-amber">{t("override")}</b>
+      {options.assignedAgent?.workspace !== "none" || runnerResolutionWarnings.length > 0 ? (
+        <details
+          className="rounded-[10px] border border-line-soft bg-ivory/50 p-3"
+          data-testid="launch-advanced-options"
+        >
+          <summary className="cursor-pointer font-mono text-[11px] font-semibold text-mute hover:text-ink">
+            {t("advanced")}
+          </summary>
+          {options.assignedAgent?.workspace !== "none" ? (
+            <div className="mt-3 grid gap-3 md:grid-cols-2">
+              <div className="flex flex-col gap-1">
+                <span className={FIELD_LABEL_CLASS}>
+                  {tRun("baseBranch")}
+                  {policy.baseBranch !==
+                  (options.defaultBaseBranch ?? branchFallback(options)) ? (
+                    <b className="ml-2 text-amber">{t("override")}</b>
+                  ) : null}
+                </span>
+                {options.assignedAgent?.baseBranchFixed ? (
+                  <span className="break-all font-mono text-xs">{options.defaultBaseBranch}</span>
+                ) : (
+                  <LaunchSelect
+                    disabled={options.branchesUnavailable}
+                    label={tRun("baseBranch")}
+                    options={branchOptions}
+                    value={
+                      options.branches.includes(policy.baseBranch) || waitForSource
+                        ? policy.baseBranch
+                        : ""
+                    }
+                    onChange={policy.setBaseBranch}
+                  />
+                )}
+              </div>
+              {!isAssignedNonCode && !policy.publishesBranch ? (
+                <div className="flex flex-col gap-1">
+                  <span className={FIELD_LABEL_CLASS}>
+                    {tRun("targetBranch")}
+                    {targetOverridden ? (
+                      <b className="ml-2 text-amber">{t("override")}</b>
+                    ) : null}
+                  </span>
+                  <LaunchSelect
+                    disabled={options.branchesUnavailable}
+                    label={tRun("targetBranch")}
+                    options={branchOptions}
+                    value={
+                      options.branches.includes(policy.targetBranch) ||
+                      waitForSource
+                        ? policy.targetBranch
+                        : ""
+                    }
+                    onChange={policy.setTargetBranch}
+                  />
+                </div>
               ) : null}
-            </span>
-            <LaunchSelect
-              disabled={options.branchesUnavailable}
-              label={tRun("baseBranch")}
-              options={branchOptions}
-              value={
-                options.branches.includes(policy.baseBranch) || waitForSource
-                  ? policy.baseBranch
-                  : ""
-              }
-              onChange={policy.setBaseBranch}
-            />
-          </div>
-          {!policy.publishesBranch ? (
-            <div className="flex flex-col gap-1">
-              <span className={FIELD_LABEL_CLASS}>
-                {tRun("targetBranch")}
-                {policy.targetBranch !==
-                (options.defaultTargetBranch ?? branchFallback(options)) ? (
-                  <b className="ml-2 text-amber">{t("override")}</b>
-                ) : null}
-              </span>
-              <LaunchSelect
-                disabled={options.branchesUnavailable}
-                label={tRun("targetBranch")}
-                options={branchOptions}
-                value={
-                  options.branches.includes(policy.targetBranch) ||
-                  waitForSource
-                    ? policy.targetBranch
-                    : ""
-                }
-                onChange={policy.setTargetBranch}
-              />
             </div>
           ) : null}
-        </div>
 
-        {runnerResolutionWarnings.length > 0 ? (
-          <div
-            className="flex gap-2 rounded-[8px] border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber"
-            role="status"
-          >
-            <ExclamationTriangleIcon
-              aria-hidden="true"
-              className="mt-[1px] size-4 shrink-0"
-            />
-            <div className="min-w-0">
-              <p className="font-semibold">
-                {t("runnerResolutionWarningTitle")}
-              </p>
-              <ul className="mt-1 flex list-disc flex-col gap-1 pl-4 font-mono text-[10px] leading-snug">
-                {runnerResolutionWarnings.map((warning) => (
-                  <li key={warning.slotKey}>{warning.message}</li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        ) : null}
-
-        <LaunchPackagesSection
-          busy={busy}
-          options={options}
-          packageVersions={packageVersions}
-          packageVersionsOpen={packageVersionsOpen}
-          setupNotice={setupNotice}
-          onApplyPackageUpdate={onApplyPackageUpdate}
-          onSelectVersion={onSelectPackageVersion}
-          onToggleOpen={onTogglePackageVersionsOpen}
-        />
-
-        <div className="rounded-[10px] border border-line-soft bg-ivory/50 p-3">
-          <div className="mb-2 flex items-center justify-between gap-3">
-            <h3 className="text-[13px] font-semibold text-ink">
-              {t("deliveryPolicy")}
-            </h3>
-            {policyChanged(policy.currentPolicy, defaultPolicy) ? (
-              <span className="rounded-full border border-amber-line bg-amber-soft px-2 py-[2px] font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-amber">
-                {t("override")}
-              </span>
-            ) : null}
-          </div>
-          <div className="grid gap-3 md:grid-cols-3">
-            <div className="flex flex-col gap-1">
-              <span className={FIELD_LABEL_CLASS}>{t("strategy")}</span>
-              <LaunchSelect
-                label={t("strategy")}
-                options={strategyOptions}
-                value={policy.policyStrategy}
-                onChange={policy.setPolicyStrategy}
+          {runnerResolutionWarnings.length > 0 ? (
+            <div
+              className="flex gap-2 rounded-[8px] border border-attention/40 bg-attention-soft px-3 py-2 text-[12px] text-attention"
+              role="status"
+            >
+              <ExclamationTriangleIcon
+                aria-hidden="true"
+                className="mt-[1px] size-4 shrink-0"
               />
+              <div className="min-w-0">
+                <p className="font-semibold">
+                  {t("runnerResolutionWarningTitle")}
+                </p>
+                <ul className="mt-1 flex list-disc flex-col gap-1 pl-4 font-mono text-[10px] leading-snug">
+                  {runnerResolutionWarnings.map((warning) => (
+                    <li key={warning.slotKey}>{warning.message}</li>
+                  ))}
+                </ul>
+              </div>
             </div>
-            {!policy.publishesBranch ? (
-              <>
+          ) : null}
+
+          <LaunchPackagesSection
+            busy={busy}
+            options={options}
+            packageVersions={packageVersions}
+            packageVersionsOpen={packageVersionsOpen}
+            setupNotice={setupNotice}
+            onApplyPackageUpdate={onApplyPackageUpdate}
+            onSelectVersion={onSelectPackageVersion}
+            onToggleOpen={onTogglePackageVersionsOpen}
+          />
+
+          {!isAssignedNonCode ? (
+            <div className="rounded-[10px] border border-line-soft bg-ivory/50 p-3">
+              <div className="mb-2 flex items-center justify-between gap-3">
+                <h3 className="text-[13px] font-semibold text-ink">
+                  {t("deliveryPolicy")}
+                </h3>
+                {policyChanged(policy.currentPolicy, defaultPolicy) ? (
+                  <span className="rounded-full border border-amber-line bg-amber-soft px-2 py-[2px] font-mono text-[10px] font-bold uppercase tracking-[0.06em] text-amber">
+                    {t("override")}
+                  </span>
+                ) : null}
+              </div>
+              <div className="grid gap-3 md:grid-cols-3">
                 <div className="flex flex-col gap-1">
-                  <span className={FIELD_LABEL_CLASS}>{t("push")}</span>
+                  <span className={FIELD_LABEL_CLASS}>{t("strategy")}</span>
                   <LaunchSelect
-                    label={t("push")}
-                    options={pushOptions}
-                    value={policy.currentPolicy.push}
-                    onChange={policy.setPolicyPush}
+                    label={t("strategy")}
+                    options={strategyOptions}
+                    value={policy.policyStrategy}
+                    onChange={(nextStrategy) => {
+                      policy.setPolicyStrategy(nextStrategy);
+                      if (
+                        options.assignedAgent &&
+                        (nextStrategy === "merge" ||
+                          nextStrategy === "rebase_merge" ||
+                          nextStrategy === "ai_rebase_merge") &&
+                        policy.currentPolicy.trigger === "auto_on_ready"
+                      ) {
+                        policy.setPolicyTrigger("manual");
+                      }
+                    }}
                   />
                 </div>
-                <div className="flex flex-col gap-1">
-                  <span className={FIELD_LABEL_CLASS}>{t("trigger")}</span>
-                  <LaunchSelect
-                    label={t("trigger")}
-                    options={triggerOptions}
-                    value={policy.currentPolicy.trigger}
-                    onChange={policy.setPolicyTrigger}
-                  />
-                </div>
-              </>
-            ) : null}
-          </div>
-        </div>
-      </details>
+                {!policy.publishesBranch ? (
+                  <>
+                    {policy.policyStrategy !== "pull_request" ? (
+                      <div className="flex flex-col gap-1">
+                        <span className={FIELD_LABEL_CLASS}>{t("push")}</span>
+                        <LaunchSelect
+                          label={t("push")}
+                          options={pushOptions}
+                          value={policy.currentPolicy.push}
+                          onChange={policy.setPolicyPush}
+                        />
+                      </div>
+                    ) : null}
+                    {!policy.requireManualReview ? (
+                      <div className="flex flex-col gap-1">
+                        <span className={FIELD_LABEL_CLASS}>{t("trigger")}</span>
+                        <LaunchSelect
+                          label={t("trigger")}
+                          options={triggerOptions}
+                          value={policy.currentPolicy.trigger}
+                          onChange={policy.setPolicyTrigger}
+                        />
+                      </div>
+                    ) : null}
+                  </>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+        </details>
+      ) : null}
 
       {publicationSelection !== null && (
         <CheckboxField
@@ -304,10 +387,7 @@ export function LaunchPolicySection({
               policy.execChecks !== "strict")
           }
           isSelected={policy.execCompletion}
-          onChange={(nextValue) => {
-            policy.setExecCompletion(nextValue);
-            policy.markExecutionEdit("autonomousCompletion");
-          }}
+          onChange={policy.setExecCompletion}
         >
           {t("allowAutonomousCompletion")}
         </CheckboxField>
@@ -355,10 +435,7 @@ export function LaunchPolicySection({
                 label={t("execChecks")}
                 options={execChecksOptions}
                 value={policy.execChecks}
-                onChange={(value) => {
-                  policy.setExecChecks(value);
-                  policy.markExecutionEdit("checks");
-                }}
+                onChange={policy.setExecChecks}
               />
             </div>
             <div className="flex flex-col gap-1">
@@ -367,24 +444,20 @@ export function LaunchPolicySection({
                 label={t("execHumanGate")}
                 options={execHumanGateOptions}
                 value={policy.execHumanGate}
-                onChange={(value) => {
-                  policy.setExecHumanGate(value);
-                  policy.markExecutionEdit("humanGate");
-                }}
+                onChange={policy.setExecHumanGate}
               />
             </div>
-            <div className="flex flex-col gap-1">
-              <span className={FIELD_LABEL_CLASS}>{t("execPromotion")}</span>
-              <LaunchSelect
-                label={t("execPromotion")}
-                options={execPromotionOptions}
-                value={policy.execPromotion}
-                onChange={(value) => {
-                  policy.setExecPromotion(value);
-                  policy.markExecutionEdit("promotion");
-                }}
-              />
-            </div>
+            {!isAssignedAgent ? (
+              <div className="flex flex-col gap-1">
+                <span className={FIELD_LABEL_CLASS}>{t("execPromotion")}</span>
+                <LaunchSelect
+                  label={t("execPromotion")}
+                  options={execPromotionOptions}
+                  value={policy.execPromotion}
+                  onChange={policy.setExecPromotion}
+                />
+              </div>
+            ) : null}
           </div>
         ) : null}
         {policy.execAdvancedOpen && execGuardActive ? (
@@ -432,7 +505,7 @@ export function LaunchPolicySection({
         ) : null}
         {policy.unattendedUnbounded ? (
           <p
-            className="mt-2 flex items-start gap-1.5 rounded-[8px] border border-amber-line bg-amber-soft px-2.5 py-2 font-mono text-[10.5px] leading-[1.5] text-amber"
+            className="mt-2 flex items-start gap-1.5 rounded-[8px] border border-attention/40 bg-attention-soft px-2.5 py-2 font-mono text-[10.5px] leading-[1.5] text-attention"
             data-testid="budget-unattended-hint"
             role="note"
           >

@@ -1633,7 +1633,7 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
         method: "POST",
         headers: {
           "content-type": "application/json",
-          authorization: `Bearer ${token.secret}`,
+          ...(viaToken ? { authorization: `Bearer ${token.secret}` } : { origin: "http://localhost" }),
         },
         body,
       });
@@ -1845,7 +1845,7 @@ describe("POST /api/v1/ext/runs/[runId]/hitl/[hitlRequestId]/respond", () => {
       sessionRespond(
         new NextRequest("http://localhost/respond", {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", origin: "http://localhost" },
           body: JSON.stringify(body),
         }),
         params,

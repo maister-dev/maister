@@ -10,10 +10,8 @@ import { resolveAutoPromotionConfig } from "./config";
 import { checkDepsDiff } from "./deps-check";
 import { autoPromotionEnabledFromEnv } from "./config";
 
-import {
-  checksFromSnapshot,
-  promotionFromSnapshot,
-} from "@/lib/runs/execution-policy";
+import { unheldDeliveryTrigger } from "@/lib/runs/delivery-trigger";
+import { checksFromSnapshot } from "@/lib/runs/execution-policy";
 
 // ADR-126 §4.4: the ONE shared, fail-closed eligibility predicate. The sweep and
 // the run-detail panel both call this — the returned DTO IS the sweep decision,
@@ -127,13 +125,6 @@ function ineligible(
   return { verdict: "ineligible", reason, ...extra };
 }
 
-function isAutoOnReady(run: AutoPromotionRunView): boolean {
-  return (
-    run.deliveryPolicySnapshot?.trigger === "auto_on_ready" ||
-    promotionFromSnapshot(run.executionPolicy) === "auto_on_ready"
-  );
-}
-
 export async function evaluateAutoPromotion(
   input: EvaluateAutoPromotionInput,
 ): Promise<AutoPromotionEvaluation> {
@@ -179,7 +170,7 @@ export async function evaluateAutoPromotion(
   // autopilot owns it.
   if (
     run.deliveryPolicySnapshot?.strategy === "publish_branch" ||
-    isAutoOnReady(run)
+    unheldDeliveryTrigger(run) === "auto_on_ready"
   ) {
     return { verdict: "not_applicable", reason: "auto_on_ready" };
   }

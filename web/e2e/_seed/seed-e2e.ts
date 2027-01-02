@@ -1,7 +1,6 @@
 /* eslint-disable no-console */
-// Standalone e2e fixture seeder. Deliberately uses raw `pg` SQL and avoids
-// importing `@/lib/db/schema` (and anything `server-only`) so it runs in the
-// plain tsx/Playwright context without the register shim. seed-selected.ts
+// Standalone e2e fixture seeder. Keep shared writers free of `server-only`
+// imports to run in plain tsx/Playwright without the register shim. seed-selected.ts
 // composes writers from the collected Playwright project and spec pairs.
 //
 //   • `e2e-m11a` — a run parked in `NeedsInput` with a graph `human` review
@@ -37,7 +36,10 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
 
+import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
+
+import { insertAssignedTask } from "../../test-support/assigned-task";
 
 import {
   attachOrchestratorAgentPackage,
@@ -65,7 +67,7 @@ import { browserStatePath } from "./state";
 import { insertUser } from "./users";
 import { seedSpacesFixture } from "./spaces";
 import { DELEGATED_FLOW_RELEASE } from "./delegated-release";
-import { resetFakeGhState } from "./fake-gh";
+import { FAKE_GH_BIN_DIR, resetFakeGhState } from "./fake-gh";
 import {
   E2E_EXECUTION_HOST_SLUG,
   E2E_ORCHESTRATOR_SLUG,
@@ -471,6 +473,7 @@ const AGENTS_SLUG = "e2e-agents";
 // ADR-089 rework: package-qualified agent ids `<flowRefId>:<stem>`.
 const E2E_HELPER_AGENT = "e2e-agents-pkg:e2e-helper";
 const E2E_AUDITOR_AGENT = "e2e-agents-pkg:e2e-auditor";
+const E2E_CODER_AGENT = "e2e-agents-pkg:e2e-coder";
 const AGENT_BODY_MARKER = "E2E-HELPER-SYSTEM-PROMPT-MARKER";
 
 // --- M37 orchestrator-loop fixture (ADR-098) --------------------------------
@@ -1775,15 +1778,23 @@ async function seedWorkbenchGitFixture(
     "-b",
     "main",
   ]);
+  // Git and gh name the same repository. Only the fixture's transport
+  // resolves this reserved test host to the case-owned local bare directory.
+  const originUrl = "git@workbench.invalid:maister-e2e/workbench-git.git";
+
+  await execFileAsync("git", ["-C", repoPath, "config", "--local", "maister.e2eWorkbenchRemote", remotePath]);
+
   await execFileAsync("git", [
     "-C",
     repoPath,
     "remote",
     "add",
     "origin",
-    remotePath,
+    originUrl,
   ]);
-  await execFileAsync("git", ["-C", repoPath, "push", "-q", "origin", "main"]);
+  await execFileAsync("git", ["-C", repoPath, "push", "-q", "origin", "main"], {
+    env: { ...process.env, GIT_SSH_COMMAND: "ssh", PATH: `${FAKE_GH_BIN_DIR}${path.delimiter}${process.env.PATH}` },
+  });
 
   const { stdout: baseSha } = await execFileAsync("git", [
     "-C",
@@ -1821,8 +1832,7 @@ async function seedWorkbenchGitFixture(
       "MAIster E2E Run Git Panel",
       repoPath,
       `${repoPath}/maister.yaml`,
-      // Never contacted: the fake `gh` answers every provider call.
-      "https://github.com/maister-e2e/workbench-git.git",
+      originUrl,
     ],
   );
   await pool.query(
@@ -1889,6 +1899,112 @@ async function seedWorkbenchGitFixture(
     [ids.member, ids.project, userId],
   );
 
+  // The browser creates both primary attempts through launch and return.
+  const returnIds = {
+    task: randomUUID(),
+    agentLink: randomUUID(),
+    pkgRevision: randomUUID(),
+    pkgInstall: randomUUID(),
+  };
+  const returnAgentPkgName = "e2e-workbench-continuation-pkg";
+  const returnAgentId = `${returnAgentPkgName}:developer`;
+  const returnAgentRoot = path.join(RUNTIME_ROOT, "agents", returnAgentPkgName);
+  const returnAgentPath = writeAgentDefinition({
+    agentsRoot: returnAgentRoot,
+    id: returnAgentId,
+    workspace: "worktree",
+    riskTier: "standard",
+    triggers: ["manual"],
+    body: "Apply review feedback cleanly on the assigned task.",
+  });
+  await pool.query(`DELETE FROM agents WHERE id = $1`, [returnAgentId]);
+  await pool.query(
+    `DELETE FROM project_package_attachments WHERE package_name = $1`,
+    [returnAgentPkgName],
+  );
+  await pool.query(`DELETE FROM package_installs WHERE name = $1`, [
+    returnAgentPkgName,
+  ]);
+  await pool.query(`DELETE FROM flow_revisions WHERE flow_ref_id = $1`, [
+    returnAgentPkgName,
+  ]);
+  await pool.query(
+    `INSERT INTO agents
+       (id, package_name, version_label, origin, name, description, workspace,
+        mode, triggers, risk_tier, source_path)
+     VALUES ($1, $2, 'v1.0.0', 'git', $1, 'e2e continuation developer',
+             'worktree', 'session', '["manual"]'::jsonb, 'standard', $3)`,
+    [returnAgentId, returnAgentPkgName, returnAgentPath],
+  );
+  await pool.query(
+    `INSERT INTO flow_revisions
+       (id, flow_ref_id, source, version_label, resolved_revision,
+        manifest_digest, manifest, schema_version, installed_path, package_status)
+     VALUES ($1, $2, 'github.com/maister/e2e-workbench-continuation-pkg', 'v1.0.0',
+             'rev-e2e-wgc', 'digest', '{}'::jsonb, 1, $3, 'Installed')`,
+    [returnIds.pkgRevision, returnAgentPkgName, returnAgentRoot],
+  );
+  await pool.query(
+    `INSERT INTO package_installs
+       (id, source_url, name, version_label, resolved_revision, manifest,
+        manifest_digest, installed_path, package_status, trust_status)
+     VALUES ($1, 'github.com/maister/e2e-workbench-continuation-pkg', $2,
+             'v1.0.0', 'rev-e2e-wgc', $3::jsonb, 'digest', $4,
+             'Installed', 'trusted')`,
+    [
+      returnIds.pkgInstall,
+      returnAgentPkgName,
+      JSON.stringify({
+        spec: { schemaVersion: 1, name: returnAgentPkgName },
+        inventory: { skills: [], agents: [], platformAgents: ["developer"] },
+      }),
+      returnAgentRoot,
+    ],
+  );
+  await pool.query(
+    `INSERT INTO flows
+       (id, project_id, flow_ref_id, source, version, installed_path,
+        manifest, schema_version, enabled_revision_id, enablement_state,
+        trust_status, version_binding)
+     VALUES ($1, $2, $3, 'github.com/maister/e2e-workbench-continuation-pkg',
+             'v1.0.0', $4, '{}'::jsonb, 1, $5, 'Enabled', 'trusted', 'pinned')`,
+    [
+      randomUUID(),
+      ids.project,
+      returnAgentPkgName,
+      returnAgentRoot,
+      returnIds.pkgRevision,
+    ],
+  );
+  await pool.query(
+    `INSERT INTO project_package_attachments
+       (id, project_id, package_install_id, package_name)
+     VALUES ($1, $2, $3, $4)`,
+    [randomUUID(), ids.project, returnIds.pkgInstall, returnAgentPkgName],
+  );
+  await pool.query(
+    `INSERT INTO agent_project_links
+       (id, agent_id, project_id, enabled, task_participation, runner_override_id)
+     VALUES ($1, $2, $3, true, 'manual', $4)`,
+    [returnIds.agentLink, returnAgentId, ids.project, ids.runner],
+  );
+  await insertAssignedTask(drizzle(pool), {
+    id: returnIds.task,
+    projectId: ids.project,
+    number: 2,
+    title: "Return PR branch for corrections",
+    prompt: `Implement the checkout. ${E2E_HOLD_TURN_MARKER}`,
+    status: "Backlog",
+    stage: "Backlog",
+    assignedAgentLinkId: returnIds.agentLink,
+    targetRevision: 1,
+    targetSource: "explicit",
+  });
+  await pool.query(
+    `UPDATE agent_project_links SET delivery_policy_override = $1::jsonb WHERE id = $2`,
+    [JSON.stringify({ strategy: "pull_request", trigger: "manual", push: "on_success" }), returnIds.agentLink],
+  );
+
   return {
     projectSlug: WORKBENCH_GIT_SLUG,
     runId: ids.run,
@@ -1896,6 +2012,11 @@ async function seedWorkbenchGitFixture(
     publicBranch: "feature/EWG-1-fix-the-widget",
     worktreePath,
     remotePath,
+    continuation: {
+      taskId: returnIds.task,
+      taskNumber: 2,
+      mainBaseSha: baseSha.trim(),
+    },
   };
 }
 
@@ -6299,9 +6420,17 @@ export async function seedPlatformAgentsFixture(
     triggers: ["manual"],
     body: "You audit the repository without writing anything.",
   });
+  const coderPath = writeAgentDefinition({
+    agentsRoot,
+    id: E2E_CODER_AGENT,
+    workspace: "worktree",
+    riskTier: "standard",
+    triggers: ["manual"],
+    body: "You deliver assigned coding tasks inside your own worktree.",
+  });
 
   await pool.query(`DELETE FROM agents WHERE id = ANY($1::text[])`, [
-    [E2E_HELPER_AGENT, E2E_AUDITOR_AGENT],
+    [E2E_HELPER_AGENT, E2E_AUDITOR_AGENT, E2E_CODER_AGENT],
   ]);
   await pool.query(
     `INSERT INTO agents
@@ -6311,8 +6440,17 @@ export async function seedPlatformAgentsFixture(
        ($1, 'e2e-agents-pkg', 'v1.0.0', 'git', $1, 'e2e fixture agent', 'none',
         'session', '["manual","flow","cron"]'::jsonb, 'read_only', $2),
        ($3, 'e2e-agents-pkg', 'v1.0.0', 'git', $3, 'e2e fixture agent',
-        'repo_read', 'session', '["manual"]'::jsonb, 'read_only', $4)`,
-    [E2E_HELPER_AGENT, helperPath, E2E_AUDITOR_AGENT, auditorPath],
+        'repo_read', 'session', '["manual"]'::jsonb, 'read_only', $4),
+       ($5, 'e2e-agents-pkg', 'v1.0.0', 'git', $5, 'e2e direct coder agent',
+        'worktree', 'session', '["manual"]'::jsonb, 'standard', $6)`,
+    [
+      E2E_HELPER_AGENT,
+      helperPath,
+      E2E_AUDITOR_AGENT,
+      auditorPath,
+      E2E_CODER_AGENT,
+      coderPath,
+    ],
   );
   // RD4: launches resolve the EFFECTIVE definition through the project's
   // pinned revision of the providing package — register the e2e-agents-pkg
@@ -6347,7 +6485,7 @@ export async function seedPlatformAgentsFixture(
     inventory: {
       skills: [],
       agents: [],
-      platformAgents: [helperPath, auditorPath].map((file) =>
+      platformAgents: [helperPath, auditorPath, coderPath].map((file) =>
         path.basename(file, ".md"),
       ),
     },
@@ -6425,9 +6563,11 @@ export async function seedPlatformAgentsFixture(
 
   await pinAgentsPkg(quarantineBase.projectId);
 
+  const coderLinkId = randomUUID();
+
   await pool.query(
     `INSERT INTO agent_project_links (id, agent_id, project_id)
-     VALUES ($1, $2, $3), ($4, $5, $6)`,
+     VALUES ($1, $2, $3), ($4, $5, $6), ($7, $8, $9)`,
     [
       randomUUID(),
       E2E_HELPER_AGENT,
@@ -6435,6 +6575,9 @@ export async function seedPlatformAgentsFixture(
       randomUUID(),
       E2E_AUDITOR_AGENT,
       quarantineBase.projectId,
+      coderLinkId,
+      E2E_CODER_AGENT,
+      base.projectId,
     ],
   );
 
@@ -6500,6 +6643,8 @@ export async function seedPlatformAgentsFixture(
     },
     helperAgentId: E2E_HELPER_AGENT,
     auditorAgentId: E2E_AUDITOR_AGENT,
+    coderAgentId: E2E_CODER_AGENT,
+    coderLinkId,
     manualTaskId,
     manualTaskNumber,
     boundTaskId,

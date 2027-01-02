@@ -129,7 +129,10 @@ on the available retry or refresh control, and disables repeat submission
 while a POST is in flight. The per-project board uses the same card contract.
 A budget-breach claim at `stage: "failed"` remains replaceable despite its
 stored response; it keeps the existing authorized recovery options in the
-expanded card. Active and terminalized budget claims remain read-only.
+expanded card. Active claims are excluded from the Inbox and its counts.
+To retry an interrupted restart with its saved decision, open the
+[Run budget panel](runs/flow-run.md#budget-breach-panel). Terminal claims
+cannot be changed.
 
 A unified `HitlCard` (shared with the per-project board, which renders it without
 the project-group header) with three disclosure tiers:
@@ -232,7 +235,7 @@ stateDiagram-v2
     HasWork --> Empty: last item cleared
 ```
 
-### Agent clarification cards (Implemented — ADR-136)
+### Agent clarification cards (Implemented — ADR-136, extended ADR-256)
 
 An active `agent_question` card remains visible after its source standalone run
 is `Done`; it identifies the task as an agent clarification, renders the stored
@@ -242,6 +245,23 @@ questions are never actionable cards. A response is human-only and never offers
 ACP resume. EN/RU labels cover asking-agent context, answer, stale/superseded,
 and activation-unavailable states.
 Answer validation follows the [agent-question contract](../system-analytics/hitl.md#agent-question--task-bound-clarification-implemented--adr-136).
+
+**Assigned primary task questions (Implemented — ADR-256):** Versioned assigned
+primary questions (`assigned_question_version = 1`) checkpoint the source Run
+to `NeedsInputIdle` and display only server-derived feasible continuation
+dispositions (`resume`, `new_attempt`, `record_only`). Adapters lacking verified
+`session_resume` omit `resume` and surface a localized notice. Answered
+checkpoints that remain parked (`record_only`, `new_attempt` awaiting clean-seed
+confirmation, capacity wait, or recoverable resume refusals such as a missing or
+altered worktree) stay visible with their saved answer read-only, a localized
+blocker/status banner (no raw reason tokens, host handles, or filesystem paths),
+and server-gated **Retry resume** / **Resume session**, **Start new attempt**,
+**End attempt** and a single link to inspect the source Run. The checkpoint
+appears below the action toolbar. Ending an attempt keeps its confirmation
+open and busy until the request settles. A stale response refreshes the view
+and reports the refusal. Mutations use
+`POST /api/runs/{runId}/hitl/{hitlRequestId}/assigned-action`. Read-only viewers
+see the saved answer and status without mutation buttons.
 
 ### Questions from an ordinary Flow node
 

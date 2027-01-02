@@ -61,7 +61,8 @@ vi.mock("@/lib/supervisor-client", async (importOriginal) => {
     deleteSession: (sessionId: string) => deleteSessionSpy(sessionId),
   };
 });
-vi.mock("@/lib/authz", () => ({
+vi.mock("@/lib/authz", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/authz")>()),
   requireActiveSession: vi.fn(async () => ({
     id: "cancel-user",
     email: "cancel@test",

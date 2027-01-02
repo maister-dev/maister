@@ -12,6 +12,7 @@ export function writeAgentDefinition(args: {
   workspace: "none" | "repo_read" | "worktree";
   triggers: string[];
   body: string;
+  riskTier?: "read_only" | "standard" | "destructive";
 }): string {
   // ADR-106: ids are package-qualified `<pkg>:<stem>` and the definition file
   // is `maister-agents/<stem>.md` at the package ROOT — the one layout
@@ -34,7 +35,7 @@ workspace: ${args.workspace}
 mode: session
 triggers:
 ${args.triggers.map((t) => `  - ${t}`).join("\n")}
-risk_tier: read_only
+risk_tier: ${args.riskTier ?? "read_only"}
 ---
 ${args.body}
 `,

@@ -399,7 +399,15 @@ then clean up after itself — the coordinator only collects.
 At \`graph_completed\` a REQUIRED export with no valid result FAILS the run
 (\`run.failed{reason: "result_missing"}\`) instead of reaching Review.
 
-### Operational agents (engine 3.9.0, ADR-195)
+### Operational agents (engine 3.9.0, ADR-195) and routing guidance (engine 3.19.0, ADR-255)
+
+Package-root agents (\`maister-agents/<stem>.md\`) may declare an optional
+bounded \`route_when\` string (\`1..2,000\` non-whitespace characters) describing
+suitable tasks, complexity, constraints, exclusions, and expected output.
+Declaring \`route_when\` on any agent definition (explicit or omitted \`kind\`)
+requires package \`compat.engine_min >= 3.19.0\`. \`route_when\` is untrusted
+routing guidance with no tool or launch authority and may be replaced or
+restored per project attachment.
 
 Package-root agents may declare \`kind: operational\` and
 \`completion: { contract: operational_v1 }\`; the PACKAGE must declare

@@ -49,6 +49,7 @@ describe("Task card editing", () => {
   it("renders an inline edit affordance for card title fields", () => {
     const html = renderToStaticMarkup(
       createElement(TaskInlineEditableField, {
+        expectedRevision: 2,
         slug: "maister",
         taskNumber: 7,
         field: "title",
@@ -66,6 +67,7 @@ describe("Task card editing", () => {
   it("renders custom inline view content when supplied", () => {
     const html = renderToStaticMarkup(
       createElement(TaskInlineEditableField, {
+        expectedRevision: 2,
         slug: "maister",
         taskNumber: 7,
         field: "prompt",
@@ -83,6 +85,7 @@ describe("Task card editing", () => {
   it("renders multiline task prompts as markdown by default", () => {
     const html = renderToStaticMarkup(
       createElement(TaskInlineEditableField, {
+        expectedRevision: 2,
         slug: "maister",
         taskNumber: 7,
         field: "prompt",
@@ -100,6 +103,7 @@ describe("Task card editing", () => {
   it("renders fenced code blocks with preview chrome", () => {
     const html = renderToStaticMarkup(
       createElement(TaskInlineEditableField, {
+        expectedRevision: 2,
         slug: "maister",
         taskNumber: 7,
         field: "prompt",

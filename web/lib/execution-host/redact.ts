@@ -1,6 +1,8 @@
 import type { CommandKind } from "./types";
 
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
+import { RetainedWorkspacePublishSchema } from "./workspace-prepare-schema";
+import { MaisterError } from "@/lib/errors-core";
 
 // Ledger payload projection (ADR-166 E-EH-12). `execution_commands.payload`
 // keeps only what explains a command — kind-specific ids, names, adapter and
@@ -128,6 +130,7 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
         "repositoryId",
         "companyId",
         "commit",
+        "retainedRef",
         "parentHandle",
         "parentGeneration",
         "directoryProfileId",
@@ -258,12 +261,18 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
   "workspace.publish": (payload) => {
     const expected = asObject(payload.expected);
 
-    return {
+    const projected = {
+      ...(payload.deliveryPolicy !== undefined && {
+        deliveryPolicy: pickScalars(asObject(payload.deliveryPolicy), [
+          "strategy", "push", "trigger", "targetBranch",
+        ]),
+      }),
       ...pickScalars(payload, [
         "generation",
         "claimId",
         "fence",
         "publication",
+        "repositoryDigest",
         "integration",
         "reviewDigest",
         "grantRevision",
@@ -276,6 +285,17 @@ const PAYLOAD_PROJECTION: Readonly<Record<CommandKind, Projection>> = {
         ? { pullRequest: pickScalars(asObject(payload.pullRequest), ["baseRef", "baseCommit", "title", "body", "draft"]) }
         : {}),
     };
+    if (payload.updateExisting === undefined) return projected;
+
+    // Losing the update witness would turn a fenced correction into an ordinary push.
+    const update = RetainedWorkspacePublishSchema.safeParse({
+      ...projected,
+      updateExisting: payload.updateExisting,
+    });
+    if (!update.success || payload.pullRequest !== undefined || payload.integration !== undefined)
+      throw new MaisterError("ACP_PROTOCOL", "Invalid retained workspace branch update");
+
+    return update.data;
   },
   "mcp.prepare": (p) =>
     pickScalars(p, [

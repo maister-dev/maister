@@ -41,6 +41,15 @@ export function isUniqueViolation(err: unknown, constraint?: string): boolean {
   );
 }
 
+/** Keep the retry decision across redactQueryError without retaining SQL or query parameters. */
+export function isRetryablePgError(error: unknown): boolean {
+  const code = pgErrorOf(error)?.code ??
+    (error instanceof MaisterError && error.code === "CRASH" ? error.details?.sqlState : null);
+
+  return typeof code === "string" && (code.startsWith("08") ||
+    ["40001", "40P01", "55P03", "57P01", "57P02", "57P03", "53300", "53400"].includes(code));
+}
+
 /** Safe diagnostics for queries whose parameters may contain protected input. */
 export function queryErrorDiagnostics(error: unknown): {
   errorType: string;

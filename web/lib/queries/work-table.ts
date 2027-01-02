@@ -15,7 +15,7 @@ import "server-only";
  * that is also what keeps the statement count flat.
  */
 
-import type { GlobalRole, RunStatus } from "@/lib/db/schema";
+import type { GlobalRole, RunStatus, TaskStatus } from "@/lib/db/schema";
 import type { ReadinessState } from "@/lib/flows/graph/readiness-core";
 import type {
   PromotedKind,
@@ -33,13 +33,14 @@ import {
   inArray,
   isNull,
   max,
+  not,
   or,
   sql,
   type SQL,
 } from "drizzle-orm";
 import pino from "pino";
 
-import { boardTaskPredicate } from "@/lib/tasks/qualification-predicates";
+import { automaticArmStateSql, boardTaskPredicate } from "@/lib/tasks/qualification-predicates";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import {
@@ -47,12 +48,23 @@ import {
   type ProgressNodeAttempt,
 } from "@/lib/queries/board-progress";
 import { visibleFlowNodeQuestion } from "@/lib/queries/hitl";
-import { latestWorkRunOrder } from "@/lib/queries/latest-work-run-order";
+import {
+  isNonCodeWorkRun,
+  latestWorkRunOrder,
+  primaryWorkRunFilter,
+  workRunEvidenceColumns,
+} from "@/lib/queries/latest-work-run-order";
 import { computeReadinessByRun } from "@/lib/queries/readiness-batch";
 import { getVisibleProjectIds } from "@/lib/queries/visible-projects";
 import { queryTokensByTaskIds } from "@/lib/runs/cost-rollups";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
+import { activeTaskLaunches, automaticAgentRouting } from "@/lib/queries/task-launch-status";
 import { countOpenBlockingClarificationsByTask } from "@/lib/tasks/clarification-gate";
+import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
+import {
+  classifyTaskLaunchStatus,
+  type TaskLaunchStatusCode,
+} from "@/lib/tasks/task-next-action";
 import { RUN_STATUS_VALUES } from "@/lib/runs/run-status-values";
 import {
   deriveWorkStage,
@@ -66,6 +78,8 @@ import {
 
 const {
   actorIdentities,
+  agentProjectLinks,
+  agents,
   assignments,
   flows,
   hitlRequests,
@@ -134,6 +148,9 @@ export interface WorkTableRow {
   blockers: WorkTableBlocker[];
   tokens: number;
   lastActivityAt: Date;
+  assignedAgentName?: string | null;
+  launchBlockerReason?: string | null;
+  launchStatus?: TaskLaunchStatusCode | null;
 }
 
 function progressOfSpine(
@@ -190,7 +207,7 @@ export async function getDeskWorkTable(
         ? await readWorkRows(
             tx,
             user,
-            [...new Set(selected.map((row) => row.projectId))],
+            projectIds,
             inArray(
               tasks.id,
               selected.map((row) => row.taskId),
@@ -211,10 +228,13 @@ export async function getDeskWorkTable(
 
 async function deskWorkCandidates(client: WorkDb, projectIds: string[]) {
   // Apply the status filter outside DISTINCT ON: a settled retry supersedes
-  // an earlier in-flight Run. A task without a workspace-backed Flow is backlog or settled.
+  // an earlier in-flight Run. Done reports can still await human acceptance.
   const latest = client
     .selectDistinctOn([runs.taskId], {
       taskId: sql<string>`${tasks.id}`.as("work_task_id"),
+      taskStatus: sql<TaskStatus>`${tasks.status}`.as("work_task_status"),
+      runKind: runs.runKind,
+      ...workRunEvidenceColumns,
       runId: runs.id,
       projectId: tasks.projectId,
       number: tasks.number,
@@ -227,12 +247,12 @@ async function deskWorkCandidates(client: WorkDb, projectIds: string[]) {
     .from(tasks)
     .innerJoin(projects, eq(projects.id, tasks.projectId))
     .innerJoin(runs, eq(runs.taskId, tasks.id))
-    .innerJoin(workspaces, eq(workspaces.runId, runs.id))
+    .leftJoin(workspaces, eq(workspaces.runId, runs.id))
     .where(
       and(
         inArray(tasks.projectId, projectIds),
         boardTaskPredicate(),
-        eq(runs.runKind, "flow"),
+        primaryWorkRunFilter(),
       ),
     )
     .orderBy(...latestWorkRunOrder)
@@ -244,6 +264,11 @@ async function deskWorkCandidates(client: WorkDb, projectIds: string[]) {
   const candidates = await client
     .select({
       taskId: latest.taskId,
+      taskStatus: latest.taskStatus,
+      runKind: latest.runKind,
+      agentWorkspace: latest.agentWorkspace,
+      resultContractKind: latest.resultContractKind,
+      deliveryPolicySnapshot: latest.deliveryPolicySnapshot,
       projectId: latest.projectId,
       number: latest.number,
       taskKey: latest.taskKey,
@@ -255,10 +280,20 @@ async function deskWorkCandidates(client: WorkDb, projectIds: string[]) {
         ),
     })
     .from(latest)
-    .where(inArray(latest.status, inFlightStatuses));
+    .where(and(
+      not(latest.supersededByCorrection),
+      or(
+        inArray(latest.status, inFlightStatuses),
+        and(eq(latest.status, "Done"), eq(latest.runKind, "agent"), eq(latest.taskStatus, "InFlight")),
+      ),
+    ));
 
   return candidates.flatMap((row) => {
-    const stage = workStageForRun(row.status, row.removedAt !== null);
+    const stage = workStageForRun(row.status, row.removedAt !== null, {
+      runKind: row.runKind,
+      taskStatus: row.taskStatus,
+      nonCodeReport: isNonCodeWorkRun(row),
+    });
 
     return isWorkInFlight(stage)
       ? [{ ...row, stage, keyRef: `${row.taskKey}-${row.number}` }]
@@ -290,17 +325,6 @@ async function readWorkRows(
   taskScope: SQL,
 ): Promise<WorkTableRow[]> {
   const startedAt = Date.now();
-  const projectRows = await client
-    .select({
-      id: projects.id,
-      slug: projects.slug,
-      name: projects.name,
-      taskKey: projects.taskKey,
-    })
-    .from(projects)
-    .where(inArray(projects.id, projectIds));
-  const projectById = new Map(projectRows.map((row) => [row.id, row]));
-
   // leftJoin on flows for the same reason the board does it: a flowless
   // simple-intent task is still work, and still belongs in the table.
   const taskRows = await client
@@ -312,20 +336,51 @@ async function readWorkRows(
       status: tasks.status,
       stage: tasks.stage,
       triageStatus: tasks.triageStatus,
+      queuePaused: tasks.queuePaused,
+      launchMode: tasks.launchMode,
+      launchArmedAt: tasks.launchArmedAt,
+      automaticArmState: automaticArmStateSql(),
+      assignedAgentLinkId: tasks.assignedAgentLinkId,
+      linkTaskParticipation: agentProjectLinks.taskParticipation,
+      qualificationStale: sql<boolean>`(${tasks.currentQualificationId} IS NULL AND EXISTS(
+        SELECT 1 FROM task_qualifications q
+        WHERE q.task_id = ${tasks.id}
+          AND q.publication_state = 'accepted'
+          AND q.input_revision < ${tasks.qualificationInputRevision}
+      ))`,
       createdAt: tasks.createdAt,
       flowManifest: flows.manifest,
+      assignedAgentName: agents.name,
     })
     .from(tasks)
     .leftJoin(flows, eq(flows.id, tasks.flowId))
+    .leftJoin(
+      agentProjectLinks,
+      eq(agentProjectLinks.id, tasks.assignedAgentLinkId),
+    )
+    .leftJoin(agents, eq(agents.id, agentProjectLinks.agentId))
     .where(and(taskScope, boardTaskPredicate()));
 
   if (taskRows.length === 0) {
     return [];
   }
 
+  const projectRows = await client
+    .select({
+      id: projects.id,
+      slug: projects.slug,
+      name: projects.name,
+      taskKey: projects.taskKey,
+      taskQueueSettings: projects.taskQueueSettings,
+    })
+    .from(projects)
+    .where(inArray(projects.id, [...new Set(taskRows.map((task) => task.projectId))]));
+  const projectById = new Map(projectRows.map((row) => [row.id, row]));
+
   const taskIds = taskRows.map((row) => row.taskId);
-  const runRows = await client
+  const latestRows = await client
     .selectDistinctOn([runs.taskId], {
+      ...workRunEvidenceColumns,
       runId: runs.id,
       taskId: runs.taskId,
       status: runs.status,
@@ -337,10 +392,11 @@ async function readWorkRows(
       removedAt: workspaces.removedAt,
     })
     .from(runs)
-    .innerJoin(workspaces, eq(workspaces.runId, runs.id))
-    .where(and(eq(runs.runKind, "flow"), inArray(runs.taskId, taskIds)))
+    .leftJoin(workspaces, eq(workspaces.runId, runs.id))
+    .where(and(primaryWorkRunFilter(), inArray(runs.taskId, taskIds)))
     .orderBy(...latestWorkRunOrder);
 
+  const runRows = latestRows.filter((row) => !row.supersededByCorrection);
   const latestRunByTask = new Map(runRows.map((row) => [row.taskId, row]));
   const latestRunIds = runRows.map((row) => row.runId);
   const attemptsByRun = new Map<string, ProgressNodeAttempt[]>();
@@ -458,13 +514,20 @@ async function readWorkRows(
 
   const readinessByRun = await computeReadinessByRun(client, latestRunIds);
   const tokensByTask = await queryTokensByTaskIds(taskIds, { client });
-  const blockersByTask = await getOpenRelationBlockers(taskIds, client);
+  const blockersByTask = await getOpenRelationBlockers(
+    taskIds,
+    client,
+    inArray(projects.id, projectIds),
+  );
   const openBlockingClarificationsByTask =
     await countOpenBlockingClarificationsByTask(
       taskIds,
       client as ReturnType<typeof getDb>,
     );
-
+  const [activeIntentByTask, routingByTask] = await Promise.all([
+    activeTaskLaunches(client, taskIds),
+    automaticAgentRouting(client, taskRows),
+  ]);
   const rows: WorkTableRow[] = [];
 
   for (const task of taskRows) {
@@ -488,12 +551,44 @@ async function readWorkRows(
       triageStatus: task.triageStatus,
       runStatus: run?.status ?? null,
       runKind: run?.runKind ?? null,
+      nonCodeReport: isNonCodeWorkRun(run),
       promotionState: run?.promotionState ?? null,
       workspaceRemoved: run?.removedAt != null,
-      blockingRelationCount: blockers.length,
+      blockingRelationCount: Number(blockersByTask.has(task.taskId)),
       openBlockingClarificationCount:
         openBlockingClarificationsByTask.get(task.taskId) ?? 0,
       progress: progressOfSpine(spine),
+    });
+
+    const activeIntent = activeIntentByTask.get(task.taskId) ?? null;
+    const launchStatus = classifyTaskLaunchStatus({
+      taskStatus: task.status,
+      awaitingReportAcceptance: task.status === "InFlight" && run?.status === "Done" && isNonCodeWorkRun(run),
+      hasActiveRun:
+        run !== null &&
+        !["Done", "Failed", "Abandoned", "Crashed"].includes(run.status),
+      queuePaused: task.queuePaused ?? false,
+      assignedAgentLinkId: task.assignedAgentLinkId ?? null,
+      launchMode:
+        task.launchMode === "auto" || task.launchMode === "manual"
+          ? task.launchMode
+          : null,
+      launchArmedAt: task.launchArmedAt ?? null,
+      automaticArmState: task.automaticArmState,
+      routingStatus: routingByTask.get(task.taskId)?.routingStatus,
+      allowAgentAutoLaunch: resolveAllowAgentAutoLaunch({
+        taskQueueSettings: project.taskQueueSettings ?? null,
+      }),
+      linkTaskParticipation:
+        task.linkTaskParticipation === "off" ||
+        task.linkTaskParticipation === "manual" ||
+        task.linkTaskParticipation === "automatic"
+          ? task.linkTaskParticipation
+          : null,
+      qualificationFreshness: task.qualificationStale ? "stale" : "current",
+      activeIntentReason: activeIntent?.blockerReason ?? null,
+      activeIntentState: activeIntent?.state ?? null,
+      activeIntentBasis: activeIntent?.basisKind ?? null,
     });
 
     rows.push({
@@ -523,6 +618,13 @@ async function readWorkRows(
         run?.endedAt ??
         run?.startedAt ??
         task.createdAt,
+      ...(task.assignedAgentName
+        ? { assignedAgentName: task.assignedAgentName }
+        : {}),
+      ...(activeIntent?.blockerReason
+        ? { launchBlockerReason: activeIntent.blockerReason }
+        : {}),
+      ...(launchStatus ? { launchStatus } : {}),
     });
   }
 

@@ -16,7 +16,10 @@ import {
 } from "@/lib/db/check-migrations";
 import { seedProject } from "@/test-support/execution-host-seed";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
-import { startMainPostgresTestDbUpTo } from "@/test-support/pg-container";
+import {
+  declareCurrentTestDatabaseWriter,
+  startMainPostgresTestDbUpTo,
+} from "@/test-support/pg-container";
 
 const oldInsert = `INSERT INTO tasks(id,project_id,title,prompt,number,agent_id,trigger_event_id)
  VALUES ($1,$2,'Sample','Test',$3,'a',$4)
@@ -55,6 +58,7 @@ it("IT-EDGE-EXTI-01 upgrades only proven native sources and preserves unknown nu
       [project],
     );
     await upgradeMainTestDb(database, predecessor);
+    await declareCurrentTestDatabaseWriter(database);
     expect(
       (
         await pool.query(`SELECT r.id,c.run_id,c.issuer_kind FROM agent_event_claims c
@@ -84,12 +88,15 @@ it("IT-EDGE-EXTI-01 upgrades only proven native sources and preserves unknown nu
     await expect(
       pool.query(claim, [project, "S", "one"]),
     ).rejects.toMatchObject({ code: "23505" });
-    await pool.query(
+    // Keep the historical writer for the seed. This insert models the upgraded binary.
+    await declareCurrentTestDatabaseWriter(database);
+    const ordinary = await pool.query(
       `INSERT INTO tasks(id,project_id,title,prompt,number)
       VALUES ('ordinary',$1,'Sample','Test',3) ON CONFLICT (agent_event_claim_id)
-      WHERE agent_event_claim_id IS NOT NULL DO NOTHING`,
+      WHERE agent_event_claim_id IS NOT NULL DO NOTHING RETURNING id, agent_event_claim_id`,
       [project],
     );
+    expect(ordinary.rows).toEqual([{ id: "ordinary", agent_event_claim_id: null }]);
   } finally {
     await database.stop();
   }

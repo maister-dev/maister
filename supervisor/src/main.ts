@@ -17,6 +17,7 @@ import pino, { type Logger } from "pino";
 import { assertSupportedNode } from "../../runtime/node-version";
 
 import { resolveAcpHandshakeTimeoutMs } from "./acp-client";
+import { conversationDriver } from "./conversation-driver";
 import { startHeartbeatWatcher } from "./heartbeat";
 import {
   ImportAdmissionRegistry,
@@ -102,6 +103,7 @@ export function buildRegisterRoutesOptions(deps: {
   logger: Logger;
   runtimeRoot: string;
   killGraceMs: number;
+  isolation?: Awaited<ReturnType<typeof conversationDriver>>;
   softwareRelease?: string;
   workspaceSources?: RegisterRoutesOptions["workspaceSources"];
   companyWorkspaceEnabled?: boolean;
@@ -118,6 +120,7 @@ export function buildRegisterRoutesOptions(deps: {
 }): RegisterRoutesOptions {
   return {
     app: deps.app,
+    ...deps.isolation,
     registry: deps.registry,
     logger: deps.logger,
     runtimeRoot: deps.runtimeRoot,
@@ -280,7 +283,10 @@ export async function start(
       "MAISTER_KEEPALIVE_MINUTES is set in the supervisor environment but is no longer read here — it is a WEB variable (ADR-180)",
     );
   }
-  const app = Fastify({ logger: loggerConfig });
+  const app = Fastify({
+    logger: loggerConfig,
+    logController: new Fastify.LogController({ disableRequestLogging: true }),
+  });
   const hostState = bootExecutionHost({ runtimeRoot: root, logger });
   const companyBindingsOnTcp =
     listener.kind !== "workload" &&
@@ -375,6 +381,10 @@ export async function start(
       killGraceMs,
       hostState,
       workspaceRoots,
+      isolation:
+        listener.kind === "direct" && process.platform === "linux" && release
+          ? await conversationDriver(hostState, root, release.buildId, logger)
+          : undefined,
       producerPauseMaxMs: testProducerPauseMaxMs(),
       softwareRelease: release?.release,
       workspaceSources:

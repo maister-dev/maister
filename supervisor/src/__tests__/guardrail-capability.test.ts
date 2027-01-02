@@ -30,6 +30,16 @@ const bothProfile: SessionEnforcementProfile = {
 };
 
 describe("resolveCapabilityGuardDecision", () => {
+  it("denies unresolved and case-variant native spawns with prohibition alone", () => {
+    const profile: SessionEnforcementProfile = {
+      forbidNativeSubagents: true, enforcedClasses: [], escalationThreshold: 1,
+    };
+    for (const tool of [{ kind: "other" }, { title: "AGENT" }, { title: "task" }, { title: "SubAgent" }]) {
+      expect(resolveCapabilityGuardDecision(profile, tool).decision).toBe("deny");
+    }
+    expect(resolveCapabilityGuardDecision(profile, { title: "Read" }).decision).toBe("pass_through");
+  });
+
   it("denies every tool in the tool-less summary profile", () => {
     const profile: SessionEnforcementProfile = {
       tools: { allow: [] },

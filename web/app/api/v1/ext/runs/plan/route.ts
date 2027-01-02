@@ -7,6 +7,7 @@ import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { authorizeRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { captureNativeDelegationInput } from "@/lib/orchestrator/native-input";
@@ -479,7 +480,7 @@ export async function POST(
           })
           .from(runs)
           .where(
-            and(eq(runs.id, parentRunId), eq(runs.projectId, ctx.projectId)),
+            and(sharedRunById(parentRunId), eq(runs.projectId, ctx.projectId)),
           );
         const parent = parentRows[0];
 

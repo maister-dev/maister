@@ -15,6 +15,19 @@ Read the change summary and the full diff. Next, inspect required test and check
 outputs, logs, structured results, human decisions, and attempt history. A green
 agent step does not cover missing or stale blocking checks.
 
+### Review a directly assigned agent
+
+Open the task's latest primary attempt. Read the result, limitations and
+artifacts. Distinguish checks the agent reports from checks recorded by
+MAIster. Missing or malformed required output fails the attempt. A `partial`
+or `blocked` result cannot close the task or authorize delivery.
+
+For `repo_read` or `none`, the Run can be **Done** while the task stays in
+**Review** on Work. Review the exact report version on the task page and choose
+**Accept result**. You need permission to edit the task and read the evidence.
+If anything changed, reopen the report before deciding. A helper Run cannot
+resolve the task. Writable work still needs verified delivery.
+
 ## 3. Decide
 
 - **Accept** if the code changes and required checks are current.
@@ -22,10 +35,28 @@ agent step does not cover missing or stale blocking checks.
 - **Take over** if a person needs to edit the Run working copy.
 - **Stop** if the task should go no further.
 
+### Return an assigned task for corrections
+
+Open **Return for corrections** on the task result or the primary Run in
+**Review**. Check the responsible agent, starting point and delivery policy.
+Select the relevant comments and choose **Refresh preview**. You can edit
+instructions without refreshing. Changing the branch choice refreshes the
+preview automatically. Preserve any outstanding work before retrying a blocked return.
+
+Confirm reopening a completed task only when its dependents should wait
+again. Submitting queues a new attempt and keeps earlier deliveries in the
+history. To continue an existing branch or open pull request, select it in
+the preview. The [Git panel](/guides/run-git) asks for fresh confirmation
+before updating that branch. Posting a comment alone never starts a return.
+
 ## 4. Promote
 
-Project delivery policy sets the default strategy. You can select another option
-at launch, and the Run keeps the strategy you launched it with.
+Project defaults, attachment settings and permitted launch choices determine
+the initial strategy. Direct-agent merges require manual approval. For an
+eligible Run with a writable worktree, you can select **AI rebase + merge**
+manually in **Review**. This option is unavailable in the agent attachment
+and launch settings or for automatic delivery. Before automatic publication,
+MAIster checks current permissions and delivery holds.
 
 | Strategy | Result | Host requirement |
 | --- | --- | --- |
@@ -45,9 +76,9 @@ open.
 MAIster stops at repository delivery. Your existing CI/CD pipeline handles
 deployment.
 
-With **Pull request**, the task closes on its own after the Git provider reports
-the merge. Check **Partial work: keep the task open** before promoting if the
-pull request covers part of the task. See
+With **Pull request**, automatic completion requires a finalized primary Run
+and a confirmed merge. Check **Partial work — keep the task open** before
+promoting if the pull request covers part of the task. See
 [when the task completes](/guides/run-git#when-the-task-completes).
 
 ## Publish before finalization

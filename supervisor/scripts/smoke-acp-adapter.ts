@@ -4,7 +4,7 @@ import type { ExecutorAgent, RunnerLaunch } from "../src/types";
 import { readFile } from "node:fs/promises";
 
 import { listAdapterRuntimes } from "../src/adapter-registry";
-import { errorMessage, runNamedRunnerSmoke, smokeAdapter } from "../src/adapter-smoke";
+import { errorMessage, runConversationSmoke, runNamedRunnerSmoke, smokeAdapter } from "../src/adapter-smoke";
 import { SMOKE_REQUIRED_ADAPTERS, invalidateAdapterReadOnlySmokeCache, writeAdapterSmokeCache } from "../src/adapter-smoke-cache";
 import { withSqliteFileLock as withAdapterSmokeCacheLock } from "../src/sqlite-file-lock";
 import { RunnerLaunchSchema } from "../src/types";
@@ -17,6 +17,7 @@ type CliArgs = {
   readonly readOnlySession: boolean;
   readonly capabilityEnforcement: boolean;
   readonly runnerPath?: string;
+  readonly conversationPath?: string;
   readonly runner?: RunnerLaunch;
 };
 
@@ -36,9 +37,19 @@ export function parseArgs(
   let readOnlySession = false;
   let capabilityEnforcement = false;
   let runnerPath: string | undefined;
+  let conversationPath: string | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const value = argv[index];
+
+    if (value === "--conversation") {
+      if (conversationPath || !argv[index + 1] || argv[index + 1]?.startsWith("--"))
+        throw new Error("--conversation requires one effective isolation policy JSON path");
+      conversationPath = argv[index + 1];
+      index += 1;
+
+      continue;
+    }
 
     if (value === "--runner") {
       runnerPath = argv[index + 1];
@@ -74,6 +85,16 @@ export function parseArgs(
     requested.push(value);
   }
 
+  const envCachePath =
+    process.env.MAISTER_ADAPTER_SMOKE_CACHE_PATH?.trim() || undefined;
+  const resolvedCachePath = cachePath ?? envCachePath;
+
+  if (conversationPath && (readOnlySession || capabilityEnforcement || !runnerPath ||
+      !resolvedCachePath ||
+      requested.length !== 1 || requested[0] !== "claude")) {
+    throw new Error("--conversation requires --cache, --runner and only claude");
+  }
+
   if (readOnlySession && capabilityEnforcement) {
     throw new Error(
       "--read-only-session and --capability-enforcement cannot be combined in a single run",
@@ -83,7 +104,7 @@ export function parseArgs(
   if (requested.length === 0) {
     return {
       adapters: defaultSmokeAdapters(),
-      cachePath: cachePath ?? process.env.MAISTER_ADAPTER_SMOKE_CACHE_PATH,
+      cachePath: resolvedCachePath,
       readOnlySession,
       capabilityEnforcement,
       runnerPath,
@@ -102,10 +123,11 @@ export function parseArgs(
 
       return value as ExecutorAgent;
     }),
-    cachePath: cachePath ?? process.env.MAISTER_ADAPTER_SMOKE_CACHE_PATH,
+    cachePath: resolvedCachePath,
     readOnlySession,
     capabilityEnforcement,
     runnerPath,
+    conversationPath,
   };
 }
 
@@ -164,6 +186,18 @@ async function smokeAndCache(args: CliArgs): Promise<SmokeResult[]> {
 
 async function main(): Promise<void> {
   const parsed = parseArgs();
+  const { cachePath, conversationPath, runnerPath } = parsed;
+  if (conversationPath && runnerPath && cachePath) {
+    const result = await runConversationSmoke(cachePath, async () => ({
+      runner: JSON.parse(await readFile(runnerPath, "utf8")),
+      policy: JSON.parse(await readFile(conversationPath, "utf8")),
+    }));
+
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+    if (result.status !== "ok") process.exitCode = 1;
+
+    return;
+  }
   const runner = parsed.runnerPath
     ? RunnerLaunchSchema.parse(
         JSON.parse(await readFile(parsed.runnerPath, "utf8")),
@@ -196,7 +230,10 @@ async function main(): Promise<void> {
 
 if (import.meta.main && /\/smoke-acp-adapter\.(?:ts|mjs)$/u.test(new URL(import.meta.url).pathname)) {
   main().catch((err) => {
-    process.stderr.write(`${errorMessage(err)}\n`);
+    const message = process.argv.includes("--conversation")
+      ? "Conversation probe failed. Check host installation, adapter, runner and isolation policy."
+      : errorMessage(err);
+    process.stderr.write(`${message}\n`);
     process.exitCode = 1;
   });
 }

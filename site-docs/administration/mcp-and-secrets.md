@@ -48,7 +48,13 @@ On `external_resync_required`, start a new snapshot.
 
 Grant `agents:read` explicitly. User tokens also require repository file access. Call `agent_list` with the project `slug`, then `agent_get` with that slug and the selected `agentId`. Check `attached`, `enabled` and `blockers`. A package can be installed while its agent is still unavailable for launch.
 
-To change a binding, grant `agents:configure` to a user token whose owner can edit project settings. Send `action` and `installRevision` to `agent_binding_preview`. Include `enabled` for attach. For update or detach, include `linkId`, `expectedRevision` from `linkRevision` and `schedulesRevision`. Review the impact. Call `agent_attach` (with `expectedAbsent: true`), `agent_update` or `agent_detach` with the same fields except `action`, the returned `digest` as `impactDigest` and a unique `operationKey`. Retry a timeout with the same request and key. After a conflict reload the binding and preview again.
+To change a binding, grant `agents:configure` to a user token whose owner can edit project settings. Call `agent_binding_preview` with the project `slug`, `agentId`, `installRevision` and one of these `action` values.
+
+- `attach` requires `enabled`. Omit `runnerOverrideId` to inherit the runner.
+- `update` requires `linkId`, `expectedRevision` from `linkRevision`, `schedulesRevision` and at least one setting to change. Set `runnerOverrideId` to `null` to clear an override.
+- `detach` requires the same link ID and revisions as `update`. Omit all settings. Include `clearAssignedTasks` only for this action.
+
+Review the impact. Call `agent_attach` (with `expectedAbsent: true`), `agent_update` or `agent_detach` with the same fields except `action`, the returned `digest` as `impactDigest` and a unique `operationKey`. Retry a timeout with the same request and key. After a conflict reload the binding and preview again.
 
 To invoke the agent, grant `agents:launch` to a user who can launch Runs. Send `effectiveRevision` from `agent_get` to `agent_preflight`. Check the blockers and send the same selection with a fresh `operationKey` to `agent_launch`. For a task, include `runs:launch`, `taskId`, `intent: automatic` and `schemaVersion` 1 or 2 according to the placement policy. Follow `open_web` to finish protected choices in the project. Grant `runs:read` to follow execution. Use Web for standalone Flow carriers or worktrees that need local Git preparation.
 

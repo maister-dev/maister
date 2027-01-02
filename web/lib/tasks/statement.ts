@@ -13,6 +13,7 @@ import {
 import { MaisterError } from "@/lib/errors";
 import { updateTask } from "@/lib/services/tasks";
 import { recordTaskActivity, type SocialActor } from "@/lib/social/activity";
+import { lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
 
 export const taskStatementSchema = z
   .object({
@@ -67,6 +68,9 @@ export async function acceptStatement(
   const statement = taskStatementSchema.parse(input.statement);
 
   return db.transaction(async (tx) => {
+    // Acquire project -> reservation -> launch rows before locking the task row
+    // so the nested updateTask() call never inverts canonical lock order.
+    await lockTaskLaunchesForEdit(tx, input.projectId, input.taskId);
     const [current] = await tx
       .select({
         id: tasks.id,

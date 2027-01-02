@@ -178,7 +178,11 @@ function HostConnection({ host, format }: { host: AdminExecutionHostRow; format:
             : t("hosts.fallbackStatus", { status: fallback.observedStatus })}
         </div>
       )}
-      {reason && <p className="mt-1 text-xs text-amber">{t(`hosts.connectionReason.${reason}`)}</p>}
+      {reason && (
+        <p className="mt-1 text-xs text-attention">
+          {t(`hosts.connectionReason.${reason}`)}
+        </p>
+      )}
       {outbound.missingRunOperations.length > 0 && (
         <details className="mt-1 text-xs text-mute">
           <summary className="cursor-pointer">{t("hosts.missingRunOperations")}</summary>
@@ -280,7 +284,7 @@ function HostsPanel({
   return (
     <Panel subtitle={t("hosts.subtitle")} title={t("hosts.title")}>
       {selectedHost && selectedHost.kind !== "registered" ? (
-        <p className="px-5 py-3 text-sm text-amber" role="status">
+        <p className="px-5 py-3 text-sm text-attention" role="status">
           {selectedHost.kind === "invalid_configuration"
             ? t("hosts.invalidConfiguration")
             : t(
@@ -297,7 +301,7 @@ function HostsPanel({
             key={
               host.kind === "invalid_configuration" ? host.kind : host.hostKey
             }
-            className="px-5 py-3 text-sm text-amber"
+            className="px-5 py-3 text-sm text-attention"
             role="status"
           >
             {host.kind === "invalid_configuration"
@@ -734,7 +738,7 @@ function PoisonPanel({
   format,
 }: {
   poison: ExecutionEventLagReadModel["poison"];
-  cursor: { runId: string; consumerName: string } | undefined;
+  cursor: true | undefined;
   format: Format;
 }): ReactElement {
   const { t, missing } = format;
@@ -978,7 +982,7 @@ export async function ExecutionHostStatus({
   poisonCursor,
 }: {
   status: AdminExecutionHostStatus;
-  poisonCursor?: { runId: string; consumerName: string } | undefined;
+  poisonCursor?: true | undefined;
 }): Promise<ReactElement> {
   const [t, locale] = await Promise.all([
     getTranslations("adminExecutionHost"),

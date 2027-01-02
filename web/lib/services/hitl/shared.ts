@@ -14,7 +14,7 @@ import type {
   ResponseAssignmentClaim,
 } from "./types";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
@@ -23,8 +23,13 @@ import {
   requiresPersonalHumanGrant,
 } from "../human-hitl-authority";
 import { isSpecialPlanReview } from "../personal-hitl-review";
+import {
+  settleSourceQuestionContinuations,
+  supersedeOpenAssignedQuestions,
+} from "./assigned-question-state";
 
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
+import { revokeAgentRunTokensForRun } from "@/lib/agents/tokens";
 import { humanWorkOwner } from "@/lib/assignments/company-ownership";
 import {
   claimAssignment,
@@ -35,6 +40,7 @@ import {
   systemCloseActiveAssignmentsForRun,
 } from "@/lib/assignments/service";
 import { requireProjectAction } from "@/lib/authz";
+import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { assignments, hitlRequests, runs } from "@/lib/db/schema";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
@@ -43,8 +49,10 @@ import { releaseAssignmentForRun } from "@/lib/execution-host";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { isHostPressuredError } from "@/lib/execution-host/host-pressure";
 import { isConsensusResolutionSchema } from "@/lib/flows/hitl-validate";
+import { closedAnswerResponse } from "@/lib/hitl-closed-answer";
 import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
+import { canonicalizeJson } from "@/lib/run-results/retained-result-digest";
 import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import {
   assertScratchRunVisibleForActor,
@@ -75,10 +83,16 @@ export function assertHumanHitlActor(
 export function assertStructuredAskBodyKeys(
   bodyKeys: readonly string[],
   message: string,
+  extraAllowedKeys: readonly string[] = [],
 ): void {
   if (
     !bodyKeys.includes("response") ||
-    bodyKeys.some((key) => key !== "response" && key !== "additionalNote")
+    bodyKeys.some(
+      (key) =>
+        key !== "response" &&
+        key !== "additionalNote" &&
+        !extraAllowedKeys.includes(key),
+    )
   ) {
     throw new MaisterError("CONFIG", message);
   }
@@ -119,25 +133,64 @@ export async function lockHitlRow(
   return rows[0];
 }
 
-// Stable comparison so semantically identical retry payloads are idempotent
-// even when an HTTP client serializes object keys in a different order.
-// Arrays retain order because their order is part of the response contract.
-function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .sort(([left], [right]) => left.localeCompare(right))
-      .map(([key, child]) => `${JSON.stringify(key)}:${stableJson(child)}`);
-
-    return `{${entries.join(",")}}`;
+/**
+ * R08 / F12: Refuse stale/superseded HITL actions (hook_trip, budget_breach,
+ * infra_recovery) so a delayed abort/abandon from an earlier turn can never
+ * terminate a newer parked turn on the same Run.
+ */
+export async function assertHitlOwnsCurrentParkedTurnInTx(
+  tx: Db,
+  args: Readonly<{
+    runId: string;
+    runStatus: Run["status"] | string | undefined;
+    locked: HitlRequest;
+  }>,
+): Promise<void> {
+  if (
+    args.runStatus !== "NeedsInput" &&
+    args.runStatus !== "NeedsInputIdle"
+  ) {
+    throw new MaisterError(
+      "CONFLICT",
+      `Run is no longer waiting on this HITL checkpoint (${String(args.runStatus ?? "unknown")})`,
+      { details: { reason: "stale_checkpoint_question" } },
+    );
   }
+  await assertLatestHitlInTx(tx, args.runId, args.locked);
+}
 
-  return JSON.stringify(value);
+export async function assertLatestHitlInTx(
+  tx: Db,
+  runId: string,
+  locked: HitlRequest,
+): Promise<void> {
+  const [latest] = await tx
+    .select({ id: hitlRequests.id })
+    .from(hitlRequests)
+    .where(
+      and(
+        eq(hitlRequests.runId, runId),
+        isNull(hitlRequests.supersededAt),
+      ),
+    )
+    .orderBy(desc(hitlRequests.createdAt), desc(hitlRequests.id))
+    .limit(1);
+
+  if (locked.supersededAt || latest?.id !== locked.id) {
+    throw new MaisterError(
+      "CONFLICT",
+      "A newer HITL request owns the current parked turn on this run",
+      { details: { reason: "stale_checkpoint_question" } },
+    );
+  }
 }
 
 export function payloadsEqual(a: unknown, b: unknown): boolean {
   try {
-    return stableJson(a) === stableJson(b);
+    return (
+      JSON.stringify(canonicalizeJson(a)) ===
+      JSON.stringify(canonicalizeJson(b))
+    );
   } catch {
     return false;
   }
@@ -181,6 +234,41 @@ export type TerminalizedHitlRunRow = {
   parentRunId: string | null;
 };
 
+export async function closeTerminalHitlRunStateInTx(args: {
+  tx: Db;
+  runId: string;
+  runKind: string;
+  endedAt: Date;
+  flowQuestionCloseReason: string;
+}): Promise<void> {
+  await args.tx
+    .update(hitlRequests)
+    .set({
+      respondedAt: args.endedAt,
+      response: closedAnswerResponse("session_ended", args.endedAt),
+    })
+    .where(
+      and(
+        eq(hitlRequests.runId, args.runId),
+        isNull(hitlRequests.respondedAt),
+        isNull(hitlRequests.flowNodeAttemptId),
+        isNull(hitlRequests.assignedQuestionVersion),
+      ),
+    );
+  if (args.runKind === "flow") {
+    await closeFlowNodeQuestions(
+      args.tx,
+      args.runId,
+      args.flowQuestionCloseReason,
+    );
+  }
+  if (args.runKind === "agent") {
+    await settleSourceQuestionContinuations(args.tx, args.runId);
+    await supersedeOpenAssignedQuestions(args.tx, args.runId, args.endedAt);
+    await revokeAgentRunTokensForRun(args.runId, args.tx);
+  }
+}
+
 export async function terminalizeHitlRunFailedInTx(args: {
   tx: Db;
   runId: string;
@@ -191,9 +279,15 @@ export async function terminalizeHitlRunFailedInTx(args: {
   domainReason: string;
   domainPayloadExtra?: Record<string, unknown>;
 }): Promise<TerminalizedHitlRunRow | null> {
+  const endedAt = new Date();
   const terminal = await args.tx
     .update(runs)
-    .set({ status: "Failed", endedAt: new Date() })
+    .set({
+      status: "Failed",
+      endedAt,
+      currentStepId: null,
+      resumeRequestedAt: null,
+    })
     .where(
       and(
         eq(runs.id, args.runId),
@@ -210,12 +304,13 @@ export async function terminalizeHitlRunFailedInTx(args: {
   const row = terminal[0] ?? null;
 
   if (row) {
-    if (row.runKind === "flow")
-      await closeFlowNodeQuestions(
-        args.tx,
-        args.runId,
-        args.flowQuestionCloseReason,
-      );
+    await closeTerminalHitlRunStateInTx({
+      tx: args.tx,
+      runId: args.runId,
+      runKind: row.runKind,
+      endedAt,
+      flowQuestionCloseReason: args.flowQuestionCloseReason,
+    });
     await releaseAssignmentForRun(args.tx, args.runId, "failed");
   }
 
@@ -549,6 +644,17 @@ export async function authorizeRespondToHitlRunAccess(
   } else if (actor.projectId !== runRow.projectId) {
     throw new MaisterError("UNAUTHORIZED", "actor project mismatch");
   }
+
+  if (typeof runRow.companyId !== "string" && runRow.projectId) {
+    const recipient =
+      actor.kind === "user"
+        ? actor.personalTokenId
+          ? ({ kind: "token", tokenId: actor.personalTokenId } as const)
+          : ({ kind: "user", userId: actor.userId } as const)
+        : ({ kind: "token", tokenId: actor.tokenId } as const);
+
+    await assertRunKnowledgeDisclosure(db, recipient, runId);
+  }
 }
 
 export function authorizeRespondToHitlRequest(args: {
@@ -608,11 +714,18 @@ export function authorizeRespondToHitlRequest(args: {
       "This request does not accept a stored delivery retry",
     );
 
-  if (structured && !retryStoredStructuredAnswer)
+  if (structured && !retryStoredStructuredAnswer) {
+    const extraKeys =
+      hitlRow.kind === "agent_question" &&
+      hitlRow.assignedQuestionVersion !== null
+        ? ["chosenDisposition"]
+        : [];
     assertStructuredAskBodyKeys(
       bodyKeys,
       "A Structured Ask accepts response and an optional additional note",
+      extraKeys,
     );
+  }
 
   return { retryStoredStructuredAnswer };
 }

@@ -14,6 +14,7 @@ import { assertStoredTaskLaunchTokenAuthority } from "./launch-token";
 import { assertAcceptedTaskLaunchServerSource } from "./launch-server-source";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
 
+import { assertExternalAgentIntent } from "@/lib/agents/external-dispatch-guard";
 import { projects } from "@/lib/db/schema";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { assertAcceptedTaskLaunchHost } from "@/lib/execution-host/project-preference";
@@ -59,8 +60,6 @@ export async function assertTaskLaunchDispatchAuthority(
     );
   } else if (intent.basis.kind === "automatic" && intent.basis.origin) {
     await assertStoredTaskLaunchTokenAuthority(db, intent.id, actions);
-    const { assertExternalAgentIntent } =
-      await import("@/lib/agents/external-launch");
 
     await assertExternalAgentIntent(db, intent.id);
   } else {
@@ -71,6 +70,20 @@ export async function assertTaskLaunchDispatchAuthority(
 
     if (!project || project.archivedAt)
       throw launchRefusal("launch_authority_revoked", "PRECONDITION");
+  }
+  if (
+    intent.executionWitness?.role === "primary" &&
+    intent.executionWitness.targetKind === "agent"
+  ) {
+    if (intent.reservationLane !== "ordinary") {
+      throw launchRefusal("concurrent_primary_agent_forbidden", "CONFLICT");
+    }
+    if (
+      intent.settingsSnapshot.version !== 2 ||
+      intent.settingsSnapshot.kind !== "agent"
+    ) {
+      throw launchRefusal("launch_agent_snapshot_incomplete", "PRECONDITION");
+    }
   }
   await assertAcceptedTaskLaunchHost(
     db,

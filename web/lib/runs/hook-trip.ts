@@ -2,24 +2,30 @@ import "server-only";
 
 import type { NoProgressDiagnostics } from "./no-progress-diagnostics";
 import type { HookTripHaltRule } from "./hook-trip-rule";
+import type { ParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-snapshot";
+import type { BoundClient } from "@/lib/execution-host/client";
+import type { Db } from "@/lib/execution-host/db";
 
 import { randomUUID } from "node:crypto";
 import { unlink } from "node:fs/promises";
 import path from "node:path";
 
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { atomicWriteJson } from "@/lib/atomic";
+import { captureParkedWritableWorktreeSnapshot } from "@/lib/agents/writable-resume-snapshot";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
 import { createHitlAssignmentForRun } from "@/lib/assignments/service";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { nodeAttempts, projects, runs } from "@/lib/db/schema";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
-import { isMaisterError } from "@/lib/errors";
+import { MaisterError, isMaisterError } from "@/lib/errors";
 import { markNodeNeedsInput } from "@/lib/flows/graph/ledger";
 import { runDirPath } from "@/lib/flows/graph/mutation-check";
 import { runtimeRoot as configuredRuntimeRoot } from "@/lib/instance-config";
+import { reconcileHookOverlap } from "@/lib/runs/agent-pause-checkpoint";
+import { currentBudgetTermination } from "@/lib/runs/budget-termination";
 import { logExecPolicyAction } from "@/lib/runs/exec-policy-audit";
 import { onStuckFromSnapshot } from "@/lib/runs/execution-policy";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
@@ -28,15 +34,6 @@ import {
   isAgentPermissionPause,
   supersedeAgentPausePermissions,
 } from "@/lib/execution-host/agent-pause-permissions";
-
-// FIXME(any): dual drizzle-orm peer-dep variants (mirrors keepalive-sweeper.ts).
-const { nodeAttempts, projects, runs } = schemaModule as unknown as Record<
-  string,
-  any
->;
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-type Db = any;
 
 const log = pino({
   name: "hook-trip",
@@ -49,28 +46,38 @@ const log = pino({
 export { haltRuleFromEvent } from "./hook-trip-rule";
 export type { HookTripHaltRule } from "./hook-trip-rule";
 
-export type EscalateHookTripArgs = {
+type HookTrip = {
   db: Db;
   runId: string;
   // flow → the node id; agent → the constant "agent" (no node_attempts row).
   stepId: string;
   supervisorSessionId: string;
-  assignmentId?: string;
   rule: HookTripHaltRule;
   toolCall?: unknown;
   diagnostics?: NoProgressDiagnostics;
   runKind: "flow" | "agent";
-  // Injected so each consumer passes the `checkpoint` of the client bound to
-  // the run's execution assignment (ADR-166). An EXECUTOR_UNAVAILABLE
-  // checkpoint re-throws (live halt, undeliverable → CRASH) — no state mutation,
-  // no split-brain.
-  checkpointSession: (sessionId: string) => Promise<unknown>;
 };
+
+export type EscalateHookTripArgs = HookTrip & (
+  | { client: BoundClient; checkpointSession?: never }
+  | { client?: never; checkpointSession: (sessionId: string) => Promise<unknown> }
+);
+
+type HookCheckpoint = { assignmentId: string; promptCommandId: string; checkpointCommandId: string };
 
 export type EscalateHookTripResult = { escalated: boolean };
 
-function hookTripPrompt(rule: HookTripHaltRule, toolCall: unknown): string {
-  const title = (toolCall as { title?: string } | null)?.title;
+/** Only this display string may cross the durable checkpoint and card boundary. */
+function haltToolTitle(toolCall: unknown): string | undefined {
+  if (!toolCall || typeof toolCall !== "object" || !("title" in toolCall) || typeof toolCall.title !== "string")
+    return undefined;
+
+  const title = toolCall.title.replace(/[\p{Cc}\p{Cf}\s]+/gu, " ").trim();
+
+  return Array.from(title).slice(0, 160).join("").trimEnd() || undefined;
+}
+
+function hookTripPrompt(rule: HookTripHaltRule, title: string | undefined): string {
   const which =
     rule === "repetition"
       ? "repeated the same tool call too many times"
@@ -85,14 +92,14 @@ function hookTripPrompt(rule: HookTripHaltRule, toolCall: unknown): string {
 
 function hookTripSchema(
   rule: HookTripHaltRule,
-  toolCall: unknown,
+  title: string | undefined,
   diagnostics: NoProgressDiagnostics | undefined,
 ): Record<string, unknown> {
   return {
     kind: "hook_trip",
     rule,
     decisions: ["resume", "abort"],
-    ...(toolCall ? { toolCall } : {}),
+    ...(title ? { toolCall: { title } } : {}),
     ...(diagnostics ? { diagnostics } : {}),
   };
 }
@@ -141,23 +148,60 @@ async function fetchActiveAttempt(
   return rows.length > 0 ? rows[rows.length - 1] : null;
 }
 
-// A halting guardrail trip (`repetition` / `no_progress`): checkpoint the live
-// session to stop spend (the supervisor halted it but left the process alive),
-// then CAS `Running → NeedsInput`, open a `hook_trip` HITL, and emit
-// `run.needs_input` + `run.escalated`, all in ONE tx (ADR-086 exactly-once);
-// then a post-commit audit line. Mirrors the ADR-101 `actBudgetEscalate`
-// pattern, but is NOT flow-only — a hook-trip resume routes through each
-// `run_kind`'s OWN resume path (flow `runFlow` / agent `startAgentSession`), not
-// budget's `raise → runFlow`. Branches on `run_kind` for the node-attempt write
-// (agent runs carry no `node_attempts`). THROWS on an `EXECUTOR_UNAVAILABLE`
-// checkpoint — the supervisor halts once and never re-emits, so a swallowed bail
-// would let the run advance as if the guardrail never fired; the consumer must
-// surface a recoverable CRASH instead. Returns `escalated: false` only when there
-// is nothing to escalate: run gone, run no longer `Running`, or a lost CAS.
+/** Record the halt and its command under the same Run lock as budget
+ * admission. If the watchdog already issued one, recovery delivers that
+ * exact command. A halt must never be converted into a budget decision. */
+async function claimHookCheckpoint(
+  tx: Db, client: BoundClient, { runId, supervisorSessionId, rule, diagnostics, toolCall }: HookTrip,
+): Promise<{ owner: HookCheckpoint; deliver: () => Promise<void> } | "deferred" | null> {
+  const halt = {
+    haltRule: rule,
+    haltToolTitle: haltToolTitle(toolCall),
+    ...(rule === "no_progress" && diagnostics ? { haltDiagnostics: diagnostics } : {}),
+  };
+  const assignmentId = client.assignment.id;
+  const source = await captureAgentPauseSource(tx, {
+    runId, assignmentId, sessionId: supervisorSessionId,
+  });
+
+  if (!source) return null;
+  const promptCommandId = source.agentPrompt.commandId;
+  const [run] = await tx.select().from(runs).where(eq(runs.id, runId));
+
+  if (run.status !== "Running" && !(run.status === "NeedsInput" &&
+      await isAgentPermissionPause(tx, runId, promptCommandId))) return "deferred";
+  if (await currentBudgetTermination(tx, run))
+    throw new MaisterError("CONFLICT", "Budget termination already owns this session", {
+      details: { reason: "budget_termination_pending", runId },
+    });
+  let prior = run.budgetState?.pauseCheckpoint;
+
+  if (prior && prior.promptCommandId !== promptCommandId) {
+    if (await reconcileHookOverlap(tx, runId) !== "retired")
+      throw new MaisterError("CONFLICT", "Checkpoint belongs to another prompt");
+    prior = undefined;
+  }
+  if (prior) {
+    if (!prior.haltRule) await tx.update(runs).set({
+      budgetState: { ...run.budgetState, pauseCheckpoint: { ...prior, ...halt } },
+    }).where(eq(runs.id, runId));
+
+    return "deferred";
+  }
+  const prepared = await client.prepareQuestionCheckpoint(tx, supervisorSessionId, null);
+  const claim = { promptCommandId, checkpointCommandId: prepared.commandId, ...halt };
+
+  await tx.update(runs).set({
+    budgetState: { ...run.budgetState, pauseCheckpoint: claim },
+  }).where(eq(runs.id, runId));
+
+  return { owner: { assignmentId, promptCommandId, checkpointCommandId: prepared.commandId }, deliver: prepared.deliver };
+}
+
 export async function escalateHookTrip(
   args: EscalateHookTripArgs,
 ): Promise<EscalateHookTripResult> {
-  const { runId, stepId, supervisorSessionId, rule, toolCall, runKind } = args;
+  const { runId, supervisorSessionId, client } = args;
   const db = args.db ?? getDb();
   const run = await loadRun(db, runId);
 
@@ -166,61 +210,63 @@ export async function escalateHookTrip(
 
     return { escalated: false };
   }
-  const assignmentId = args.assignmentId;
-  const ownedSource = assignmentId
-    ? await db.transaction((tx: Db) =>
-        captureAgentPauseSource(tx, {
-          runId,
-          assignmentId,
-          sessionId: supervisorSessionId,
-        }),
-      )
+  const claim = client
+    ? await db.transaction((tx: Db) => claimHookCheckpoint(tx, client, args))
     : null;
-  const permissionPause =
-    ownedSource && run.status === "NeedsInput"
-      ? await db.transaction((tx: Db) =>
-          isAgentPermissionPause(tx, runId, ownedSource.agentPrompt.commandId),
-        )
-      : false;
 
-  if (run.status !== "Running" && !permissionPause) {
-    log.debug(
-      { runId, status: run.status },
-      "escalateHookTrip: run not Running — skip",
-    );
-
+  if (claim === "deferred" || (!claim && run.status !== "Running"))
     return { escalated: false };
-  }
 
-  // 1. Checkpoint pre-tx to stop spend. EXECUTOR_UNAVAILABLE means the halt is
-  // LIVE (the supervisor already cancelled the agent's calls and will NOT re-emit
-  // session.hook_trip) but undeliverable — re-throw with no mutation so the
-  // consumer surfaces a recoverable CRASH (recover → session/resume) instead of
-  // letting the run advance as if the guardrail never fired. No mutation here →
-  // no split-brain. Any OTHER checkpoint failure means the session is already
-  // gone; proceed to the pause.
   try {
-    await args.checkpointSession(supervisorSessionId);
+    if (claim) await claim.deliver();
+    else if (client) await client.checkpoint(supervisorSessionId);
+    else await args.checkpointSession(supervisorSessionId);
   } catch (err) {
-    if (ownedSource) throw err;
-    if (isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE") {
-      log.warn(
-        { runId, err: err.message },
-        "[hook-trip] escalate checkpoint 5xx — live halt undeliverable, surfacing CRASH",
-      );
+    if (claim && isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE") {
+      log.warn({ runId, checkpointCommandId: claim.owner.checkpointCommandId },
+        "retained guardrail checkpoint for delivery");
 
-      throw err;
+      return { escalated: false };
     }
+    // Unowned sessions have no durable retry. A live halt must surface
+    // a recoverable crash, while an already-gone session can still pause.
+    if (claim || (isMaisterError(err) && err.code === "EXECUTOR_UNAVAILABLE")) throw err;
     log.warn(
       { runId, err: err instanceof Error ? err.message : String(err) },
       "[hook-trip] escalate checkpoint terminal failure — session unrecoverable, proceeding to pause",
     );
   }
 
+  return publishHookTrip(args, claim?.owner, run);
+}
+
+/** Shared by the event consumer and recovery after a lost checkpoint delivery. */
+export async function publishHookTrip(
+  args: HookTrip, owner: HookCheckpoint | undefined, loadedRun?: RunRow,
+): Promise<EscalateHookTripResult> {
+  const { runId, stepId, supervisorSessionId, rule, toolCall, runKind } = args;
+  const db = args.db ?? getDb();
+  const run = loadedRun ?? await loadRun(db, runId);
+
+  if (!run) return { escalated: false };
   const onStuck = onStuckFromSnapshot(run.executionPolicy ?? null);
+  let parkedWorkspaceSnapshot: ParkedWritableWorktreeSnapshot | null = null;
+
+  if (owner) {
+    try {
+      parkedWorkspaceSnapshot = await captureParkedWritableWorktreeSnapshot(db, runId);
+    } catch (error) {
+      if (!isMaisterError(error) || error.code !== "EXECUTOR_UNAVAILABLE") throw error;
+      log.warn({ runId, checkpointCommandId: owner.checkpointCommandId },
+        "retained guardrail checkpoint for workspace verification");
+
+      return { escalated: false };
+    }
+  }
   const assign = onStuck !== "notify_only";
-  const schema = hookTripSchema(rule, toolCall, args.diagnostics);
-  const prompt = hookTripPrompt(rule, toolCall);
+  const title = haltToolTitle(toolCall);
+  const schema = hookTripSchema(rule, title, args.diagnostics);
+  const prompt = hookTripPrompt(rule, title);
   const hitlRequestId = randomUUID();
 
   // 2. needs-input.json pre-tx (unlink on tx failure) — mirrors actBudgetEscalate.
@@ -250,23 +296,32 @@ export async function escalateHookTrip(
 
   try {
     paused = await db.transaction(async (tx: Db) => {
-      const source = args.assignmentId
+      const source = owner
         ? await captureAgentPauseSource(tx, {
             runId,
-            assignmentId: args.assignmentId,
+            assignmentId: owner.assignmentId,
             sessionId: supervisorSessionId,
           })
         : null;
+      if (owner && source?.agentPrompt.commandId !== owner.promptCommandId) return false;
       const upd = await tx
         .update(runs)
         .set(
           runKind === "flow"
             ? { status: "NeedsInput", currentStepId: stepId }
-            : { status: "NeedsInput" },
+            : {
+                status: "NeedsInput",
+                ...(owner ? { budgetState: sql`${runs.budgetState} - 'pauseCheckpoint'` } : {}),
+              },
         )
         .where(
           and(
             eq(runs.id, runId),
+            owner ? and(
+              sql`${runs.budgetState}->'pauseCheckpoint'->>'checkpointCommandId' = ${owner.checkpointCommandId}`,
+              sql`${runs.budgetState}->'pauseCheckpoint'->>'promptCommandId' = ${owner.promptCommandId}`,
+              sql`${runs.budgetState}->'pauseCheckpoint'->>'haltRule' = ${rule}`,
+            ) : undefined,
             eq(
               runs.status,
               source &&
@@ -293,7 +348,10 @@ export async function escalateHookTrip(
         runId,
         stepId,
         kind: "hook_trip",
-        schema: { ...schema, ...source },
+        schema: {
+          ...schema, ...source,
+          ...(source && parkedWorkspaceSnapshot ? { parkedWorkspaceSnapshot } : {}),
+        },
         prompt,
       });
       if (source) await supersedeAgentPausePermissions(tx, hitlRequestId);

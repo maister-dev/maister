@@ -23,6 +23,8 @@ export type GitState = {
   publishedRemote: string | null;
   publishedAt: string | null;
   suggestedPublicBranch: string | null;
+  publicationReviews?: { remote: string; token: string }[];
+  pendingCreation?: { attemptId: string; remote: string; branch: string; head: string };
   upstream: { remote: string; branch: string } | null;
   remotes: string[];
   worktreePresent: boolean;
@@ -57,9 +59,45 @@ export type GitState = {
   };
   rescueRefs: { ref: string; sha: string; createdAt: string }[];
   actions: WorkbenchGitAction[];
-  prDefaults: { title: string; body: string; targetBranch: string } | null;
+  prDefaults: {
+    title: string;
+    body: string;
+    closingReference?: string | null;
+    targetBranch: string;
+  } | null;
   taskResolution: { resolvesTask: boolean; frozen: boolean } | null;
   commands: { checkout: string[]; restoreRescue: string | null };
+  branchContinuation?: {
+    predecessorRunId: string;
+    preparationRef: string;
+    preparationCommitSha: string;
+    remote: string;
+    remoteBranch: string;
+    expectedPriorHead: string;
+    targetBranch: string;
+    expectedTargetCommit: string | null;
+    originalPr: {
+      url: string;
+      number: number;
+      baseBranch: string;
+      headBranch: string;
+    } | null;
+    receipt: {
+      state:
+        | "claiming"
+        | "pushed_unverified_pr"
+        | "verified"
+        | "conflict"
+        | "indeterminate";
+      observedHead: string | null;
+      confirmedPrUrl: string | null;
+      confirmedPrNumber: number | null;
+      error: string | null;
+    } | null;
+    liveRemoteHead: string | null;
+    hasConflict: boolean;
+    reviewedSource?: { head: string; fingerprint: string } | null;
+  } | null;
   warnings: string[];
 };
 
@@ -124,7 +162,7 @@ export const neutral =
   "border-line bg-paper text-mute hover:border-mute hover:text-ink-2";
 export const primary = "border-amber bg-amber text-on-amber hover:bg-amber-2";
 export const danger =
-  "border-amber-line bg-amber-soft text-amber hover:bg-ivory";
+  "border-danger/40 bg-danger-soft text-danger hover:border-danger hover:bg-danger hover:text-on-danger";
 export const inputClass = fieldRecipe({ size: "sm" });
 export const textareaClass = fieldRecipe({
   className: "min-h-[72px]",

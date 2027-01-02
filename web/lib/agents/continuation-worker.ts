@@ -13,6 +13,7 @@ import {
   gt,
   inArray,
   isNotNull,
+  isNull,
   notExists,
   or,
   sql,
@@ -28,6 +29,7 @@ import { startAgentSession } from "./launch";
 import { GENERATION_TURN_VARIANTS, OWNED_TURN_VARIANTS } from "./turn-variants";
 import { AgentPromptContinuationPending } from "./prompt-owner";
 
+import { recoverConversationTurns } from "@/lib/agent-conversations/recovery";
 import { runWorkerLoop } from "@/lib/workers/loop";
 import {
   agentTurns,
@@ -48,12 +50,42 @@ import { ADMISSIBLE_PROMPT_INCARNATION_STATES } from "@/lib/execution-host/sessi
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { isMaisterError } from "@/lib/errors";
+import { runAttachmentCapacityAvailableSql } from "@/lib/scheduler/attachment-capacity";
 import { claimAgentResumeSlot } from "@/lib/services/hitl";
+import { assignedQuestionResumeAllowedSql } from "@/lib/services/hitl/assigned-question-state";
 
 const log = pino({
   name: "agent-continuation-worker",
   level: process.env.LOG_LEVEL ?? "info",
 });
+
+/** Permission answers without a resume key compete under the same pre-limit capacity filter. */
+export function idleAgentContinuationReadySql(tx: Pick<Db, "select">) {
+  return and(
+    eq(runs.runKind, "agent"),
+    eq(runs.status, "NeedsInputIdle"),
+    sql`NOT EXISTS (SELECT 1 FROM tasks t_paused WHERE t_paused.id = ${runs.taskId} AND t_paused.queue_paused = true)`,
+    runAttachmentCapacityAvailableSql(),
+    assignedQuestionResumeAllowedSql(runs.id),
+    or(
+      sql`${runs.resumeRequestedAt} <= clock_timestamp()`,
+      exists(
+        tx
+          .select({ id: hitlRequests.id })
+          .from(hitlRequests)
+          .where(
+            and(
+              eq(hitlRequests.runId, runs.id),
+              sql`${hitlRequests.supersededAt} IS NULL`,
+              sql`${hitlRequests.response}->'_agentResume' IS NULL`,
+              sql`${hitlRequests.schema}->'agentPrompt' IS NOT NULL`,
+              sql`jsonb_typeof(${hitlRequests.response}->'optionId') = 'string'`,
+            ),
+          ),
+      ),
+    ),
+  );
+}
 
 // A dialog that has just gone `WaitingForUser` belongs to its own `afterCommit`
 // dispatch for this long; only a row still queued after it was left behind by
@@ -187,6 +219,8 @@ export function startAgentContinuationWorker(input: {
   let stopped = false;
   const serve = async (): Promise<void> => {
     let cursor: string | null = null;
+    let privateCursor: string | null = null;
+    let checkPrivateAt = 0;
     let tick = 0;
 
     await runWorkerLoop(controller.signal, async () => {
@@ -197,6 +231,10 @@ export function startAgentContinuationWorker(input: {
 
       try {
         tick += 1;
+        if (privateCursor !== null || Date.now() >= checkPrivateAt) {
+          privateCursor = await recoverConversationTurns(input.db, privateCursor);
+          if (privateCursor === null) checkPrivateAt = Date.now() + 5_000;
+        }
         const [candidate] = await projectionTransaction(input.db, (tx) =>
           tx
             .select({ id: runs.id, status: runs.status, runKind: runs.runKind })
@@ -204,6 +242,7 @@ export function startAgentContinuationWorker(input: {
             .where(
               and(
                 inArray(runs.runKind, ["agent", "scratch"]),
+                isNull(runs.agentConversationId),
                 cursor ? gt(runs.id, cursor) : undefined,
                 sql`NOT ${agentContinuationBlocked(runs.id)}`,
                 sql`NOT ${remoteIntegrityVerifyInFlight(runs.id, runs.executionAssignmentId)}`,
@@ -418,27 +457,7 @@ export function startAgentContinuationWorker(input: {
                         ),
                     ),
                   ),
-                  and(
-                    eq(runs.runKind, "agent"),
-                    eq(runs.status, "NeedsInputIdle"),
-                    or(
-                      isNotNull(runs.resumeRequestedAt),
-                      exists(
-                        tx
-                          .select({ id: hitlRequests.id })
-                          .from(hitlRequests)
-                          .where(
-                            and(
-                              eq(hitlRequests.runId, runs.id),
-                              sql`${hitlRequests.supersededAt} IS NULL`,
-                              sql`${hitlRequests.response}->'_agentResume' IS NULL`,
-                              sql`${hitlRequests.schema}->'agentPrompt' IS NOT NULL`,
-                              sql`jsonb_typeof(${hitlRequests.response}->'optionId') = 'string'`,
-                            ),
-                          ),
-                      ),
-                    ),
-                  ),
+                  idleAgentContinuationReadySql(tx),
                   and(
                     eq(runs.runKind, "agent"),
                     eq(runs.status, "Running"),

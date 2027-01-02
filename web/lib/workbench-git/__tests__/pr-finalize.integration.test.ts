@@ -4,6 +4,8 @@
 // the real route over real git and real Postgres; the provider is stubbed at
 // the adapter seam.
 
+import type { Db } from "@/lib/execution-host/db";
+
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -23,6 +25,9 @@ import {
 } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
+import { completeTaskFromConfirmedMerge } from "@/lib/services/task-completion";
+import { promoteRun } from "@/lib/runs/promote";
+import { runPrStateScanJob } from "@/lib/scheduler/handlers/pr-state-scan";
 import {
   addRunWorktree,
   commitFile,
@@ -45,6 +50,18 @@ import {
 let db: NodePgDatabase;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+
+// The local bare fixture stands in for this one provider repository. All
+// other locations keep their own identity, including switched origins.
+vi.mock("../../../../runtime/workspace-publication", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../../runtime/workspace-publication")>();
+
+  return {
+    ...actual,
+    normalizePublicationOrigin: (url: string) =>
+      url === repo?.remote ? "github.com/acme/app" : actual.normalizePublicationOrigin(url),
+  };
+});
 
 // The promotion claim records its owner (`promotion_owner_user_id`, a real FK),
 // so the session user is a real row, seeded in `beforeAll`.
@@ -70,6 +87,7 @@ let providerHead: string | null = null;
 const getPrState = vi.fn(async (_args: Record<string, unknown>) => ({
   kind: "state" as const,
   state: providerState,
+  baseRef: "refs/heads/main" as string | null,
   mergedAt: providerState === "merged" ? "2026-09-26T08:00:00Z" : null,
   mergeCommitSha: null,
   hasConflicts: false,
@@ -253,6 +271,25 @@ async function doneEvents(runId: string) {
 }
 
 describe("POST /api/runs/{runId}/pr/finalize", () => {
+  it.each([
+    { status: "Failed", baseRef: "refs/heads/release", state: "open" },
+    { status: "Failed", baseRef: null, state: "merged" },
+    { status: "Review", baseRef: null, state: "merged" },
+  ] as const)("refuses $status finalization with an unverified PR base $baseRef", async ({ status, baseRef, state }) => {
+    const run = await prRun({ status, runKind: "agent" });
+
+    getPrState.mockResolvedValueOnce({
+      kind: "state", state, baseRef, headSha: run.head,
+      hasConflicts: false, mergedAt: null, mergeCommitSha: null,
+    });
+    const response = await post(run.runId, status === "Review" ? { reviewedTargetCommit: repo.baseSha } : {});
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ details: { reason: "pr_base_mismatch" } });
+    expect((await runRow(db, run.runId)).status).toBe(status);
+    expect(await doneEvents(run.runId)).toHaveLength(0);
+  });
+
   it("finalizes a Failed run to Done at its published head, attributed pr_finalize", async () => {
     const run = await prRun();
 
@@ -610,9 +647,6 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
 
     expect((await post(run.runId)).status).toBe(200);
 
-    const { runPrStateScanJob } =
-      await import("@/lib/scheduler/handlers/pr-state-scan");
-
     // The provider merges the PR onto `main`.
     await gitIn(repo.parent, [
       "merge",
@@ -628,13 +662,13 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
     await runPrStateScanJob({
       projectId: run.projectId,
       db: db as never,
-      getPrState: (async () => ({
-        kind: "state",
+      getPrState: async ({ prNumber }) => ({
+        ...await getPrState({ prNumber }),
         state: "merged",
         mergedAt: new Date().toISOString(),
         mergeCommitSha: mergeSha,
         hasConflicts: null,
-      })) as never,
+      }),
     });
     expect((await workspaceRow(db, run.workspaceId)).prState).toBe("merged");
 
@@ -653,6 +687,154 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
   });
 
   describe("from Review — it is promoteRun(pull_request)", () => {
+    it.each(["before", "after"])(
+      "settles a verified Flow merge when an older closed observation arrives %s finalization",
+      async (order) => {
+        const run = await prRun({ status: "Review", runKind: "flow", prState: "open" });
+        const started = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        let observation: ReturnType<typeof runPrStateScanJob> | undefined;
+        const scan = () => runPrStateScanJob({
+          projectId: run.projectId,
+          db: testDatabase.db,
+          getPrState: async ({ prNumber }) => getPrState({ prNumber }),
+        });
+
+        providerHead = run.head;
+        getPrState.mockImplementationOnce(async () => {
+          expect((await workspaceRow(db, run.workspaceId)).promotionState).toBe("claiming");
+          observation = runPrStateScanJob({
+            projectId: run.projectId,
+            db: testDatabase.db,
+            getPrState: async () => {
+              started.resolve();
+              await release.promise;
+              return {
+                kind: "state", state: "closed", headSha: run.head, baseRef: "refs/heads/main",
+                hasConflicts: false, mergedAt: null, mergeCommitSha: null,
+              };
+            },
+          });
+          await started.promise;
+          if (order === "before") {
+            release.resolve();
+            await observation;
+            expect((await workspaceRow(db, run.workspaceId)).prState).toBe("closed");
+          }
+          providerState = "merged";
+          return getPrState({ prNumber: 42 });
+        });
+        try {
+          await promoteRun(
+            run.runId,
+            { mode: "pull_request", reviewedTargetCommit: repo.baseSha },
+            { sessionUser: { id: OPERATOR }, authorize: async () => undefined },
+          );
+          expect((await runRow(db, run.runId)).status).toBe("Done");
+        } finally {
+          release.resolve();
+          await observation;
+        }
+        expect(observation).toBeDefined();
+        await scan();
+        await scan();
+        expect((await workspaceRow(db, run.workspaceId)).prState).toBe("merged");
+        expect((await webhookTypes(run.runId)).filter(({ type }) => type === "run.pr_merged"))
+          .toHaveLength(1);
+        const taskId = run.taskId;
+        const database: Db = testDatabase.db;
+
+        if (!taskId) throw new Error("Expected a task-backed fixture");
+        expect(await database.transaction((tx) =>
+          completeTaskFromConfirmedMerge(taskId, run.runId, tx),
+        )).toEqual({ kind: "apply", runId: run.runId });
+        const [task] = await db.select({ status: fullSchema.tasks.status })
+          .from(fullSchema.tasks).where(eq(fullSchema.tasks.id, taskId));
+
+        expect(task.status).toBe("Done");
+      },
+    );
+
+    it.each(["agent", "flow"] as const)(
+      "reconciles a cached closed PR merged before %s promotion after its branch is deleted",
+      async (runKind) => {
+        const run = await prRun({ status: "Review", runKind, prState: "closed" });
+
+        providerState = "merged";
+        providerHead = run.head;
+        await gitIn(repo.remote, ["branch", "-D", PUBLIC]);
+        await promoteRun(
+          run.runId,
+          { mode: "pull_request", reviewedTargetCommit: repo.baseSha },
+          { sessionUser: { id: OPERATOR }, authorize: async () => undefined },
+        );
+        expect((await runRow(db, run.runId)).status).toBe("Done");
+        expect(createOrUpdatePr).not.toHaveBeenCalled();
+        await expect(gitIn(repo.remote, ["rev-parse", "--verify", "refs/heads/" + PUBLIC]))
+          .rejects.toBeDefined();
+        const scan = () => runPrStateScanJob({
+          projectId: run.projectId,
+          db: testDatabase.db,
+          getPrState: async ({ prNumber }) => {
+            expect(prNumber).toBe(42);
+            return getPrState({ prNumber });
+          },
+        });
+
+        await scan();
+        await scan();
+        expect(await workspaceRow(db, run.workspaceId)).toMatchObject({
+          prNumber: 42, prUrl: PR_URL, prState: "merged",
+        });
+        expect((await webhookTypes(run.runId)).filter(({ type }) => type === "run.pr_merged"))
+          .toHaveLength(1);
+
+        // The legacy Flow fixture owns the task. An unassigned agent is auxiliary.
+        if (runKind === "flow") {
+          const taskId = run.taskId;
+          const database: Db = testDatabase.db;
+
+          if (!taskId) throw new Error("Expected a task-backed fixture");
+          expect(await database.transaction((tx) =>
+            completeTaskFromConfirmedMerge(taskId, run.runId, tx),
+          )).toEqual({ kind: "apply", runId: run.runId });
+          const [task] = await db.select({ status: fullSchema.tasks.status })
+            .from(fullSchema.tasks).where(eq(fullSchema.tasks.id, taskId));
+
+          expect(task.status).toBe("Done");
+        }
+      },
+    );
+
+    it.each([
+      { number: 43, url: "https://github.com/acme/app/pull/43", reused: false },
+      { number: 42, url: PR_URL, reused: true },
+    ])("resumes scanning PR $number after Workbench last saw a closed PR", async (replacement) => {
+      const run = await prRun({ status: "Review", runKind: "agent", prState: "closed" });
+
+      providerState = replacement.reused ? "open" : "closed";
+      createOrUpdatePr.mockResolvedValueOnce(replacement);
+      if (!replacement.reused) createOrUpdatePr.mockResolvedValueOnce({ ...replacement, reused: true });
+      await promoteRun(
+        run.runId,
+        { mode: "pull_request", reviewedTargetCommit: repo.baseSha },
+        { sessionUser: { id: OPERATOR }, authorize: async () => undefined },
+      );
+      expect(await workspaceRow(db, run.workspaceId)).toMatchObject({
+        prNumber: replacement.number, prUrl: replacement.url, prState: "open",
+      });
+      providerState = "merged";
+      await runPrStateScanJob({
+        projectId: run.projectId,
+        db: db as never,
+        getPrState: async ({ prNumber }) => {
+          expect(prNumber).toBe(replacement.number);
+          return getPrState({ prNumber });
+        },
+      });
+      expect((await workspaceRow(db, run.workspaceId)).prState).toBe("merged");
+    });
+
     it("requires the reviewed target commit, as every manual promotion does", async () => {
       const run = await prRun({ status: "Review", runKind: "agent" });
 
@@ -674,6 +856,26 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
       expect((await runRow(db, run.runId)).status).toBe("Review");
     });
 
+    it("pins the first promotion to its pushed commit and refuses a foreign PR receipt", async () => {
+      const run = await prRun({ status: "Review", runKind: "agent", prUrl: null });
+
+      createOrUpdatePr.mockResolvedValueOnce({
+        number: 42, url: "https://github.com/other/app/pull/42", reused: true,
+      });
+      await expect(promoteRun(
+        run.runId,
+        { mode: "pull_request", reviewedTargetCommit: repo.baseSha },
+        { sessionUser: { id: OPERATOR }, authorize: async () => undefined },
+      )).rejects.toMatchObject({ code: "CONFLICT", details: { reason: "repository_identity_mismatch" } });
+
+      expect(createOrUpdatePr).toHaveBeenCalledWith(expect.objectContaining({
+        providerRepository: "github.com/acme/app", expectedHead: run.head,
+        sourceBranch: PUBLIC, targetBranch: "main",
+      }));
+      expect((await workspaceRow(db, run.workspaceId)).prUrl).toBeNull();
+      expect((await runRow(db, run.runId)).status).toBe("Review");
+    });
+
     it("promotes through the promotion core: the open PR is reused, the run is Done", async () => {
       const run = await prRun({ status: "Review", runKind: "agent" });
 
@@ -683,6 +885,9 @@ describe("POST /api/runs/{runId}/pr/finalize", () => {
       expect(createOrUpdatePr).toHaveBeenCalledWith(
         expect.objectContaining({ sourceBranch: PUBLIC, targetBranch: "main" }),
       );
+      expect(await workspaceRow(db, run.workspaceId)).toMatchObject({
+        prNumber: 42, prUrl: PR_URL, prState: "open",
+      });
       expect(await runRow(db, run.runId)).toMatchObject({
         status: "Done",
         promotedHeadSha: run.head,

@@ -1,5 +1,7 @@
 import "server-only";
 
+import { reviewedVaultPrincipalPrefix } from "./reviewed-principal";
+
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
 import type { KnowledgePrincipal } from "@/lib/brain/knowledge-types";
 import type { ProjectAction } from "@/lib/authz";
@@ -7,12 +9,7 @@ import type { Db } from "@/lib/execution-host/db";
 import type { TokenActor } from "@/lib/tokens/verify";
 import type { PrepareVaultAccess, VaultAccess, VaultRevision } from "./store";
 
-import { and, eq, inArray, isNull } from "drizzle-orm";
-
-import { requireVaultActive } from "./cutover";
-import { boundFlowVaultPersona } from "./node-attempt";
-import { unavailableMemory } from "./store";
-import { executionVaultWriteAdmission } from "./write-admission";
+import { and, eq, inArray, isNull, sql, type SQL } from "drizzle-orm";
 
 import { prepareNativeVaultSources } from "@/lib/agents/native-memory-write";
 import { projectRolesForActions } from "@/lib/authz";
@@ -30,6 +27,11 @@ import {
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { tokenHasScope } from "@/lib/tokens/scopes";
 import { parseBoundRunId } from "@/lib/tokens/bound-run-id";
+
+import { executionVaultWriteAdmission } from "./write-admission";
+import { unavailableMemory } from "./store";
+import { boundFlowVaultPersona } from "./node-attempt";
+import { lockVaultCutover, requireVaultActive } from "./cutover";
 
 type VaultProjectAction = Extract<
   ProjectAction,
@@ -53,6 +55,7 @@ export async function loadProjectVaultAttachment(
   if (!project) return undefined;
   const [attachment] = await db
     .select({
+      linkId: agentProjectLinks.id,
       memoryEnabled: agentProjectLinks.memoryEnabled,
       enabled: agentProjectLinks.enabled,
       policy: agentProjectLinks.memoryWritePolicy,
@@ -67,6 +70,67 @@ export async function loadProjectVaultAttachment(
     .for("share");
 
   return attachment;
+}
+
+export async function canReadRetainedVaultSource(
+  db: Db,
+  userId: string,
+  source: Extract<
+    KnowledgeAccessRestriction,
+    { kind: "agent_memory" | "agent_vault_revision_v1" }
+  >,
+): Promise<boolean> {
+  try {
+    await authorizeSourceRestrictions(db, { kind: "user", userId }, [source]);
+
+    return true;
+  } catch (error) {
+    if (
+      isMaisterError(error) &&
+      (error.code === "UNAUTHORIZED" ||
+        error.details?.reason === "knowledge_reference_unavailable")
+    )
+      return false;
+    throw error;
+  }
+}
+
+/** A retrospective read must never create a vault or mint execution authority. */
+export async function readExistingProjectVault(
+  db: Db,
+  input: Readonly<{
+    userId: string;
+    projectId: string;
+    agentId: string;
+    agentLinkId: string;
+  }>,
+): Promise<string | null> {
+  if ((await lockVaultCutover(db)) === null) return null;
+  const { userId, projectId, agentId, agentLinkId } = input;
+  const link = await loadProjectVaultAttachment(db, projectId, agentId);
+
+  if (!link?.enabled || !link.memoryEnabled || link.linkId !== agentLinkId)
+    return null;
+  if (
+    !(await canReadRetainedVaultSource(db, userId, {
+      kind: "agent_memory",
+      projectId,
+      agentId,
+    }))
+  )
+    return null;
+  const [vault] = await db
+    .select({ id: agentMemoryVaults.id })
+    .from(agentMemoryVaults)
+    .where(
+      and(
+        eq(agentMemoryVaults.projectId, projectId),
+        eq(agentMemoryVaults.agentId, agentId),
+      ),
+    )
+    .for("share");
+
+  return vault?.id ?? null;
 }
 
 export async function requireEnabledAttachment(
@@ -230,6 +294,32 @@ function humanProjectVaultAccess(
   };
 }
 
+/** Search an existing vault only. A conversation never provisions a new vault. */
+export function prepareConversationVault(
+  input: Parameters<typeof readExistingProjectVault>[1],
+): PrepareVaultAccess {
+  return async (db) => {
+    const id = await readExistingProjectVault(db, input);
+
+    if (!id) throw unavailableMemory();
+    const human = humanProjectVaultAccess(input.userId, input.projectId, id);
+
+    return {
+      ...human,
+      lock: "share",
+      writeAdmission: "review_required",
+      canRead: async (tx, revision) =>
+        (await human.canRead(tx, revision)) &&
+        (await canReadProjectExecutionRevision(
+          tx,
+          input.projectId,
+          revision,
+          null,
+        )),
+    };
+  };
+}
+
 export function prepareHumanProjectVault(
   input: HumanProjectVaultInput,
 ): PrepareVaultAccess {
@@ -240,6 +330,148 @@ export function prepareHumanProjectVault(
     const vaultId = await ensureProjectVault(db, project.id, input.agentId);
 
     return humanProjectVaultAccess(input.userId, project.id, vaultId);
+  };
+}
+
+/** Resolve an existing note's base without creating a vault during a lookup. */
+export function prepareExistingProjectVault(
+  input: Omit<HumanProjectVaultInput, "action">,
+): PrepareVaultAccess {
+  return async (db) => {
+    const project = await authorizeHumanProjectVault(db, {
+      ...input,
+      action: "readRepoFiles",
+    });
+
+    await requireEnabledAttachment(db, project.id, input.agentId);
+    const [vault] = await db
+      .select({ id: agentMemoryVaults.id })
+      .from(agentMemoryVaults)
+      .where(
+        and(
+          eq(agentMemoryVaults.projectId, project.id),
+          eq(agentMemoryVaults.agentId, input.agentId),
+        ),
+      );
+
+    if (!vault) throw unavailableMemory();
+
+    return {
+      ...humanProjectVaultAccess(input.userId, project.id, vault.id),
+      lock: "share",
+      writeAdmission: "review_required",
+    };
+  };
+}
+
+type ReviewedProjectVault = Omit<HumanProjectVaultInput, "action"> & {
+  projectId: string;
+  agentLinkId: string;
+  sourceRestrictions: readonly KnowledgeAccessRestriction[];
+};
+
+async function requireReviewedVaultAccess(
+  db: Db,
+  input: ReviewedProjectVault,
+): Promise<void> {
+  const project = await authorizeHumanProjectVault(db, {
+    ...input,
+    action: "editSettings",
+  });
+
+  if (project.id !== input.projectId) throw unavailableMemory();
+  const link = await loadProjectVaultAttachment(
+    db,
+    input.projectId,
+    input.agentId,
+  );
+
+  if (
+    !link?.enabled ||
+    !link.memoryEnabled ||
+    link.linkId !== input.agentLinkId
+  )
+    throw unavailableMemory();
+  if (
+    !input.sourceRestrictions.some(
+      (source) =>
+        source.kind === "project_context" && source.projectId === project.id,
+    )
+  )
+    throw unavailableMemory();
+  await authorizeSourceRestrictions(
+    db,
+    { kind: "user", userId: input.userId },
+    [...input.sourceRestrictions],
+  );
+}
+
+export { reviewedVaultPrincipalPrefix };
+
+/** Bind review, history and Inbox discovery to the original, active project attachment. */
+export function vaultReviewAttachmentPolicy(
+  operationId: SQL,
+  vaultId: SQL,
+): SQL {
+  return sql`EXISTS (
+    SELECT 1 FROM agent_memory_operations auth_op
+    WHERE auth_op.id=${operationId} AND auth_op.vault_id=${vaultId}
+      AND (NOT starts_with(auth_op.principal_key,${reviewedVaultPrincipalPrefix})
+        OR EXISTS(
+          SELECT 1 FROM agent_memory_vaults auth_vault JOIN agent_project_links auth_link
+            ON auth_link.project_id=auth_vault.project_id AND auth_link.agent_id=auth_vault.agent_id
+            JOIN agents auth_agent ON auth_agent.id=auth_link.agent_id
+          WHERE auth_vault.id=auth_op.vault_id AND auth_link.enabled AND auth_link.memory_enabled
+            AND auth_agent.enabled AND auth_agent.quarantined_at IS NULL
+            AND auth_op.principal_key=(${reviewedVaultPrincipalPrefix}||auth_link.id)
+        ))
+  )`;
+}
+
+function reviewedVaultAccess(
+  input: ReviewedProjectVault,
+  vaultId: string,
+): VaultAccess {
+  return {
+    ...humanProjectVaultAccess(input.userId, input.projectId, vaultId),
+    principalKey: reviewedVaultPrincipalPrefix + input.agentLinkId,
+    sourceRestrictions: input.sourceRestrictions,
+    writeAdmission: "review_required",
+  };
+}
+
+/** Preview never provisions storage and cannot issue a direct human write. */
+export async function projectVaultReviewPreview(
+  db: Db,
+  input: ReviewedProjectVault,
+): Promise<VaultAccess | null> {
+  await requireReviewedVaultAccess(db, input);
+  const [vault] = await db
+    .select({ id: agentMemoryVaults.id })
+    .from(agentMemoryVaults)
+    .where(
+      and(
+        eq(agentMemoryVaults.projectId, input.projectId),
+        eq(agentMemoryVaults.agentId, input.agentId),
+      ),
+    );
+
+  return vault
+    ? { ...reviewedVaultAccess(input, vault.id), lock: "share" }
+    : null;
+}
+
+/** Only called from the confirmation transaction, independent of automatic agent write policy. */
+export function prepareReviewedProjectVault(
+  input: ReviewedProjectVault,
+): PrepareVaultAccess {
+  return async (db) => {
+    await requireReviewedVaultAccess(db, input);
+
+    return reviewedVaultAccess(
+      input,
+      await ensureProjectVault(db, input.projectId, input.agentId),
+    );
   };
 }
 
@@ -403,6 +635,7 @@ async function currentStandalonePersona(
         eq(runs.projectId, projectId),
         eq(runs.runKind, "agent"),
         eq(runs.agentId, agentId),
+        isNull(runs.agentConversationId),
         inArray(runs.status, [
           "Pending",
           "Running",

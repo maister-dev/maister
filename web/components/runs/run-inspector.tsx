@@ -4,7 +4,7 @@ import type { RunTiming } from "@/lib/runs/run-timing";
 import type { RunMemoryContextView } from "@/components/runs/run-memory-summary";
 import type { ComponentType, ReactElement, ReactNode } from "react";
 
-import { createElement, useState } from "react";
+import { createElement, useLayoutEffect, useState } from "react";
 import {
   ArchiveBoxIcon,
   ArrowPathIcon,
@@ -258,6 +258,24 @@ export function RunInspector({
 }: RunInspectorProps): ReactElement {
   const peekAvailable = useRunPeek() !== null;
   const [activeTab, setActiveTab] = useState<RunInspectorTab>("overview");
+
+  useLayoutEffect(() => {
+    const restore = () => {
+      const saved = window.history.state?.runInspector;
+      setActiveTab(saved?.runId === runId && TABS.includes(saved.tab) ? saved.tab : "overview");
+    };
+
+    restore();
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [runId]);
+
+  function selectTab(tab: RunInspectorTab): void {
+    setActiveTab(tab);
+    window.history.replaceState(
+      { ...window.history.state, runInspector: { runId, tab } }, "",
+    );
+  }
   const changeText = summaryText(changeSummary);
   // ADR-181 C34: only actions with a target are listed, each as a link; a
   // control with no deep link (stop, promote, archive, drop) lives on the page.
@@ -279,7 +297,7 @@ export function RunInspector({
         activeKey={activeTab}
         items={TABS.map((tab) => ({ key: tab, label: labels[tab] }))}
         layout="fill"
-        onSelect={(key) => setActiveTab(key as RunInspectorTab)}
+        onSelect={(key) => selectTab(key as RunInspectorTab)}
       />
 
       {childRuns &&

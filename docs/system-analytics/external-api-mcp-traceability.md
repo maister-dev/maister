@@ -1,6 +1,6 @@
 # External API and MCP traceability
 
-The [request](../../.ai-factory/requests/2026-12-16-external-assistants-api-and-mcp.md) and [delivery plan](../../.ai-factory/plans/feature-external-api-mcp-p0-p1.md) define the phase boundaries. Each row identifies one primary assertion. Additional transport, browser and deployment checks in the plan support those assertions. A contract test alone cannot establish operational readiness. Change a row to Implemented only after its named case passes through the intended boundary.
+The [request](../../.ai-factory/requests/2026-12-16-external-assistants-api-and-mcp.md) and [delivery plan](../../.ai-factory/plans/feature-external-api-mcp-p0-p1.md) define the phase boundaries. Each row identifies one primary assertion. Additional transport, browser and deployment checks in the plan support those assertions. A contract test alone cannot establish operational readiness. Change a row to Implemented only after its named case passes through the intended boundary. Direct project-agent target discovery (`task_target_list`) and structured `triage_set` routing additions are tracked separately in [direct agent assignment traceability](direct-agent-assignment-traceability.md) (`DAR-02`, `DAR-04`, `EDGE-DAR-01`).
 
 | Requirement | Contract boundary | Tasks | Primary test | Status |
 | --- | --- | --- | --- | --- |

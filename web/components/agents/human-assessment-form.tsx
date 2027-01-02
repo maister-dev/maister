@@ -7,6 +7,10 @@ import type {
   HumanAssessmentIssue,
   HumanAssessmentWrite,
 } from "@/lib/tasks/human-assessment-schema";
+import type {
+  TaskQualificationProposedRoutingSummary,
+  TaskQualificationRoutingStatus,
+} from "@/lib/tasks/qualification-queries";
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
@@ -55,6 +59,8 @@ export function HumanAssessmentForm({
   slug,
   initialDraft,
   open = true,
+  proposedRouting = null,
+  routingStatus = "none",
   onClose,
   onSaved,
 }: {
@@ -62,6 +68,8 @@ export function HumanAssessmentForm({
   slug: string;
   initialDraft: HumanAssessmentDraft;
   open?: boolean;
+  proposedRouting?: TaskQualificationProposedRoutingSummary | null;
+  routingStatus?: TaskQualificationRoutingStatus;
   onClose: () => void;
   onSaved: () => void;
 }): ReactElement {
@@ -81,7 +89,16 @@ export function HumanAssessmentForm({
   const [error, setError] = useState<string | null>(null);
   const fieldsRef = useRef<HTMLFieldSetElement>(null);
   const issuesRef = useRef<HTMLUListElement>(null);
+  const readAbortRef = useRef<AbortController | null>(null);
   const frozen = busy || submitted !== null;
+
+  useEffect(
+    () => () => {
+      readAbortRef.current?.abort();
+      readAbortRef.current = null;
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!open || issues.length === 0) return;
@@ -117,13 +134,19 @@ export function HumanAssessmentForm({
   }
 
   async function loadChoices(): Promise<void> {
+    readAbortRef.current?.abort();
+    const controller = new AbortController();
+
+    readAbortRef.current = controller;
     setBusy(true);
     setError(null);
     try {
       const response = await fetch(
         `${endpoint}?${new URLSearchParams({ search })}`,
+        { signal: controller.signal },
       );
 
+      if (controller.signal.aborted) return;
       if (!response.ok) {
         setError(t("loadError"));
 
@@ -131,6 +154,7 @@ export function HumanAssessmentForm({
       }
       const next = (await response.json()) as HumanAssessmentDraft;
 
+      if (controller.signal.aborted) return;
       if (next.contextToken !== draft.contextToken) {
         setError(t("conflict"));
 
@@ -138,21 +162,32 @@ export function HumanAssessmentForm({
       }
       setDraft(next);
     } catch {
+      if (controller.signal.aborted) return;
       setError(t("loadError"));
     } finally {
-      setBusy(false);
+      if (readAbortRef.current === controller) {
+        readAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
   async function browse(path = ""): Promise<void> {
+    readAbortRef.current?.abort();
+    const controller = new AbortController();
+
+    readAbortRef.current = controller;
     setBusy(true);
     setError(null);
     try {
       let current = repository;
 
       if (!current) {
-        const response = await fetch(`${endpoint}?repository=1`);
+        const response = await fetch(`${endpoint}?repository=1`, {
+          signal: controller.signal,
+        });
 
+        if (controller.signal.aborted) return;
         if (!response.ok) {
           setError(t(response.status === 403 ? "permission" : "loadError"));
 
@@ -160,6 +195,7 @@ export function HumanAssessmentForm({
         }
         const next = (await response.json()) as HumanAssessmentDraft;
 
+        if (controller.signal.aborted) return;
         if (next.contextToken !== draft.contextToken || !next.repository) {
           setError(t("conflict"));
 
@@ -169,43 +205,64 @@ export function HumanAssessmentForm({
         setRepository(current);
       }
       const response = await fetch(
-        `/api/projects/${slug}/files?${new URLSearchParams(current.branch ? { ref: current.branch, commit: current.ref, path } : { ref: current.ref, path })}`,
+        `/api/projects/${encodeURIComponent(slug)}/files?${new URLSearchParams(current.branch ? { ref: current.branch, commit: current.ref, path } : { ref: current.ref, path })}`,
+        { signal: controller.signal },
       );
 
+      if (controller.signal.aborted) return;
       if (!response.ok) {
         setError(t(response.status === 403 ? "permission" : "loadError"));
 
         return;
       }
-      setTree((await response.json()) as Tree);
+      const nextTree = (await response.json()) as Tree;
+
+      if (controller.signal.aborted) return;
+      setTree(nextTree);
     } catch {
+      if (controller.signal.aborted) return;
       setError(t("loadError"));
     } finally {
-      setBusy(false);
+      if (readAbortRef.current === controller) {
+        readAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
   async function refresh(): Promise<void> {
+    readAbortRef.current?.abort();
+    const controller = new AbortController();
+
+    readAbortRef.current = controller;
     setBusy(true);
     setError(null);
     try {
-      const response = await fetch(endpoint);
+      const response = await fetch(endpoint, { signal: controller.signal });
 
+      if (controller.signal.aborted) return;
       if (!response.ok) {
         setError(t("loadError"));
 
         return;
       }
-      setDraft((await response.json()) as HumanAssessmentDraft);
+      const nextDraft = (await response.json()) as HumanAssessmentDraft;
+
+      if (controller.signal.aborted) return;
+      setDraft(nextDraft);
       setValue(initialValue());
       setSelected([]);
       setRepository(undefined);
       setTree(null);
       setIssues([]);
     } catch {
+      if (controller.signal.aborted) return;
       setError(t("loadError"));
     } finally {
-      setBusy(false);
+      if (readAbortRef.current === controller) {
+        readAbortRef.current = null;
+      }
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
 
@@ -213,6 +270,7 @@ export function HumanAssessmentForm({
     const parsed = humanAssessmentWriteSchema.safeParse(
       submitted ?? {
         ...value,
+        nextActions: value.nextActions.map((line) => line.trim()).filter(Boolean),
         requestKey: crypto.randomUUID(),
         contextToken: draft.contextToken,
         expectedInputRevision: draft.expectedInputRevision,
@@ -283,7 +341,7 @@ export function HumanAssessmentForm({
       {issues.length ? (
         <ul
           ref={issuesRef}
-          className="my-3 list-disc pl-5 text-sm text-red-700"
+          className="my-3 list-disc pl-5 text-sm text-danger"
           id="human-assessment-errors"
           role="alert"
           tabIndex={-1}
@@ -301,6 +359,22 @@ export function HumanAssessmentForm({
         </ul>
       ) : null}
       <p className="my-3 text-sm text-mute">{t("authoring.optional")}</p>
+      {proposedRouting ? (
+        <p
+          className="my-2 rounded-md border border-line-soft bg-ivory p-2 text-xs text-mute"
+          data-testid="human-assessment-routing-context"
+        >
+          {t(`routing.status.${routingStatus}`)} ·{" "}
+          {t(`routing.targetKind.${proposedRouting.targetKind}`)}:{" "}
+          <span className="font-mono">
+            {proposedRouting.targetKind === "agent"
+              ? (proposedRouting.agentLabel ??
+                proposedRouting.attachmentId ??
+                "—")
+              : (proposedRouting.flowLabel ?? proposedRouting.flowId ?? "—")}
+          </span>
+        </p>
+      ) : null}
       <fieldset ref={fieldsRef} className="space-y-3" disabled={frozen}>
         <SelectField
           label={t("requestType")}
@@ -615,7 +689,7 @@ export function HumanAssessmentForm({
           onChange={(nextValue) =>
             setValue({
               ...value,
-              nextActions: nextValue.split("\n").filter(Boolean),
+              nextActions: nextValue.split("\n"),
             })
           }
         />

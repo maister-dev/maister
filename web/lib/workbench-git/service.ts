@@ -13,6 +13,7 @@ import { MaisterError } from "@/lib/errors";
 import { gcAgeDays } from "@/lib/instance-config";
 import { RELEASED_LIFECYCLE_CLAIM } from "@/lib/runs/lifecycle-claim";
 import {
+  assertCurrentDeliveryPolicy,
   finalizeParkedPullRequest,
   promoteRun,
   resolvePromotionTarget,
@@ -24,14 +25,19 @@ import {
   reviveWorktreeForWorkspace,
   type ReviveSource,
 } from "@/lib/runs/revive-worktree";
-import { closingReferenceForRun } from "@/lib/tasks/external-source/service";
+import {
+  assertClosingReferenceMatches,
+  closingReferenceForRun,
+} from "@/lib/tasks/external-source/service";
 import { WORKTREE_TTL_RUN_STATUSES } from "@/lib/runs/run-status-sets";
 import { worktreePresence } from "@/lib/workbench-git/presence";
 import {
   publishedTarget,
   recordPullRequestOpened,
+  requireCorrectionSource,
 } from "@/lib/workbench-git/publication";
 import {
+  createPublicationPullRequest,
   mergedPullRequestBehind,
   preflightedPrAdapter,
   pullRequestDefaults,
@@ -501,6 +507,7 @@ export async function reattachWorkbench(
 export type OpenPullRequestInput = {
   title?: string;
   body?: string;
+  closingReference?: string;
   draft?: boolean;
   targetBranch?: string;
 };
@@ -571,9 +578,63 @@ export async function openPullRequest(
     sessionUser.id,
   );
   await assertNativeProjectPublication(git.db, ctx.run);
+
+  const continuationWitness =
+    ctx.workspace?.branchDelivery?.continuationWitness;
+
+  if (continuationWitness) {
+    if (continuationWitness.predecessor.pr) {
+      const origPr = continuationWitness.predecessor.pr;
+
+      log.warn(
+        {
+          runId,
+          workspaceId: ctx.workspace!.id,
+          prNumber: origPr.number,
+          reason: "duplicate_pr_forbidden",
+        },
+        "refusing openPullRequest on existing-PR branch continuation",
+      );
+      throw new MaisterError(
+        "PRECONDITION",
+        `Original pull request #${origPr.number} already tracks this branch; confirm updating the existing branch instead of opening a duplicate PR`,
+        {
+          details: {
+            reason: "duplicate_pr_forbidden",
+            prNumber: origPr.number,
+            prUrl: origPr.url,
+          },
+        },
+      );
+    }
+
+    log.warn(
+      {
+        runId,
+        workspaceId: ctx.workspace!.id,
+        remote: continuationWitness.published.remote,
+        remoteBranch: continuationWitness.published.branch,
+        reason: "existing_branch_strategy_invalid",
+      },
+      "refusing openPullRequest on branch-only continuation",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      `Branch-only continuation targets ${continuationWitness.published.remote}/${continuationWitness.published.branch}; confirm updating the existing branch instead of opening a pull request`,
+      {
+        details: {
+          reason: "existing_branch_strategy_invalid",
+          remote: continuationWitness.published.remote,
+          remoteBranch: continuationWitness.published.branch,
+        },
+      },
+    );
+  }
+
   requireActionAllowed(ctx, "openPr");
 
   const workspace = requireWorkspace(ctx);
+
   const porcelain = await deps.statusPorcelain({
     worktreePath: workspace.worktreePath,
   });
@@ -605,12 +666,17 @@ export async function openPullRequest(
     );
   }
 
+  const recorded = workspace.branchDelivery?.publishedSource;
+  const source = recorded || ctx.run.executionWitness?.predecessorHandoff
+    ? await requireCorrectionSource(workspace.parentRepoPath, "origin", publishedBranch, recorded)
+    : undefined;
   const [head, publishedHead] = await Promise.all([
     deps.headCommit({ worktreePath: workspace.worktreePath }),
     deps.remoteBranchHead({
       projectRepoPath: workspace.parentRepoPath,
       remote: "origin",
       branch: publishedBranch,
+      ...(source && { repositoryDigest: source.repositoryDigest }),
     }),
   ]);
 
@@ -621,7 +687,7 @@ export async function openPullRequest(
       { details: { reason: "not_published" } },
     );
   }
-  if (publishedHead !== head) {
+  if (publishedHead !== head || (source && source.head !== head)) {
     throw new MaisterError(
       "PRECONDITION",
       `origin/${publishedBranch} is not the worktree's HEAD — publish run ${runId} first`,
@@ -636,6 +702,15 @@ export async function openPullRequest(
     input.targetBranch,
   );
 
+  const checkPolicy = () =>
+    assertCurrentDeliveryPolicy(git.db(), ctx.run.projectId, {
+      strategy: "pull_request",
+      trigger: "manual",
+      push: "never",
+      targetBranch,
+    });
+
+  await checkPolicy();
   await resolvePromotionTarget({
     projectRepoPath: workspace.parentRepoPath,
     targetBranch,
@@ -644,23 +719,7 @@ export async function openPullRequest(
   const adapter = await preflightedPrAdapter({
     project: ctx.project,
     parentRepoPath: workspace.parentRepoPath,
-  });
-  const defaults = pullRequestDefaults({
-    run: ctx.run,
-    internalBranch: workspace.branch,
-    sourceBranch: publishedBranch,
-    targetBranch,
-    taskKey:
-      ctx.task && ctx.project.taskKey
-        ? `${ctx.project.taskKey}-${ctx.task.number}`
-        : null,
-    taskTitle: ctx.task?.title ?? null,
-    origin: options.origin,
-    closingReference: await closingReferenceForRun(
-      git.db(),
-      ctx.run,
-      ctx.project,
-    ),
+    repositoryDigest: source?.repositoryDigest,
   });
   const draft = input.draft === true;
   const claim = await deps.claimLifecycleOperation({
@@ -671,16 +730,63 @@ export async function openPullRequest(
     actorUserId: ctx.viewerUserId ?? null,
   });
 
-  try {
+  const authorize = async (): Promise<void> => {
     await assertNativeProjectPublication(git.db, ctx.run);
-    const pr = await adapter.createOrUpdatePr({
-      repoPath: workspace.parentRepoPath,
-      remote: "origin",
+    await checkPolicy();
+    await authorizeLifecycleRun(
+      deps,
+      runId,
+      ctx.run.projectId,
+      "promoteRun",
+      sessionUser.id,
+    );
+  };
+
+  try {
+    await authorize();
+    const closingReference = await closingReferenceForRun(git.db(), ctx.run, ctx.project);
+
+    if (input.closingReference !== undefined)
+      assertClosingReferenceMatches(input.closingReference, closingReference);
+    const defaults = pullRequestDefaults({
+      run: ctx.run,
+      internalBranch: workspace.branch,
       sourceBranch: publishedBranch,
       targetBranch,
-      title: input.title ?? defaults.title,
-      body: input.body ?? defaults.body,
-      draft,
+      taskKey:
+        ctx.task && ctx.project.taskKey
+          ? `${ctx.project.taskKey}-${ctx.task.number}`
+          : null,
+      taskTitle: ctx.task?.title ?? null,
+      origin: options.origin,
+      closingReference,
+    });
+    const body = input.body === undefined
+      ? defaults.body
+      : [input.body, input.closingReference].filter(Boolean).join("\n\n");
+    const pr = await createPublicationPullRequest({
+      adapter,
+      source,
+      authorize,
+      project: ctx.project,
+      run: ctx.run,
+      closingReference:
+        input.body === undefined
+          ? closingReference
+          : (input.closingReference ?? null),
+      database: git.db(),
+      workspaceId: workspace.id,
+      worktreePath: workspace.worktreePath,
+      fence: { kind: "lifecycle", attemptId: claim.attemptId },
+      request: {
+        repoPath: workspace.parentRepoPath,
+        remote: "origin",
+        sourceBranch: publishedBranch,
+        targetBranch,
+        title: input.title ?? defaults.title,
+        body,
+        draft,
+      },
     });
 
     if (
@@ -689,6 +795,7 @@ export async function openPullRequest(
         workspaceId: workspace.id,
         attemptId: claim.attemptId,
         operation: "prOpen",
+        source,
         pr,
         targetBranch,
       }))
@@ -825,7 +932,7 @@ export async function finalizePullRequestRun(
   const workspace = requireWorkspace(ctx);
   const prNumber: number | null = workspace.prNumber ?? null;
 
-  if (prNumber === null) {
+  if (prNumber === null || !workspace.prUrl) {
     throw new MaisterError(
       "PRECONDITION",
       `no pull request is recorded for run ${runId}`,
@@ -839,6 +946,7 @@ export async function finalizePullRequestRun(
       project: ctx.project,
       parentRepoPath: workspace.parentRepoPath,
       prNumber,
+      prUrl: workspace.prUrl,
     }),
   ]);
 
@@ -866,7 +974,7 @@ export async function finalizePullRequestRun(
   return finalizeParkedPullRequest({
     runId,
     ctx: promoteCtx,
-    sourceHead: head,
+    localObservation: { url: workspace.prUrl, number: prNumber, baseRef: pr.baseRef, head },
   });
 }
 

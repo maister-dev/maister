@@ -6,6 +6,7 @@ import type { ReactElement } from "react";
 
 import { useTranslations } from "next-intl";
 
+import { AssignedQuestionDispositionPicker } from "@/components/board/hitl/assigned-question-controls";
 import { HitlConfirmationDialogs } from "@/components/board/hitl/hitl-confirmation-dialogs";
 import {
   HitlResponseStatus,
@@ -113,7 +114,6 @@ export function LegacyRunHitlResponse(
         additionalNote={props.additionalNote}
         answerAttribution={props.answerAttribution}
         answerState={props.answerState}
-        busy={ctrl.busy}
         canAct={props.canAct}
         currentAnswer={ctrl.currentAnswer}
         decisionControls={decisionControls}
@@ -124,10 +124,10 @@ export function LegacyRunHitlResponse(
         nodeQuestionAgent={ctrl.nodeQuestionAgent}
         operationStatus={operationStatus}
         options={props.options}
-        pending={ctrl.pending}
         refusal={ctrl.refusal}
         requestKey={requestKey}
         responseInProgress={ctrl.responseInProgress}
+        retryDisabled={ctrl.retryDisabled}
         retryPayload={ctrl.retryPayload}
         sessionEnded={ctrl.sessionEnded}
         specialized={ctrl.specialized}
@@ -143,6 +143,15 @@ export function LegacyRunHitlResponse(
       <span aria-live="polite" className="sr-only" />
       <div aria-busy={ctrl.responseInProgress} className="grid gap-3">
         {operationStatus}
+        {props.assignedContinuation &&
+        !props.assignedContinuation.recoverableCheckpoint ? (
+          <AssignedQuestionDispositionPicker
+            disabled={ctrl.disabled || ctrl.isStored}
+            value={ctrl.chosenDisposition}
+            view={props.assignedContinuation}
+            onChange={ctrl.setChosenDisposition}
+          />
+        ) : null}
         {decisionControls}
         {ctrl.diagnostic ? (
           <p className="text-xs text-mute">

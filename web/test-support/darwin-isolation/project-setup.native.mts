@@ -70,7 +70,10 @@ import {
 } from "@/lib/execution-host/company-bindings";
 import { revokeCompanyHostGrant, upsertCompanyHostGrant } from "@/lib/execution-host/company-grants";
 import { selectCompanyExecutionHost } from "@/lib/execution-host/company-placement";
-import { readActiveDeliveryLease } from "@/lib/execution-host/enrollment/session-lease";
+import {
+  readActiveDeliveryLease,
+  renewWssAttachment,
+} from "@/lib/execution-host/enrollment/session-lease";
 import { acknowledgeBinding, bindingControl } from "@/lib/execution-host/project-binding-delivery";
 import { changeProjectBinding, getProjectBindingSettings, projectSource } from "@/lib/execution-host/project-bindings";
 import { reserveMcpProbe } from "@/lib/execution-host/project-mcp-authority";
@@ -121,6 +124,11 @@ it("IT-ISO-10 completes post-trust setup on the selected native host after losin
     });
     if (!("offerId" in offer.body)) throw new Error("Missing setup delivery offer");
     const activation = await enrolled.activate(db, "wss", offer.body.offerId);
+    const attachment = activation.attachment;
+    if (!attachment) throw new Error("Missing selected setup WSS attachment");
+    const keepLeaseAlive = async () => {
+      expect(await renewWssAttachment(db, attachment)).toBe(true);
+    };
     const lease = await readActiveDeliveryLease(db, hostId);
     if (!lease) throw new Error("Missing selected setup delivery lease");
 
@@ -238,12 +246,16 @@ it("IT-ISO-10 completes post-trust setup on the selected native host after losin
     const pkg = await installPackageRevision({ source: pkgRoot, version: "local", trustStatus: "trusted_by_policy", db });
     await attachPackage({ db, projectId, projectSlug: project.slug, packageInstallId: pkg.id });
     const [member] = await db.select().from(capabilityImports).where(eq(capabilityImports.projectId, projectId));
-    const confirm = () => confirmCapabilityTrust({ db, projectId, actorUserId: userId, capabilityRefId: member.capabilityRefId });
+    const confirm = async () => {
+      await keepLeaseAlive();
+      return confirmCapabilityTrust({ db, projectId, actorUserId: userId, capabilityRefId: member.capabilityRefId });
+    };
     await expect(confirm()).rejects.toMatchObject({ details: { reason: "setup_host_pending", trustAccepted: true } });
 
     const [queued] = await db.select().from(projectHostOperations);
     expect(queued).toMatchObject({ state: "queued", purpose: "dependency_setup", executionHostId: hostId, hostStoreId: capability.storeId });
     expect(await db.select().from(runs)).toEqual([]);
+    await keepLeaseAlive();
     await reconcileProjectOperation(db, queued.id);
     expect(writeRepliesLost, JSON.stringify({ setupHTTPStatus, setupDelivery })).toBe(1);
     expect(setupDelivery).toMatchObject({
@@ -254,6 +266,7 @@ it("IT-ISO-10 completes post-trust setup on the selected native host after losin
     const [unconfirmed] = await db.select().from(projectHostOperations);
     expect(unconfirmed).toMatchObject({ state: "reconciliation_required", attempts: 1, appliedAt: null });
     await vi.waitFor(async () => {
+      await keepLeaseAlive();
       await reconcileProjectOperation(db, queued.id);
       const [row] = await db.select().from(projectHostOperations);
       expect(row).toMatchObject({ state: "succeeded", attempts: 1, retiredAt: expect.any(Date) });
@@ -272,6 +285,7 @@ it("IT-ISO-10 completes post-trust setup on the selected native host after losin
     const [attempt] = await db.select().from(projectDependencyAttempts);
     await db.update(projectDependencyAttempts).set({ dueAt: new Date(0) })
       .where(eq(projectDependencyAttempts.id, attempt.id));
+    await keepLeaseAlive();
     await serviceDependency(db, AbortSignal.timeout(5_000), attempt.id);
     const [settled] = await db.select().from(projectDependencyAttempts);
     expect(settled).toMatchObject({ status: "succeeded" });
@@ -331,7 +345,9 @@ it("IT-ISO-10 refuses required-isolation mcp_probe, runner_smoke, company smoke,
       executionEnvironment: { os: capability.os, version: capability.osVersion, arch: capability.arch },
     });
     if (!("offerId" in offer.body)) throw new Error("Missing probe delivery offer");
-    await enrolled.activate(db, "wss", offer.body.offerId);
+    const probeActivation = await enrolled.activate(db, "wss", offer.body.offerId);
+    const probeAttachment = probeActivation.attachment;
+    if (!probeAttachment) throw new Error("Missing selected probe WSS attachment");
     const lease = await readActiveDeliveryLease(db, hostId);
     if (!lease) throw new Error("Missing selected probe delivery lease");
 
@@ -486,6 +502,7 @@ it("IT-ISO-10 refuses required-isolation mcp_probe, runner_smoke, company smoke,
     expect(directProbe).not.toHaveBeenCalled();
 
     // 4. Company runner & facade smoke probes refuse when platform or runner requires isolation
+    expect(await renewWssAttachment(db, probeAttachment)).toBe(true);
     const existingCompanies = await db.select({ id: companies.id }).from(companies);
     const companyId = existingCompanies[0]?.id ?? randomUUID();
     if (!existingCompanies[0]) {
@@ -574,7 +591,9 @@ it("IT-ISO-10 binds company smoke evidence to the active host company grant revi
       executionEnvironment: { os: capability.os, version: capability.osVersion, arch: capability.arch },
     });
     if (!("offerId" in offer.body)) throw new Error("Missing company smoke delivery offer");
-    await enrolled.activate(db, "wss", offer.body.offerId);
+    const companyActivation = await enrolled.activate(db, "wss", offer.body.offerId);
+    const companyAttachment = companyActivation.attachment;
+    if (!companyAttachment) throw new Error("Missing selected company smoke WSS attachment");
     const lease = await readActiveDeliveryLease(db, hostId);
     if (!lease) throw new Error("Missing selected company smoke delivery lease");
 
@@ -613,6 +632,7 @@ it("IT-ISO-10 binds company smoke evidence to the active host company grant revi
     const profileDigest = runnerSmokeProfileDigest(launch);
 
     const applyAndAckCompany = async (revision: number) => {
+      expect(await renewWssAttachment(db, companyAttachment)).toBe(true);
       const relay = { operation: "applyCompanyBinding" as const, arguments: [companyId, revision] as [string, number] };
       const { arguments: [update] } = await companyBindingControl(db, hostId, relay);
       const res = await fetch(new URL("/_workload/company-bindings", workload.url), {

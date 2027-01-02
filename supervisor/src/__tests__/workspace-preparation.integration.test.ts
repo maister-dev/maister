@@ -13,6 +13,7 @@ import {
   rm,
   stat,
   symlink,
+  truncate,
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -26,9 +27,11 @@ import {
   type AddressedPackageSkill,
 } from "../../../runtime/package-skill-tree";
 import { WORKSPACE_CONTEXT_INPUT } from "../../../runtime/workspace-context-input";
+import { WRITABLE_RESUME_DEFAULT_MAX_FILE_BYTES } from "../../../runtime/writable-checkpoint";
 import { WORKSPACE_TEMPLATE_CONTEXT_NAME, workspaceEvidenceDigest, type WorkspacePublicationObservation } from "../../../runtime/workspace-prepare";
 import type {
   PreparedWorkspace,
+  WorkspaceChangeSummary,
   WorkspacePrepareInput,
   WorkspacePrepareReceipt,
 } from "../../../runtime/workspace-prepare";
@@ -44,63 +47,13 @@ import {
   createBody,
   envelope,
   postJson,
+  silentLogger,
   type BootedHost,
 } from "./_fixtures/boot-host";
 import { removeIsolationStoreSchema } from "./_fixtures/legacy-host-state";
+import { sealInput, addressedRequest, prepareAndRead, waitForWorkspaceReceipt } from "./_fixtures/prepare-workspace";
 import { bootTestHost, createRuntimeRoot } from "./_fixtures/owned-runtime";
-
-async function sealInput(
-  host: BootedHost,
-  owner: WorkspacePrepareReceipt["owner"],
-  kind: "capability_profile" | "capability_instructions" | "attachment",
-  content: string,
-  logicalName = kind === "capability_profile" ? "workspace-inputs.json" : "instructions.md",
-): Promise<{ objectId: string; sha256: string }> {
-  const objectId = randomUUID();
-  const sha256 = createHash("sha256").update(content).digest("hex");
-  const fence = {
-    hostKey: owner.hostKey,
-    runId: owner.runId,
-    assignmentId: owner.assignmentId,
-    assignmentEpoch: owner.assignmentEpoch,
-  };
-  const result = await postJson(
-    host.url + "/runtime-objects",
-    envelope("runtime_object.reserve", fence, {
-      objectId,
-      kind,
-      logicalName,
-      mimeType:
-        kind === "capability_profile" ? "application/json" : "text/markdown",
-      sizeBytes: Buffer.byteLength(content),
-      sha256,
-      generation: 1,
-      retentionClass: "run",
-    }),
-  );
-  expect(result.status).toBe(201);
-  const upload = await fetch(
-    `${host.url}/runtime-objects/${objectId}/content`,
-    {
-      method: "PUT",
-      headers: {
-        "content-type": "application/octet-stream",
-        "content-length": String(Buffer.byteLength(content)),
-        "content-digest": `sha-256=:${Buffer.from(sha256, "hex").toString("base64")}:`,
-        "x-maister-command-id": randomUUID(),
-        "x-maister-command-issued-at": new Date().toISOString(),
-        "x-maister-assignment-id": owner.assignmentId,
-        "x-maister-assignment-epoch": String(owner.assignmentEpoch),
-        "x-maister-object-generation": "1",
-        "x-maister-sha256": sha256,
-      },
-      body: content,
-    },
-  );
-  expect(upload.status).toBe(200);
-  await upload.body?.cancel();
-  return { objectId, sha256 };
-}
+import * as workspaceSource from "../workspace-source";
 
 it("IT-RPW-05 IT-EDGE-RPW-03 IT-EDGE-RPC-02 C-07/C-08 materializes sealed inputs and executes bounded addressed workloads", async () => {
   const verifyNativeWrites =
@@ -1107,6 +1060,90 @@ function git(cwd: string, ...args: string[]): string {
   ).trim();
 }
 
+it("checks nested worktree content and reports bounded summaries on the owning supervisor", async () => {
+  const root = await createRuntimeRoot("stage-c-nested-checkpoint-");
+  const repository = join(root, "source");
+  git(root, "init", "-b", "main", repository);
+  await writeFile(join(repository, "input.txt"), "base\n");
+  git(repository, "add", "input.txt");
+  git(repository, "commit", "-m", "base");
+  const commit = git(repository, "rev-parse", "HEAD");
+  vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repository }));
+  const host = await bootTestHost({ runtimeRoot: root });
+  const prepared = await prepareAndRead(host, {
+    mode: "ownWorktree", repositoryId: "fixture", commit, inputDigest: "b".repeat(64),
+  });
+  if (prepared.phase !== "completed") throw new Error("fixture owns no checkout");
+  const { handle, generation } = prepared.result.workspace;
+  const checkout = host.hostState.getWorkspace(handle)?.realPath;
+  if (!checkout) throw new Error("fixture checkout was not retained");
+  const current = () => addressedRequest(host,
+    `/v1/workspaces/${handle}/change-summary?generation=${generation}&fingerprint=current`);
+  const writable = () => addressedRequest(host,
+    `/v1/workspaces/${handle}/change-summary?generation=${generation}&fingerprint=writable`);
+  const observe = async () => {
+    const response = await writable();
+    expect(response.status).toBe(200);
+    const { restart } = await response.json() as WorkspaceChangeSummary;
+    if (!restart) throw new Error("No restart fingerprint");
+
+    return restart;
+  };
+
+  expect((await observe()).writableDigest).toMatch(/^[a-f0-9]{64}$/);
+  // macOS cannot materialize arbitrary Git bytes. Inject a Unix ignored-path
+  // listing at the producing git command and exercise both HTTP probes.
+  const execute = workspaceSource.executeWorkspaceGitBytes;
+  const listing = vi.spyOn(workspaceSource, "executeWorkspaceGitBytes")
+    .mockImplementation((args, options) => args.includes("--ignored")
+      ? Promise.resolve(Buffer.from([0xff, 0])) : execute(args, options));
+  try {
+    for (const probe of [current, writable]) {
+      const response = await probe();
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: "PRECONDITION", details: { reason: "unsupported_checkout" },
+      });
+    }
+  } finally {
+    listing.mockRestore();
+  }
+  const nested = "nested-данные";
+  git(checkout, "-c", "protocol.file.allow=always", "submodule", "add", repository, nested);
+  git(checkout, "commit", "-m", "add nested checkout");
+  git(checkout, "config", `submodule.${nested}.ignore`, "dirty");
+  const file = join(checkout, nested, "input.txt");
+  await writeFile(file, "first edit");
+  const first = await observe();
+  expect(first.writableDigest).toMatch(/^[a-f0-9]{64}$/);
+  expect(await observe()).toEqual(first);
+  await writeFile(file, "other edit");
+  const second = await observe();
+  expect(second).toMatchObject({ head: first.head, tree: first.tree, indexDigest: first.indexDigest });
+  expect(second.writableDigest).not.toEqual(first.writableDigest);
+  await writeFile(file, "first edit");
+  expect(await observe()).toEqual(first);
+  await truncate(file, WRITABLE_RESUME_DEFAULT_MAX_FILE_BYTES + 1);
+  // Gate Chat and dirty resolution need the parent tree, even if a submodule exceeds writable limits.
+  const parent = await current();
+  expect(parent.status).toBe(200);
+  const summary = await parent.json() as WorkspaceChangeSummary;
+  expect(summary.writableFingerprintVersion).toBe(1);
+  expect(summary.restart?.writableDigest).toBeUndefined();
+  const limited = await writable();
+  expect(limited.status).toBe(409);
+  expect(await limited.json()).toMatchObject({ details: { reason: "workspace_diff_too_large" } });
+  await writeFile(file, "first edit");
+  await Promise.all(Array.from({ length: 260 }, (_, i) =>
+    writeFile(join(checkout, i + "-" + "a".repeat(218)), "file")));
+  const oversized = await current();
+  expect(oversized.status).toBe(409);
+  expect(await oversized.json()).toMatchObject({
+    code: "PRECONDITION", details: { reason: "workspace_diff_too_large" },
+  });
+  await host.stop();
+});
+
 it("IT-EDGE-RPC-04 C-09 restores a retained Git checkpoint once without replacing later work on replay", async () => {
   const root = await createRuntimeRoot("stage-c-git-checkpoint-");
   const repository = join(root, "sources");
@@ -1317,21 +1354,6 @@ it("IT-RPW-08 IT-EDGE-RPW-05 resumes after a pinned restart rescue without overw
   expect((await addressedRequest(rebooted, base + "/restore", restore)).status).toBe(202);
   expect(await readFile(file, "utf8")).toBe("later work");
 }, 30_000);
-
-function addressedRequest(
-  host: BootedHost,
-  path: string,
-  body?: unknown,
-): Promise<Response> {
-  return fetch(host.url + path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: {
-      [EXECUTION_HOST_KEY_HEADER]: host.hostState.hostKey,
-      ...(body === undefined ? {} : { "content-type": "application/json" }),
-    },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-}
 
 it("IT-MP-01 C-06 observes an approved Git ref and replays pinned workspace preparation across a host restart", async () => {
   const root = await createRuntimeRoot("stage-c-workspace-host-");
@@ -1994,47 +2016,6 @@ it("IT-RPC-11 stops the exact checkout before delivery and recovers an existing 
   expect(await waitForWorkspaceReceipt(restarted, accepted.command.id)).toEqual(result);
 }, 30_000);
 
-async function prepareAndRead(
-  host: BootedHost,
-  payload: WorkspacePrepareInput,
-  runId = randomUUID(),
-): Promise<WorkspacePrepareReceipt> {
-  const id = randomUUID();
-  const response = await addressedRequest(host, "/v1/workspaces/prepare", {
-    workspaceProtocol: 1,
-    command: {
-      id,
-      kind: "workspace.prepare",
-      issuedAt: new Date().toISOString(),
-    },
-    owner: {
-      kind: "assignment",
-      hostKey: host.hostState.hostKey,
-      runId,
-      assignmentId: randomUUID(),
-      assignmentEpoch: 1,
-    },
-    payload,
-  });
-  expect(response.status).toBe(202);
-  await response.body?.cancel();
-
-  return (await waitForWorkspaceReceipt(host, id)) as WorkspacePrepareReceipt;
-}
-
-async function waitForWorkspaceReceipt(host: BootedHost, id: string): Promise<unknown> {
-  return vi.waitFor(
-    async () => {
-      const record = await addressedRequest(host, `/v1/commands/${id}`);
-      expect(record.status).toBe(200);
-      const receipt = (await record.json()) as { phase: string };
-      expect(receipt.phase).not.toBe("accepted");
-      return receipt;
-    },
-    { timeout: 10_000 },
-  );
-}
-
 it("rejects an oversized addressed body before command admission", async () => {
   const root = await createRuntimeRoot("stage-c-request-limit-");
   const host = await bootTestHost({ runtimeRoot: root });
@@ -2695,7 +2676,7 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
   expect((await addressedRequest(host, `/v1/workspaces/${handle}/preserve`, preserve)).status).toBe(202);
   const archived = await vi.waitFor(async () => {
     const body = await (await addressedRequest(host, `/v1/commands/${preserveId}`)).json() as {
-      result: { dispositionId: string; retainedCommit: string; proof: string };
+      result: { dispositionId: string; retainedCommit: string; retainedRef: string; proof: string };
     };
     expect(body).toMatchObject({ phase: "completed", result: {
       dispositionId: preserveId, retainedCommit: expect.stringMatching(/^[0-9a-f]{40}$/),
@@ -2831,6 +2812,41 @@ it.each(["restart", "interrupted-removal", "missing", "concurrent-ref-advance"] 
   expect(git(checkout.repoPath, "show", archived.retainedCommit + ":tracked.txt")).toBe("dirty before archive");
   expect(git(checkout.repoPath, "show", archived.retainedCommit + ":untracked.txt")).toBe("untracked before archive");
   expect((await release(restarted)).status).toBe(202);
+  if (boundary === "restart") {
+    const query = {
+      repositoryId: "fixture",
+      ref: archived.retainedRef,
+      pinnedCommit: archived.retainedCommit,
+    };
+    const resolved = await addressedRequest(restarted, "/v1/repositories/resolve-revision", query);
+    expect(resolved.status).toBe(200);
+    expect(await resolved.json()).toEqual({ ...query, commit: archived.retainedCommit });
+    const changed = await addressedRequest(restarted, "/v1/repositories/resolve-revision", {
+      ...query, pinnedCommit: commit,
+    });
+    expect(changed.status).toBe(409);
+    const unpinned = await addressedRequest(restarted, "/v1/repositories/resolve-revision", {
+      repositoryId: "fixture", ref: archived.retainedRef,
+    });
+    expect(unpinned.status).toBe(400);
+    expect(await prepareAndRead(restarted, {
+      mode: "ownWorktree", repositoryId: "fixture", commit,
+      retainedRef: archived.retainedRef, inputDigest: "c".repeat(64),
+    })).toMatchObject({
+      phase: "rejected",
+      refusal: { details: { reason: "source_commit_unavailable" } },
+    });
+    const successor = await prepareAndRead(restarted, {
+      mode: "ownWorktree", repositoryId: "fixture", commit: archived.retainedCommit,
+      retainedRef: archived.retainedRef, inputDigest: "d".repeat(64),
+    });
+    expect(successor.phase).toBe("completed");
+    if (successor.phase !== "completed") throw new Error("archive restoration failed");
+    const restored = restarted.hostState.getWorkspace(successor.result.workspace.handle);
+    if (!restored) throw new Error("missing restored checkout");
+    expect(await readFile(join(restored.realPath, "tracked.txt"), "utf8")).toBe("dirty before archive\n");
+    expect(await readFile(join(restored.realPath, "untracked.txt"), "utf8")).toBe("untracked before archive\n");
+  }
 }, 30_000);
 
 it("C-06 creates the declared workspace modes and refuses a stale root, missing commit and escaped directory alias", async () => {
@@ -2939,4 +2955,865 @@ it("C-06 creates the declared workspace modes and refuses a stale root, missing 
     phase: "rejected",
     refusal: { details: { reason: "source_commit_unavailable" } },
   });
+}, 30_000);
+
+it("IT-XRB-04: enforces update-existing-only branch push with exact lease, fast-forward check, and pre/post original PR verification without creating duplicate PRs", async () => {
+  const root = await createRuntimeRoot("stage-c-xrb04-");
+  const repository = join(root, "upstream.git");
+  const seed = join(root, "seed");
+  const prModeFile = join(root, "pr-mode.txt");
+  const prViewCountFile = join(root, "pr-view-count.txt");
+
+  git(root, "init", "--bare", "-b", "main", repository);
+  git(root, "init", "-b", "main", seed);
+  await writeFile(join(seed, "app.txt"), "base\n");
+  git(seed, "add", "--", "app.txt");
+  git(seed, "commit", "-m", "base");
+  git(seed, "push", "--", repository, "HEAD:refs/heads/main");
+  const base = git(seed, "rev-parse", "HEAD");
+
+  // Predecessor published refs/heads/feature/cart@commitA.
+  git(seed, "checkout", "-b", "feature/cart");
+  await writeFile(join(seed, "cart.txt"), "v1\n");
+  git(seed, "add", "--", "cart.txt");
+  git(seed, "commit", "-m", "pred cart v1");
+  git(seed, "push", "--", repository, "HEAD:refs/heads/feature/cart");
+  const commitA = git(seed, "rev-parse", "HEAD");
+
+  const { source, path, created: providerRecord } = await installLocalPullRequestProvider(root, repository);
+  const shQuote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+  await writeFile(prModeFile, "dynamic");
+  await writeFile(prViewCountFile, "0");
+  await writeFile(
+    join(root, "bin", "gh"),
+    `#!/bin/sh
+case "$1 $2" in
+  '--version ') printf 'gh fixture\\n' ;;
+  'auth token') printf 'fixture-only\\n' ;;
+  'pr view')
+    test "$3" = "7" && test "$4" = "--repo" && test "$5" = "github.com/stage-c-fixture/repo" || exit 85
+    mode=$(cat ${shQuote(prModeFile)})
+    count=$(cat ${shQuote(prViewCountFile)})
+    next=$((count + 1))
+    printf '%s' "$next" > ${shQuote(prViewCountFile)}
+    if test "$mode" = "closed"; then
+      printf '{"url":"${localPullRequestUrl}","number":7,"state":"CLOSED","baseRefName":"main","headRefName":"feature/cart","isCrossRepository":false,"headRefOid":"%s","mergeable":"UNKNOWN","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
+      exit 0
+    fi
+    if test "$mode" = "fork"; then
+      printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"main","headRefName":"feature/cart","isCrossRepository":true,"headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
+      exit 0
+    fi
+    if test "$mode" = "wrong-head"; then
+      printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"main","headRefName":"feature/other","isCrossRepository":false,"headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
+      exit 0
+    fi
+    if test "$mode" = "fail-second" && test "$next" -ge 2; then
+      echo "simulated post-push provider outage" >&2
+      exit 1
+    fi
+    printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"main","headRefName":"feature/cart","isCrossRepository":false,"headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/cart)"
+    ;;
+  'pr create')
+    printf 'created\\n' >> ${shQuote(providerRecord)}
+    printf '%s\\n' '${localPullRequestUrl}'
+    ;;
+  *) exit 88 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+
+  vi.stubEnv("PATH", path);
+  vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: source }));
+  const host = await bootTestHost({ runtimeRoot: root });
+
+  // 1. Happy path: successor prepared from commitA adds commitC, updates existing
+  // origin/feature/cart@commitA -> commitC and verifies original open PR #7.
+  const prep1 = await prepareAndRead(host, {
+    mode: "ownWorktree",
+    repositoryId: "fixture",
+    commit: commitA,
+    inputDigest: "a".repeat(64),
+  });
+  if (prep1.phase !== "completed") throw new Error("XRB-04 prep1 failed");
+  const ws1 = prep1.result.workspace;
+  const checkout1 = host.hostState.getWorkspace(ws1.handle)!;
+  await writeFile(join(checkout1.realPath, "cart.txt"), "v2 reviewed\n");
+  git(checkout1.realPath, "commit", "-am", "cart v2");
+  const commitC = git(checkout1.realPath, "rev-parse", "HEAD");
+
+  const updateReq1 = {
+    workspaceProtocol: 1 as const,
+    command: { kind: "workspace.publish" as const, id: randomUUID(), issuedAt: new Date().toISOString() },
+    owner: {
+      kind: "workspaceOperation" as const,
+      hostKey: host.hostState.hostKey,
+      workspaceHandle: ws1.handle,
+      workspaceGeneration: ws1.generation,
+      claimId: randomUUID(),
+      fence: 2,
+    },
+    payload: {
+      generation: ws1.generation,
+      publication: "push" as const,
+      expected: {
+        head: commitC,
+        remoteId: "fixture",
+        targetRef: "refs/heads/feature/cart",
+        priorTarget: commitA,
+      },
+      updateExisting: {
+        mode: "existing_only" as const,
+        predecessorRunId: "run-pred-1",
+        expectedPriorHead: commitA,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
+        pullRequest: {
+          number: 7,
+          url: localPullRequestUrl,
+          baseRef: "refs/heads/main",
+        },
+      },
+    },
+  };
+
+  // The base advanced after Review but the feature branch lease is still valid.
+  const stale = {
+    ...updateReq1,
+    command: { ...updateReq1.command, id: randomUUID() },
+    owner: { ...updateReq1.owner, claimId: randomUUID(), fence: 1 },
+    payload: {
+      ...updateReq1.payload,
+      updateExisting: { ...updateReq1.payload.updateExisting, baseCommit: commitA },
+    },
+  };
+  expect((await addressedRequest(host, `/v1/workspaces/${ws1.handle}/publication`, stale)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(host, stale.command.id)).toMatchObject({
+    phase: "rejected",
+    refusal: { details: { reason: "target_ref_changed" } },
+  });
+  expect(git(repository, "rev-parse", "refs/heads/feature/cart")).toBe(commitA);
+
+  expect((await addressedRequest(host, `/v1/workspaces/${ws1.handle}/publication`, updateReq1)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(host, updateReq1.command.id)).toMatchObject({
+    phase: "completed",
+    result: {
+      publication: "push",
+      git: { head: commitC, priorTarget: commitA, observedTarget: commitC, generation: ws1.generation },
+      pullRequest: { url: localPullRequestUrl, number: 7, reused: true },
+    },
+  });
+  expect(git(repository, "rev-parse", "refs/heads/feature/cart")).toBe(commitC);
+  expect(git(repository, "rev-parse", "refs/heads/main")).toBe(base);
+  // Zero duplicate PR was ever created!
+  await expect(stat(providerRecord)).rejects.toThrow();
+
+  // 2. Create-on-miss is strictly refused.
+  const missingRefReq = {
+    ...updateReq1,
+    command: { ...updateReq1.command, id: randomUUID() },
+    owner: { ...updateReq1.owner, claimId: randomUUID(), fence: 3 },
+    payload: {
+      ...updateReq1.payload,
+      expected: {
+        ...updateReq1.payload.expected,
+        targetRef: "refs/heads/feature/does-not-exist",
+      },
+      updateExisting: {
+        mode: "existing_only" as const,
+        predecessorRunId: "run-pred-1",
+        expectedPriorHead: commitA,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
+      },
+    },
+  };
+  expect((await addressedRequest(host, `/v1/workspaces/${ws1.handle}/publication`, missingRefReq)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(host, missingRefReq.command.id)).toMatchObject({
+    phase: "rejected",
+    refusal: { details: { reason: "target_ref_changed" } },
+  });
+  expect(() => git(repository, "rev-parse", "refs/heads/feature/does-not-exist")).toThrow();
+
+  // 3. Closed PR is refused pre-effect (remote ref untouched).
+  const prep2 = await prepareAndRead(host, {
+    mode: "ownWorktree",
+    repositoryId: "fixture",
+    commit: commitC,
+    inputDigest: "b".repeat(64),
+  });
+  if (prep2.phase !== "completed") throw new Error("XRB-04 prep2 failed");
+  const ws2 = prep2.result.workspace;
+  const checkout2 = host.hostState.getWorkspace(ws2.handle)!;
+  await writeFile(join(checkout2.realPath, "cart.txt"), "v3 closed pr\n");
+  git(checkout2.realPath, "commit", "-am", "cart v3");
+  const commitE = git(checkout2.realPath, "rev-parse", "HEAD");
+
+  await writeFile(prModeFile, "closed");
+  await writeFile(prViewCountFile, "0");
+  const closedPrReq = {
+    workspaceProtocol: 1 as const,
+    command: { kind: "workspace.publish" as const, id: randomUUID(), issuedAt: new Date().toISOString() },
+    owner: {
+      kind: "workspaceOperation" as const,
+      hostKey: host.hostState.hostKey,
+      workspaceHandle: ws2.handle,
+      workspaceGeneration: ws2.generation,
+      claimId: randomUUID(),
+      fence: 1,
+    },
+    payload: {
+      generation: ws2.generation,
+      publication: "push" as const,
+      expected: {
+        head: commitE,
+        remoteId: "fixture",
+        targetRef: "refs/heads/feature/cart",
+        priorTarget: commitC,
+      },
+      updateExisting: {
+        mode: "existing_only" as const,
+        predecessorRunId: "run-pred-2",
+        expectedPriorHead: commitC,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
+        pullRequest: {
+          number: 7,
+          url: localPullRequestUrl,
+          baseRef: "refs/heads/main",
+        },
+      },
+    },
+  };
+  expect((await addressedRequest(host, `/v1/workspaces/${ws2.handle}/publication`, closedPrReq)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(host, closedPrReq.command.id)).toMatchObject({
+    phase: "rejected",
+    refusal: { details: { reason: "publication_refused" } },
+  });
+  expect(git(repository, "rev-parse", "refs/heads/feature/cart")).toBe(commitC);
+
+  // 4. Non-fast-forward / ancestry-rewriting candidate is refused pre-effect.
+  const prepDivergent = await prepareAndRead(host, {
+    mode: "ownWorktree",
+    repositoryId: "fixture",
+    commit: base,
+    inputDigest: "c".repeat(64),
+  });
+  if (prepDivergent.phase !== "completed") throw new Error("XRB-04 prepDivergent failed");
+  const wsDiv = prepDivergent.result.workspace;
+  const checkoutDiv = host.hostState.getWorkspace(wsDiv.handle)!;
+  await writeFile(join(checkoutDiv.realPath, "unrelated.txt"), "divergent\n");
+  git(checkoutDiv.realPath, "add", "--", "unrelated.txt");
+  git(checkoutDiv.realPath, "commit", "-m", "divergent non-ff");
+  const commitDiv = git(checkoutDiv.realPath, "rev-parse", "HEAD");
+  const nonFfReq = {
+    workspaceProtocol: 1 as const,
+    command: { kind: "workspace.publish" as const, id: randomUUID(), issuedAt: new Date().toISOString() },
+    owner: {
+      kind: "workspaceOperation" as const,
+      hostKey: host.hostState.hostKey,
+      workspaceHandle: wsDiv.handle,
+      workspaceGeneration: wsDiv.generation,
+      claimId: randomUUID(),
+      fence: 1,
+    },
+    payload: {
+      generation: wsDiv.generation,
+      publication: "push" as const,
+      expected: {
+        head: commitDiv,
+        remoteId: "fixture",
+        targetRef: "refs/heads/feature/cart",
+        priorTarget: commitC,
+      },
+      updateExisting: {
+        mode: "existing_only" as const,
+        predecessorRunId: "run-pred-2",
+        expectedPriorHead: commitC,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
+      },
+    },
+  };
+  expect((await addressedRequest(host, `/v1/workspaces/${wsDiv.handle}/publication`, nonFfReq)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(host, nonFfReq.command.id)).toMatchObject({
+    phase: "rejected",
+    refusal: { details: { reason: "target_ref_changed" } },
+  });
+  expect(git(repository, "rev-parse", "refs/heads/feature/cart")).toBe(commitC);
+
+  // 5. Post-push PR verification failure retains observed push on remote while
+  // keeping the command receipt unconfirmed (phase="accepted", withholding PR
+  // and completion claims); once the PR provider recovers, replaying the exact
+  // same command.id confirms the original PR without opening a duplicate.
+  await writeFile(prModeFile, "fail-second");
+  await writeFile(prViewCountFile, "0");
+  const postPrFailReq = {
+    ...closedPrReq,
+    command: { ...closedPrReq.command, id: randomUUID() },
+    owner: { ...closedPrReq.owner, claimId: randomUUID(), fence: 2 },
+  };
+  expect((await addressedRequest(host, `/v1/workspaces/${ws2.handle}/publication`, postPrFailReq)).status).toBe(202);
+  // Wait for remote push to land AND the failing second pr view call to finish.
+  await vi.waitFor(async () => {
+    expect(git(repository, "rev-parse", "refs/heads/feature/cart")).toBe(commitE);
+    expect(Number((await readFile(prViewCountFile, "utf8")).trim())).toBeGreaterThanOrEqual(2);
+  }, { timeout: 10_000 });
+  // Receipt stays unconfirmed ("accepted") — PR & completion claims withheld!
+  const unconfirmedRes = await addressedRequest(host, `/v1/commands/${postPrFailReq.command.id}`);
+  expect(await unconfirmedRes.json()).toMatchObject({ phase: "accepted" });
+  expect(host.hostState.getWorkspaceExecutionState(ws2.handle)?.operationClaimId).toBe(postPrFailReq.command.id);
+  await expect(stat(providerRecord)).rejects.toThrow();
+
+  // Provider recovers -> replaying same command.id reconciles cleanly and confirms PR #7.
+  await writeFile(prModeFile, "dynamic");
+  expect((await addressedRequest(host, `/v1/workspaces/${ws2.handle}/publication`, postPrFailReq)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(host, postPrFailReq.command.id)).toMatchObject({
+    phase: "completed",
+    result: {
+      publication: "push",
+      git: { head: commitE, priorTarget: commitC, observedTarget: commitE, generation: ws2.generation },
+      pullRequest: { url: localPullRequestUrl, number: 7, reused: true },
+    },
+  });
+  await expect(stat(providerRecord)).rejects.toThrow();
+
+  // 6. Cross-repository fork PR and wrong head-branch PR are strictly refused
+  // pre-effect (leaving remote branch untouched), and temporary prior-head fetch
+  // refs are cleaned up after updateExisting runs.
+  const prep3 = await prepareAndRead(host, {
+    mode: "ownWorktree",
+    repositoryId: "fixture",
+    commit: commitE,
+    inputDigest: "d".repeat(64),
+  });
+  if (prep3.phase !== "completed") throw new Error("XRB-04 prep3 failed");
+  const ws3 = prep3.result.workspace;
+  const checkout3 = host.hostState.getWorkspace(ws3.handle)!;
+  await writeFile(join(checkout3.realPath, "cart.txt"), "v4 fork/head guard\n");
+  git(checkout3.realPath, "commit", "-am", "cart v4");
+  const commitF = git(checkout3.realPath, "rev-parse", "HEAD");
+
+  for (const [idx, mode] of (["fork", "wrong-head"] as const).entries()) {
+    await writeFile(prModeFile, mode);
+    const badPrReq = {
+      ...updateReq1,
+      command: { ...updateReq1.command, id: randomUUID() },
+      owner: {
+        ...updateReq1.owner,
+        workspaceHandle: ws3.handle,
+        workspaceGeneration: ws3.generation,
+        claimId: randomUUID(),
+        fence: idx + 1,
+      },
+      payload: {
+        ...updateReq1.payload,
+        generation: ws3.generation,
+        expected: {
+          ...updateReq1.payload.expected,
+          head: commitF,
+          priorTarget: commitE,
+        },
+        updateExisting: {
+          ...updateReq1.payload.updateExisting,
+          expectedPriorHead: commitE,
+        },
+      },
+    };
+    expect((await addressedRequest(host, `/v1/workspaces/${ws3.handle}/publication`, badPrReq)).status).toBe(202);
+    expect(await waitForWorkspaceReceipt(host, badPrReq.command.id)).toMatchObject({
+      phase: "rejected",
+      refusal: { details: { reason: "publication_refused" } },
+    });
+    expect(git(repository, "rev-parse", "refs/heads/feature/cart")).toBe(commitE);
+    // Verify no leftover `${candidateRef}-prior` temporary ref remains.
+    const priorRef = `refs/maister/retained-publish/${ws3.handle}/${ws3.generation}/${badPrReq.command.id}-prior`;
+    expect(() => git(checkout3.realPath, "rev-parse", "--verify", priorRef)).toThrow();
+  }
+}, 30_000);
+
+it("releases a fresh publication when a competitor creates its exact ref after preflight", async () => {
+  const root = await createRuntimeRoot("stage-c-fresh-publication-");
+  const remote = join(root, "approved.git");
+  const seed = join(root, "seed");
+
+  git(root, "init", "--bare", "-b", "main", remote);
+  git(root, "init", "-b", "main", seed);
+  git(seed, "commit", "--allow-empty", "-m", "base");
+  git(seed, "push", "--", remote, "HEAD:refs/heads/main");
+  const base = git(seed, "rev-parse", "HEAD");
+
+  vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: remote }));
+  const host = await bootTestHost({ runtimeRoot: root });
+  const prepared = await prepareAndRead(host, {
+    mode: "ownWorktree", repositoryId: "fixture", commit: base, inputDigest: "1".repeat(64),
+  });
+  if (prepared.phase !== "completed") throw new Error("Missing publication checkout");
+  const { handle, generation } = prepared.result.workspace;
+  const checkout = host.hostState.getWorkspace(handle)!.realPath;
+
+  git(checkout, "commit", "--allow-empty", "-m", "correction");
+  const head = git(checkout, "rev-parse", "HEAD");
+  const publication = (targetRef: string, fence: number) => ({
+    workspaceProtocol: 1,
+    command: { kind: "workspace.publish", id: randomUUID(), issuedAt: new Date().toISOString() },
+    owner: {
+      kind: "workspaceOperation", hostKey: host.hostState.hostKey, workspaceHandle: handle,
+      workspaceGeneration: generation, claimId: randomUUID(), fence,
+    },
+    payload: {
+      generation, publication: "push", expected: { head, remoteId: "fixture", targetRef, priorTarget: null },
+    },
+  });
+  const route = `/v1/workspaces/${handle}/publication`;
+  const claim = host.hostState.claimWorkspaceGitOperation.bind(host.hostState);
+
+  for (const [index, competitor] of [head, base].entries()) {
+    const targetRef = `refs/heads/race-${index}`;
+    const request = publication(targetRef, index + 1);
+    const race = vi.spyOn(host.hostState, "claimWorkspaceGitOperation")
+      .mockImplementationOnce((input) => {
+        const claimed = claim(input);
+        git(checkout, "push", "--", remote, `${competitor}:${targetRef}`);
+        return claimed;
+      });
+
+    try {
+      expect((await addressedRequest(host, route, request)).status).toBe(202);
+      expect(await waitForWorkspaceReceipt(host, request.command.id)).toMatchObject({
+        phase: "rejected", refusal: { details: { reason: "publication_refused" } },
+      });
+      expect(race).toHaveBeenCalledOnce();
+      expect(git(remote, "rev-parse", targetRef)).toBe(competitor);
+      expect(host.hostState.getWorkspaceExecutionState(handle)?.operationClaimId).toBeNull();
+    } finally {
+      race.mockRestore();
+    }
+  }
+
+  const fresh = publication("refs/heads/fresh", 3);
+  vi.spyOn(host.hostState, "putReceiptWithRuntimeEvent").mockImplementationOnce(() => {
+    throw new Error("Interrupted after branch creation");
+  });
+  expect((await addressedRequest(host, route, fresh)).status).toBe(202);
+  await vi.waitFor(() => {
+    expect(git(remote, "rev-parse", "refs/heads/fresh")).toBe(head);
+  }, { timeout: 5_000 });
+  await host.stop();
+  const restarted = await bootTestHost({ runtimeRoot: root });
+  expect((await addressedRequest(restarted, route, fresh)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(restarted, fresh.command.id)).toMatchObject({
+    phase: "completed", result: { git: { observedTarget: head, priorTarget: null } },
+  });
+}, 30_000);
+
+it("IT-EDGE-XRB-02: reconciles lost push response strictly against pinned command claim and preserves competing remote advances without rewrite", async () => {
+  const root = await createRuntimeRoot("stage-c-edge-xrb02-");
+  const repository = join(root, "upstream.git");
+  const seed = join(root, "seed");
+
+  git(root, "init", "--bare", "-b", "main", repository);
+  git(root, "init", "-b", "main", seed);
+  await writeFile(join(seed, "file.txt"), "base\n");
+  git(seed, "add", "--", "file.txt");
+  git(seed, "commit", "-m", "base");
+  git(seed, "push", "--", repository, "HEAD:refs/heads/main");
+
+  git(seed, "checkout", "-b", "feature/edge");
+  await writeFile(join(seed, "file.txt"), "pred A\n");
+  git(seed, "commit", "-am", "pred A");
+  git(seed, "push", "--", repository, "HEAD:refs/heads/feature/edge");
+  const commitA = git(seed, "rev-parse", "HEAD");
+
+  vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: repository }));
+  const host = await bootTestHost({ runtimeRoot: root });
+
+  // 1. Lost push response on pinned command.id: push lands commitC, receipt save
+  // throws, restart supervisor, replay EXACT same command.id -> reconciled!
+  const prep1 = await prepareAndRead(host, {
+    mode: "ownWorktree",
+    repositoryId: "fixture",
+    commit: commitA,
+    inputDigest: "1".repeat(64),
+  });
+  if (prep1.phase !== "completed") throw new Error("EDGE-XRB-02 prep1 failed");
+  const ws1 = prep1.result.workspace;
+  const checkout1 = host.hostState.getWorkspace(ws1.handle)!;
+  await writeFile(join(checkout1.realPath, "file.txt"), "succ C\n");
+  git(checkout1.realPath, "commit", "-am", "succ C");
+  const commitC = git(checkout1.realPath, "rev-parse", "HEAD");
+
+  const lostReplyReq = {
+    workspaceProtocol: 1 as const,
+    command: { kind: "workspace.publish" as const, id: randomUUID(), issuedAt: new Date().toISOString() },
+    owner: {
+      kind: "workspaceOperation" as const,
+      hostKey: host.hostState.hostKey,
+      workspaceHandle: ws1.handle,
+      workspaceGeneration: ws1.generation,
+      claimId: randomUUID(),
+      fence: 1,
+    },
+    payload: {
+      generation: ws1.generation,
+      publication: "push" as const,
+      expected: {
+        head: commitC,
+        remoteId: "fixture",
+        targetRef: "refs/heads/feature/edge",
+        priorTarget: commitA,
+      },
+      updateExisting: {
+        mode: "existing_only" as const,
+        predecessorRunId: "run-pred-edge-1",
+        expectedPriorHead: commitA,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
+      },
+    },
+  };
+
+  vi.spyOn(host.hostState, "putReceiptWithRuntimeEvent").mockImplementationOnce(() => {
+    throw new Error("simulated crash after remote push landed");
+  });
+  expect((await addressedRequest(host, `/v1/workspaces/${ws1.handle}/publication`, lostReplyReq)).status).toBe(202);
+  await vi.waitFor(() => {
+    expect(git(repository, "rev-parse", "refs/heads/feature/edge")).toBe(commitC);
+  }, { timeout: 10_000 });
+  await host.stop();
+
+  const restarted = await bootTestHost({ runtimeRoot: root });
+  expect((await addressedRequest(restarted, `/v1/workspaces/${ws1.handle}/publication`, lostReplyReq)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(restarted, lostReplyReq.command.id)).toMatchObject({
+    phase: "completed",
+    result: {
+      publication: "push",
+      git: { head: commitC, priorTarget: commitA, observedTarget: commitC, generation: ws1.generation },
+    },
+  });
+
+  // 2. Unowned command cannot blindly attribute a matching remote head!
+  // Another fresh command claiming expectedPriorHead=commitA & head=commitC
+  // does NOT own the claim and MUST be rejected with target_ref_changed.
+  const unownedReq = {
+    ...lostReplyReq,
+    command: { ...lostReplyReq.command, id: randomUUID() },
+    owner: { ...lostReplyReq.owner, claimId: randomUUID(), fence: 2 },
+  };
+  expect((await addressedRequest(restarted, `/v1/workspaces/${ws1.handle}/publication`, unownedReq)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(restarted, unownedReq.command.id)).toMatchObject({
+    phase: "rejected",
+    refusal: { details: { reason: "target_ref_changed" } },
+  });
+
+  // 3. Competing third-party remote advance after claim (and during lost reply)
+  // MUST NOT rewrite remote history and retains indeterminate command evidence.
+  const prep2 = await prepareAndRead(restarted, {
+    mode: "ownWorktree",
+    repositoryId: "fixture",
+    commit: commitC,
+    inputDigest: "2".repeat(64),
+  });
+  if (prep2.phase !== "completed") throw new Error("EDGE-XRB-02 prep2 failed");
+  const ws2 = prep2.result.workspace;
+  const checkout2 = restarted.hostState.getWorkspace(ws2.handle)!;
+  await writeFile(join(checkout2.realPath, "file.txt"), "succ E\n");
+  git(checkout2.realPath, "commit", "-am", "succ E");
+  const commitE = git(checkout2.realPath, "rev-parse", "HEAD");
+
+  // Push lands commitE, receipt write fails (lost reply)...
+  const competingReq = {
+    workspaceProtocol: 1 as const,
+    command: { kind: "workspace.publish" as const, id: randomUUID(), issuedAt: new Date().toISOString() },
+    owner: {
+      kind: "workspaceOperation" as const,
+      hostKey: restarted.hostState.hostKey,
+      workspaceHandle: ws2.handle,
+      workspaceGeneration: ws2.generation,
+      claimId: randomUUID(),
+      fence: 1,
+    },
+    payload: {
+      generation: ws2.generation,
+      publication: "push" as const,
+      expected: {
+        head: commitE,
+        remoteId: "fixture",
+        targetRef: "refs/heads/feature/edge",
+        priorTarget: commitC,
+      },
+      updateExisting: {
+        mode: "existing_only" as const,
+        predecessorRunId: "run-pred-edge-2",
+        expectedPriorHead: commitC,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
+      },
+    },
+  };
+  vi.spyOn(restarted.hostState, "putReceiptWithRuntimeEvent").mockImplementationOnce(() => {
+    throw new Error("simulated crash before receipt commit");
+  });
+  expect((await addressedRequest(restarted, `/v1/workspaces/${ws2.handle}/publication`, competingReq)).status).toBe(202);
+  await vi.waitFor(() => {
+    expect(git(repository, "rev-parse", "refs/heads/feature/edge")).toBe(commitE);
+  }, { timeout: 10_000 });
+  await restarted.stop();
+
+  // ...meanwhile a third party pushes commitD on top of feature/edge!
+  git(seed, "fetch", repository, "refs/heads/feature/edge");
+  git(seed, "reset", "--hard", "FETCH_HEAD");
+  await writeFile(join(seed, "third-party.txt"), "competing remote advance D\n");
+  git(seed, "add", "--", "third-party.txt");
+  git(seed, "commit", "-m", "competing remote advance D");
+  git(seed, "push", "--", repository, "HEAD:refs/heads/feature/edge");
+  const commitD = git(seed, "rev-parse", "HEAD");
+  expect(commitD).not.toBe(commitE);
+
+  // Replay original command.id after restart: MUST NOT rewrite commitD and
+  // retains unconfirmed command evidence (phase="accepted", never completed)!
+  const logger = silentLogger.child({});
+  const conflict = vi.spyOn(logger, "error");
+  const restarted2 = await bootTestHost({ runtimeRoot: root, logger });
+  expect((await addressedRequest(restarted2, `/v1/workspaces/${ws2.handle}/publication`, competingReq)).status).toBe(202);
+  await vi.waitFor(() => {
+    expect(conflict).toHaveBeenCalledWith(
+      expect.objectContaining({ commandId: competingReq.command.id, observedTarget: commitD }),
+      expect.any(String),
+    );
+  }, { timeout: 10_000 });
+  const afterCompeting = await addressedRequest(restarted2, `/v1/commands/${competingReq.command.id}`);
+  expect(await afterCompeting.json()).toMatchObject({
+    phase: "accepted",
+  });
+  expect(restarted2.hostState.getWorkspaceExecutionState(ws2.handle)?.operationClaimId).toBe(competingReq.command.id);
+  // Competing remote advance commitD is 100% preserved!
+  expect(git(repository, "rev-parse", "refs/heads/feature/edge")).toBe(commitD);
+}, 30_000);
+
+it.each(["retargeted", "advanced"])("F04: interrupted publication refuses a closed PR or integration base drift (%s) before pushing", async (change) => {
+  const root = await createRuntimeRoot("stage-c-f04-replay-pr-");
+  const repository = join(root, "upstream.git");
+  const seed = join(root, "seed");
+  const prModeFile = join(root, "pr-mode.txt");
+  const hookBlockFile = join(root, "block-push.txt");
+
+  git(root, "init", "--bare", "-b", "main", repository);
+  git(root, "init", "-b", "main", seed);
+  await writeFile(join(seed, "app.txt"), "base\n");
+  git(seed, "add", "--", "app.txt");
+  git(seed, "commit", "-m", "base");
+  git(seed, "push", "--", repository, "HEAD:refs/heads/main");
+
+  git(seed, "checkout", "-b", "feature/replay-pr");
+  await writeFile(join(seed, "cart.txt"), "v1\n");
+  git(seed, "add", "--", "cart.txt");
+  git(seed, "commit", "-m", "pred v1");
+  git(seed, "push", "--", repository, "HEAD:refs/heads/feature/replay-pr");
+  const commitA = git(seed, "rev-parse", "HEAD");
+
+  const shQuote = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+  // Simulate a transport interruption, distinct from a definitive rejection by
+  // the remote's pre-receive hook. Keep readback available over the same SSH fixture.
+  const { source, path } = await installLocalPullRequestProvider(root, repository);
+  const ssh = join(root, "bin", "ssh");
+  await rename(ssh, ssh + "-live");
+  await writeFile(hookBlockFile, "block");
+  await writeFile(
+    ssh,
+    `#!/bin/sh
+for last do :; done
+if test "$last" = "git-receive-pack '/stage-c-fixture/repo.git'" && test "$(cat ${shQuote(hookBlockFile)})" = "block"; then
+  exit 255
+fi
+exec ${shQuote(ssh + "-live")} "$@"
+`,
+    { mode: 0o755 },
+  );
+
+  await writeFile(prModeFile, "open");
+  await writeFile(
+    join(root, "bin", "gh"),
+    `#!/bin/sh
+case "$1 $2" in
+  '--version ') printf 'gh fixture\\n' ;;
+  'auth token') printf 'fixture-only\\n' ;;
+  'pr view')
+    mode=$(cat ${shQuote(prModeFile)})
+    head_sha=$(git -C ${shQuote(repository)} rev-parse refs/heads/feature/replay-pr)
+    if test "$mode" = "closed"; then
+      printf '{"url":"${localPullRequestUrl}","number":7,"state":"CLOSED","baseRefName":"main","headRefName":"feature/replay-pr","isCrossRepository":false,"headRefOid":"%s","mergeable":"UNKNOWN","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
+      exit 0
+    fi
+    if test "$mode" = "retargeted"; then
+      printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"release","headRefName":"feature/replay-pr","isCrossRepository":false,"headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
+      exit 0
+    fi
+    printf '{"url":"${localPullRequestUrl}","number":7,"state":"OPEN","baseRefName":"main","headRefName":"feature/replay-pr","isCrossRepository":false,"headRefOid":"%s","mergeable":"MERGEABLE","mergedAt":null,"mergeCommit":null}\\n' "$head_sha"
+    ;;
+  *) exit 88 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+
+  vi.stubEnv("PATH", path);
+  vi.stubEnv("MAISTER_WORKSPACE_REPOSITORIES", JSON.stringify({ fixture: source }));
+  const logger = silentLogger.child({});
+  const interrupted = vi.spyOn(logger, "error");
+  const host = await bootTestHost({ runtimeRoot: root, logger });
+  const waitForInterruptedPush = async (commandId: string, expectedNewHead: string) => {
+    await vi.waitFor(() => {
+      expect(interrupted).toHaveBeenCalledWith(
+        expect.objectContaining({ commandId, observedTarget: commitA, expectedNewHead }),
+        expect.any(String),
+      );
+    }, { timeout: 10_000 });
+  };
+
+  // Case 1: PR closes between failed initial push attempt and replay.
+  const prep1 = await prepareAndRead(host, {
+    mode: "ownWorktree",
+    repositoryId: "fixture",
+    commit: commitA,
+    inputDigest: "1".repeat(64),
+  });
+  if (prep1.phase !== "completed") throw new Error("F04 prep1 failed");
+  const ws1 = prep1.result.workspace;
+  const checkout1 = host.hostState.getWorkspace(ws1.handle)!;
+  await writeFile(join(checkout1.realPath, "cart.txt"), "v2 replay closed\n");
+  git(checkout1.realPath, "commit", "-am", "v2 replay closed");
+  const commitC1 = git(checkout1.realPath, "rev-parse", "HEAD");
+
+  const req1 = {
+    workspaceProtocol: 1 as const,
+    command: { kind: "workspace.publish" as const, id: randomUUID(), issuedAt: new Date().toISOString() },
+    owner: {
+      kind: "workspaceOperation" as const,
+      hostKey: host.hostState.hostKey,
+      workspaceHandle: ws1.handle,
+      workspaceGeneration: ws1.generation,
+      claimId: randomUUID(),
+      fence: 1,
+    },
+    payload: {
+      generation: ws1.generation,
+      publication: "push" as const,
+      expected: {
+        head: commitC1,
+        remoteId: "fixture",
+        targetRef: "refs/heads/feature/replay-pr",
+        priorTarget: commitA,
+      },
+      updateExisting: {
+        mode: "existing_only" as const,
+        predecessorRunId: "run-pred-f04-1",
+        expectedPriorHead: commitA,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
+        pullRequest: {
+          number: 7,
+          url: localPullRequestUrl,
+          baseRef: "refs/heads/main",
+        },
+      },
+    },
+  };
+
+  expect((await addressedRequest(host, `/v1/workspaces/${ws1.handle}/publication`, req1)).status).toBe(202);
+  await vi.waitFor(() => {
+    expect(host.hostState.getWorkspaceExecutionState(ws1.handle)?.operationClaimId).toBe(req1.command.id);
+  }, { timeout: 10_000 });
+  await waitForInterruptedPush(req1.command.id, commitC1);
+  expect(host.hostState.getReceipt(req1.command.id)?.phase).toBe("accepted");
+  expect(git(repository, "rev-parse", "refs/heads/feature/replay-pr")).toBe(commitA);
+  await host.stop();
+
+  // Unblock push, close PR #7, restart supervisor, and replay exact command.id.
+  await writeFile(hookBlockFile, "allow");
+  await writeFile(prModeFile, "closed");
+  const restarted1 = await bootTestHost({ runtimeRoot: root, logger });
+  expect((await addressedRequest(restarted1, `/v1/workspaces/${ws1.handle}/publication`, req1)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(restarted1, req1.command.id)).toMatchObject({
+    phase: "rejected",
+    refusal: { details: { reason: "publication_refused" } },
+  });
+  expect(git(repository, "rev-parse", "refs/heads/feature/replay-pr")).toBe(commitA);
+
+  // Case 2: the PR changes base, or its original base advances on the same branch.
+  await writeFile(hookBlockFile, "block");
+  await writeFile(prModeFile, "open");
+  const prep2 = await prepareAndRead(restarted1, {
+    mode: "ownWorktree",
+    repositoryId: "fixture",
+    commit: commitA,
+    inputDigest: "2".repeat(64),
+  });
+  if (prep2.phase !== "completed") throw new Error("F04 prep2 failed");
+  const ws2 = prep2.result.workspace;
+  const checkout2 = restarted1.hostState.getWorkspace(ws2.handle)!;
+  await writeFile(join(checkout2.realPath, "cart.txt"), "v2 replay retargeted\n");
+  git(checkout2.realPath, "commit", "-am", "v2 replay retargeted");
+  const commitC2 = git(checkout2.realPath, "rev-parse", "HEAD");
+
+  const req2 = {
+    workspaceProtocol: 1 as const,
+    command: { kind: "workspace.publish" as const, id: randomUUID(), issuedAt: new Date().toISOString() },
+    owner: {
+      kind: "workspaceOperation" as const,
+      hostKey: restarted1.hostState.hostKey,
+      workspaceHandle: ws2.handle,
+      workspaceGeneration: ws2.generation,
+      claimId: randomUUID(),
+      fence: 1,
+    },
+    payload: {
+      generation: ws2.generation,
+      publication: "push" as const,
+      expected: {
+        head: commitC2,
+        remoteId: "fixture",
+        targetRef: "refs/heads/feature/replay-pr",
+        priorTarget: commitA,
+      },
+      updateExisting: {
+        mode: "existing_only" as const,
+        predecessorRunId: "run-pred-f04-2",
+        expectedPriorHead: commitA,
+        baseRef: "refs/heads/main",
+        baseCommit: git(repository, "rev-parse", "refs/heads/main"),
+        pullRequest: {
+          number: 7,
+          url: localPullRequestUrl,
+          baseRef: "refs/heads/main",
+        },
+      },
+    },
+  };
+
+  expect((await addressedRequest(restarted1, `/v1/workspaces/${ws2.handle}/publication`, req2)).status).toBe(202);
+  await vi.waitFor(() => {
+    expect(restarted1.hostState.getWorkspaceExecutionState(ws2.handle)?.operationClaimId).toBe(req2.command.id);
+  }, { timeout: 10_000 });
+  await waitForInterruptedPush(req2.command.id, commitC2);
+  expect(restarted1.hostState.getReceipt(req2.command.id)?.phase).toBe("accepted");
+  expect(git(repository, "rev-parse", "refs/heads/feature/replay-pr")).toBe(commitA);
+  await restarted1.stop();
+
+  await writeFile(hookBlockFile, "allow");
+  if (change === "retargeted") {
+    await writeFile(prModeFile, "retargeted");
+  } else {
+    git(seed, "checkout", "main");
+    git(seed, "commit", "--allow-empty", "-m", "main advanced after interruption");
+    git(seed, "push", "--", repository, "HEAD:refs/heads/main");
+  }
+  const restarted2 = await bootTestHost({ runtimeRoot: root });
+  expect((await addressedRequest(restarted2, `/v1/workspaces/${ws2.handle}/publication`, req2)).status).toBe(202);
+  expect(await waitForWorkspaceReceipt(restarted2, req2.command.id)).toMatchObject({
+    phase: "rejected",
+    refusal: { details: { reason: "publication_refused" } },
+  });
+  expect(git(repository, "rev-parse", "refs/heads/feature/replay-pr")).toBe(commitA);
 }, 30_000);

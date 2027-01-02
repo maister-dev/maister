@@ -12,23 +12,49 @@ import {
 import { getDb } from "@/lib/db/client";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { getTaskDTO, updateTask } from "@/lib/services/tasks";
+import { tryLockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
+import { executionTargetSchema } from "@/lib/tasks/execution-target-schema";
 import { projectWrite, taskDestination } from "@/lib/tokens/project-write";
-import { handleExt, httpStatusForExtCode } from "@/lib/tokens/ext-handler";
+import { handleExt, httpStatusForExtError } from "@/lib/tokens/ext-handler";
+import { assertExplicitTaskTargetAuthority } from "@/lib/tokens/public-project-authority";
+import { actorUserIdForToken, socialActorForToken } from "@/lib/tokens/verify";
 
 const ENDPOINT_TASK_GET = "GET /api/v1/ext/projects/[slug]/tasks/[taskId]";
 const ENDPOINT_TASK_PATCH = "PATCH /api/v1/ext/projects/[slug]/tasks/[taskId]";
 
-const patchBodySchema = z
-  .object({
-    title: z.string().min(1).optional(),
-    prompt: z.string().min(1).optional(),
-    expectedRevision: z.number().int().nonnegative().optional(),
-  })
-  .strict();
+const patchBodyFields = {
+  title: z.string().min(1).optional(),
+  prompt: z.string().min(1).optional(),
+  executionTarget: executionTargetSchema.optional(),
+  expectedRevision: z.number().int().nonnegative().optional(),
+  expectedTargetRevision: z.number().int().nonnegative().optional(),
+};
 
-const nativeBodySchema = patchBodySchema.extend({
-  selection: updateSelection.optional(),
-});
+const patchBodySchema = z
+  .object(patchBodyFields)
+  .strict()
+  .refine(
+    (body) =>
+      body.title !== undefined ||
+      body.prompt !== undefined ||
+      body.executionTarget !== undefined,
+    "at least one of title, prompt, or executionTarget is required",
+  );
+
+const nativeBodySchema = z
+  .object({
+    ...patchBodyFields,
+    selection: updateSelection.optional(),
+  })
+  .strict()
+  .refine(
+    (body) =>
+      body.title !== undefined ||
+      body.prompt !== undefined ||
+      body.executionTarget !== undefined ||
+      body.selection !== undefined,
+    "at least one of title, prompt, executionTarget, or selection is required",
+  );
 
 type RouteParams = { params: Promise<{ slug: string; taskId: string }> };
 
@@ -148,7 +174,21 @@ export async function PATCH(
         );
       }
 
+      const hasExplicitTarget = body.executionTarget !== undefined;
+
       try {
+        if (hasExplicitTarget) {
+          await db.transaction((tx) =>
+            assertExplicitTaskTargetAuthority(
+              tx,
+              ctx.actor,
+              ctx.projectId,
+              "tasks:update",
+              "editTask",
+            ),
+          );
+        }
+
         return await projectWrite({
           request: req,
           context: ctx,
@@ -158,6 +198,15 @@ export async function PATCH(
           kind: "extUpdateTask",
           destination: taskDestination(slug, taskId),
           replay: async (tx, prior) => {
+            if (hasExplicitTarget) {
+              await assertExplicitTaskTargetAuthority(
+                tx,
+                ctx.actor,
+                ctx.projectId,
+                "tasks:update",
+                "editTask",
+              );
+            }
             const current = await getTaskDTO(prior.nativeId, ctx.projectId, tx);
 
             if (!current)
@@ -168,8 +217,33 @@ export async function PATCH(
 
             return current;
           },
-          apply: async (tx) => {
-            const updated = await updateTask(taskId, ctx.projectId, body, tx);
+          apply: async (tx, claim) => {
+            if (hasExplicitTarget) {
+              await assertExplicitTaskTargetAuthority(
+                tx,
+                ctx.actor,
+                ctx.projectId,
+                "tasks:update",
+                "editTask",
+              );
+            }
+            // A receipt claim or explicit target check already holds the
+            // project. Never wait here for a detach that reserved this task.
+            if ((claim || hasExplicitTarget) && !(await tryLockTaskLaunchReservation(tx, taskId))) {
+              throw new MaisterError("CONFLICT", "Task launch ownership is changing. Retry the edit.", {
+                details: { reason: "task_reservation_busy" },
+              });
+            }
+            const updated = await updateTask(
+              taskId,
+              ctx.projectId,
+              {
+                ...body,
+                actor: socialActorForToken(ctx.actor),
+                actorUserId: actorUserIdForToken(ctx.actor),
+              },
+              tx,
+            );
 
             return {
               body: updated,
@@ -187,7 +261,7 @@ export async function PATCH(
         if (isMaisterError(err)) {
           return NextResponse.json(
             { code: err.code, message: err.message, details: err.details },
-            { status: httpStatusForExtCode(err.code) },
+            { status: httpStatusForExtError(err) },
           );
         }
         throw err;

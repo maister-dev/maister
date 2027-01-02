@@ -6,11 +6,12 @@ import {
   execEnv,
   EXEC_MAX_BUFFER,
   EXEC_TIMEOUT_MS,
-  parseGiteaRemote,
+  parseProviderRemote,
   scrub,
   type PrAdapterContext,
 } from "./pull-request";
 import type { Provider } from "./repository-url";
+import { matchesRecordedPullRequest } from "./workspace-publication.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -46,6 +47,8 @@ export type PrStateReadResult =
       hasConflicts: boolean | null;
       headSha: string | null;
       baseRef: string | null;
+      headRef?: string | null;
+      isCrossRepository?: boolean | null;
     }
   | { kind: "skip"; transient: boolean; reason: string; rateLimited?: true }
   | { kind: "unsupported" };
@@ -137,14 +140,27 @@ function malformedPayload(): PrStateReadResult {
   return skip(true, "unparseable PR-state payload");
 }
 
-// Reuse parseGiteaRemote's scp/url derivation for owner/repo across ALL
-// providers (it also validates single safe path segments). It throws on an
-// unparseable remote — the caller maps that to a terminal skip.
+// A CLI or HTTP request can follow a repository redirect. Verify the
+// provider's own receipt before exposing even an open or closed state.
+function observationMismatch(
+  args: GetPrStateArgs,
+  url: unknown,
+  number: unknown,
+): PrStateReadResult | null {
+  if (number === args.prNumber && typeof url === "string" &&
+      matchesRecordedPullRequest(args.remoteUrl, url, args.prNumber)) return null;
+
+  return skip(false, "provider PR identity does not match the requested repository and number");
+}
+
+// Read the same host and namespace used to publish. Invalid mappings
+// must be skipped before contacting the provider.
 function deriveOwnerRepo(
   remoteUrl: string,
+  provider: Provider,
 ): { apiBase: string; owner: string; repo: string } | null {
   try {
-    return parseGiteaRemote(remoteUrl);
+    return parseProviderRemote(remoteUrl, provider);
   } catch {
     return null;
   }
@@ -196,7 +212,7 @@ function classifyCliFailure(
 }
 
 async function githubPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
-  const parsed = deriveOwnerRepo(args.remoteUrl);
+  const parsed = deriveOwnerRepo(args.remoteUrl, args.provider);
 
   if (!parsed) return skip(false, "cannot derive owner/repo from remote URL");
 
@@ -217,7 +233,7 @@ async function githubPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
         "--repo",
         `${githubHost}/${parsed.owner}/${parsed.repo}`,
         "--json",
-        "state,mergedAt,mergeCommit,mergeable,mergeStateStatus,headRefOid,baseRefName",
+        "state,mergedAt,mergeCommit,mergeable,mergeStateStatus,headRefOid,baseRefName,headRefName,isCrossRepository,url,number",
       ],
       {
         signal: args.signal ?? AbortSignal.timeout(EXEC_TIMEOUT_MS),
@@ -230,6 +246,8 @@ async function githubPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
   }
 
   let payload: {
+    url?: string;
+    number?: number;
     state?: string;
     mergedAt?: string | null;
     mergeCommit?: { oid?: string | null } | null;
@@ -237,6 +255,8 @@ async function githubPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
     mergeStateStatus?: string;
     headRefOid?: string | null;
     baseRefName?: string | null;
+    headRefName?: string | null;
+    isCrossRepository?: boolean | null;
   };
 
   try {
@@ -250,6 +270,9 @@ async function githubPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
   const state = mapGithubState(payload.state);
 
   if (!state) return malformedPayload();
+  const mismatch = observationMismatch(args, payload.url, payload.number);
+
+  if (mismatch) return mismatch;
 
   return {
     kind: "state",
@@ -259,6 +282,11 @@ async function githubPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
     hasConflicts: githubConflicts(payload.mergeable, payload.mergeStateStatus),
     headSha: nonEmptyString(payload.headRefOid),
     baseRef: branchRef(payload.baseRefName),
+    headRef: branchRef(payload.headRefName),
+    isCrossRepository:
+      typeof payload.isCrossRepository === "boolean"
+        ? payload.isCrossRepository
+        : null,
   };
 }
 
@@ -288,7 +316,7 @@ function githubConflicts(
 }
 
 async function gitlabPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
-  const parsed = deriveOwnerRepo(args.remoteUrl);
+  const parsed = deriveOwnerRepo(args.remoteUrl, args.provider);
 
   if (!parsed) return skip(false, "cannot derive owner/repo from remote URL");
 
@@ -322,13 +350,18 @@ async function gitlabPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
   }
 
   let payload: {
+    web_url?: string;
+    iid?: number;
     state?: string;
     merged_at?: string | null;
     merge_commit_sha?: string | null;
     has_conflicts?: boolean;
     detailed_merge_status?: string;
     sha?: string | null;
+    source_branch?: string | null;
     target_branch?: string | null;
+    source_project_id?: number | null;
+    target_project_id?: number | null;
     diff_refs?: { head_sha?: string | null } | null;
   };
 
@@ -343,6 +376,9 @@ async function gitlabPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
   const state = mapGitlabState(payload.state);
 
   if (!state) return malformedPayload();
+  const mismatch = observationMismatch(args, payload.web_url, payload.iid);
+
+  if (mismatch) return mismatch;
 
   return {
     kind: "state",
@@ -351,6 +387,12 @@ async function gitlabPrState(args: GetPrStateArgs): Promise<PrStateReadResult> {
     mergeCommitSha: nonEmptyString(payload.merge_commit_sha),
     hasConflicts: gitlabConflicts(payload),
     baseRef: branchRef(payload.target_branch),
+    headRef: branchRef(payload.source_branch),
+    isCrossRepository:
+      Number.isSafeInteger(payload.source_project_id) &&
+      Number.isSafeInteger(payload.target_project_id)
+        ? payload.source_project_id !== payload.target_project_id
+        : null,
     headSha:
       nonEmptyString(payload.sha) ??
       nonEmptyString(payload.diff_refs?.head_sha),
@@ -392,7 +434,7 @@ async function giteaPrState(
 
   if (!token) return skip(true, `${tokenVar} is not set`);
 
-  const parsed = deriveOwnerRepo(args.remoteUrl);
+  const parsed = deriveOwnerRepo(args.remoteUrl, args.provider);
 
   if (!parsed) return skip(false, "cannot derive owner/repo from remote URL");
 
@@ -429,13 +471,24 @@ async function giteaPrState(
   }
 
   let payload: {
+    html_url?: string;
+    number?: number;
     state?: string;
     merged?: boolean;
     merged_at?: string | null;
     merge_commit_sha?: string | null;
     mergeable?: boolean;
-    base?: { ref?: string | null } | null;
-    head?: { sha?: string | null } | null;
+    base?: {
+      ref?: string | null;
+      repo_id?: number | null;
+      repo?: { id?: number | null; full_name?: string | null } | null;
+    } | null;
+    head?: {
+      ref?: string | null;
+      sha?: string | null;
+      repo_id?: number | null;
+      repo?: { id?: number | null; full_name?: string | null } | null;
+    } | null;
   };
 
   try {
@@ -450,6 +503,9 @@ async function giteaPrState(
     payload.merged === true ? "merged" : mapGiteaState(payload.state);
 
   if (!state) return malformedPayload();
+  const mismatch = observationMismatch(args, payload.html_url, payload.number);
+
+  if (mismatch) return mismatch;
 
   return {
     kind: "state",
@@ -460,7 +516,44 @@ async function giteaPrState(
       typeof payload.mergeable === "boolean" ? !payload.mergeable : null,
     headSha: nonEmptyString(payload.head?.sha),
     baseRef: branchRef(payload.base?.ref),
+    headRef: branchRef(payload.head?.ref),
+    isCrossRepository: giteaIsCrossRepository(payload.head, payload.base),
   };
+}
+
+function giteaIsCrossRepository(
+  head:
+    | {
+        repo_id?: number | null;
+        repo?: { id?: number | null; full_name?: string | null } | null;
+      }
+    | null
+    | undefined,
+  base:
+    | {
+        repo_id?: number | null;
+        repo?: { id?: number | null; full_name?: string | null } | null;
+      }
+    | null
+    | undefined,
+): boolean | null {
+  const headId = head?.repo?.id ?? head?.repo_id;
+  const baseId = base?.repo?.id ?? base?.repo_id;
+
+  if (Number.isSafeInteger(headId) && Number.isSafeInteger(baseId)) {
+    return headId !== baseId;
+  }
+  const headName = nonEmptyString(head?.repo?.full_name)?.toLowerCase() ?? null;
+  const baseName = nonEmptyString(base?.repo?.full_name)?.toLowerCase() ?? null;
+
+  if (headName !== null && baseName !== null) {
+    return headName !== baseName;
+  }
+  if (head && "repo" in head && head.repo === null && base?.repo != null) {
+    return true;
+  }
+
+  return null;
 }
 
 function mapGiteaState(state: string | undefined): "open" | "closed" | null {

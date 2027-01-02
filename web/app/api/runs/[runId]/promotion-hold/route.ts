@@ -9,10 +9,16 @@ import { z } from "zod";
 
 import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
+import type { ExecutionDbTransaction } from "@/lib/execution-host/db";
+import { evaluationParticipants, evaluationStudies, runs } from "@/lib/db/schema";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
+import { lockOwningWorkspaceForUpdate } from "@/lib/runs/promote/workspace-lock";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { isJsonBodyTooLargeError, readOptionalBoundedJson } from "@/lib/http/bounded-json";
 import { LIVE_EVALUATION_STUDY_STATUSES } from "@/lib/evaluations/membership";
 import {
   authorizeProjectScratchRun,
@@ -22,9 +28,6 @@ import {
 // ADR-126 §4.8: pause/resume a run's auto-promotion. Pure DB (no downstream
 // side-effect) — authz is the same project action that could promote manually
 // (D-9). No ext/MCP mirror in v1.
-
-const { evaluationParticipants, evaluationStudies, runs } =
-  schemaModule as unknown as Record<string, any>;
 
 const log = pino({
   name: "api-run-promotion-hold",
@@ -61,13 +64,13 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
+      { code: err.code, message: err.message, details: err.details },
+      { status: isJsonBodyTooLargeError(err) ? 413 : httpStatusForCode(err.code) },
     );
   }
 
   log.error(
-    { runId, err: err instanceof Error ? err.message : String(err) },
+    { runId, ...queryErrorDiagnostics(err) },
     "run promotion-hold API error",
   );
 
@@ -78,14 +81,14 @@ function errorResponse(err: unknown, runId: string): NextResponse {
 }
 
 async function loadAndAuthorizeRunProjectId(
-  db: any,
+  db: ReturnType<typeof getDb>,
   runId: string,
   userId: string,
 ): Promise<string> {
   const rows = await db
     .select({ id: runs.id, projectId: runs.projectId, runKind: runs.runKind })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
   if (!rows[0] || !rows[0].projectId) {
     throw unavailableScratchRun();
@@ -96,10 +99,10 @@ async function loadAndAuthorizeRunProjectId(
       authMode: "session",
     });
   } else {
-    await requireProjectAction(rows[0].projectId as string, "promoteRun");
+    await requireProjectAction(rows[0].projectId, "promoteRun");
   }
 
-  return rows[0].projectId as string;
+  return rows[0].projectId;
 }
 
 // ADR-146 D15: an `evaluation_study`-sourced hold is owned by the study, not the
@@ -109,13 +112,13 @@ async function loadAndAuthorizeRunProjectId(
 // the hold payload); once every owning study is decided/archived the hold clears
 // like any other. Guards BOTH mutation verbs at their shared choke point.
 async function assertEvaluationHoldMutable(
-  db: any,
+  db: ExecutionDbTransaction,
   runId: string,
 ): Promise<void> {
   const [row] = await db
     .select({ promotionHold: runs.promotionHold })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const hold = row?.promotionHold as PromotionHold | null;
 
   if (hold?.source !== "evaluation_study") return;
@@ -156,33 +159,63 @@ export async function PUT(
     // schema or force body parsing via a validation error (mirrors settings PATCH).
     const user = await requireActiveSession();
 
-    const db = getDb() as any;
+    assertInteractiveLaunchOrigin(req);
+
+    const db = getDb();
     const projectId = await loadAndAuthorizeRunProjectId(db, runId, user.id);
 
     let body: z.infer<typeof putBodySchema>;
 
     try {
-      body = putBodySchema.parse(await req.json().catch(() => ({})));
-    } catch (err) {
-      throw new MaisterError(
-        "CONFIG",
-        `invalid PUT body: ${err instanceof Error ? err.message : String(err)}`,
+      body = putBodySchema.parse(
+        await readOptionalBoundedJson(req, 4096, { requireContentType: false }),
       );
+    } catch (err) {
+      if (isMaisterError(err)) throw err;
+      throw new MaisterError("CONFIG", "Invalid promotion hold request");
     }
 
-    await assertEvaluationHoldMutable(db, runId);
-
     // Idempotent: a re-PUT overwrites the reason but keeps source:'user'.
+    // Serialized in canonical lock order (workspaces FOR UPDATE -> runs FOR UPDATE)
+    // so a hold cannot succeed after automatic publication has already claimed
+    // and cannot AB-BA deadlock with promote/finalize/sync (R02 / EDGE-DAD-02).
     const hold: PromotionHold = {
       source: "user",
       ...(body.reason ? { reason: body.reason } : {}),
       createdAt: new Date().toISOString(),
     };
 
-    await db
-      .update(runs)
-      .set({ promotionHold: hold })
-      .where(eq(runs.id, runId));
+    await getDb().transaction(async (tx: ExecutionDbTransaction) => {
+      const workspace = await lockOwningWorkspaceForUpdate(tx, runId);
+      const [liveRun] = await tx
+        .select({ id: runs.id })
+        .from(runs)
+        .where(eq(runs.id, runId))
+        .for("update");
+
+      if (!liveRun) {
+        throw unavailableScratchRun();
+      }
+
+      await assertEvaluationHoldMutable(tx, runId);
+
+      if (
+        workspace &&
+        (workspace.promotionState === "claiming" ||
+          workspace.promotionState === "done")
+      ) {
+        throw new MaisterError(
+          "CONFLICT",
+          "delivery already started; promotion hold cannot interrupt active publication",
+          { details: { reason: "delivery_already_started" } },
+        );
+      }
+
+      await tx
+        .update(runs)
+        .set({ promotionHold: hold })
+        .where(eq(runs.id, runId));
+    });
 
     log.info({ runId, projectId }, "auto-promotion hold set");
 
@@ -193,7 +226,7 @@ export async function PUT(
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId } = await params;
@@ -201,17 +234,31 @@ export async function DELETE(
   try {
     const user = await requireActiveSession();
 
-    const db = getDb() as any;
+    assertInteractiveLaunchOrigin(req);
+
+    const db = getDb();
     const projectId = await loadAndAuthorizeRunProjectId(db, runId, user.id);
 
-    // Clears a user/system/launch hold; an `evaluation_study` hold is refused
-    // above while its owning study is live (ADR-146 D15).
-    await assertEvaluationHoldMutable(db, runId);
+    // Clears a user/system/launch hold atomically under runs FOR UPDATE so an
+    // evaluation_study hold cannot race into place between check and clear (S05).
+    await db.transaction(async (tx: ExecutionDbTransaction) => {
+      const [liveRun] = await tx
+        .select({ id: runs.id })
+        .from(runs)
+        .where(eq(runs.id, runId))
+        .for("update");
 
-    await db
-      .update(runs)
-      .set({ promotionHold: null })
-      .where(eq(runs.id, runId));
+      if (!liveRun) {
+        throw unavailableScratchRun();
+      }
+
+      await assertEvaluationHoldMutable(tx, runId);
+
+      await tx
+        .update(runs)
+        .set({ promotionHold: null })
+        .where(eq(runs.id, runId));
+    });
 
     log.info({ runId, projectId }, "auto-promotion hold cleared");
 

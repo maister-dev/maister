@@ -127,6 +127,37 @@ export const taskQualificationValueSchema = z
       });
   });
 
+export const taskQualificationRoutingProposalSchema = z.discriminatedUnion(
+  "targetKind",
+  [
+    z
+      .object({
+        targetKind: z.literal("flow"),
+        flowId: identifier,
+        runnerId: identifier.optional(),
+        enqueue: z.boolean().optional(),
+      })
+      .strict(),
+    z
+      .object({
+        targetKind: z.literal("agent"),
+        attachmentId: z.string().uuid(),
+        expectedLinkRevision: z.number().int().min(1).max(2_147_483_647),
+        enqueue: z.boolean().optional(),
+      })
+      .strict(),
+    z
+      .object({
+        targetKind: z.literal("none"),
+      })
+      .strict(),
+  ],
+);
+
+export type TaskQualificationRoutingProposalInput = z.infer<
+  typeof taskQualificationRoutingProposalSchema
+>;
+
 export const taskQualificationWriteSchema = z
   .object({
     requestKey: z.string().uuid(),
@@ -137,13 +168,47 @@ export const taskQualificationWriteSchema = z
       .min(1)
       .max(2_147_483_647)
       .nullable(),
+    expectedTargetRevision: z
+      .number()
+      .int()
+      .min(0)
+      .max(2_147_483_647)
+      .optional(),
     qualification: taskQualificationValueSchema,
+    routing: taskQualificationRoutingProposalSchema.optional(),
     flowId: identifier.optional(),
     runnerId: identifier.optional(),
     baseBranch: z.string().min(1).max(255).optional(),
     enqueue: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((value, context) => {
+    if (
+      value.routing !== undefined &&
+      (value.flowId !== undefined ||
+        value.runnerId !== undefined ||
+        value.enqueue !== undefined)
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["routing"],
+        message:
+          "Cannot mix structured routing with legacy flowId, runnerId, or enqueue fields",
+      });
+    }
+    if (
+      value.qualification.decision !== "ready" &&
+      value.routing !== undefined &&
+      value.routing.targetKind !== "none"
+    ) {
+      context.addIssue({
+        code: "custom",
+        path: ["routing"],
+        message:
+          "Non-ready qualification decisions must not propose a live execution route",
+      });
+    }
+  });
 export type TaskQualificationWrite = z.infer<
   typeof taskQualificationWriteSchema
 >;

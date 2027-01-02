@@ -511,6 +511,7 @@ test("IT-RPW-06 IT-EDGE-RPW-04 IT-RPC-07 IT-RPC-12 accepts scoped reviews and ex
     frame(summary, { generation: 2 }),
     frame(summary, { generation: 2, checkpointId: id }),
     frame(summary, { generation: 2, fingerprint: "current" }),
+    frame(summary, { generation: 2, fingerprint: "writable" }),
     frame(summary, { generation: 2, checkpointId: id, fingerprint: "restart" }),
     frame(summary, { generation: 2, base, fingerprint: "review" }),
     frame(fingerprint, { generation: 2, base }),
@@ -551,6 +552,8 @@ test("IT-RPW-06 IT-EDGE-RPW-04 IT-RPC-07 IT-RPC-12 accepts scoped reviews and ex
     frame(summary, { generation: 2, fingerprint: "review" }),
     frame(summary, { generation: 2, fingerprint: "restart" }),
     frame(summary, { generation: 2, base, fingerprint: "current" }),
+    frame(summary, { generation: 2, base, fingerprint: "writable" }),
+    frame(summary, { generation: 2, checkpointId: id, fingerprint: "writable" }),
     frame(summary, { generation: 2, base, head: base }),
     frame(summary, { generation: -1, base }),
     frame(pull, {

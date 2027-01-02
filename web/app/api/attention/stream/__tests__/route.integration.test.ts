@@ -40,6 +40,8 @@ import { MaisterError } from "@/lib/errors";
 import { platformAcpRunners, runSessions, runs } from "@/lib/db/schema";
 import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { createHitlRequest } from "@/lib/runs/hitl-create";
+import { recordTaskTargetActivity } from "@/lib/social/activity";
+import { taskExecutionTargetFromColumns } from "@/lib/tasks/execution-target-schema";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
 import { seedScratchRun } from "@/test-support/execution-host-seed";
 import {
@@ -1576,3 +1578,417 @@ it("rechecks both Runs before naming newly linked projects", async () => {
     await pool.query("delete from project_members where id=$1", [membershipId]);
   }
 }, 10_000);
+
+async function changeAssignment(
+  taskId: string,
+  next: { flowId: string; assignedAgentLinkId: null } | { flowId: null; assignedAgentLinkId: string },
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const { rows: [previous] } = await tx.execute<{
+      projectId: string;
+      flowId: string | null;
+      assignedAgentLinkId: string | null;
+      targetRevision: number;
+    }>(sql`
+      SELECT project_id AS "projectId", flow_id AS "flowId",
+             assigned_agent_link_id AS "assignedAgentLinkId", target_revision AS "targetRevision"
+      FROM tasks WHERE id = ${taskId} FOR UPDATE
+    `);
+
+    if (!previous) throw new Error("Missing task for attention target edit");
+    if (previous.flowId === next.flowId && previous.assignedAgentLinkId === next.assignedAgentLinkId)
+      return;
+
+    const nextTargetRevision = previous.targetRevision + 1;
+
+    await tx.execute(sql`
+      UPDATE tasks SET flow_id = ${next.flowId}, assigned_agent_link_id = ${next.assignedAgentLinkId},
+        target_revision = ${nextTargetRevision}, target_source = 'explicit'
+      WHERE id = ${taskId}
+    `);
+    await recordTaskTargetActivity(tx, {
+      projectId: previous.projectId,
+      taskId,
+      actor: { type: "system", id: null },
+      payload: {
+        previousTarget: taskExecutionTargetFromColumns(previous),
+        nextTarget: taskExecutionTargetFromColumns(next),
+        previousTargetRevision: previous.targetRevision,
+        nextTargetRevision,
+        targetSource: "explicit",
+        viaLegacyFlowId: false,
+      },
+    });
+  });
+}
+
+it("IT-DTA-09 wakes authorized open pages on target-only task edits and participation/disable link edits without disclosing foreign or revoked projects", async () => {
+  const controller = new AbortController();
+  const cutoff = setTimeout(() => controller.abort(), 10_000);
+  const agentId = `it-dta-09-${randomUUID().slice(0, 8)}:coder`;
+  const linkId = randomUUID();
+  const foreignLinkId = randomUUID();
+
+  await pool.query(
+    `INSERT INTO agents
+       (id, package_name, version_label, origin, name, description, workspace, mode, triggers, risk_tier, source_path)
+     VALUES ($1, 'it-dta-09-pkg', 'v1.0.0', 'git', 'DTA-09 Coder', 'test', 'worktree', 'session', '["manual"]'::jsonb, 'standard', '/tmp/it-dta-09.md')`,
+    [agentId],
+  );
+  await pool.query(
+    `INSERT INTO agent_project_links (id, agent_id, project_id, enabled, task_participation)
+     VALUES ($1, $2, $3, true, 'off'), ($4, $2, $5, true, 'off')`,
+    [linkId, agentId, fx.project, foreignLinkId, fx.foreignProject],
+  );
+
+  // Keep the legacy Review decision intact and remove witnesses with their owning tasks.
+  const independentTask = randomUUID();
+  const foreignTask = randomUUID();
+
+  await pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
+     VALUES ($1, $2, 999, 'Unstarted task', 'p', $3, 'Backlog', 'Backlog'),
+            ($4, $5, 999, 'Foreign task', 'p', $6, 'Backlog', 'Backlog')`,
+    [independentTask, fx.project, fx.flow, foreignTask, fx.foreignProject, fx.foreignFlow],
+  );
+  const response = await GET(scopedRequest(controller));
+  const reader = response.body!.getReader();
+
+  try {
+    const initial = await readFrame(reader);
+    const initialDecisions = initial.data?.decisions;
+    const initialUpdates = initial.data?.updates;
+
+    // 1. Isolate the target-only wake with a Flow clear. Agent changes require
+    // the activity in the same transaction, which could mask a missing trigger.
+    const cleared = await pool.query<{ target_revision: number }>(
+      `UPDATE tasks
+          SET flow_id = NULL,
+              target_revision = target_revision + 1,
+              target_source = 'explicit'
+        WHERE id = $1 AND flow_id = $2 RETURNING target_revision`,
+      [independentTask, fx.flow],
+    );
+    expect(cleared.rowCount).toBe(1);
+    const targetTick = await readFrame(reader);
+
+    expect(targetTick).toMatchObject({
+      event: "attention.tick",
+      data: {
+        decisions: initialDecisions,
+        updates: initialUpdates,
+        scope: "projects",
+        projectIds: [fx.project],
+        changed: expect.arrayContaining(["work", "activity"]),
+      },
+    });
+    expect(JSON.stringify(targetTick)).not.toContain(linkId);
+    expect(JSON.stringify(targetTick)).not.toContain(agentId);
+
+    // 2. Exercise the independent project-scoped activity wake, then the
+    // witnessed agent transition with both triggers in the same commit.
+    const nextTargetRevision = cleared.rows[0].target_revision;
+    await db.transaction((tx) =>
+      recordTaskTargetActivity(tx, {
+        projectId: fx.project,
+        taskId: independentTask,
+        actor: { type: "user", id: fx.member },
+        payload: {
+          previousTarget: { kind: "flow", flowId: fx.flow },
+          nextTarget: { kind: "unassigned" },
+          previousTargetRevision: nextTargetRevision - 1,
+          nextTargetRevision,
+          targetSource: "explicit",
+          viaLegacyFlowId: false,
+        },
+      }),
+    );
+    const activityTick = await readFrame(reader);
+
+    expect(activityTick.data).toMatchObject({
+      scope: "projects",
+      projectIds: [fx.project],
+      changed: expect.arrayContaining(["work", "activity"]),
+    });
+    await changeAssignment(independentTask, { flowId: null, assignedAgentLinkId: linkId });
+    const assignmentTick = await readFrame(reader);
+
+    expect(assignmentTick.data).toMatchObject({
+      scope: "projects",
+      projectIds: [fx.project],
+      changed: expect.arrayContaining(["work", "activity"]),
+    });
+    expect(JSON.stringify(assignmentTick)).not.toContain(linkId);
+    expect(JSON.stringify(assignmentTick)).not.toContain(agentId);
+    const updatesAfterActivity = assignmentTick.data?.updates;
+
+    // 3. Participation-only edit on agent_project_links wakes open pages with equal counters.
+    await pool.query(
+      `UPDATE agent_project_links SET task_participation = 'manual' WHERE id = $1`,
+      [linkId],
+    );
+    const participationTick = await readFrame(reader);
+
+    expect(participationTick.data).toMatchObject({
+      decisions: initialDecisions,
+      updates: updatesAfterActivity,
+      scope: "projects",
+      projectIds: [fx.project],
+      changed: expect.arrayContaining(["work", "activity"]),
+    });
+
+    await pool.query("UPDATE agent_project_links SET max_concurrent_runs=2 WHERE id=$1", [linkId]);
+    const capacityTick = await readFrame(reader);
+    expect(capacityTick.data).toMatchObject({
+      decisions: initialDecisions, updates: updatesAfterActivity, scope: "projects",
+      projectIds: [fx.project], changed: expect.arrayContaining(["work", "activity"]),
+    });
+    expect(JSON.stringify(capacityTick)).not.toContain(linkId);
+
+    // Prompt changes invalidate an armed link revision even without an active reservation.
+    const otherReader = (await GET(scopedRequest(controller))).body!.getReader();
+    let staleRevision: number;
+
+    try {
+      await readFrame(otherReader);
+      const changed = await pool.query<{ link_revision: number }>(
+        "UPDATE agent_project_links SET prompt_override=$2 WHERE id=$1 RETURNING link_revision",
+        [linkId, "private-routing-edit"],
+      );
+
+      staleRevision = changed.rows[0].link_revision;
+      const ticks = await Promise.all([readFrame(reader), readFrame(otherReader)]);
+
+      for (const tick of ticks) {
+        expect(tick.data).toMatchObject({
+          decisions: initialDecisions, updates: updatesAfterActivity, scope: "projects",
+          projectIds: [fx.project], changed: expect.arrayContaining(["work", "activity"]),
+        });
+        expect(JSON.stringify(tick)).not.toContain("private-routing-edit");
+      }
+    } finally {
+      await otherReader.cancel();
+    }
+
+    // 4. Link disable edit on agent_project_links wakes open pages with equal counters.
+    await pool.query(
+      `UPDATE agent_project_links SET enabled = false WHERE id = $1`,
+      [linkId],
+    );
+    const disableTick = await readFrame(reader);
+
+    expect(disableTick.data).toMatchObject({
+      decisions: initialDecisions,
+      updates: updatesAfterActivity,
+      scope: "projects",
+      projectIds: [fx.project],
+      changed: expect.arrayContaining(["work", "activity"]),
+    });
+
+    // 5. A second editor still has the revision from before disablement.
+    // Neither its no-op nor foreign edits should emit a frame.
+    const stale = await pool.query(
+      "UPDATE agent_project_links SET prompt_override=$2 WHERE id=$1 AND link_revision=$3",
+      [linkId, "stale-edit", staleRevision],
+    );
+
+    expect(stale.rowCount).toBe(0);
+    await changeAssignment(foreignTask, {
+      flowId: null,
+      assignedAgentLinkId: foreignLinkId,
+    });
+    await pool.query(
+      `UPDATE agent_project_links SET task_participation = 'manual', enabled = false WHERE id = $1`,
+      [foreignLinkId],
+    );
+    const nextAfterForeign = readFrame(reader);
+
+    expect(
+      await Promise.race([
+        nextAfterForeign,
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]),
+    ).toBeUndefined();
+
+    // Positive control on visible project arrives cleanly with no foreign project ID.
+    await pool.query(
+      `UPDATE agent_project_links SET enabled = true WHERE id = $1`,
+      [linkId],
+    );
+    const controlTick = await nextAfterForeign;
+
+    expect(controlTick.data).toMatchObject({
+      scope: "projects",
+      projectIds: [fx.project],
+    });
+    expect(JSON.stringify(controlTick)).not.toContain(fx.foreignProject);
+
+    // 6. Revoking project membership stops subsequent target wakes on that project.
+    await pool.query(
+      `DELETE FROM project_members WHERE project_id = $1 AND user_id = $2`,
+      [fx.project, fx.member],
+    );
+    const revokedScopeTick = await readFrame(reader);
+
+    expect(revokedScopeTick.data).not.toHaveProperty("scope");
+
+    await changeAssignment(independentTask, { flowId: fx.flow, assignedAgentLinkId: null });
+    const afterRevoke = readFrame(reader);
+
+    expect(
+      await Promise.race([
+        afterRevoke,
+        new Promise((resolve) => setTimeout(resolve, 350)),
+      ]),
+    ).toBeUndefined();
+  } finally {
+    clearTimeout(cutoff);
+    controller.abort();
+    await reader.cancel();
+    await pool.query(
+      `INSERT INTO project_members (id, project_id, user_id, role)
+       VALUES ($1, $2, $3, 'member')
+       ON CONFLICT DO NOTHING`,
+      [randomUUID(), fx.project, fx.member],
+    );
+    await pool.query("DELETE FROM tasks WHERE id IN ($1, $2)", [independentTask, foreignTask]);
+    await pool.query(`DELETE FROM agent_project_links WHERE id IN ($1, $2)`, [
+      linkId,
+      foreignLinkId,
+    ]);
+    await pool.query(`DELETE FROM agents WHERE id = $1`, [agentId]);
+  }
+}, 15_000);
+
+it("invalidates the legacy Review decision when its task target changes", async () => {
+  const controller = new AbortController();
+  const isolatedTask = randomUUID();
+  const isolatedRun = randomUUID();
+
+  await pool.query(
+    `INSERT INTO tasks (id, project_id, number, title, prompt, flow_id, status, stage)
+     VALUES ($1, $2, 998, 'Isolated legacy task', 'p', $3, 'Backlog', 'Backlog')`,
+    [isolatedTask, fx.project, fx.flow],
+  );
+  await pool.query(
+    `INSERT INTO runs (id, task_id, project_id, flow_id, status, flow_version)
+     VALUES ($1, $2, $3, $4, 'Review', 'v1.0.0')`,
+    [isolatedRun, isolatedTask, fx.project, fx.flow],
+  );
+
+  const response = await GET(scopedRequest(controller));
+  const reader = response.body!.getReader();
+
+  try {
+    expect((await readFrame(reader)).data?.decisions).toBe(2);
+    await pool.query(
+      "UPDATE tasks SET flow_id = NULL, target_revision = target_revision + 1, target_source = 'explicit' WHERE id = $1",
+      [isolatedTask],
+    );
+    const tick = await readFrame(reader);
+
+    expect(tick.data).toMatchObject({
+      decisions: 1,
+      changed: expect.arrayContaining(["decisions", "work", "activity"]),
+    });
+    expect(tick.data).not.toHaveProperty("scope");
+  } finally {
+    controller.abort();
+    await reader.cancel();
+    await pool.query("DELETE FROM runs WHERE id = $1", [isolatedRun]);
+    await pool.query("DELETE FROM tasks WHERE id = $1", [isolatedTask]);
+  }
+});
+
+it("keeps selectedReviewVersion silent on Attention SSE for a source-revoked conversation export", async () => {
+  const controller = new AbortController();
+  const cutoff = setTimeout(() => controller.abort(), 8000);
+  const agentId = `sse-revoked:${randomUUID().slice(0, 8)}`;
+  const linkId = randomUUID();
+  const vaultId = randomUUID();
+  const opId = randomUUID();
+  const proposalId = randomUUID();
+
+  await pool.query(
+    `INSERT INTO agent_memory_cutover(generation) VALUES (1) ON CONFLICT DO NOTHING`,
+  );
+  await pool.query(
+    `INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled)
+     VALUES ($1,'sse','v1','git','SSE Agent','Fixture','none','session','[]','read_only','/unused/sse.md',true)`,
+    [agentId],
+  );
+  await pool.query(
+    `INSERT INTO agent_project_links(id,project_id,agent_id,enabled,memory_enabled)
+     VALUES ($1,$2,$3,true,true)`,
+    [linkId, fx.project, agentId],
+  );
+  await pool.query(
+    `UPDATE project_members SET role='admin' WHERE project_id=$1 AND user_id=$2`,
+    [fx.project, fx.member],
+  );
+  await pool.query(
+    `INSERT INTO agent_memory_vaults(id,project_id,agent_id)
+     VALUES ($1,$2,$3)`,
+    [vaultId, fx.project, agentId],
+  );
+  await pool.query(
+    `INSERT INTO agent_memory_operations(id,vault_id,principal_key,request_key,command_kind,command_digest,outcome)
+     VALUES ($1,$2,'reviewed-project-vault:'||$3,$1,'create',repeat('a',64),'pending')`,
+    [opId, vaultId, linkId],
+  );
+  await pool.query(
+    `INSERT INTO agent_memory_proposals(id,vault_id,operation_id,state,version,changes,author,source_project_ids,source_restrictions)
+     VALUES ($1,$2,$3,'pending',1,'[{"path":"/memories/revoked.md","kind":"created","beforeRevisionId":null}]'::jsonb,
+       jsonb_build_object('kind','human','userId',$4::text),ARRAY[$5::text],'[]'::jsonb)`,
+    [proposalId, vaultId, opId, fx.member, fx.project],
+  );
+  // No valid conversation receipt exists for this reviewed-conversation proposal,
+  // so authorizedReviewPolicy withholds it as source-revoked.
+  const response = await GET(
+    new NextRequest(
+      `http://localhost/api/attention/stream?reviewProtocol=1&reviewKind=vault&reviewId=${proposalId}`,
+      { signal: controller.signal },
+    ),
+  );
+  const reader = response.body!.getReader();
+
+  try {
+    const initial = await readFrame(reader);
+
+    expect(initial.data?.reviews).toBe(0);
+
+    await pool.query(
+      `UPDATE agent_memory_proposals
+       SET state = 'rejected', version = 2, decided_at = now(), reviewer_id = $2, decision_key = $3
+       WHERE id = $1`,
+      [proposalId, fx.member, randomUUID()],
+    );
+    await pool.query(
+      `SELECT pg_notify('maister_attention_wake', '{"kind":"policy"}')`,
+    );
+
+    const unexpected = readFrame(reader);
+
+    expect(
+      await Promise.race([
+        unexpected,
+        new Promise((resolve) => setTimeout(resolve, 400)),
+      ]),
+    ).toBeUndefined();
+  } finally {
+    clearTimeout(cutoff);
+    controller.abort();
+    await reader.cancel();
+    await pool.query(
+      `UPDATE project_members SET role='member' WHERE project_id=$1 AND user_id=$2`,
+      [fx.project, fx.member],
+    );
+    await pool.query("DELETE FROM agent_memory_proposals WHERE id=$1", [
+      proposalId,
+    ]);
+    await pool.query("DELETE FROM agent_memory_operations WHERE id=$1", [opId]);
+    await pool.query("DELETE FROM agent_memory_vaults WHERE id=$1", [vaultId]);
+    await pool.query("DELETE FROM agent_project_links WHERE id=$1", [linkId]);
+    await pool.query("DELETE FROM agents WHERE id=$1", [agentId]);
+  }
+}, 15_000);

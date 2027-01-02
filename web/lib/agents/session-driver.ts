@@ -31,6 +31,7 @@ import type {
 import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import pino from "pino";
 
+import { expectedOperationalEntries } from "../../../runtime/operational-integrity";
 import { installationEnforcementProfile } from "../../../runtime/installation-agent-tools";
 
 import {
@@ -38,6 +39,7 @@ import {
   runnerExecutorInput,
   runnerSupervisorInput,
 } from "@/lib/acp-runners/spawn-intent";
+import { startConversationTurn } from "@/lib/agent-conversations/dispatch";
 import { loadCompanyAgentSessionContext } from "@/lib/agents/company-session-context";
 import {
   assertAgentCreateNotRefused,
@@ -57,6 +59,7 @@ import {
   resolveCapturedProjectAgentDefinition,
   resolveEffectiveAgentDefinition,
 } from "@/lib/agents/effective";
+import { resolveAgentSessionGuard } from "@/lib/agents/tool-authority";
 import { bindAgentExecution } from "@/lib/agents/execution-binding";
 import { assertExternalAgentDispatch } from "@/lib/agents/external-dispatch-guard";
 import { finalizeAgentRun } from "@/lib/agents/finalization";
@@ -124,6 +127,11 @@ import {
 } from "@/lib/agents/tokens";
 import { claimAgentMessage } from "@/lib/agents/turn-claim";
 import { OWNED_TURN_VARIANTS } from "@/lib/agents/turn-variants";
+import { parkRecoverableWritableResumeFailure } from "@/lib/agents/writable-resume-park";
+import {
+  isRecoverableWritableResumeRefusal,
+  verifyAssignedPrimaryResumePreconditions,
+} from "@/lib/agents/writable-resume-verify";
 import { assertNativeRunKnowledgeInputs } from "@/lib/brain/knowledge-execution-access";
 import { assertNativeWorkspaceMode } from "@/lib/brain/knowledge-workspace-policy";
 import { bindAmbientSnapshotToDispatch } from "@/lib/brain/snapshot-dispatch";
@@ -144,6 +152,7 @@ import {
 } from "@/lib/domain-events/project-automation";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { createExecutionHosts, isFencedError } from "@/lib/execution-host";
+import { transportForExecutionHost } from "@/lib/execution-host/default-transport";
 import { evaluateAssignmentCapability } from "@/lib/execution-host/capability-decision";
 import { isHostPressuredError } from "@/lib/execution-host/host-pressure";
 import { OperationalIntegrityVerifyPendingError } from "@/lib/execution-host/operational-integrity";
@@ -216,6 +225,8 @@ type DispatchMutableState = {
   agentTurn: AgentTurn | undefined;
   handedOff: boolean;
   preparationCommit: string | null;
+  verifiedWritableResumeHead: string | null;
+  isAssignedPrimaryResume: boolean;
   operationalSpawnStage: string;
   packageCapture: {
     current: Awaited<ReturnType<typeof captureTaskAgentPackage>> | null;
@@ -260,10 +271,12 @@ export async function startAgentSession(
   const [source] = await db
     .select({
       assignmentId: runs.executionAssignmentId,
+      conversationId: runs.agentConversationId,
       resultContract: runs.resultContract,
       knowledgeAccess: runs.knowledgeAccess,
       companyId: runs.companyId,
       agentKind: runs.agentKind,
+      executionRole: runs.executionRole,
       projectId: runs.projectId,
       status: runs.status,
     })
@@ -274,8 +287,18 @@ export async function startAgentSession(
       ? (source?.assignmentId ?? null)
       : opts.assignmentId;
 
+  if (source?.conversationId) {
+    if (
+      source.status !== "Running" ||
+      expectedAssignmentId !== source.assignmentId
+    )
+      return;
+    return startConversationTurn(db, runId);
+  }
+
   if (
-    source?.agentKind === "operational" &&
+    (source?.agentKind === "operational" ||
+      (source?.agentKind === "code_delivery" && source.executionRole === "primary")) &&
     source.projectId &&
     expectedAssignmentId &&
     source.status === "Running" &&
@@ -552,6 +575,7 @@ async function resolveDispatchDomainContext(args: {
   run: SessionDriverRun;
   runId: string;
   assignmentId: string | null;
+  isAssignedPrimaryResume: boolean;
   agentTurn: AgentTurn | undefined;
   overridePrompt: string | undefined;
 }): Promise<ResolvedDispatchDomainContext | null> {
@@ -691,6 +715,18 @@ async function resolveDispatchDomainContext(args: {
             db,
           ));
   } catch (err) {
+    const reason = args.isAssignedPrimaryResume ? isRecoverableWritableResumeRefusal(err) : null;
+
+    if (reason && assignmentId && await parkRecoverableWritableResumeFailure(db, {
+      runId, assignmentId, turnId: agentTurn?.id, reason,
+    })) {
+      log.debug(
+        { runId, assignmentId, reason, cause: operationalFailureCauseReason(err) },
+        "Retained package refused before agent preparation",
+      );
+
+      return null;
+    }
     log.error(
       { runId, err: err instanceof Error ? err.message : String(err) },
       "agent effective definition unresolved",
@@ -1026,6 +1062,7 @@ async function bindCreateAndDispatchTurn(args: {
   dispatchState.operationalSpawnStage = "materialization_witness";
   if (
     cwd &&
+    !dispatchState.verifiedWritableResumeHead &&
     (run.agentKind === "operational" || run.taskLaunchIntentId) &&
     integrityBaseline
   ) {
@@ -1034,10 +1071,43 @@ async function bindCreateAndDispatchTurn(args: {
       cwd,
       integrityBaseline,
       await agentMaterializationWitnessPathsForRun(cwd, runId),
+      { gitignoreWrite: assembled.packageSkillHome?.gitignoreWrite },
     );
 
     await preparation?.publishGeneration(next, integrityBaseline.generation);
   }
+
+  dispatchState.operationalSpawnStage = "capability_authority";
+  // ADR-255 (P6/DAD-06 + EDGE-DAD-01): enforce native subagent prohibition
+  // and sparse tool/MCP allowlist on BOTH initial session creation AND resume!
+  const requiredIsolationSlot =
+    run.isolationCaptureVersion === 1
+      ? run.isolationDecisions?.slots.find((slot) => slot.required)
+      : undefined;
+  const projectEnforcementProfile =
+    !companyContext?.installation && project && assembled.projectProfile
+      ? await resolveAgentSessionGuard({
+          projectId: project.id,
+          agentId: agent.id,
+          hostId: execution.client.host.id,
+          runner: snapshot,
+          mode: requiredIsolationSlot ? "isolated" : "native",
+          isolationPolicyCeiling: requiredIsolationSlot
+            ? {
+                toolIds: requiredIsolationSlot.policy.toolIds,
+                mcpIds: requiredIsolationSlot.policy.mcpIds,
+              }
+            : null,
+          isResume: Boolean(run.acpSessionId),
+          nativeSubagentPolicy: assembled.projectProfile.nativeSubagentPolicy ?? "inherited",
+          toolAuthorityOverride: assembled.projectProfile.toolAuthorityOverride ?? null,
+          effectiveExternalMcps: assembled.profileMcpServers.map((server) => server.name),
+          platformFacadeEnabled: effective.parsed.platformMcp,
+          checkDiagnostics: () =>
+            transportForExecutionHost(execution.client.host, hosts.transport)
+              .diagnostics({ refresh: true }),
+        })
+      : undefined;
 
   if (addressedWorkspace && run.taskLaunchIntentId && assignmentId) {
     dispatchState.operationalSpawnStage = "addressed_dispatch_commit";
@@ -1089,6 +1159,9 @@ async function bindCreateAndDispatchTurn(args: {
     await preparation.advance({
       phase: "handed_off",
       turnId: ownedTurn.id,
+      ...(dispatchState.verifiedWritableResumeHead && integrityBaseline
+        ? { generation: integrityBaseline.generation }
+        : {}),
     });
     dispatchState.handedOff = true;
   }
@@ -1097,6 +1170,7 @@ async function bindCreateAndDispatchTurn(args: {
     dispatchState.operationalSpawnStage = "dispatch_admission";
     if (run.taskAdmissionSnapshot?.version === 3)
       await assertTaskAdmissionForDispatch(db, runId);
+
     const createPayload = {
       stepId: "agent",
       executor: runnerExecutorInput(snapshot),
@@ -1114,13 +1188,17 @@ async function bindCreateAndDispatchTurn(args: {
       // ADR-090 L1: none/repo_read agents run the whole session read-only.
       readOnlySession:
         workspace !== "worktree" && !companyContext?.installation,
-      ...(companyContext?.installation && {
-        enforcementProfile: installationEnforcementProfile(
-          effective.parsed.platformMcp
-            ? companyContext.installation.scopes
-            : [],
-        ),
-      }),
+      ...(companyContext?.installation
+        ? {
+            enforcementProfile: installationEnforcementProfile(
+              effective.parsed.platformMcp
+                ? companyContext.installation.scopes
+                : [],
+            ),
+          }
+        : projectEnforcementProfile
+          ? { enforcementProfile: projectEnforcementProfile }
+          : {}),
       agentKind: baseRun.agentKind ?? "code_delivery",
       // M34 lifecycle: a one-shot (non-persistent) agent has no driver that acts
       // on a bare end_turn — let the supervisor reap the session so the run
@@ -1253,6 +1331,32 @@ async function handleDispatchFailure(args: {
       ...preparationContext,
       stage: dispatchState.operationalSpawnStage,
     });
+  const recoverableReason =
+    dispatchState.isAssignedPrimaryResume && assignmentId
+      ? isRecoverableWritableResumeRefusal(originalError)
+      : null;
+
+  if (recoverableReason && assignmentId) {
+    await releaseCapturedPackagesAfterFailure(
+      dispatchState,
+      originalError,
+      preparationContext,
+    );
+    await releaseAgentPreparationAfterFailure(preparation, originalError, {
+      ...preparationContext,
+      stage: dispatchState.operationalSpawnStage,
+    });
+    if (
+      await parkRecoverableWritableResumeFailure(db, {
+        runId,
+        assignmentId,
+        turnId: dispatchState.agentTurn?.id,
+        reason: recoverableReason,
+      })
+    ) {
+      return;
+    }
+  }
   if (continuation && !dispatchState.handedOff) throw originalError;
   const err = await releaseCapturedPackagesAfterFailure(
     dispatchState,
@@ -1480,6 +1584,27 @@ async function handlePreparationLeaseError(args: {
     originalError,
     preparationContext,
   );
+  const recoverableReason =
+    dispatchState.isAssignedPrimaryResume && assignmentId
+      ? isRecoverableWritableResumeRefusal(error)
+      : null;
+
+  if (recoverableReason && assignmentId) {
+    await releaseAgentPreparationAfterFailure(preparation, error, {
+      ...preparationContext,
+      stage: dispatchState.operationalSpawnStage,
+    });
+    if (
+      await parkRecoverableWritableResumeFailure(db, {
+        runId,
+        assignmentId,
+        turnId: dispatchState.agentTurn?.id,
+        reason: recoverableReason,
+      })
+    ) {
+      return;
+    }
+  }
 
   if (continuation && !dispatchState.handedOff) {
     if (isFencedError(error)) throw error;
@@ -1548,12 +1673,29 @@ async function driveAgentSession(
 
   const { baseRun, assignmentId, specialistPlacementId, overridePrompt } =
     fenceStage;
+  // Resolve the assignment before touching frozen dependencies. A provider
+  // refusal during definition loading can already require re-parking.
+  const [assignment] = assignmentId && (baseRun.agentKind === "operational" || baseRun.taskLaunchIntentId)
+    ? await db
+        .select({
+          epoch: executionAssignments.epoch,
+          placementReason: executionAssignments.placementReason,
+        })
+        .from(executionAssignments)
+        .where(eq(executionAssignments.id, assignmentId))
+    : [];
+  const isAssignedPrimaryResume =
+    assignmentId !== null &&
+    baseRun.executionRole === "primary" &&
+    baseRun.taskLaunchIntentId !== null &&
+    (assignment?.placementReason === "resume" || fenceStage.agentTurn?.variant === "resume");
   const domainLookup = await resolveDispatchDomainContext({
     db,
     hosts,
     run: fenceStage.run,
     runId,
     assignmentId,
+    isAssignedPrimaryResume,
     agentTurn: fenceStage.agentTurn,
     overridePrompt,
   });
@@ -1567,6 +1709,8 @@ async function driveAgentSession(
     agentTurn: fenceStage.agentTurn,
     handedOff: false,
     preparationCommit: null,
+    verifiedWritableResumeHead: null,
+    isAssignedPrimaryResume,
     operationalSpawnStage: "workspace_acquisition",
     packageCapture: { current: null },
   };
@@ -1576,6 +1720,7 @@ async function driveAgentSession(
   let preparationContext: OperationalProbeContext = {
     runId,
     ...(assignmentId ? { assignmentId } : {}),
+    ...(assignment ? { assignmentEpoch: assignment.epoch } : {}),
   };
 
   async function prepareAndDispatch(): Promise<void> {
@@ -1602,6 +1747,7 @@ async function driveAgentSession(
       preparation,
       preparationWorkspace,
       preparationCommit: dispatchState.preparationCommit,
+      verifiedWritableResumeHead: dispatchState.verifiedWritableResumeHead,
     });
 
     if (prepResult.finalized) return;
@@ -1627,9 +1773,16 @@ async function driveAgentSession(
         existingBaseline: asLocalOperationalBaseline(
           dispatchState.run.operationalIntegrityBaseline,
         ),
+        verifiedWritableResumeHead: dispatchState.verifiedWritableResumeHead,
       });
 
       const assembled = await assemblePromptAndCapabilities({
+        expectedGitignore:
+          integrityBaseline && !dispatchState.verifiedWritableResumeHead
+            ? (expectedOperationalEntries(integrityBaseline).get(
+                ".gitignore",
+              ) ?? null)
+            : undefined,
         db,
         run: dispatchState.run,
         runId,
@@ -1687,34 +1840,16 @@ async function driveAgentSession(
 
   try {
     if (
-      !resolvedDomain.addressedWorkspace &&
       (dispatchState.run.agentKind === "operational" ||
         dispatchState.run.taskLaunchIntentId) &&
       assignmentId
     ) {
-      const [assignment] = await db
-        .select({
-          epoch: executionAssignments.epoch,
-          placementReason: executionAssignments.placementReason,
-        })
-        .from(executionAssignments)
-        .where(eq(executionAssignments.id, assignmentId));
-
-      preparationContext = {
-        ...preparationContext,
-        ...(assignment ? { assignmentEpoch: assignment.epoch } : {}),
-      };
-      if (
-        dispatchState.run.agentKind === "operational" &&
-        dispatchState.run.projectId &&
-        (assignment?.placementReason !== "launch" ||
-          dispatchState.agentTurn !== undefined)
-      ) {
+      if (isAssignedPrimaryResume) {
         continuation = await claimAgentContinuation(db, {
           runId,
           assignmentId,
           logicalKey:
-            dispatchState.agentTurn?.logicalKey ?? `prepare:${assignmentId}`,
+            dispatchState.agentTurn?.logicalKey ?? `resume:${assignmentId}`,
         });
         if (!continuation) return;
         if (continuation.state === "settlement") {
@@ -1724,35 +1859,70 @@ async function driveAgentSession(
 
           return await settleAgentContinuation(db, hosts, settlement);
         }
-        requireOperationalContinuationWitness(
-          dispatchState.run.operationalIntegrityBaseline,
-        );
-      }
-      const ownedWorkspace = dispatchState.run.taskLaunchIntentId
-        ? await taskAgentPreparationWorkspace(db, dispatchState.run)
-        : await operationalWorkspace(db, dispatchState.run);
+        dispatchState.operationalSpawnStage = "writable_resume_verify";
+        const verified = await verifyAssignedPrimaryResumePreconditions(db, {
+          run: dispatchState.run,
+          assignmentId,
+          addressedWorkspace: resolvedDomain.addressedWorkspace,
+        });
 
-      preparationWorkspace = {
-        ...ownedWorkspace,
-        repoPath:
-          "ownerKind" in ownedWorkspace &&
-          ownedWorkspace.ownerKind === "company"
-            ? null
-            : ownedWorkspace.repoPath,
-      };
-      preparation = await openAgentPreparation(db, {
-        runId,
-        assignmentId,
-        ...preparationWorkspace,
-        turnId: dispatchState.agentTurn?.id,
-      });
-      dispatchState.run = { ...dispatchState.run, ...preparation.run };
-      dispatchState.preparationCommit = preparation.operation.resolvedCommit;
-      preparationContext = {
-        ...preparationContext,
-        assignmentEpoch: preparation.operation.assignmentEpoch,
-        preparationId: preparation.operation.id,
-      };
+        dispatchState.verifiedWritableResumeHead = verified.verifiedHeadSha;
+      }
+
+      if (!resolvedDomain.addressedWorkspace) {
+        if (
+          !isAssignedPrimaryResume &&
+          dispatchState.run.agentKind === "operational" &&
+          dispatchState.run.projectId &&
+          (assignment?.placementReason !== "launch" ||
+            dispatchState.agentTurn !== undefined)
+        ) {
+          continuation = await claimAgentContinuation(db, {
+            runId,
+            assignmentId,
+            logicalKey:
+              dispatchState.agentTurn?.logicalKey ?? `prepare:${assignmentId}`,
+          });
+          if (!continuation) return;
+          if (continuation.state === "settlement") {
+            const settlement = continuation;
+
+            continuation = null;
+
+            return await settleAgentContinuation(db, hosts, settlement);
+          }
+          requireOperationalContinuationWitness(
+            dispatchState.run.operationalIntegrityBaseline,
+          );
+        }
+        const ownedWorkspace = dispatchState.run.taskLaunchIntentId
+          ? await taskAgentPreparationWorkspace(db, dispatchState.run)
+          : await operationalWorkspace(db, dispatchState.run);
+
+        preparationWorkspace = {
+          ...ownedWorkspace,
+          repoPath:
+            "ownerKind" in ownedWorkspace &&
+            ownedWorkspace.ownerKind === "company"
+              ? null
+              : ownedWorkspace.repoPath,
+        };
+        preparation = await openAgentPreparation(db, {
+          runId,
+          assignmentId,
+          ...preparationWorkspace,
+          turnId: dispatchState.agentTurn?.id,
+        });
+        dispatchState.run = { ...dispatchState.run, ...preparation.run };
+        dispatchState.preparationCommit =
+          dispatchState.verifiedWritableResumeHead ??
+          preparation.operation.resolvedCommit;
+        preparationContext = {
+          ...preparationContext,
+          assignmentEpoch: preparation.operation.assignmentEpoch,
+          preparationId: preparation.operation.id,
+        };
+      }
     }
     dispatchState.operationalSpawnStage = "checkout";
     await (preparation

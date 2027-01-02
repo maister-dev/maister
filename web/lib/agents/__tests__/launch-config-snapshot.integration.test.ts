@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { and, eq, ne } from "drizzle-orm";
 import { Pool } from "pg";
 import {
   afterAll,
@@ -27,7 +27,10 @@ import { canonicalCommandJson } from "../../../../runtime/command-json";
 
 import originalOperationalContract from "./operational-v1-original.fixture.json";
 
+import * as schema from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { setPackageMcpScope } from "@/lib/packages/mcp-scope";
+import { agentTaskLaunchCapabilityDigest } from "@/lib/tasks/launch-agent-resolution";
 import { parseOperationalResult } from "@/lib/run-results/operational-schema";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import {
@@ -42,7 +45,7 @@ vi.mock("@/lib/scheduler/start-allocated-run", () => ({
 
 let testDatabase: StartedPostgresTestDb;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 let cacheRoot: string;
 let worktreesTmp: string;
 let originalWorktreesRoot: string | undefined;
@@ -103,8 +106,8 @@ beforeEach(async () => {
     ],
   );
 
-  await (db as any)
-    .insert((await import("@/lib/db/schema")).platformAcpRunners)
+  await db
+    .insert(schema.platformAcpRunners)
     .values(testPlatformRunnerRow(executorId, "claude"));
   await pool.query(
     `INSERT INTO "platform_runtime_settings" ("id", "default_runner_id")
@@ -692,7 +695,6 @@ describe("ADR-111 launch-time config snapshot", () => {
   });
   it("supersedes every open agent question only after the new task-bound standalone run is durable", async () => {
     const agentId = await seedOperationalQuestionTriager();
-    const schema = await import("@/lib/db/schema");
     const taskId = randomUUID();
     const sourceRunId = randomUUID();
     const hitlRequestId = randomUUID();
@@ -785,22 +787,15 @@ describe("ADR-111 launch-time config snapshot", () => {
         supersededByRunId: schema.hitlRequests.supersededByRunId,
       })
       .from(schema.hitlRequests)
-      .where(
-        (await import("drizzle-orm")).eq(schema.hitlRequests.id, hitlRequestId),
-      );
+      .where(eq(schema.hitlRequests.id, hitlRequestId));
     const [assignment] = await db
       .select({ status: schema.assignments.status })
       .from(schema.assignments)
-      .where(
-        (await import("drizzle-orm")).eq(
-          schema.assignments.hitlRequestId,
-          hitlRequestId,
-        ),
-      );
+      .where(eq(schema.assignments.hitlRequestId, hitlRequestId));
     const [successor] = await db
       .select({ id: schema.runs.id, taskId: schema.runs.taskId })
       .from(schema.runs)
-      .where((await import("drizzle-orm")).eq(schema.runs.id, result.runId));
+      .where(eq(schema.runs.id, result.runId));
 
     expect(successor).toEqual({ id: result.runId, taskId });
     expect(question?.supersededAt).toBeInstanceOf(Date);
@@ -810,7 +805,6 @@ describe("ADR-111 launch-time config snapshot", () => {
 
   it("rolls back the successor when superseding an active question fails", async () => {
     const agentId = await seedOperationalQuestionTriager();
-    const schema = await import("@/lib/db/schema");
     const taskId = randomUUID();
     const sourceRunId = randomUUID();
     const hitlRequestId = randomUUID();
@@ -932,30 +926,91 @@ describe("ADR-111 launch-time config snapshot", () => {
       .select({ id: schema.runs.id })
       .from(schema.runs)
       .where(
-        (await import("drizzle-orm")).and(
-          (await import("drizzle-orm")).eq(schema.runs.taskId, taskId),
-          (await import("drizzle-orm")).ne(schema.runs.id, sourceRunId),
+        and(
+          eq(schema.runs.taskId, taskId),
+          ne(schema.runs.id, sourceRunId),
         ),
       );
     const [question] = await db
       .select({ supersededAt: schema.hitlRequests.supersededAt })
       .from(schema.hitlRequests)
-      .where(
-        (await import("drizzle-orm")).eq(schema.hitlRequests.id, hitlRequestId),
-      );
+      .where(eq(schema.hitlRequests.id, hitlRequestId));
     const [assignment] = await db
       .select({ status: schema.assignments.status })
       .from(schema.assignments)
-      .where(
-        (await import("drizzle-orm")).eq(
-          schema.assignments.hitlRequestId,
-          hitlRequestId,
-        ),
-      );
+      .where(eq(schema.assignments.hitlRequestId, hitlRequestId));
 
     expect(successors).toEqual([]);
     expect(question?.supersededAt).toBeNull();
     expect(assignment?.status).toBe("open");
+  });
+
+  it("rejects an unbound required MCP before allocating a Run under inherited tool policy", async () => {
+    const agentId = await seedTriager(null);
+    const {
+      rows: [agent],
+    } = await pool.query<{ source_path: string }>(
+      "SELECT source_path FROM agents WHERE id=$1",
+      [agentId],
+    );
+    const original = await readFile(agent.source_path, "utf8");
+
+    await writeFile(
+      agent.source_path,
+      original.replace(/^---\n/, "---\ncapability_profile: {mcps: [design]}\n"),
+    );
+    await expect(
+      launchAgentRun({
+        agentId,
+        projectId,
+        trigger: { source: "manual" },
+        db,
+      }),
+    ).rejects.toMatchObject({
+      details: { reason: "required_mcp_binding_missing" },
+    });
+    expect(
+      (await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId]))
+        .rows,
+    ).toEqual([]);
+  });
+
+  it("invalidates accepted capability evidence after a project MCP scope change", async () => {
+    await seedTriager(null);
+    const {
+      rows: [attachment],
+    } = await pool.query<{
+      id: string;
+      package_install_id: string;
+      scope_revision: number;
+    }>(
+      "SELECT id,package_install_id,scope_revision FROM project_package_attachments WHERE project_id=$1",
+      [projectId],
+    );
+
+    await pool.query(
+      `UPDATE package_installs SET manifest='{"spec":{"mcps":[{"id":"design","scope":"package"}]}}'::jsonb WHERE id=$1`,
+      [attachment.package_install_id],
+    );
+    const accepted = await agentTaskLaunchCapabilityDigest(testDatabase.db, projectId);
+    const current = await setPackageMcpScope(
+      {
+        projectId,
+        attachmentId: attachment.id,
+        refId: "design",
+        mutation: {
+          scope: "project",
+          expectedInstallId: attachment.package_install_id,
+          expectedRevision: attachment.scope_revision,
+        },
+      },
+      testDatabase.db,
+    );
+
+    expect(current?.sharedWithAgents).toBe(true);
+    expect(await agentTaskLaunchCapabilityDigest(testDatabase.db, projectId)).not.toBe(
+      accepted,
+    );
   });
 
   it("persists runs.agent_config = resolved (instance over declared default)", async () => {
@@ -1073,15 +1128,10 @@ describe("ADR-111 launch-time config snapshot", () => {
 
     // The prompt built from the persisted run reads the snapshot — still the
     // original value, NOT the mutated instance value.
-    const runRows = await (db as any)
+    const runRows = await db
       .select()
-      .from((await import("@/lib/db/schema")).runs)
-      .where(
-        (await import("drizzle-orm")).eq(
-          (await import("@/lib/db/schema")).runs.id,
-          result.runId,
-        ),
-      );
+      .from(schema.runs)
+      .where(eq(schema.runs.id, result.runId));
     const { resolveEffectiveAgentDefinition } =
       await import("@/lib/agents/effective");
     const effective = await resolveEffectiveAgentDefinition(
@@ -1139,3 +1189,393 @@ it.each(["manual", "domain_event", "webhook"] as const)(
     ).rejects.toMatchObject({ code: "CONFIG" });
   },
 );
+
+describe("ADR-255 P6 unified effective profile & attachment digest (IT-DAD-03)", () => {
+  it("IT-DAD-03: resolves one effective profile with distinct linkRevision vs schedulesRevision, extends attachmentDigest across capability controls, preserves fields on schedule-only edits, and rejects stale saves", async () => {
+    const agentId = await seedTriager({ intake_mode: "triage_only" });
+    const {
+      resolveEffectiveProjectAgentProfile,
+      readProjectAgentProfile,
+      captureProjectAgentProfile,
+      retainedProjectAgentProfile,
+    } = await import("@/lib/agents/project-instance-profile");
+    const { updateAgentLink } = await import("@/lib/agents/project-links");
+    const { readBindingImpact } = await import("@/lib/agents/binding-review");
+    const { taskAgentAttachmentDigest } =
+      await import("@/lib/tasks/agent-attachment-digest");
+    const { agentProjectLinks } = schema;
+
+    const loadLink = async () => {
+      const [row] = await db
+        .select()
+        .from(agentProjectLinks)
+        .where(
+          and(
+            eq(agentProjectLinks.projectId, projectId),
+            eq(agentProjectLinks.agentId, agentId),
+          ),
+        );
+
+      return row;
+    };
+
+    const initialProfile = await resolveEffectiveProjectAgentProfile(
+      db,
+      { projectId, agentId },
+    );
+
+    expect(initialProfile.profileVersion).toBe(2);
+    expect(initialProfile.revisions).toEqual({
+      linkRevision: 1,
+      schedulesRevision: 1,
+    });
+    expect(initialProfile.runner.resolvedRunnerId).toBe(executorId);
+    expect(initialProfile.runner.origin).toBe("platform_default");
+    expect(initialProfile.prompt.origin).toBe("package");
+    expect(initialProfile.config.resolved).toEqual({
+      detect_duplicates: true,
+      intake_mode: "triage_only",
+    });
+    expect(initialProfile.config.origins).toEqual({
+      detect_duplicates: "package_default",
+      intake_mode: "instance_override",
+    });
+    expect(initialProfile.skills.mode).toBe("inherited_all");
+    expect(initialProfile.nativeSubagentPolicy).toEqual({
+      policy: "inherited",
+      origin: "inherited",
+    });
+    expect(initialProfile.toolAuthority).toEqual({
+      override: null,
+      origin: "inherited",
+    });
+
+    const baselineDigest = initialProfile.attachmentDigest;
+    const linkBefore = await loadLink();
+
+    expect(baselineDigest).toBe(
+      taskAgentAttachmentDigest(linkBefore, { additionalMcpRefs: [] }),
+    );
+
+    // Non-execution-relevant schedule-only edit: preserves every other link
+    // field (`config`, capability controls) and leaves `taskAgentAttachmentDigest`
+    // identical even as both `schedulesRevision` and DB-triggered `linkRevision`
+    // advance to invalidate stale binding reviews.
+    const impactBeforeSchedule = await readBindingImpact(db, {
+      projectId,
+      agentId,
+    });
+
+    await updateAgentLink(
+      {
+        projectId,
+        agentId,
+        review: impactBeforeSchedule.guard,
+        patch: {
+          schedulesRevision: 1,
+          schedules: [
+            {
+              triggerType: "cron",
+              cronExpr: "0 9 * * *",
+              timezone: "UTC",
+              enabled: true,
+            },
+          ],
+        },
+      },
+      db,
+    );
+
+    const afterSchedule = await resolveEffectiveProjectAgentProfile(db, {
+      projectId,
+      agentId,
+    });
+
+    expect(afterSchedule.revisions).toEqual({
+      linkRevision: 2,
+      schedulesRevision: 2,
+    });
+    expect(afterSchedule.config.resolved).toEqual({
+      detect_duplicates: true,
+      intake_mode: "triage_only",
+    });
+    expect(afterSchedule.attachmentDigest).toBe(baselineDigest);
+
+    // v1 profile reader preserves schedules_revision as its revision.
+    expect(await readProjectAgentProfile(db, projectId, agentId)).toEqual({
+      revision: 2,
+      promptOverride: null,
+      additionalMcpRefs: [],
+    });
+
+    // Save capability controls (selectedSkillPins, toolAuthorityOverride,
+    // nativeSubagentPolicy) with expectedInstallId + expectedLinkRevision.
+    // Seed real catalog-enabled ready capability import + skill files so
+    // T32 selected-skill validation verifies real digests end-to-end.
+    const { packageSkillTreeDigest } =
+      await import("../../../../runtime/package-skill-tree");
+    const {
+      rows: [pkgInfo],
+    } = await pool.query<{
+      attachment_id: string;
+      installed_path: string;
+    }>(
+      `SELECT a.id AS attachment_id, i.installed_path
+       FROM project_package_attachments a
+       JOIN package_installs i ON i.id = a.package_install_id
+       WHERE a.project_id = $1 AND a.package_name = 'aif'`,
+      [projectId],
+    );
+    await mkdir(path.join(pkgInfo.installed_path, "skills", "alpha-skill"), {
+      recursive: true,
+    });
+    await mkdir(path.join(pkgInfo.installed_path, "skills", "beta-skill"), {
+      recursive: true,
+    });
+    await writeFile(
+      path.join(pkgInfo.installed_path, "skills", "alpha-skill", "SKILL.md"),
+      "# Alpha\n",
+      "utf8",
+    );
+    await writeFile(
+      path.join(pkgInfo.installed_path, "skills", "beta-skill", "SKILL.md"),
+      "# Beta\n",
+      "utf8",
+    );
+    await pool.query(
+      `INSERT INTO "capability_imports"
+         ("id", "project_id", "package_install_id", "capability_ref_id", "source",
+          "version_tag", "resolved_revision", "manifest_digest", "manifest",
+          "installed_path", "setup_status", "package_status", "trust_status")
+       VALUES ($1, $2, $3, 'core-skills', 'flow-package', 'v1.0.0', 'rev-1',
+               'digest', '{}'::jsonb, $4, 'not_required', 'Installed', 'trusted')`,
+      [
+        randomUUID(),
+        projectId,
+        initialProfile.packageInstallId,
+        pkgInfo.installed_path,
+      ],
+    );
+
+    const impactBeforeCap = await readBindingImpact(db, {
+      projectId,
+      agentId,
+    });
+    const pinA = {
+      packageName: "aif",
+      attachmentId: pkgInfo.attachment_id,
+      packageInstallId: initialProfile.packageInstallId,
+      resolvedRevision: "rev-1",
+      bundleId: "core-skills",
+      slug: "alpha-skill",
+      treeDigest: await packageSkillTreeDigest(
+        path.join(pkgInfo.installed_path, "skills", "alpha-skill"),
+      ),
+    };
+    const pinB = {
+      packageName: "aif",
+      attachmentId: pkgInfo.attachment_id,
+      packageInstallId: initialProfile.packageInstallId,
+      resolvedRevision: "rev-1",
+      bundleId: "core-skills",
+      slug: "beta-skill",
+      treeDigest: await packageSkillTreeDigest(
+        path.join(pkgInfo.installed_path, "skills", "beta-skill"),
+      ),
+    };
+
+    // Stale expectedLinkRevision must be refused with CONFLICT.
+    await expect(
+      updateAgentLink(
+        {
+          projectId,
+          agentId,
+          review: impactBeforeCap.guard,
+          patch: {
+            expectedLinkRevision: 99,
+            expectedInstallId: initialProfile.packageInstallId,
+            nativeSubagentPolicy: "allowed",
+          },
+        },
+        db,
+      ),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    // Stale expectedInstallId must be refused with CONFLICT.
+    await expect(
+      updateAgentLink(
+        {
+          projectId,
+          agentId,
+          review: impactBeforeCap.guard,
+          patch: {
+            expectedLinkRevision: 2,
+            expectedInstallId: "wrong-install-id",
+            nativeSubagentPolicy: "allowed",
+          },
+        },
+        db,
+      ),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    // Valid capability controls save bumps linkRevision to 3 while keeping
+    // schedulesRevision = 2 (proving linkRevision and schedulesRevision diverge!).
+    await updateAgentLink(
+      {
+        projectId,
+        agentId,
+        review: impactBeforeCap.guard,
+        patch: {
+          expectedLinkRevision: 2,
+          expectedInstallId: initialProfile.packageInstallId,
+          selectedSkillPins: [pinB, pinA],
+          toolAuthorityOverride: {
+            allowedTools: ["Read", "Grep"],
+            withheldOptionalMcps: ["optional-mcp"],
+            strictEnforcement: true,
+          },
+          nativeSubagentPolicy: "allowed",
+        },
+      },
+      db,
+    );
+
+    const afterCap = await resolveEffectiveProjectAgentProfile(db, {
+      projectId,
+      agentId,
+    });
+
+    expect(afterCap.revisions).toEqual({
+      linkRevision: 3,
+      schedulesRevision: 2,
+    });
+    expect(afterCap.skills.mode).toBe("explicit_pinned");
+    expect(afterCap.skills.selectedSkillPins).toHaveLength(2);
+    expect(afterCap.toolAuthority).toEqual({
+      override: {
+        allowedTools: ["Grep", "Read"],
+        withheldOptionalMcps: ["optional-mcp"],
+        strictEnforcement: true,
+      },
+      origin: "link_override",
+    });
+    expect(afterCap.nativeSubagentPolicy).toEqual({
+      policy: "allowed",
+      origin: "link_override",
+    });
+    expect(afterCap.attachmentDigest).not.toBe(baselineDigest);
+
+    // Order-invariant canonical digest: swapping pin order & allowedTools order
+    // produces the exact same attachmentDigest.
+    const capLink = await loadLink();
+    const permutedDigest = taskAgentAttachmentDigest(
+      {
+        ...capLink,
+        selectedSkillPins: [pinA, pinB],
+        toolAuthorityOverride: {
+          allowedTools: ["Grep", "Read"],
+          withheldOptionalMcps: ["optional-mcp"],
+          strictEnforcement: true,
+        },
+      },
+      { additionalMcpRefs: [] },
+    );
+
+    expect(permutedDigest).toBe(afterCap.attachmentDigest);
+
+    // Explicit empty selectedSkillPins ([]) produces a distinct digest from inherited (null).
+    const emptyPinsDigest = taskAgentAttachmentDigest(
+      {
+        ...linkBefore,
+        selectedSkillPins: [],
+      },
+      { additionalMcpRefs: [] },
+    );
+
+    expect(emptyPinsDigest).not.toBe(baselineDigest);
+
+    // Non-execution-relevant routeWhenOverride change does NOT change attachmentDigest.
+    const routeOnlyDigest = taskAgentAttachmentDigest(
+      {
+        ...capLink,
+        routeWhenOverride: "Prefer for backend triage",
+      },
+      { additionalMcpRefs: [] },
+    );
+
+    expect(routeOnlyDigest).toBe(afterCap.attachmentDigest);
+
+    // Frozen snapshot captures capability controls while remaining v1-compatible.
+    const { resolveEffectiveAgentDefinition } =
+      await import("@/lib/agents/effective");
+    const effective = await resolveEffectiveAgentDefinition(
+      { projectId, agentId },
+      db,
+    );
+    const snapshot = await db.transaction((tx) =>
+      captureProjectAgentProfile(tx, {
+        projectId,
+        agentId,
+        packageName: effective.packageName,
+        packageInstallId: effective.packageInstallId,
+        definition: effective.parsed,
+      }),
+    );
+
+    expect(snapshot.version).toBe(1);
+    expect(snapshot.linkRevision).toBe(2); // v1 schedules_revision
+    expect(snapshot.attachmentLinkRevision).toBe(3);
+    expect(snapshot.nativeSubagentPolicy).toBe("allowed");
+    expect(snapshot.selectedSkillPins).toHaveLength(2);
+    expect(snapshot.toolAuthorityOverride).toEqual({
+      allowedTools: ["Grep", "Read"],
+      withheldOptionalMcps: ["optional-mcp"],
+      strictEnforcement: true,
+    });
+    expect(
+      retainedProjectAgentProfile(snapshot, {
+        projectId,
+        agentId,
+        packageInstallId: effective.packageInstallId,
+      }),
+    ).toEqual(snapshot);
+
+    // Set -> clear -> restored inheritance reproduces exact baseline digest!
+    const impactBeforeClear = await readBindingImpact(db, {
+      projectId,
+      agentId,
+    });
+
+    await updateAgentLink(
+      {
+        projectId,
+        agentId,
+        review: impactBeforeClear.guard,
+        patch: {
+          expectedLinkRevision: 3,
+          expectedInstallId: initialProfile.packageInstallId,
+          selectedSkillPins: null,
+          toolAuthorityOverride: null,
+          nativeSubagentPolicy: "inherited",
+        },
+      },
+      db,
+    );
+
+    const restored = await resolveEffectiveProjectAgentProfile(db, {
+      projectId,
+      agentId,
+    });
+
+    expect(restored.revisions).toEqual({
+      linkRevision: 4,
+      schedulesRevision: 2,
+    });
+    expect(restored.attachmentDigest).toBe(baselineDigest);
+    expect(restored.skills.mode).toBe("inherited_all");
+    expect(restored.nativeSubagentPolicy).toEqual({
+      policy: "inherited",
+      origin: "inherited",
+    });
+  });
+});

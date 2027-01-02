@@ -16,10 +16,12 @@ import {
   buildLaunchBody,
   buildScheduledLaunchBody,
   effectiveLaunchVerdict,
+  policyChanged,
 } from "@/components/board/launch/launch-pure";
 import { KNOWN_API_ERROR_CODES } from "@/components/schedules/cron-summary-text";
 import { scheduleUiDebug } from "@/components/schedules/schedule-ui-debug";
 import { getBrowserTimezone } from "@/lib/run-schedules/timezones";
+import { launchAutoPromote } from "@/lib/runs/delivery-trigger";
 import { stableDraftIdempotencyKey } from "@/lib/scheduled-launches/draft";
 import { describeScheduledLaunchTime } from "@/lib/scheduled-launches/time";
 import { TASK_LAUNCH_V2_MEDIA_TYPE } from "@/lib/tasks/launch-v2-receipt";
@@ -35,8 +37,10 @@ export function useLaunchSubmit({
   flowRunnerDraft,
   baseBranch,
   targetBranch,
+  targetBranchEdited,
   currentPolicy,
   currentExecutionPolicy,
+  executionPolicyEdited,
   execCompletion,
   packageVersions,
   allowFlowPublication,
@@ -62,8 +66,10 @@ export function useLaunchSubmit({
   flowRunnerDraft: FlowRunnerDraft | null;
   baseBranch: string;
   targetBranch: string;
+  targetBranchEdited: boolean;
   currentPolicy: DeliveryPolicy;
   currentExecutionPolicy: ExecutionPolicy;
+  executionPolicyEdited: boolean;
   execCompletion: boolean;
   packageVersions: Record<string, VersionChoice>;
   allowFlowPublication: boolean;
@@ -116,7 +122,7 @@ export function useLaunchSubmit({
 
   const launch = useCallback(async (): Promise<void> => {
     if (
-      !options ||
+      !options?.settingsToken ||
       !effectiveLaunchVerdict(options, forceRelaunch).launchable ||
       previewBlocked ||
       (options.flowPublicationRequired && !allowFlowPublication) ||
@@ -130,15 +136,30 @@ export function useLaunchSubmit({
       )
     )
       return;
+    const assignedAgent = options.assignedAgent
+      ? {
+          agentId: options.assignedAgent.agentId,
+          targetRevision: options.task.targetRevision ?? 1,
+          workspace: options.assignedAgent.workspace ?? "worktree",
+        }
+      : null;
+    // Send a selected target independently. An inherited target must retain
+    // its origin even when the operator edits the delivery strategy.
+    const deliveryPolicyOverride = assignedAgent
+      ? policyChanged(currentPolicy, { ...options.deliveryPolicyDefault, targetBranch })
+        ? { ...currentPolicy, targetBranch: null }
+        : undefined
+      : currentPolicy;
     const selection = buildLaunchBody({
       taskId,
       flowId,
-      runnerId: "",
-      initialRunnerId: null,
-      baseBranch,
-      targetBranch,
-      deliveryPolicy: currentPolicy,
-      executionPolicy: currentExecutionPolicy,
+      assignedAgent,
+      runnerId: assignedAgent ? runnerId : "",
+      initialRunnerId: assignedAgent ? options.selectedRunnerId : null,
+      baseBranch: assignedAgent && baseBranch === options.defaultBaseBranch ? "" : baseBranch,
+      targetBranch: assignedAgent && !targetBranchEdited ? "" : targetBranch,
+      deliveryPolicy: deliveryPolicyOverride,
+      executionPolicy: assignedAgent && !executionPolicyEdited ? undefined : currentExecutionPolicy,
       packageVersions,
     });
     const endpoint = replacement
@@ -163,7 +184,7 @@ export function useLaunchSubmit({
         ...(allowFlowPublication ? { allowFlowPublication } : {}),
         expectedTaskRevision: options.task.revision,
         expectedSettingsToken: options.settingsToken,
-        autoPromote: currentPolicy.trigger === "auto_on_ready",
+        autoPromote: launchAutoPromote(currentPolicy),
         ...(replacement
           ? { expectedStateVersion: replacement.stateVersion }
           : {}),
@@ -174,6 +195,7 @@ export function useLaunchSubmit({
     allowFlowPublication,
     baseBranch,
     currentExecutionPolicy,
+    executionPolicyEdited,
     currentPolicy,
     execCompletion,
     executionHostId,
@@ -185,9 +207,11 @@ export function useLaunchSubmit({
     packageVersions,
     previewBlocked,
     replacement,
+    runnerId,
     savingBinding,
     setSubmittedSettingsToken,
     targetBranch,
+    targetBranchEdited,
     taskId,
   ]);
 

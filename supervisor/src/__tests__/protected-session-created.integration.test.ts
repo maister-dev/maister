@@ -114,7 +114,7 @@ it("IT-EDGE-ISO-15 joins two protected creates and replays the one v2 creation a
     owner: intent.owner,
     target: intent.target,
   } as const satisfies IsolationApplied;
-  const registered: DarwinOwnedScopeRegistration = {
+  const registered = {
     reservation: {
       executionId,
       owner: {
@@ -145,7 +145,7 @@ it("IT-EDGE-ISO-15 joins two protected creates and replays the one v2 creation a
       },
     },
     workerPid: 123,
-  };
+  } satisfies DarwinOwnedScopeRegistration;
   let prepared: PreparedProtectedSessionCreated | undefined;
   let effects = 0;
 

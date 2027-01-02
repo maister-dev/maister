@@ -219,11 +219,11 @@ and [session inventory](capabilities.md#project-run-capability-inventory).
   references. Revision removal and GC still refuse every referenced revision
   ([`reconciliation-gc.md`](reconciliation-gc.md)).
 - **Upgrade**: install the newer revision beside the old one, then one
-  transaction flips the group pointers; in-flight runs keep their pinned
-  revisions. Removed members clear only the mutable run-to-Flow association,
-  preserving historical runs and evidence exactly as detach does. Removing a
-  member used by an unfinished legacy run without an immutable revision refuses
-  with `historical_revision_missing`, since that run still needs its manifest. The same operation supports downgrade. Git pins change only through
+  transaction flips the group pointers. In-flight runs of retained members
+  keep their pinned revisions. Removing a member applies the same
+  [attachment-pinning checks](#attachment-pinning-lifecycle) as detach and
+  retains the completed Run's original Flow witness and pinned manifest.
+  The same operation supports downgrade. Git pins change only through
   [reviewed persistence](project-config-persistence.md).
 - **Trust**: one operator decision per package revision, gated on the
   **global `admin` role** — the fan-out crosses every project attached to the
@@ -276,6 +276,8 @@ If recovery commits first, detach sees its new status/assignment; if detach
 commits first, removed workspaces still refuse direct recovery. Explicit reattach
 remains supported through retained branch/archive references, then recovery uses
 the retained immutable revision independently of current package enablement.
+For a [primary Flow](../db/runs-domain.md#direct-task-assignment-primary-ownership-implemented--adr-255-migration-0553)
+the execution witness keeps the original Flow ID throughout redispatch.
 Upgrade remains an allowed group-pointer change for in-flight runs; it does not
 remove their immutable runtime bundles. Revision retention guards remain stricter
 than attachment protection and include every historical run reference.
@@ -315,8 +317,8 @@ resolved_revision)`; installed package revisions are immutable.
   export explicitly while runtime attachments remain usable.
 - Detach MUST apply the [attachment-pinning contract](#attachment-pinning-lifecycle),
   including older revisions still associated with the member Flow after an upgrade.
-- Upgrade flips group pointers only; in-flight runs keep their pinned
-  revisions (ADR-021 pinning contract unchanged).
+- Upgrade MUST preserve the revisions of in-flight runs on retained members
+  and refuse removal of any member that still has a blocking Run.
 - Per-source discovery failure MUST degrade to the cached `discovered`
   snapshot with a WARN and never block the catalog surface.
 - The web-boot default-source ensure MUST insert each

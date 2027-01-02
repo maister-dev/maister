@@ -44,6 +44,10 @@ import {
   verifyOperationalWorkspaceIntegrity,
 } from "../operational-integrity";
 import { isSupervisorError, SupervisorError } from "../types";
+import {
+  isPrivateWorkspace,
+  workspaceSafeLogFields,
+} from "../private-log-fields";
 import { REPLAYED_HEADER } from "../command-receipts";
 import {
   sealWorkspaceAttachmentCapture,
@@ -228,17 +232,27 @@ export function registerWorkspaceWorkloadAndOutputRoutes(
 
       if (!active) captures.set(input.commandId, { digest, work });
 
+      const isPrivateCaptureWorkspace = () => {
+        const ws = state.getWorkspace(handle.data);
+        const exec = state.getWorkspaceExecutionState(handle.data);
+
+        return isPrivateWorkspace({
+          kind: ws?.kind,
+          preparationMode: exec?.preparationMode,
+        });
+      };
+
       try {
         const receipt = await work;
 
         if (replayed) reply.header(REPLAYED_HEADER, "true");
         logger.info(
-          {
+          workspaceSafeLogFields(isPrivateCaptureWorkspace(), {
             commandId: input.commandId,
             side: input.payload.side,
             generation: receipt.generation,
             replayed,
-          },
+          }),
           "workspace-attachment-capture-sealed",
         );
 
@@ -254,7 +268,11 @@ export function registerWorkspaceWorkloadAndOutputRoutes(
               : 409;
 
         logger.warn(
-          { commandId: input.commandId, side: input.payload.side, reason },
+          workspaceSafeLogFields(isPrivateCaptureWorkspace(), {
+            commandId: input.commandId,
+            side: input.payload.side,
+            reason,
+          }),
           "workspace-attachment-capture-refused",
         );
         const receipt = state.getReceipt(input.commandId);
@@ -348,8 +366,17 @@ export function registerWorkspaceWorkloadAndOutputRoutes(
                 ? 400
                 : 409;
 
+        const ws = state.getWorkspace(handle.data);
+        const exec = state.getWorkspaceExecutionState(handle.data);
+
         logger.warn(
-          { commandId: input.commandId, runId: input.runId, reason, status },
+          workspaceSafeLogFields(
+            isPrivateWorkspace({
+              kind: ws?.kind,
+              preparationMode: exec?.preparationMode,
+            }),
+            { commandId: input.commandId, runId: input.runId, reason, status },
+          ),
           "supervisor.output_verification.refused",
         );
 

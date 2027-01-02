@@ -9,11 +9,16 @@ import {
   runUnavailableTo404,
 } from "../workbench-lifecycle/route-utils";
 
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { branchNameSchema } from "@/lib/git-ref-names";
+import { isJsonBodyTooLargeError, readBoundedJson } from "@/lib/http/bounded-json";
 import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
 import { promoteRun } from "@/lib/runs/promote";
+import { existingBranchUpdateConfirmationSchema } from "@/lib/workbench-git/branch-continuation";
 import {
   authorizeProjectScratchRun,
   unavailableScratchRun,
@@ -29,6 +34,7 @@ const promoteBodySchema = z
     mode: z.enum(["local_merge", "rebase_merge", "pull_request"]).optional(),
     deliveryPolicyOverride: deliveryPolicyOverrideSchema.optional(),
     targetBranch: z.string().min(1).max(255).optional(),
+    freshBranchName: branchNameSchema.optional(),
     reviewedTargetCommit: z.string().min(7).max(64).optional(),
     reviewedSource: z
       .strictObject({
@@ -40,6 +46,10 @@ const promoteBodySchema = z
     // ADR-141: opt-in one-click chaining for a resolver-backed
     // ai_rebase_merge conflict (default OFF → two-step).
     autoFinalize: z.boolean().optional(),
+    // ADR-257 (P9 / T45-T47): explicit fresh confirmation for updating a
+    // verified predecessor's existing remote branch and/or original open PR.
+    confirmExistingBranchUpdate:
+      existingBranchUpdateConfirmationSchema.optional(),
   })
   .strict();
 
@@ -66,18 +76,16 @@ function httpStatusForCode(code: string): number {
   }
 }
 
-function errorResponse(err: unknown, runId: string): NextResponse {
+function errorResponse(err: unknown): NextResponse {
   const unavailable = runUnavailableTo404(err);
 
   if (unavailable) return unavailable;
   if (isMaisterError(err)) {
     return NextResponse.json(maisterErrorBody(err), {
-      status: httpStatusForCode(err.code),
+      status: isJsonBodyTooLargeError(err) ? 413 : httpStatusForCode(err.code),
     });
   }
-  const message = err instanceof Error ? err.message : String(err);
-
-  log.error({ runId, err: message }, "POST /api/runs/[runId]/promote");
+  log.error(queryErrorDiagnostics(err), "POST /api/runs/[runId]/promote");
 
   return NextResponse.json(
     { code: "CRASH", message: "internal error" },
@@ -93,6 +101,7 @@ export async function POST(
 
   try {
     const sessionUser = await requireActiveSession();
+    assertInteractiveLaunchOrigin(req);
     const auth = await authorizeProjectScratchRun(
       getDb(),
       runId,
@@ -110,20 +119,21 @@ export async function POST(
     let body: PromoteBody;
 
     try {
-      body = promoteBodySchema.parse(await req.json());
+      body = promoteBodySchema.parse(
+        await readBoundedJson(req, 16 * 1024, undefined, { requireContentType: false }),
+      );
     } catch (err) {
+      if (isMaisterError(err)) throw err;
       return errorResponse(
-        new MaisterError(
-          "CONFIG",
-          `invalid POST body: ${(err as Error).message}`,
-        ),
-        runId,
+        new MaisterError("CONFIG", "Invalid promote request"),
       );
     }
 
     const result = await promoteRun(runId, body, {
       sessionUser,
       authorize: async (projectId: string) => {
+        if (projectId !== auth.projectId) throw unavailableScratchRun();
+        await requireProjectAction(projectId, "promoteRun");
         if (body.reviewedSource)
           await requireProjectAction(projectId, "readRepoFiles");
       },
@@ -131,6 +141,6 @@ export async function POST(
 
     return NextResponse.json(result);
   } catch (err) {
-    return errorResponse(err, runId);
+    return errorResponse(err);
   }
 }

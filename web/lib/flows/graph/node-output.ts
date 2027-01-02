@@ -124,12 +124,13 @@ export async function readSealedCliOutput(
 // Last PROPERLY-FENCED ```json maister:output block in the (1 MiB-capped)
 // stdout capture. An unterminated block — including one whose closing fence
 // was pushed past the capture cap — is not a block (spec: treated as absent).
-export function extractSentinelBlock(
+export function extractSentinelBlockWithCount(
   stdout: string,
   maxBytes: number,
-): RawNodeOutputPayload {
+): Readonly<{ payload: RawNodeOutputPayload; blockCount: number }> {
   const lines = stdout.split("\n");
   let last: string | null = null;
+  let blockCount = 0;
   let i = 0;
 
   while (i < lines.length) {
@@ -151,12 +152,23 @@ export function extractSentinelBlock(
     if (close === -1) break;
 
     last = lines.slice(i + 1, close).join("\n");
+    blockCount += 1;
     i = close + 1;
   }
 
-  if (last === null) return { kind: "absent" };
+  if (last === null) return { payload: { kind: "absent" }, blockCount: 0 };
 
-  return parsePayload(last, maxBytes, "maister:output block");
+  return {
+    payload: parsePayload(last, maxBytes, "maister:output block"),
+    blockCount,
+  };
+}
+
+export function extractSentinelBlock(
+  stdout: string,
+  maxBytes: number,
+): RawNodeOutputPayload {
+  return extractSentinelBlockWithCount(stdout, maxBytes).payload;
 }
 
 const ABSENT_REASON: Record<NodeOutputTransport, string> = {

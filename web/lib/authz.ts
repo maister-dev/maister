@@ -505,7 +505,7 @@ async function requireProjectRoleForActiveUser(
   if (!granted) {
     throw new MaisterError(
       "UNAUTHORIZED",
-      `Requires project role ${min} for ${projectId}`,
+      `Requires project role ${min}`,
     );
   }
 

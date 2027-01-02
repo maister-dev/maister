@@ -13,6 +13,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
 import { readQualifiedIsolationCapability } from "./capability-evidence";
+import { readConversationAdmission } from "./conversation-isolation";
 import { createIntentError, readCreateIntent } from "./create-intent-contract";
 import { readRetainedIsolationDemand } from "./operation-demand";
 import {
@@ -83,7 +84,11 @@ export async function readOfflineAdmission(
 ): Promise<OfflineAdmission | null> {
   const demand = await readRetainedIsolationDemand(db, assignment.runId);
 
-  if (!requiresIsolation(demand.isolation)) return null;
+  if (!requiresIsolation(demand.isolation)) {
+    if (options?.owner?.variant === "project_agent_conversation")
+      isolationCreateUnavailable();
+    return null;
+  }
   if (!demand.isolation || demand.isolation.slots.length !== 1)
     isolationCreateUnavailable();
   const [slot] = demand.isolation.slots;
@@ -95,6 +100,7 @@ export async function readOfflineAdmission(
       companyId: runs.companyId,
       companyExecutionSnapshot: runs.companyExecutionSnapshot,
       agentId: runs.agentId,
+      agentConversationId: runs.agentConversationId,
       agentKind: runs.agentKind,
       agentWorkspace: runs.agentWorkspace,
       baseline: runs.operationalIntegrityBaseline,
@@ -122,6 +128,24 @@ export async function readOfflineAdmission(
     isolationCreateUnavailable();
   if (demand.isolation.workspace && run.kind !== "flow")
     isolationCreateUnavailable();
+  if (run.agentConversationId != null) {
+    if (
+      run.kind !== "agent" ||
+      run.agentKind !== "code_delivery" ||
+      run.agentWorkspace !== "none" ||
+      !run.projectId ||
+      !run.agentId ||
+      run.companyId !== null
+    )
+      isolationCreateUnavailable();
+    return readConversationAdmission(
+      db,
+      assignment,
+      run.agentConversationId,
+      slot,
+      options,
+    );
+  }
   const operational =
     run.kind === "agent" && run.agentKind === "operational"
       ? run.agentWorkspace
@@ -623,7 +647,7 @@ export async function assertCurrentSessionIsolation(
   });
   const protection = request.isolationIntent;
 
-  if (!admission && !protection) return;
+  if (!admission && !protection && request.purpose === undefined) return;
   if (
     !admission ||
     !protection ||

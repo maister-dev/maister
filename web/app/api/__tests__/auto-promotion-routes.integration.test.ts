@@ -14,6 +14,7 @@ import {
   vi,
 } from "vitest";
 
+import { insertActivePrincipal } from "@/test-support/active-principal";
 import * as fullSchema from "@/lib/db/schema";
 import {
   testPlatformRunnerRow,
@@ -41,7 +42,7 @@ vi.mock("@/lib/db/client", async (orig) => ({
 vi.mock("@/lib/authz", async (orig) => ({
   ...(await orig<typeof import("@/lib/authz")>()),
   requireActiveSession: mocks.requireActiveSession,
-  requireProjectAction: async () => ({ user: { id: "u1" }, role: "owner" }),
+  requireProjectAction: async () => ({ user: { id: userId }, role: "owner" }),
 }));
 vi.mock("@/lib/worktree", async (orig) => ({
   ...(await orig<typeof import("@/lib/worktree")>()),
@@ -103,8 +104,9 @@ beforeEach(async () => {
     },
   ]);
   mocks.assertEvidenceReady.mockResolvedValue({ ready: true });
+  userId = (await insertActivePrincipal(db, { role: "admin" })).id;
   mocks.requireActiveSession.mockResolvedValue({
-    id: "u1",
+    id: userId,
     role: "admin",
     accountStatus: "active",
     mustChangePassword: false,
@@ -112,13 +114,9 @@ beforeEach(async () => {
 
   projectId = randomUUID();
   slug = `p-${projectId.slice(0, 8)}`;
-  userId = randomUUID();
   runnerId = randomUUID();
   flowId = randomUUID();
 
-  await db
-    .insert(schema.users)
-    .values({ id: userId, email: `u-${userId.slice(0, 8)}@t.test` });
   await db.insert(projects).values({
     id: projectId,
     slug,
@@ -255,7 +253,7 @@ describe("PUT/DELETE promotion-hold", () => {
     const runId = await seedRun();
 
     const put = await holdRoute.PUT(
-      new NextRequest("http://x", {
+      new NextRequest("http://x", { headers: { origin: new URL(process.env.AUTH_URL || "http://x").origin },
         method: "PUT",
         body: JSON.stringify({ reason: "wait" }),
       }),
@@ -269,7 +267,7 @@ describe("PUT/DELETE promotion-hold", () => {
     });
 
     const del = await holdRoute.DELETE(
-      new NextRequest("http://x", { method: "DELETE" }),
+      new NextRequest("http://x", { headers: { origin: new URL(process.env.AUTH_URL || "http://x").origin }, method: "DELETE" }),
       {
         params: Promise.resolve({ runId }),
       },
@@ -279,9 +277,28 @@ describe("PUT/DELETE promotion-hold", () => {
     expect(await runHold(runId)).toBeNull();
   });
 
+  it.each([
+    ["{", 422],
+    [" ".repeat(4096) + "{}", 413],
+  ] as const)("rejects an invalid hold request without setting a hold (case %#)", async (body, status) => {
+    const runId = await seedRun();
+    const origin = new URL(process.env.AUTH_URL || "http://x").origin;
+    const response = await holdRoute.PUT(
+      new NextRequest("http://x", {
+        headers: { origin, "content-type": "application/json" },
+        method: "PUT",
+        body,
+      }),
+      { params: Promise.resolve({ runId }) },
+    );
+
+    expect(response.status).toBe(status);
+    expect(await runHold(runId)).toBeNull();
+  });
+
   it("PUT on an unknown run → 404 run_unavailable", async () => {
     const res = await holdRoute.PUT(
-      new NextRequest("http://x", { method: "PUT", body: "{}" }),
+      new NextRequest("http://x", { headers: { origin: new URL(process.env.AUTH_URL || "http://x").origin }, method: "PUT", body: "{}" }),
       { params: Promise.resolve({ runId: randomUUID() }) },
     );
 
@@ -292,6 +309,31 @@ describe("PUT/DELETE promotion-hold", () => {
     });
   });
 
+  it("enforces same-origin CSRF check on PUT and DELETE before run lookup (403 on unknown run)", async () => {
+    for (const badOrigin of [null, "https://evil.example"]) {
+      const headers: Record<string, string> =
+        badOrigin === null ? {} : { origin: badOrigin };
+      const putRes = await holdRoute.PUT(
+        new NextRequest("http://x", {
+          method: "PUT",
+          headers,
+          body: "{}",
+        }),
+        { params: Promise.resolve({ runId: randomUUID() }) },
+      );
+      const delRes = await holdRoute.DELETE(
+        new NextRequest("http://x", {
+          method: "DELETE",
+          headers,
+        }),
+        { params: Promise.resolve({ runId: randomUUID() }) },
+      );
+
+      expect(putRes.status).toBe(403);
+      expect(delRes.status).toBe(403);
+    }
+  });
+
   it("unauthenticated PUT with an invalid body → 401, never 422 (auth precedes body parse)", async () => {
     const runId = await seedRun();
 
@@ -300,7 +342,7 @@ describe("PUT/DELETE promotion-hold", () => {
     );
 
     const res = await holdRoute.PUT(
-      new NextRequest("http://x", {
+      new NextRequest("http://x", { headers: { origin: new URL(process.env.AUTH_URL || "http://x").origin },
         method: "PUT",
         body: JSON.stringify({ reason: 123 }),
       }),

@@ -223,6 +223,7 @@ async function cutViaDialog(
 test.describe.configure({ mode: "serial" });
 
 test("install → fork → edit → cut → evaluation batch shows fork-vs-upstream provenance", async ({
+  baseURL,
   page,
 }) => {
   test.setTimeout(300_000);
@@ -335,6 +336,7 @@ test("install → fork → edit → cut → evaluation batch shows fork-vs-upstr
   const task = await page.request.post(
     `/api/projects/${fx.projectSlug}/tasks`,
     {
+      headers: { Origin: new URL(baseURL!).origin },
       data: {
         title: `Forked-package loop ${RUN_TAG}`,
         prompt: "Compare upstream vs fork cut.",

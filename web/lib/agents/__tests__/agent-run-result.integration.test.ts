@@ -24,6 +24,8 @@ import {
 } from "vitest";
 
 import * as fullSchema from "@/lib/db/schema";
+import { verifyAgentTaskNonArtifactEvidenceForViewer } from "@/lib/run-results/agent-task-evidence";
+import { contentDigest } from "@/lib/evaluations/digest";
 import { applyCreateAck } from "@/lib/execution-host/create-ack";
 import { assertPackageOperationalContracts } from "@/lib/agents/package-contract";
 import { parseAgentDefinition } from "@/lib/agents/definition";
@@ -37,6 +39,7 @@ import { projectNativeFindings } from "@/lib/run-results/findings-projection";
 import { buildEnvelope } from "@/lib/execution-host/ledger";
 import { projectCanonicalSessionLifecycle } from "@/lib/execution-host/events/lifecycle-projector";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { seedActiveUser } from "@/test-support/librarian-seed";
 import {
   fakeAgentExecution,
   fakeExecutionHosts,
@@ -51,9 +54,14 @@ import {
   captureOperationalGeneration,
 } from "@/lib/agents/operational-integrity";
 import {
+  seedBoundPrimaryAgentRun,
+  withTaskLaunchTransaction,
+} from "@/test-support/primary-task-launch";
+import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 
 const schema = fullSchema as unknown as Record<string, any>;
 
@@ -1120,4 +1128,579 @@ describe("W4 — death before the finalize transaction", () => {
     expect(await getResults(runId)).toHaveLength(0);
     expect(await getStatus(runId)).toBe("Running");
   }, 60_000);
+});
+
+describe("standalone agent_task result contract (T08 / DAD-01)", () => {
+  async function seedPrimaryTaskAgentRun(args?: {
+    workspace?: "worktree" | "none";
+    withArtifact?: { id: string; hash: string };
+  }): Promise<{
+    runId: string;
+    taskId: string;
+    linkId: string;
+    intentId: string;
+    agentId: string;
+    userId: string;
+    contract: RunResultContract;
+  }> {
+    const { buildAgentTaskContract } = await import(
+      "@/lib/run-results/agent-task-schema"
+    );
+    const { createHash } = await import("node:crypto");
+    const contract = buildAgentTaskContract();
+    const agentId = `team-${randomUUID().slice(0, 8)}:developer`;
+    const linkId = randomUUID();
+    const taskId = randomUUID();
+    const intentId = randomUUID();
+    const runId = randomUUID();
+    const userId = await seedActiveUser(testDatabase.db);
+    const baseCommit = "a".repeat(40);
+    const defSha = "b".repeat(64);
+    const digest = createHash("sha256").update(runId).digest("hex");
+    const workspace = args?.workspace ?? "worktree";
+    const taskNumber = Math.floor(Math.random() * 1_000_000) + 10;
+
+    await pool.query(
+      `INSERT INTO "agents" ("id", "package_name", "version_label", "origin", "name", "description", "workspace", "kind", "mode", "triggers", "risk_tier", "source_path", "enabled")
+       VALUES ($1, $2, 'v1.0.0', 'git', 'Developer', 'Task dev', $3, 'code_delivery', 'session', '["manual"]'::jsonb, 'workspace_write', '/tmp/dev.md', true)`,
+      [agentId, agentId.split(":")[0], workspace],
+    );
+    await pool.query(
+      `INSERT INTO "agent_project_links" ("id", "project_id", "agent_id", "enabled", "task_participation", "link_revision")
+       VALUES ($1, $2, $3, true, 'manual', 1)`,
+      [linkId, projectId, agentId],
+    );
+    await insertAssignedTask(db, {
+      id: taskId,
+      projectId,
+      number: taskNumber,
+      title: "Implement feature",
+      prompt: "Build it cleanly",
+      status: "InFlight",
+      revision: 1,
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
+
+    const witness = {
+      version: 1,
+      role: "primary",
+      targetKind: "agent",
+      flowId: null,
+      attachmentId: linkId,
+      targetRevision: 1,
+      inputRevision: 1,
+      attachmentDigest: digest,
+      resultContractSha256: contract.sha256,
+      predecessorRunId: null,
+    };
+
+    const settingsSnapshot = {
+      version: 2,
+      kind: "agent",
+      flowId: null,
+      flowRefId: null,
+      flowRevisionId: null,
+      packageInstallId: "pkg-1",
+      agentId,
+      definitionSha256: defSha,
+      workspace,
+      baseBranch: "main",
+      baseCommit: workspace === "worktree" ? baseCommit : null,
+      targetBranch: "main",
+      promotionMode: "local_merge",
+      capabilityResolutionDigest: digest,
+      resolvedCapabilitySet: null,
+      taskSettingsDigest: digest,
+      resolutionToken: digest,
+      sessions: [
+        {
+          sessionName: "default",
+          runnerId,
+          runnerSnapshot: {
+            id: runnerId,
+            adapter: "claude",
+            capabilityAgent: "claude",
+            model: "sonnet",
+          },
+          runnerConfigDigest: digest,
+        },
+      ],
+      autoPromote: false,
+      executionPolicy: { preset: "supervised" },
+      deliveryPolicy: {
+        strategy: "local_merge",
+        push: "never",
+        trigger: "manual",
+      },
+    };
+    const inputSnapshot = {
+      version: 2,
+      projectId,
+      taskId,
+      number: taskNumber,
+      title: "Implement feature",
+      prompt: "Build it cleanly",
+      statementRevision: 1,
+      sourceVersion: 1,
+      target: "main",
+      deliveryTarget: "main",
+      clarifications: [],
+    };
+    const preparationIdentity = {
+      version: 2,
+      kind: "agent",
+      runId,
+      taskAttemptNumber: 1,
+      workspace,
+      branch: workspace === "worktree" ? `maister/${runId}` : null,
+      parentRepoPath: workspace === "worktree" ? `/repos/${projectId}` : null,
+      worktreePath: `/tmp/wt-${runId}`,
+      runtimePath: `/tmp/rt-${runId}`,
+      resourceId: digest,
+      incarnationId: randomUUID(),
+      baseCommit: workspace === "worktree" ? baseCommit : null,
+      inputDigest: digest,
+      settingsDigest: digest,
+    };
+
+    await withTaskLaunchTransaction(pool, async (client) => {
+      await seedBoundPrimaryAgentRun(client, {
+        intentId, userId, requestKey: `rk-${runId}`, taskRevision: 1, digest,
+        inputSnapshot, settingsSnapshot, witness, preparationIdentity,
+        packageName: agentId.split(":")[0], contract,
+      });
+      await client.query(
+        `UPDATE "runs" SET "status" = 'Running' WHERE "id" = $1`,
+        [runId],
+      );
+      await client.query(
+        `INSERT INTO "run_sessions" ("id", "run_id", "session_name", "runner_snapshot", "runner_id")
+         VALUES ($1, $2, 'default', '{"capabilityAgent":"claude"}'::jsonb, $3)`,
+        [randomUUID(), runId, runnerId],
+      );
+      if (args?.withArtifact) {
+        await client.query(
+          `INSERT INTO "artifact_instances" (
+             "id", "run_id", "kind", "producer", "locator", "hash", "validity"
+           ) VALUES ($1, $2, 'test_report', 'runner', '{"kind":"file","path":"report.json"}'::jsonb, $3, 'current')`,
+          [args.withArtifact.id, runId, args.withArtifact.hash],
+        );
+      }
+    });
+
+    return { runId, taskId, linkId, intentId, contract, agentId, userId };
+  }
+
+  it("IT-DAD-01 pins agent_task contract, appends instructions across initial and resumed turns, validates retained artifacts atomically, and enforces complete/partial/blocked/invalid outcomes", async () => {
+    const {
+      AGENT_TASK_CONTRACT_SHA256,
+      buildAgentTaskContract,
+      isAgentTaskResultCompletable,
+      parseAgentTaskResult,
+    } = await import("@/lib/run-results/agent-task-schema");
+    const { agentTaskCompletionPrompt } = await import(
+      "@/lib/agents/launch-contract"
+    );
+    const { admitAgentGenerationTurn } = await import(
+      "@/lib/agents/generation-turn"
+    );
+    const { mintAssignment } = await import(
+      "@/lib/execution-host/assignments"
+    );
+
+    const contract = buildAgentTaskContract();
+
+    expect(contract).toMatchObject({
+      kind: "agent_task",
+      schemaVersion: 1,
+      required: true,
+      sha256: AGENT_TASK_CONTRACT_SHA256,
+      schemaRef: `maister:agent_task@${AGENT_TASK_CONTRACT_SHA256}`,
+    });
+
+    // 1. Prompt appendix is appended idempotently on initial and resumed turns.
+    const initialPrompt = agentTaskCompletionPrompt(
+      { agentKind: "code_delivery", resultContract: contract },
+      "Implement the endpoint",
+    );
+
+    expect(initialPrompt).toContain("maister:output");
+    expect(initialPrompt).toContain("reportedChecks");
+    expect(initialPrompt).toContain("observedChecks");
+    expect(
+      agentTaskCompletionPrompt(
+        { agentKind: "code_delivery", resultContract: contract },
+        initialPrompt,
+      ),
+    ).toBe(initialPrompt);
+
+    // 1b. Resumed generation turn also receives the agent_task completion appendix.
+    const resumeRun = await seedPrimaryTaskAgentRun();
+    const { host } = await fakeExecutionHosts(db);
+    const resumeTurn = await db.transaction(async (tx) => {
+      const assignment = await mintAssignment(tx, {
+        runId: resumeRun.runId,
+        hostId: host.id,
+        reason: "resume",
+      });
+
+      return admitAgentGenerationTurn(tx, {
+        runId: resumeRun.runId,
+        assignmentId: assignment.id,
+        variant: "resume",
+        prompt: "Continue after human reply and finalize.",
+      });
+    });
+
+    expect(resumeTurn.prompt).toContain("maister:output");
+    expect(resumeTurn.prompt).toContain(contract.promptAppendix);
+
+    // 2. Valid complete output with verified retained artifact lands in Review and is completable.
+    const artifactId = randomUUID();
+    const artifactHash = "c".repeat(64);
+    const completeRun = await seedPrimaryTaskAgentRun({
+      withArtifact: { id: artifactId, hash: artifactHash },
+    });
+    const packageName = completeRun.agentId.split(":")[0];
+
+    await db.insert(fullSchema.packageInstalls).values({
+      id: "pkg-1",
+      name: packageName,
+      versionLabel: "v1.0.0",
+      sourceUrl: "file:///tmp/dev",
+      resolvedRevision: "a".repeat(40),
+      manifest: { schemaVersion: 1, name: packageName },
+      manifestDigest: "b".repeat(64),
+      installedPath: "/tmp/dev",
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    });
+    await db.insert(fullSchema.projectPackageAttachments).values({
+      id: randomUUID(),
+      projectId,
+      packageName,
+      packageInstallId: "pkg-1",
+    });
+    const sourceId = randomUUID();
+    const value = { summary: "Reviewed design" };
+    const restrictions = [{ kind: "project_context" as const, projectId }];
+
+    await db.insert(fullSchema.runs).values({
+      id: sourceId,
+      projectId,
+      runKind: "flow",
+      status: "Done",
+      flowVersion: "1.0.0",
+      knowledgeAccess: { schemaVersion: 1, state: "complete", generation: 1, restrictions },
+    });
+    await db.insert(fullSchema.runResults).values({
+      id: randomUUID(),
+      runId: sourceId,
+      revision: 1,
+      validity: "valid",
+      schemaRef: "design@abcdef123456:result",
+      schemaSha256: "c".repeat(64),
+      schemaVersion: 1,
+      producerKind: "flow_node",
+      producerRef: "design",
+      value,
+      valueBytes: Buffer.byteLength(JSON.stringify(value)),
+      engineVersion: "3.19.0",
+    });
+
+    const completePayload = {
+      schemaVersion: 1,
+      outcome: "complete",
+      summary: "Implemented the endpoint and added tests.",
+      work: {
+        summary: "Added route handler and integration coverage.",
+        changedPaths: ["web/app/api/example/route.ts"],
+      },
+      verification: {
+        reportedChecks: [
+          {
+            name: "unit tests",
+            status: "passed",
+            command: "pnpm test:unit",
+          },
+        ],
+        observedChecks: [],
+      },
+      limitations: [],
+      evidenceReferences: [
+        { kind: "artifact", artifactId, sha256: artifactHash },
+        { kind: "result", id: sourceId, revision: 1, sha256: contentDigest(value) },
+      ],
+    };
+
+    const withObservation = {
+      ...completePayload,
+      verification: {
+        ...completePayload.verification,
+        observedChecks: [{ verificationId: artifactId }],
+      },
+    };
+
+    await consumeAgentSession({
+      db,
+      execution: await scriptedApi(completeRun.runId, [
+        chunk(`Finished work.\n${OPEN}\n${JSON.stringify(withObservation)}\n${CLOSE}\n`),
+        exited(0),
+      ]),
+      runId: completeRun.runId,
+      sessionId: "sup-1",
+    });
+
+    expect(await getStatus(completeRun.runId)).toBe("Review");
+    const completeResults = await getResults(completeRun.runId);
+
+    expect(completeResults).toHaveLength(1);
+    expect(completeResults[0]).toMatchObject({
+      revision: 1,
+      validity: "valid",
+      producerKind: "agent_session",
+      producerRef: "session:default",
+      schemaRef: contract.schemaRef,
+      schemaSha256: contract.sha256,
+      schemaVersion: 1,
+    });
+    expect(parseAgentTaskResult(completeResults[0].value)?.outcome).toBe(
+      "complete",
+    );
+    expect(isAgentTaskResultCompletable(completeResults[0].value)).toBe(true);
+    const [published] = await db
+      .select({ capture: fullSchema.runs.knowledgeAccess })
+      .from(fullSchema.runs)
+      .where(eq(fullSchema.runs.id, completeRun.runId));
+
+    expect(published.capture?.restrictions).toEqual(restrictions);
+    const memberId = randomUUID();
+    const verifyViewer = () => db.transaction((tx) =>
+      verifyAgentTaskNonArtifactEvidenceForViewer(tx, {
+        projectId,
+        viewerUserId: completeRun.userId,
+        runId: completeRun.runId,
+        resultValue: completeResults[0].value,
+      }),
+    );
+
+    await db.insert(fullSchema.projectMembers).values({
+      id: memberId, projectId, userId: completeRun.userId, role: "member",
+    });
+    await expect(verifyViewer()).resolves.toBeUndefined();
+    await db.update(fullSchema.projectMembers)
+      .set({ role: "viewer" })
+      .where(eq(fullSchema.projectMembers.id, memberId));
+    await expect(verifyViewer()).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "evidence_changed" },
+    });
+
+    // 3. Valid partial and blocked outcomes stay readable in Review but are non-completable.
+    for (const nonComplete of [
+      {
+        schemaVersion: 1,
+        outcome: "partial",
+        summary: "Implemented parser; formatter pending.",
+        work: { summary: "Updated parser module." },
+        verification: { reportedChecks: [] },
+        limitations: ["Formatter changes remain uncommitted."],
+      },
+      {
+        schemaVersion: 1,
+        outcome: "blocked",
+        summary: "Blocked on API naming confirmation.",
+        work: { summary: "Prepared draft changes in worktree." },
+        verification: { reportedChecks: [] },
+        limitations: ["Needs human confirmation before merge."],
+        outstandingIssues: [
+          {
+            severity: "blocker",
+            summary: "Confirm public query parameter name.",
+            nextAction: "Reply with preferred parameter name and rerun.",
+          },
+        ],
+      },
+    ]) {
+      const seeded = await seedPrimaryTaskAgentRun();
+
+      await consumeAgentSession({
+        db,
+        execution: await scriptedApi(seeded.runId, [
+          chunk(`${OPEN}\n${JSON.stringify(nonComplete)}\n${CLOSE}\n`),
+          exited(0),
+        ]),
+        runId: seeded.runId,
+        sessionId: "sup-1",
+      });
+
+      expect(await getStatus(seeded.runId)).toBe("Review");
+      const rows = await getResults(seeded.runId);
+
+      expect(rows).toHaveLength(1);
+      expect(rows[0].validity).toBe("valid");
+      expect(isAgentTaskResultCompletable(rows[0].value)).toBe(false);
+    }
+
+    // 4. Negative controls: missing, malformed, ambiguous (2 blocks), schema mismatch (blocked without next action/limitations), and invalid/mismatched artifact reference all fail explicitly.
+    const ambiguousArtifactId = randomUUID();
+    const negativeCases: Array<{
+      name: string;
+      text: string;
+      expectedReason: string;
+      withArtifact?: { id: string; hash: string };
+    }> = [
+      {
+        name: "missing output block",
+        text: "All done! Tests passed.",
+        expectedReason: "result_missing",
+      },
+      {
+        name: "malformed JSON",
+        text: `${OPEN}\n{"schemaVersion":1, broken\n${CLOSE}\n`,
+        expectedReason: "malformed_json",
+      },
+      {
+        name: "ambiguous multiple output blocks",
+        text: `${OPEN}\n${JSON.stringify({
+          ...completePayload,
+          evidenceReferences: [
+            { kind: "artifact", artifactId: ambiguousArtifactId, sha256: artifactHash },
+          ],
+        })}\n${CLOSE}\nWait, actually:\n${OPEN}\n${JSON.stringify({
+          ...completePayload,
+          summary: "Second block",
+          evidenceReferences: [
+            { kind: "artifact", artifactId: ambiguousArtifactId, sha256: artifactHash },
+          ],
+        })}\n${CLOSE}\n`,
+        expectedReason: "malformed_json",
+        withArtifact: { id: ambiguousArtifactId, hash: artifactHash },
+      },
+      {
+        name: "blocked outcome without explanation or next action",
+        text: `${OPEN}\n${JSON.stringify({
+          schemaVersion: 1,
+          outcome: "blocked",
+          summary: "Blocked.",
+          work: { summary: "No details." },
+          verification: { reportedChecks: [] },
+          limitations: [],
+        })}\n${CLOSE}\n`,
+        expectedReason: "schema_mismatch",
+      },
+      {
+        name: "a real report id does not establish a passing test outcome",
+        text: `${OPEN}\n${JSON.stringify({
+          ...completePayload,
+          verification: {
+            reportedChecks: [],
+            observedChecks: [{ verificationId: "report-verdict", status: "passed" }],
+          },
+          evidenceReferences: [],
+        })}\n${CLOSE}\n`,
+        expectedReason: "reference_invalid",
+        withArtifact: { id: "report-verdict", hash: artifactHash },
+      },
+      {
+        name: "forged artifact reference",
+        text: `${OPEN}\n${JSON.stringify({
+          ...completePayload,
+          evidenceReferences: [
+            { kind: "artifact", artifactId: randomUUID(), sha256: "d".repeat(64) },
+          ],
+        })}\n${CLOSE}\n`,
+        expectedReason: "reference_invalid",
+      },
+      {
+        name: "mismatched retained artifact hash",
+        text: `${OPEN}\n${JSON.stringify({
+          ...completePayload,
+          evidenceReferences: [
+            { kind: "artifact", artifactId: "art-mismatch", sha256: "e".repeat(64) },
+          ],
+        })}\n${CLOSE}\n`,
+        expectedReason: "reference_invalid",
+        withArtifact: { id: "art-mismatch", hash: "1".repeat(64) },
+      },
+    ];
+
+    for (const neg of negativeCases) {
+      const seeded = await seedPrimaryTaskAgentRun({
+        withArtifact: neg.withArtifact,
+      });
+
+      await consumeAgentSession({
+        db,
+        execution: await scriptedApi(seeded.runId, [
+          chunk(neg.text),
+          exited(0),
+        ]),
+        runId: seeded.runId,
+        sessionId: "sup-1",
+      });
+
+      expect(await getStatus(seeded.runId), neg.name).toBe("Failed");
+      const rows = await getResults(seeded.runId);
+
+      expect(rows, neg.name).toHaveLength(1);
+      expect(rows[0], neg.name).toMatchObject({
+        validity: "invalid",
+        invalidReason: neg.expectedReason,
+        value: null,
+        producerKind: "agent_session",
+      });
+    }
+
+    // 5. Oversize and streaming ambiguous output checks (MAISTER_NODE_OUTPUT_MAX_BYTES + SentinelOutput).
+    const { decideAgentResult, decideAgentResultFromOutput } = await import(
+      "@/lib/run-results/agent-result"
+    );
+    const {
+      appendSentinelOutput,
+      emptySentinelOutput,
+      finishSentinelOutputWithCount,
+    } = await import("@/lib/flows/graph/node-output-stream");
+
+    const oversizeDecision = decideAgentResult({
+      contract,
+      finalText: `${OPEN}\n${JSON.stringify({
+        ...completePayload,
+        summary: "x".repeat(500),
+      })}\n${CLOSE}\n`,
+      maxBytes: 256,
+    });
+
+    expect(oversizeDecision).toMatchObject({
+      kind: "invalid",
+      reason: "oversize",
+    });
+
+    let streamState = emptySentinelOutput();
+
+    streamState = appendSentinelOutput(
+      streamState,
+      `${OPEN}\n${JSON.stringify(completePayload)}\n${CLOSE}\n`,
+      65_536,
+    );
+    streamState = appendSentinelOutput(
+      streamState,
+      `${OPEN}\n${JSON.stringify({ ...completePayload, summary: "Second" })}\n${CLOSE}\n`,
+      65_536,
+    );
+    const finishedStream = finishSentinelOutputWithCount(streamState, 65_536);
+    const streamAmbiguous = decideAgentResultFromOutput({
+      contract,
+      output: finishedStream.payload,
+      blockCount: finishedStream.blockCount,
+      maxBytes: 65_536,
+    });
+
+    expect(streamAmbiguous).toMatchObject({
+      kind: "invalid",
+      reason: "malformed_json",
+    });
+  }, 120_000);
 });

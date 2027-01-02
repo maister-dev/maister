@@ -11,7 +11,7 @@ import os from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { and, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, notInArray, or, sql } from "drizzle-orm";
 import pino from "pino";
 
 import {
@@ -62,6 +62,7 @@ import { requiresExplicitNativeFindingsEnablement } from "@/lib/flows/enablement
 import { evaluateMcpReadiness } from "@/lib/mcp/readiness";
 import { loadMcpReadinessContext } from "@/lib/mcp/readiness-host";
 import { assertPackageMemberPaths } from "@/lib/packages/manifest";
+import { recordTaskActivity } from "@/lib/social/activity";
 import { resolvePackageSource } from "@/lib/packages/install";
 import { redactUrl } from "@/lib/repo-source";
 import { assertAttachedQualificationAgentsPolicy } from "@/lib/agents/qualification-policy";
@@ -69,6 +70,11 @@ import { readPackageAgentSources } from "@/lib/agents/package-contract";
 import { registerPackageAgents, resyncAgents } from "@/lib/agents/registry";
 import { registerPackageMethods } from "@/lib/evaluations/methods-registry";
 import { lockPackageRunBlockers } from "@/lib/packages/run-pins";
+import {
+  holdChangedTaskLaunches,
+  lockTaskLaunchRowsByTaskIdsForEdit,
+} from "@/lib/tasks/launch-edit";
+import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 import {
   assertPackageMemberOwnership,
   qualifyLegacyPackageFlows,
@@ -1674,22 +1680,83 @@ async function lockAttachment(
 }
 
 // FIXME(any): the same dual Drizzle peer-dependency seam as attachPackage.
+async function lockMemberEnablementTaskReservations(
+  tx: any,
+  flowIds: string[],
+): Promise<Array<{ id: string; projectId: string }>> {
+  if (flowIds.length === 0) return [];
+  const candidateTasks: Array<{ id: string; projectId: string }> = await tx
+    .select({ id: tasks.id, projectId: tasks.projectId })
+    .from(tasks)
+    .where(inArray(tasks.flowId, flowIds))
+    .orderBy(asc(tasks.id));
+
+  for (const candidate of candidateTasks) {
+    await lockTaskLaunchReservation(tx, candidate.id);
+  }
+
+  return candidateTasks;
+}
+
+// FIXME(any): the same dual Drizzle peer-dependency seam as attachPackage.
 async function deleteMemberEnablements(
   tx: any,
   flowIds: string[],
 ): Promise<void> {
   if (flowIds.length === 0) return;
-  const legacyRuns: { id: string }[] = await tx
+  // Canonical lock order (under projects FOR UPDATE):
+  // lockTaskLaunchReservation (sorted taskIds ASC) -> runs (ORDER BY id) ->
+  // intents/requests (ORDER BY id) -> tasks (ORDER BY id).
+  const candidateTasks = await lockMemberEnablementTaskReservations(
+    tx,
+    flowIds,
+  );
+  const candidateTaskIds = candidateTasks.map((row) => row.id);
+  const flowRunCandidateRows: Array<{ id: string }> = await tx
     .select({ id: runs.id })
     .from(runs)
-    .where(
-      and(
-        inArray(runs.flowId, flowIds),
-        isNull(runs.flowRevisionId),
-        notInArray(runs.status, ["Done", "Failed", "Abandoned"]),
-      ),
-    )
-    .for("update");
+    .where(inArray(runs.flowId, flowIds));
+  const taskRunCandidateRows: Array<{ id: string }> =
+    candidateTaskIds.length > 0
+      ? await tx
+          .select({ id: runs.id })
+          .from(runs)
+          .where(inArray(runs.taskId, candidateTaskIds))
+      : [];
+  const runIdsToLock = [
+    ...new Set([
+      ...flowRunCandidateRows.map((row) => row.id),
+      ...taskRunCandidateRows.map((row) => row.id),
+    ]),
+  ].sort();
+  const lockedRuns: Array<{
+    id: string;
+    flowId: string | null;
+    flowRevisionId: string | null;
+    status: string;
+  }> =
+    runIdsToLock.length > 0
+      ? await tx
+          .select({
+            id: runs.id,
+            flowId: runs.flowId,
+            flowRevisionId: runs.flowRevisionId,
+            status: runs.status,
+          })
+          .from(runs)
+          .where(inArray(runs.id, runIdsToLock))
+          .orderBy(asc(runs.id))
+          .for("update")
+      : [];
+  const flowIdSet = new Set(flowIds);
+  const lockedFlowRuns = lockedRuns.filter(
+    (row) => row.flowId !== null && flowIdSet.has(row.flowId),
+  );
+  const legacyRuns = lockedFlowRuns.filter(
+    (row) =>
+      row.flowRevisionId === null &&
+      !["Done", "Failed", "Abandoned"].includes(row.status),
+  );
 
   if (legacyRuns.length > 0)
     throw new MaisterError(
@@ -1702,17 +1769,131 @@ async function deleteMemberEnablements(
         },
       },
     );
+  const lockedLaunchesByTask =
+    candidateTasks.length > 0
+      ? await lockTaskLaunchRowsByTaskIdsForEdit(tx, candidateTasks)
+      : new Map();
   // runs.flow_id cascades; tasks.flow_id restricts. These are mutable launch
   // associations, distinct from the retained immutable run revision and evidence.
-  await tx
-    .update(runs)
-    .set({ flowId: null })
-    .where(inArray(runs.flowId, flowIds));
-  await tx
-    .update(tasks)
-    .set({ flowId: null })
-    .where(inArray(tasks.flowId, flowIds));
+  if (lockedFlowRuns.length > 0) {
+    await tx
+      .update(runs)
+      .set({ flowId: null })
+      .where(
+        inArray(
+          runs.id,
+          lockedFlowRuns.map((row) => row.id),
+        ),
+      );
+  }
+  const affectedTasks: Array<{
+    id: string;
+    projectId: string;
+    flowId: string | null;
+    targetRevision: number;
+  }> =
+    candidateTaskIds.length > 0
+      ? await tx
+          .select({
+            id: tasks.id,
+            projectId: tasks.projectId,
+            flowId: tasks.flowId,
+            targetRevision: tasks.targetRevision,
+          })
+          .from(tasks)
+          .where(
+            and(
+              inArray(tasks.id, candidateTaskIds),
+              inArray(tasks.flowId, flowIds),
+            ),
+          )
+          .orderBy(asc(tasks.id))
+          .for("update")
+      : [];
+  if (affectedTasks.length > 0) {
+    await tx
+      .update(tasks)
+      .set({
+        flowId: null,
+        targetRevision: sql`${tasks.targetRevision} + 1`,
+        targetSource: "explicit",
+        launchMode: null,
+        launchArmedAt: null,
+        queueClaimedAt: null,
+        triageStatus: sql`CASE WHEN ${tasks.triageStatus} = 'triaged' THEN NULL ELSE ${tasks.triageStatus} END`,
+        revision: sql`${tasks.revision} + 1`,
+        updatedAt: new Date(),
+      })
+      .where(
+        inArray(
+          tasks.id,
+          affectedTasks.map((row) => row.id),
+        ),
+      );
+    for (const affected of affectedTasks) {
+      const previousTargetRevision = Number(affected.targetRevision ?? 0);
+      const nextTargetRevision = previousTargetRevision + 1;
+
+      await recordTaskActivity(tx, {
+        taskId: affected.id,
+        projectId: affected.projectId,
+        actor: { type: "system", id: null },
+        eventKind: "execution_target_changed",
+        payload: {
+          previousTarget: affected.flowId
+            ? { kind: "flow", flowId: affected.flowId }
+            : { kind: "unassigned" },
+          nextTarget: { kind: "unassigned" },
+          previousTargetRevision,
+          nextTargetRevision,
+          reason: "package_detached",
+        },
+      });
+      const lockedLaunches = lockedLaunchesByTask.get(affected.id);
+
+      if (lockedLaunches) {
+        await holdChangedTaskLaunches(
+          tx,
+          affected.projectId,
+          affected.id,
+          lockedLaunches,
+          { targetChanged: true },
+        );
+      }
+    }
+  }
   await tx.delete(flows).where(inArray(flows.id, flowIds));
+}
+
+async function assertPackageMembersRemovable(
+  tx: Tx,
+  projectId: string,
+  attachmentId: string,
+  packageName: string,
+  memberFlows: readonly { id: string; enabledRevisionId: string | null }[],
+): Promise<void> {
+  const flowIds = memberFlows.map(({ id }) => id);
+  const revisionIds: string[] = memberFlows
+    .map((flow) => flow.enabledRevisionId)
+    .filter((id: string | null): id is string => id !== null);
+  const blockers = await lockPackageRunBlockers(
+    tx,
+    projectId,
+    flowIds,
+    revisionIds,
+  );
+
+  if (blockers.length > 0) {
+    log.warn(
+      { projectId, attachmentId, blockers },
+      "[FIX:package-run-pins] member removal blocked",
+    );
+    throw new MaisterError(
+      "PRECONDITION",
+      `package "${packageName}" is pinned by ${blockers.map((blocker) => `${blocker.runId} (${blocker.status}: ${blocker.reasons.join(", ")})`).join("; ")}; stop live execution, finish archival or resolve recovery before removing this package member`,
+      { details: { reason: "package_run_pinned", blockers } },
+    );
+  }
 }
 
 // Detach: refused while a member still needs its attachment; one
@@ -1763,29 +1944,8 @@ export async function detachPackage(opts: {
     const flowIds: string[] = memberFlows.map(
       (flow: { id: string }) => flow.id,
     );
-    const revisionIds: string[] = memberFlows
-      .map(
-        (flow: { enabledRevisionId: string | null }) => flow.enabledRevisionId,
-      )
-      .filter((id: string | null): id is string => id !== null);
-    const blockers = await lockPackageRunBlockers(
-      tx,
-      opts.projectId,
-      flowIds,
-      revisionIds,
-    );
-
-    if (blockers.length > 0) {
-      log.warn(
-        { projectId: opts.projectId, attachmentId: att.id, blockers },
-        "[FIX:package-run-pins] package detach blocked",
-      );
-      throw new MaisterError(
-        "PRECONDITION",
-        `package "${att.packageName}" is pinned by ${blockers.map((blocker) => `${blocker.runId} (${blocker.status}: ${blocker.reasons.join(", ")})`).join("; ")}; stop live execution, finish archival or resolve recovery before detaching`,
-        { details: { reason: "package_run_pinned", blockers } },
-      );
-    }
+    await lockMemberEnablementTaskReservations(tx, flowIds);
+    await assertPackageMembersRemovable(tx, opts.projectId, att.id, att.packageName, memberFlows);
     await removePackageDeclaration(tx, att.id);
     if (install) await deleteIngestionRecords(tx, opts.projectId, install);
     await tx
@@ -2030,7 +2190,7 @@ export async function workerUpgradeAttachment(
 
     // Removed members lose enablement, never their pinned run history.
     const removedFlows = await tx
-      .select({ id: flows.id, flowRefId: flows.flowRefId })
+      .select({ id: flows.id, flowRefId: flows.flowRefId, enabledRevisionId: flows.enabledRevisionId })
       .from(flows)
       .where(
         and(
@@ -2044,6 +2204,8 @@ export async function workerUpgradeAttachment(
       (flow: { id: string }) => flow.id,
     );
 
+    await lockMemberEnablementTaskReservations(tx, removedFlowIds);
+    await assertPackageMembersRemovable(tx, opts.projectId, att.id, att.packageName, removedFlows);
     await deleteMemberEnablements(tx, removedFlowIds);
     await queueProjectFlowLinks(
       tx,

@@ -556,6 +556,7 @@ describe("project-facade HTTP MCP & company admission & Flow protected modes", (
       id: "company:auditor",
       name: "Auditor",
       description: "Company operational specialist",
+      routeWhen: null,
       kind: "operational",
       completion: null,
       taskQualification: null,

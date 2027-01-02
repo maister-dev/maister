@@ -4,6 +4,7 @@ import type {
 } from "@/lib/hitl-response-contract";
 import type { ImageRevisionAnchor } from "@/lib/media-review/image-anchor";
 import type { ScratchQuestionSource } from "@/lib/scratch-runs/structured-ask-contract";
+import type { AgentTargetWitness } from "@/lib/tasks/execution-witness-types";
 
 import { sql } from "drizzle-orm";
 import {
@@ -293,6 +294,20 @@ export const hitlRequests = pgTable(
     reTriggerMode: text("retrigger_mode", {
       enum: ["agent", "triage"],
     }),
+    // ADR-256 (P3): orthogonal versioned continuation fields for assigned
+    // primary task-agent questions. NULL for all legacy, operational, flow,
+    // scratch, and specialist questions.
+    assignedQuestionVersion: integer("assigned_question_version"),
+    assignedQuestionTurnOrdinal: integer("assigned_question_turn_ordinal"),
+    assignedQuestionRequestKey: text("assigned_question_request_key"),
+    assignedQuestionPayloadDigest: text("assigned_question_payload_digest"),
+    requestedDisposition: text("requested_disposition", {
+      enum: ["resume", "new_attempt", "record_only", "human_choice"],
+    }),
+    chosenDisposition: text("chosen_disposition", {
+      enum: ["resume", "new_attempt", "record_only"],
+    }),
+    continuationInstruction: text("continuation_instruction"),
     supersededAt: timestamp("superseded_at", {
       withTimezone: true,
       mode: "date",
@@ -537,6 +552,12 @@ export const hitlRequests = pgTable(
                 AND ${t.supersededByHitlRequestId} IS NULL
                 AND ${t.supersededByRunId} IS NULL
               )
+              OR (
+                ${t.assignedQuestionVersion} IS NOT NULL
+                AND ${t.respondedAt} IS NULL
+                AND ${t.supersededByHitlRequestId} IS NULL
+                AND ${t.supersededByRunId} IS NULL
+              )
             )
           )
         )
@@ -557,6 +578,65 @@ export const hitlRequests = pgTable(
       "hitl_requests_agent_question_retrigger_mode_check",
       sql`${t.reTriggerMode} IS NULL OR ${t.reTriggerMode} IN ('agent', 'triage')`,
     ),
+    assignedQuestionShapeCheck: check(
+      "hitl_assigned_question_shape_check",
+      sql`(
+        (
+          ${t.assignedQuestionVersion} IS NULL
+          AND ${t.assignedQuestionTurnOrdinal} IS NULL
+          AND ${t.assignedQuestionRequestKey} IS NULL
+          AND ${t.assignedQuestionPayloadDigest} IS NULL
+          AND ${t.requestedDisposition} IS NULL
+          AND ${t.chosenDisposition} IS NULL
+          AND ${t.continuationInstruction} IS NULL
+        )
+        OR (
+          ${t.assignedQuestionVersion} = 1
+          AND ${t.kind} = 'agent_question'
+          AND ${t.taskId} IS NOT NULL
+          AND ${t.flowNodeAttemptId} IS NULL
+          AND ${t.specialistAssignmentId} IS NULL
+          AND ${t.reTriggerMode} IS DISTINCT FROM 'triage'
+          AND ${t.assignedQuestionTurnOrdinal} >= 0
+          AND length(${t.assignedQuestionRequestKey}) BETWEEN 1 AND 128
+          AND ${t.assignedQuestionPayloadDigest} ~ '^[a-f0-9]{64}$'
+          AND ${t.requestedDisposition} IN ('resume', 'new_attempt', 'record_only', 'human_choice')
+          AND (
+            ${t.continuationInstruction} IS NULL
+            OR (
+              length(${t.continuationInstruction}) <= 2000
+              AND length(btrim(${t.continuationInstruction})) >= 1
+            )
+          )
+          AND (
+            ${t.chosenDisposition} IS NULL
+            OR (
+              ${t.respondedAt} IS NOT NULL
+              AND ${t.chosenDisposition} IN ('resume', 'new_attempt', 'record_only')
+              AND (
+                ${t.requestedDisposition} = 'human_choice'
+                OR ${t.chosenDisposition} = ${t.requestedDisposition}
+                OR ${t.chosenDisposition} = 'record_only'
+              )
+            )
+          )
+        )
+      ) IS TRUE`,
+    ),
+    assignedQuestionTurnRequestUq: uniqueIndex(
+      "hitl_assigned_question_turn_request_uq",
+    )
+      .on(
+        t.runId,
+        t.assignedQuestionTurnOrdinal,
+        t.assignedQuestionRequestKey,
+      )
+      .where(sql`${t.assignedQuestionVersion} IS NOT NULL`),
+    assignedQuestionOpenRunUq: uniqueIndex("hitl_assigned_question_open_run_uq")
+      .on(t.runId)
+      .where(
+        sql`${t.assignedQuestionVersion} IS NOT NULL AND ${t.respondedAt} IS NULL AND ${t.supersededAt} IS NULL AND ${t.activationState} IN ('pending_termination', 'active')`,
+      ),
   }),
 );
 
@@ -1101,6 +1181,8 @@ export const TASK_ACTIVITY_EVENT_KINDS = [
   // ADR-206: an audited human detach of the task's external source binding.
   "source_detached",
   "backlog_admitted",
+  // ADR-255: explicit or verified triage update to a task's execution target.
+  "execution_target_changed",
 ] as const;
 
 export type TaskActivityEventKind = (typeof TASK_ACTIVITY_EVENT_KINDS)[number];
@@ -1124,6 +1206,7 @@ export const taskActivity = pgTable(
     eventKind: text("event_kind", {
       enum: TASK_ACTIVITY_EVENT_KINDS,
     }).notNull(),
+    agentTargetWitness: jsonb("agent_target_witness").$type<AgentTargetWitness>(),
     payload: jsonb("payload")
       .$type<Record<string, unknown>>()
       .notNull()
@@ -1143,8 +1226,26 @@ export const taskActivity = pgTable(
     ),
     eventKindCheck: check(
       "task_activity_event_kind_check",
-      sql`${t.eventKind} in ('task_created', 'comment_added', 'task_mentioned', 'relation_added', 'relation_removed', 'run_launched', 'triage_set', 'triage_requeued', 'agent_quarantined', 'experiment_concluded', 'run_pr_merged', 'evaluation_decided', 'agent_summon_suppressed', 'statement_accepted', 'clarification_requested', 'clarification_answered', 'clarification_cancelled', 'task_completed', 'delivery_completion_not_applied', 'source_detached', 'backlog_admitted')`,
+      sql`${t.eventKind} in ('task_created', 'comment_added', 'task_mentioned', 'relation_added', 'relation_removed', 'run_launched', 'triage_set', 'triage_requeued', 'agent_quarantined', 'experiment_concluded', 'run_pr_merged', 'evaluation_decided', 'agent_summon_suppressed', 'statement_accepted', 'clarification_requested', 'clarification_answered', 'clarification_cancelled', 'task_completed', 'delivery_completion_not_applied', 'source_detached', 'backlog_admitted', 'execution_target_changed')`,
     ),
+    agentTargetWitnessShape: check(
+      "task_agent_target_witness_shape",
+      sql`${t.agentTargetWitness} IS NULL OR public.valid_task_agent_target_witness(${t.eventKind}, ${t.payload}, ${t.agentTargetWitness}) IS TRUE`,
+    ),
+    agentTargetRevision: uniqueIndex("task_activity_agent_target_revision_uq")
+      .on(t.taskId, sql`(${t.agentTargetWitness}->>'nextTargetRevision')`)
+      .where(sql`${t.agentTargetWitness} IS NOT NULL`),
+    previousAgentTarget: index("task_activity_previous_agent_idx")
+      .on(t.projectId, sql`(${t.agentTargetWitness}#>>'{previous,agentId}')`, t.createdAt.desc(), t.id.desc())
+      .where(sql`${t.agentTargetWitness}#>>'{previous,agentId}' IS NOT NULL`),
+    nextAgentTarget: index("task_activity_next_agent_idx")
+      .on(t.projectId, sql`(${t.agentTargetWitness}#>>'{next,agentId}')`, t.createdAt.desc(), t.id.desc())
+      .where(sql`${t.agentTargetWitness}#>>'{next,agentId}' IS NOT NULL`),
+    unwitnessedTargetChange: index("task_activity_unwitnessed_target_change_idx")
+      .on(t.projectId, t.taskId, t.createdAt.desc(), t.id.desc())
+      .where(
+        sql`${t.eventKind} = 'execution_target_changed' AND ${t.agentTargetWitness} IS NULL`,
+      ),
     uniqBacklogAdmission: uniqueIndex("task_activity_backlog_admission_uq")
       .on(t.taskId, sql`(${t.payload}->>'inputRevision')`)
       .where(sql`${t.eventKind} = 'backlog_admitted'`),

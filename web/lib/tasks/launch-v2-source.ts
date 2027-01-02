@@ -4,11 +4,12 @@ import type { MaisterError } from "@/lib/errors";
 import type { Db } from "@/lib/execution-host/db";
 import type { TaskLaunchServerSourceSnapshot } from "./launch-server-source";
 
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, DrizzleQueryError, eq, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
 import { projects, taskLaunchRequests, taskLaunchSourceWaits, taskQualifications, tasks } from "@/lib/db/schema";
+import { pgErrorOf } from "@/lib/db/pg-error";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { isMaisterError } from "@/lib/errors";
@@ -18,15 +19,20 @@ import { promoteStoredTaskLaunch, schedulerTaskLaunchAuthority } from "./launch-
 import { taskIsolationWitness, taskIsolationWitnessSchema } from "./launch-isolation-capture";
 import { qualifiesTaskLaunchIsolationHost } from "./launch-isolation";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
-import { lockTaskLaunchReservation } from "./launch-locks";
+import {
+  lockTaskLaunchProject,
+  lockTaskLaunchReservation,
+} from "./launch-locks";
 import { taskLaunchPolicyNeutralPreview } from "./launch-resolution";
+import { launchRequestRole } from "./launch-role";
+import { projectFlowLaunchTarget } from "./launch-target-assignment";
 import { interactiveTaskLaunchV2BodySchema, storedTaskLaunchTokenOriginSchema, taskLaunchPlacementSchema } from "./launch-schema";
 import {
   assertStoredTaskLaunchServerSource,
   createTaskLaunchServerSource,
 } from "./launch-server-source";
 import { assertTaskLaunchTokenAuthority, storedTaskLaunchTokenPrincipal } from "./launch-token";
-import { launchSourceHostIds, readLaunchSourceHost } from "./launch-source-authority";
+import { launchRequiresRepositorySource, launchSourceHostIds, readLaunchSourceHost } from "./launch-source-authority";
 import { taskLaunchReadinessDetailSchema } from "./launch-v2-receipt";
 import { versionedLaunchPayloadDigest } from "./launch-v2";
 import { requestTaskRequalificationIfCurrent } from "./qualification-requalification";
@@ -57,6 +63,9 @@ const pendingSourceSchema = z.strictObject({
   sourceRevision: z.string().regex(/^\d+$/u),
   preferenceRevision: z.number().int().nonnegative(),
   metadataToken: z.string().regex(/^[a-f0-9]{64}$/u),
+  helperAuxiliary: z.literal(true).optional(),
+  qualificationId: z.string().min(1).optional(),
+  attemptNumber: z.number().int().nonnegative().optional(),
   isolation: taskIsolationWitnessSchema.optional(),
   replacement: z.strictObject({ requestId: z.string().min(1), expectedStateVersion: z.number().int().positive() }).optional(),
   tokenOrigin: storedTaskLaunchTokenOriginSchema.optional(),
@@ -73,6 +82,7 @@ async function finishPendingSource(
   reason: string,
 ): Promise<boolean> {
   const changed = await db.transaction(async (tx) => {
+    await lockTaskLaunchProject(tx, row.projectId);
     await lockTaskLaunchReservation(tx, row.taskId);
     await declareStageDPlacementWriter(tx);
     const [updated] = await tx.update(taskLaunchRequests).set({
@@ -133,7 +143,13 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       : input.replacement
         ? { request: input.request, replacement: input.replacement }
         : input.request;
-  if (input.request.taskId !== row.taskId || versionedLaunchPayloadDigest(original, row.reservationLane) !== row.payloadDigest)
+  // Before 0553 the original selection or agent trigger is the role evidence.
+  const helperAuxiliary =
+    row.principalKind === "session_user" &&
+    launchRequestRole(row) === "auxiliary" &&
+    (!input.serverSource || input.serverSource.kind === "agent_trigger");
+  if (input.request.taskId !== row.taskId || (input.helperAuxiliary && (!helperAuxiliary || !row.executionWitness)) ||
+      versionedLaunchPayloadDigest(original, row.reservationLane, input) !== row.payloadDigest)
     throw new Error(`Stored Stage D launch request ${row.id} has invalid input evidence`);
   const interactiveAgentTriggerSource =
     input.serverSource?.kind === "agent_trigger" && row.principalKind === "session_user";
@@ -149,7 +165,8 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
     row.principalKind !== principalKind ||
     (row.reservationLane === "concurrent" && principalKind !== "session_user" && !serverSourceAllowsConcurrent) ||
     (input.scheduledSource && (input.replacement || input.tokenOrigin || input.serverSource || input.scheduledSource.reservationId !== row.requestKey)) ||
-    (input.serverSource && (input.replacement || input.tokenOrigin || input.scheduledSource)) ||
+    (input.serverSource && ((input.replacement && !(interactiveAgentTriggerSource && helperAuxiliary)) ||
+      input.tokenOrigin || input.scheduledSource)) ||
     row.operation !== (input.replacement ? "replace" : "launch")
   )
     throw new Error(`Stored Stage D launch request ${row.id} has an unsupported authority`);
@@ -185,11 +202,25 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
     } else {
       await schedulerTaskLaunchAuthority().assert(db, row.projectId, ["launchRun"]);
     }
-    const [current] = await db.select({ revision: tasks.revision, sourceRevision: projects.executionHostSourceRevision })
+    const [current] = await db.select({
+      revision: tasks.revision,
+      targetRevision: tasks.targetRevision,
+      queuePaused: tasks.queuePaused,
+      sourceRevision: projects.executionHostSourceRevision,
+    })
       .from(tasks).innerJoin(projects, eq(projects.id, tasks.projectId))
       .where(and(eq(tasks.id, row.taskId), eq(tasks.projectId, row.projectId), sql`${projects.archivedAt} IS NULL`));
     if (!current || current.revision !== input.request.expectedTaskRevision) {
       await finishPendingSource(db, row, "launch_input_changed");
+      return;
+    }
+    if (current.queuePaused) {
+      await finishPendingSource(db, row, "queue_paused");
+      return;
+    }
+    if (input.request.expectedTargetRevision !== undefined &&
+        current.targetRevision !== input.request.expectedTargetRevision) {
+      await finishPendingSource(db, row, "assignment_changed");
       return;
     }
     const { placement: _placement, ...request } = input.request;
@@ -203,7 +234,27 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       row.taskId,
       input.request,
       restoredSource?.snapshot,
+      { helperAuxiliary, attachmentFormat: row.executionWitness === null ? "legacy" : "current" },
     );
+    if (
+      (input.qualificationId && input.qualificationId !== preview.task.currentQualificationId) ||
+      (input.attemptNumber !== undefined && input.attemptNumber !== preview.task.attemptNumber)
+    ) {
+      await finishPendingSource(db, row, "qualification_stale");
+      return;
+    }
+    if (row.executionWitness?.role === "primary") {
+      const target = row.executionWitness.targetKind === "flow" && !restoredSource
+        ? projectFlowLaunchTarget(preview.task, preview.project.mainBranch, request, preview.resolvedFlowId)
+        : preview.task;
+
+      if (target.targetRevision !== row.executionWitness.targetRevision ||
+          target.qualificationInputRevision !== row.executionWitness.inputRevision ||
+          preview.resolvedFlowId !== row.executionWitness.flowId) {
+        await finishPendingSource(db, row, "assignment_changed");
+        return;
+      }
+    }
     const currentWitness = preview.isolationCapture ? taskIsolationWitness(preview.isolationCapture) : null;
     if (input.metadataToken !== preview.metadataToken ||
         row.isolationCaptureVersion !== (input.isolation?.version ?? null) ||
@@ -233,9 +284,16 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
       : null;
     const reasons = new Set<WaitDetail>();
     let qualifiedSource = false;
-    for (const hostId of await launchSourceHostIds(db, row.projectId, policy)) {
+    const sourceOptions = {
+      requiresRepositorySource: launchRequiresRepositorySource(
+        preview.resolvedWorkspace,
+        row.principalKind === "session_user" ? "manual" : "automatic",
+        preview.task.qualificationMode,
+      ),
+    };
+    for (const hostId of await launchSourceHostIds(db, row.projectId, policy, sourceOptions)) {
       try {
-        const sourceHost = await readLaunchSourceHost(db, row.projectId, hostId);
+        const sourceHost = await readLaunchSourceHost(db, row.projectId, hostId, sourceOptions);
         if (
           protectedFlowDemand &&
           !(await qualifiesTaskLaunchIsolationHost(db, hostId, protectedFlowDemand))
@@ -246,11 +304,25 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
           requestId: row.id, stateVersion: row.stateVersion, payloadDigest: row.payloadDigest,
           sourceRevision: input.sourceRevision, metadataToken: input.metadataToken, sourceHost,
           placement: policy,
+          qualificationId: input.qualificationId,
+          attemptNumber: input.attemptNumber,
           ...(input.request.placement ? { requestPlacement: input.request.placement } : {}),
           isolation: input.isolation,
           flowAssets: preview.isolationFlowAssets ?? undefined,
         }, restoredSource);
-        if (accepted) runEventWakeBus.wakeProjection();
+        if (accepted) {
+          log.info(
+            {
+              requestId: row.id,
+              taskId: row.taskId,
+              projectId: row.projectId,
+              intentId: accepted.intentId,
+              hostId,
+            },
+            "pending-source-task-launch-promoted",
+          );
+          runEventWakeBus.wakeProjection();
+        }
         return;
       } catch (error) {
         if (!isMaisterError(error)) throw error;
@@ -270,41 +342,52 @@ async function resolvePendingSource(db: Db, row: PendingRequest, expired: boolea
   } catch (error) {
     if (!isMaisterError(error) || !["UNAUTHORIZED", "CONFLICT", "CONFIG", "PRECONDITION"].includes(error.code)) throw error;
     const reason = String(error.details?.reason ?? "launch_source_requires_review");
-    await finishPendingSource(db, row, reason);
-    if (reason === "qualification_evidence_stale") {
-      const [taskRow] = await db
-        .select({
-          id: tasks.id,
-          projectId: tasks.projectId,
-          currentQualificationId: tasks.currentQualificationId,
-          qualificationInputRevision: tasks.qualificationInputRevision,
-        })
-        .from(tasks)
-        .where(eq(tasks.id, row.taskId));
-      if (taskRow?.currentQualificationId) {
-        const [qual] = await db
-          .select({
-            id: taskQualifications.id,
-            inputRevision: taskQualifications.inputRevision,
-            authorKind: taskQualifications.authorKind,
-          })
-          .from(taskQualifications)
-          .where(eq(taskQualifications.id, taskRow.currentQualificationId));
-        if (
-          qual &&
-          qual.inputRevision === taskRow.qualificationInputRevision &&
-          qual.authorKind !== "user"
-        ) {
-          await requestTaskRequalificationIfCurrent(db, {
-            projectId: taskRow.projectId,
-            taskId: taskRow.id,
-            qualificationId: qual.id,
-            inputRevision: qual.inputRevision,
-          });
-        }
+    const changed = await finishPendingSource(db, row, reason);
+    // Historical envelopes lacking an attempt cannot authorize invalidation.
+    if (changed && reason === "qualification_evidence_stale" && input.qualificationId &&
+        input.attemptNumber !== undefined && row.executionWitness) {
+      const [qual] = await db.select({ author: taskQualifications.authorKind })
+        .from(taskQualifications).where(and(
+          eq(taskQualifications.id, input.qualificationId),
+          eq(taskQualifications.taskId, row.taskId),
+          eq(taskQualifications.projectId, row.projectId),
+        ));
+      if (qual && qual.author !== "user") {
+        const requested = await requestTaskRequalificationIfCurrent(db, {
+          projectId: row.projectId,
+          taskId: row.taskId,
+          qualificationId: input.qualificationId,
+          inputRevision: row.executionWitness.inputRevision,
+          targetRevision: row.executionWitness.targetRevision,
+          attemptNumber: input.attemptNumber,
+        });
+        log.warn({ requestId: row.id, taskId: row.taskId, requested },
+          "pending-source-qualification-evidence-stale");
       }
     }
   }
+}
+
+const sourceConstraints = new Set([
+  "task_launch_request_identity", "task_launch_request_revision", "task_launch_request_state",
+  "task_launch_request_project", "task_launch_shared_reservation", "task_launch_intents_shape_check",
+  "stage_d_placement_writer", "direct_task_assignment_writer_required",
+]);
+
+/** Drizzle errors carry the full input snapshot in both the query and nested causes. */
+function logSourceFailure(requestId: string, error: unknown): void {
+  const pg = pgErrorOf(error);
+  const errorType = error instanceof DrizzleQueryError ? "DrizzleQueryError"
+    : isMaisterError(error) ? "MaisterError"
+      : error instanceof z.ZodError ? "ZodError" : pg ? "PostgresError" : "UnknownError";
+
+  log.error({
+    requestId: z.uuid().safeParse(requestId).data,
+    phase: "pending_source",
+    errorType,
+    sqlState: pg?.code,
+    constraint: pg?.constraint && sourceConstraints.has(pg.constraint) ? pg.constraint : undefined,
+  }, "task launch source reconciliation failed");
 }
 
 /** Read-only source probes may race. Promotion and terminal outcomes compare the original request revision. */
@@ -321,7 +404,7 @@ export async function reconcilePendingTaskLaunchSources(db: Db, cursor?: SourceC
     const outcomes = await Promise.allSettled(batch.map(({ row, expired, started }) => resolvePendingSource(db, row, expired, started)));
     outcomes.forEach((outcome, index) => {
       if (outcome.status === "rejected")
-        log.error({ err: outcome.reason, requestId: batch[index].row.id }, "task launch source reconciliation failed");
+        logSourceFailure(batch[index].row.id, outcome.reason);
     });
   }
   const last = rows.at(-1)?.row;

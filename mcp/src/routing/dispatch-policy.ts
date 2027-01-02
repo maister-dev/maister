@@ -1,5 +1,6 @@
 import type { ResolvedRoute } from "./types";
 
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { z } from "zod";
 
 import { isSpaceRepositoryTool } from "../../../runtime/space-repository-tools";
@@ -19,6 +20,9 @@ import {
   compiledInputValidator,
   installationPageInputs,
   isInstallationPageTool,
+  PUBLIC_OPERATION_KEY,
+  toolSpecForToolset,
+  usesPublicOperationKey,
 } from "../specs";
 import { agentMemoryInput } from "../specs/memory-specs";
 import { operationSelector } from "../specs/stand-and-ops-specs";
@@ -63,6 +67,23 @@ function configError(message: string): DispatchError {
   return { isError: true, status: 422, code: "CONFIG", message };
 }
 
+// Compile the advertised object including its anyOf and not constraints.
+// Projecting an invalid input onto a PATCH body could silently change the edit.
+const taskValidator = new AjvJsonSchemaValidator();
+function taskInputs(toolset?: "librarian") {
+  const compile = (name: string) =>
+    taskValidator.getValidator(toolSpecForToolset(name, toolset).inputSchema);
+
+  return {
+    task_create: compile("task_create"),
+    task_creation_preview: compile("task_creation_preview"),
+    task_update: compile("task_update"),
+    triage_set: compile("triage_set"),
+  };
+}
+const publicTaskInputs = taskInputs();
+const librarianTaskInputs = taskInputs("librarian");
+
 export function validateDispatchArguments(opts: {
   name: string;
   rawArgs: Record<string, unknown>;
@@ -76,20 +97,10 @@ export function validateDispatchArguments(opts: {
   if (internalList && !internalList.validator.safeParse(args).success)
     return configError(`Invalid ${name} arguments. ${internalList.spec.description}`);
   if (
-    (toolset === "personal-assistant" || toolset === "project-integration") &&
-    [
-      "task_create",
-      "task_update",
-      "triage_set",
-      "comment_create",
-      "relation_add",
-      "relation_remove",
-      "run_operator_message",
-      "gate_report",
-    ].includes(name) &&
+    usesPublicOperationKey(name, toolset) &&
     Object.hasOwn(args, "operationKey") &&
     (typeof args.operationKey !== "string" ||
-      !/^[A-Za-z0-9._:-]{8,128}$/.test(args.operationKey))
+      !PUBLIC_OPERATION_KEY.test(args.operationKey))
   )
     return configError("Invalid public operationKey");
 
@@ -280,6 +291,13 @@ export function validateDispatchArguments(opts: {
           ("sources" in args || "destination" in args))))
   )
     return configError("Unexpected task selection");
+
+  if (name === "task_create" || name === "task_creation_preview" || name === "task_update" || name === "triage_set") {
+    const validate = (librarian ? librarianTaskInputs : publicTaskInputs)[name];
+
+    if (!validate(args).valid)
+      return configError(`Invalid ${name} input. Check the required fields and routing selection.`);
+  }
 
   const confirmation =
     name === "agent_vault_propose_edit"

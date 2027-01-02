@@ -37,8 +37,10 @@ export type ExecutionHostCapabilitiesWire = {
   bootId?: string;
   storeId?: string;
   workspaceProtocol?: [1];
+  conversationWorkspace?: 1;
   workspaceSyncResolver?: 1;
   workspaceGitRecovery?: 1;
+  workspaceBranchUpdate?: 1;
   operationalWorkspace?: OperationalWorkspaceCapability;
   isolation?: IsolationCapability;
   workspaceOutputVerification?: 1;
@@ -72,8 +74,10 @@ const ALLOWED_CAPABILITY_KEYS = new Set([
   "bootId",
   "storeId",
   "workspaceProtocol",
+  "conversationWorkspace",
   "workspaceSyncResolver",
   "workspaceGitRecovery",
+  "workspaceBranchUpdate",
   "operationalWorkspace",
   "isolation",
   "workspaceOutputVerification",
@@ -244,8 +248,10 @@ export function parseExecutionHostCapabilities(
     raw.multiWindowUploadV2 !== undefined ||
     raw.workspaceFileRefV1 !== undefined ||
     raw.workspaceGitRecovery !== undefined ||
+    raw.workspaceBranchUpdate !== undefined ||
     raw.operationalWorkspace !== undefined ||
     raw.isolation !== undefined ||
+    raw.conversationWorkspace !== undefined ||
     raw.workspaceOutputVerification !== undefined ||
     raw.hostKey !== undefined ||
     raw.bootId !== undefined ||
@@ -260,6 +266,8 @@ export function parseExecutionHostCapabilities(
     }
   }
 
+  if (raw.conversationWorkspace !== undefined && raw.conversationWorkspace !== 1)
+    return { ok: false, reason: "capabilities_conversation_workspace_invalid" };
   if (raw.workspaceProtocol !== undefined) {
     if (
       !Array.isArray(raw.workspaceProtocol) ||
@@ -274,6 +282,11 @@ export function parseExecutionHostCapabilities(
     (raw.workspaceGitRecovery !== 1 || !raw.workspaceProtocol)
   )
     return { ok: false, reason: "capabilities_workspace_git_recovery_invalid" };
+  if (
+    raw.workspaceBranchUpdate !== undefined &&
+    (raw.workspaceBranchUpdate !== 1 || !raw.workspaceProtocol)
+  )
+    return { ok: false, reason: "capabilities_workspace_branch_update_invalid" };
   let isolation: IsolationCapability | undefined;
   if (raw.isolation !== undefined) {
     const result = IsolationCapabilitySchema.safeParse(raw.isolation);
@@ -355,11 +368,15 @@ export function parseExecutionHostCapabilities(
     ...(raw.hostKey !== undefined ? { hostKey: raw.hostKey as string } : {}),
     ...(raw.bootId !== undefined ? { bootId: raw.bootId as string } : {}),
     ...(raw.storeId !== undefined ? { storeId: raw.storeId as string } : {}),
+    ...(raw.conversationWorkspace === 1 ? { conversationWorkspace: 1 as const } : {}),
     ...(raw.workspaceProtocol !== undefined
       ? { workspaceProtocol: [1] as [1] }
       : {}),
     ...(raw.workspaceGitRecovery === 1
       ? { workspaceGitRecovery: 1 as const }
+      : {}),
+    ...(raw.workspaceBranchUpdate === 1
+      ? { workspaceBranchUpdate: 1 as const }
       : {}),
     ...(operationalWorkspace ? { operationalWorkspace } : {}),
     ...(isolation ? { isolation } : {}),

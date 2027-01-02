@@ -43,11 +43,17 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { isPrimaryFlowServerSourceKind } from "@/lib/tasks/launch-server-source";
+import { launchIntentRole } from "@/lib/tasks/launch-role";
 import { nativeKnowledgeCaptureAtLaunch } from "@/lib/brain/knowledge-launch-capture";
 import { admitDelegatedChild } from "@/lib/orchestrator/admission";
+import { flowLaunchAutoPromote } from "@/lib/runs/delivery-trigger";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { logExecPolicyAction } from "@/lib/runs/exec-policy-audit";
-import { actorForUserId, recordTaskActivity } from "@/lib/social/activity";
+import {
+  runExecutionBindingFromIntent,
+  transitionTaskInFlightForPrimaryBind,
+} from "@/lib/tasks/primary-bind";
 import { mintPlacement } from "@/lib/execution-host";
 import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { assertInteractiveProjectPlacement } from "@/lib/execution-host/project-placement";
@@ -332,6 +338,11 @@ export async function persistFlowLaunchInTx(args: {
           ],
         })
       : {};
+    const runExecutionBinding = runExecutionBindingFromIntent(
+      accepted?.intent ?? null,
+      accepted?.claim.identity ?? null,
+      accepted != null && launchIntentRole(accepted.intent) === "auxiliary",
+    );
     const insertedRun = await tx
       .insert(runs)
       .values({
@@ -340,6 +351,9 @@ export async function persistFlowLaunchInTx(args: {
         taskId: task.id,
         taskAdmissionSnapshot: taskAdmission.snapshot,
         taskLaunchIntentId: accepted?.intent.id ?? null,
+        executionRole: runExecutionBinding.executionRole,
+        primaryAttemptNumber: runExecutionBinding.primaryAttemptNumber,
+        executionWitness: runExecutionBinding.executionWitness,
         isolationCaptureVersion:
           accepted?.intent.isolationCaptureVersion ??
           optionalFlowCapture.isolationCaptureVersion ??
@@ -360,7 +374,7 @@ export async function persistFlowLaunchInTx(args: {
               reason: `launched evaluation participant (study ${evaluationHoldStudyId})`,
               createdAt: new Date().toISOString(),
             }
-          : input.autoPromote === false
+          : !flowLaunchAutoPromote({ agentId, autoPromote: input.autoPromote, deliveryPolicy })
             ? {
                 source: "launch" as const,
                 createdAt: new Date().toISOString(),
@@ -554,41 +568,27 @@ export async function persistFlowLaunchInTx(args: {
       });
     }
 
-    const taskTransition = await tx
-      .update(tasks)
-      .set({
-        status: "InFlight",
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(tasks.id, task.id),
-          inArray(tasks.status, [
-            "Backlog",
-            "InFlight",
-            ...(accepted?.intent.basis.kind === "manual" &&
-            accepted.settings.acceptedTaskStatus
-              ? [accepted.settings.acceptedTaskStatus]
-              : []),
-          ]),
-        ),
-      )
-      .returning({ id: tasks.id });
+    const acceptedServerSourceKind =
+      accepted?.intent.settingsSnapshot.version === 2
+        ? (accepted.intent.settingsSnapshot.serverExecution?.kind ?? null)
+        : null;
+    const isAuxiliaryOrNonPrimaryFlow =
+      runExecutionBinding.executionRole === "auxiliary" ||
+      (runExecutionBinding.executionRole === null &&
+        acceptedServerSourceKind !== null &&
+        !isPrimaryFlowServerSourceKind(acceptedServerSourceKind));
 
-    if (taskTransition.length === 0) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "task became terminal before the run could be created",
-      );
+    if (!isAuxiliaryOrNonPrimaryFlow) {
+      await transitionTaskInFlightForPrimaryBind(tx, {
+        taskId: task.id,
+        projectId: project.id,
+        runId,
+        attemptNumber: newAttempt,
+        actorUserId: ctx.actorUserId ?? null,
+        acceptedTaskStatus: accepted?.settings.acceptedTaskStatus,
+        isManual: accepted?.intent.basis.kind === "manual",
+      });
     }
-
-    await recordTaskActivity(tx, {
-      taskId: task.id,
-      projectId: project.id,
-      actor: actorForUserId(ctx.actorUserId),
-      eventKind: "run_launched",
-      payload: { runId, attemptNumber: newAttempt },
-    });
 
     await accepted?.bindRun(tx);
     if (input.specialistAssignment)

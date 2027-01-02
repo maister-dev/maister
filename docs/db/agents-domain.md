@@ -35,6 +35,22 @@ column-level narrative.
 > The matching Run-side launch snapshots `runs.agent_chain_depth` and
 > `runs.context_mounts` are drawn in [`runs-domain.md`](runs-domain.md).
 >
+> **(Implemented — ADR-255, migrations `0562`–`0563`, `0565`)** `agent_project_links`
+> gains sparse `selected_skill_pins jsonb`, `tool_authority_override jsonb`,
+> `native_subagent_policy text`, and `delivery_policy_override jsonb` (checked
+> by `agent_project_links_delivery_policy_override_check`). Editing these controls
+> advances `link_revision`. Schedule and prompt or additional MCP edits also
+> advance `schedules_revision`.
+>
+> **Implemented — migrations `0566`–`0567`.** New agent launch intents and Runs
+> must charge the same project attachment as their execution witness.
+> Migration `0568` wakes target readers on every change of `link_revision`,
+> including edits to prompt, configuration, base branch and execution policy.
+> A primary launch checks
+> the task's selected link, enabled state and participation. Automatic launches
+> additionally require `automatic` participation and the project's
+> `allowAgentAutoLaunch` switch. See [task launch](task-launch-domain.md).
+>
 > Main `0254` adds nullable `agent_schedules.project_source_review` for a
 > server-recorded native cron/event review. Legacy rows remain unknown, and no
 > Brain/user FK is added. The [review contract](../system-analytics/specialist-assignments.md#project-automation-review)
@@ -76,6 +92,7 @@ erDiagram
         text run_session_id FK
         text incarnation_id FK
         text command_id FK
+        jsonb parked_workspace_snapshot "optional writable host-pressure checkpoint"
         timestamptz created_at
         timestamptz updated_at
         timestamptz completed_at
@@ -121,7 +138,15 @@ erDiagram
         boolean memory_enabled "NOT NULL DEFAULT false — gates agent-memory injection + agent_memory_write; SEPARATE store from Brain (ADR-152, 0122)"
         boolean cross_project_reach "Designed — NOT NULL DEFAULT false — lets an agent token minted in ANOTHER project act here, limited to CROSS_PROJECT_AGENT_SCOPES; the attachment IS the grant (ADR-156, 0123)"
         jsonb context_repos "Designed — NULL — declared read-only sibling repos [{project, ref?}], max 8; NULL = no mounts (ADR-157, 0124)"
+        text task_participation "off by default, manual or automatic"
+        integer max_concurrent_runs "NULL or positive, per attachment"
+        text route_when_override "NULL or 1 to 2000 characters"
+        jsonb delivery_policy_override "Subject to mandatory project restrictions"
+        jsonb selected_skill_pins "NULL — sparse explicit package skill pins; NULL inherits provider skills (ADR-255 P6, 0562)"
+        jsonb tool_authority_override "NULL — sparse per-attachment MCP/tool authority allowlist & withheld optional MCPs (ADR-255 P6, 0562)"
+        text native_subagent_policy "NOT NULL DEFAULT inherited — inherited|allowed|forbidden native runner subagent control (ADR-255 P6, 0562)"
         integer schedules_revision "NOT NULL DEFAULT 1 — full-replacement CAS fence (ADR-139)"
+        integer link_revision "NOT NULL DEFAULT 1 — monotonic attachment revision advanced by trigger (0532/0534)"
         timestamptz created_at
         timestamptz updated_at
     }
@@ -161,8 +186,9 @@ adds the `consensus_draft` variant so a consensus participant child owns its
 draft input, create and completion. Migration `0180` adds the `steer` variant
 (ADR-182): a message injected into the running turn, linked to it by
 `parent_turn_id` and excluded from the one-active-turn partial index; a host
-refusal supersedes it with an ordinary successor message. Resume wiring remains
-Designed. Its accepted input,
+refusal supersedes it with an ordinary successor message. Under host outbox
+pressure, the interrupted writable primary turn retains the checkout proof
+for the next generation in the same ACP session. The accepted input,
 binding and state constraints are defined in the
 [schema reference](../database-schema.md#agent_turns-implemented).
 
@@ -414,3 +440,23 @@ erDiagram
 - **Main `0441` (`agent_memory_note_index.body_snippet`):** Nullable `text` populated as `content.slice(0, 4000)` by `agent-memory-vault/indexes.ts` and backfilled from `agent_memory_revision_payloads` during migration `0441`; indexed with GIN `maister_build_multilingual_tsv(path, body_snippet, ...)` and GIN `gin_trgm_ops` on `path` and `left(body_snippet, 4000)`.
 - **HNSW & mean-pooling (`agent_memory_embeddings`):** Retains primary key `(vault_id, note_id, revision_id, model, dimensions, generation)` untouched; `embedding-sweep.ts` embeds `splitForEmbedding` segments for notes >8,000 chars and stores their L2-normalized mean vector with partial expression HNSW index (`ensureAgentMemoryEmbeddingIndex`).
 - **Decision records (Implemented):** [ADR-236](../decisions.md#adr-236-universal-multilingual-hybrid-retrieval-quantized-cursor-v2-lexical-only-degradation-and-dual-owner-indexing), [ADR-234](../decisions.md#adr-234-invisible-by-default-ambient-memory-injection-adr-213-relevance-guard-and-live-rbac-inline-disclosure).
+
+## Direct task assignment opt-in (Implemented — ADR-255, migration `0553`)
+
+The project-scoped unique key `(project_id, id)` supports the deferred task
+attachment foreign key (0553). Participation defaults to `off`. Automatic
+admission requires both `automatic` and project opt-in (0560). The nullable
+positive concurrency cap applies to project agent Runs and reserved preparations
+including helpers (0555). See the [index predicates](../database-schema.md)
+for the two legacy attribution paths. The writer guard covers participation,
+limits and attachment settings even when participation is off (0565), and
+migration `0580` widens `guard_agent_project_link_assignment_writer()` on
+`UPDATE` to require the direct-assignment writer whenever any of the 7
+direct-assignment columns is non-default on `OLD` or `NEW` or any of the 12
+execution-affecting columns (`enabled`, `runner_override_id`,
+`prompt_override`, `memory_enabled`, `memory_write_policy`, `branch_base`,
+`execution_policy_override`, `config`, `can_read_brain`, `can_write_brain`,
+`cross_project_reach`, `context_repos`) changes while tasks are assigned to
+the link.
+[Direct task assignment](../system-analytics/direct-task-assignment.md)
+defines eligibility, detach and invalidation behavior.

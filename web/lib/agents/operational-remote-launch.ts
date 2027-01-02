@@ -122,6 +122,7 @@ const EXECUTION_HOST_TRIGGER_REASON_CODES = new Set<string>([
   "mcp_prepare_unsupported",
   "mcp_probe_failed",
   "agent_mcp_target_unavailable",
+  "required_mcp_binding_missing",
   "platform-untrusted",
   "exec-untrusted-stdio",
   "agent-unsupported-transport",

@@ -1,5 +1,8 @@
 import "server-only";
 
+import { lstat, readdir } from "node:fs/promises";
+import { join } from "node:path";
+
 import {
   asError,
   commitIdentityArgs,
@@ -27,8 +30,50 @@ export type WorktreeStatusArgs = {
   worktreePath: string;
 };
 
-// Read-only `git status --porcelain=v1 --untracked-files=all`. Returns the raw
-// porcelain output; empty string means a clean worktree (no staged, unstaged,
+async function hasGitEntry(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+// --ignore-submodules=none applies to one checkout. Git's child status can
+// still hide changes to a grandchild, so check each initialized tree directly.
+async function strictStatus(wt: string): Promise<string> {
+  const { stdout } = await runGit(wt, [
+    "-c", "core.fsmonitor=false", "status", "--porcelain=v1",
+    "--untracked-files=all", "--ignore-submodules=none", "--end-of-options",
+  ]);
+
+  if (stdout) return stdout;
+  // Embedded repositories can have an index entry without .gitmodules.
+  // Check modes first so ordinary clean trees need no listing of every path.
+  const modes = await runGit(wt, ["ls-files", "--format=%(objectmode)"]);
+
+  if (!modes.stdout.includes("160000")) return "";
+  const index = await runGit(wt, ["ls-files", "-z", "--format=%(objectmode) %(path)"]);
+
+  for (const record of index.stdout.split("\0")) {
+    if (!record.startsWith("160000 ")) continue;
+    const name = record.slice(7);
+    const child = join(wt, name);
+
+    // Git silently skips an uninitialized gitlink even when it contains files.
+    if (!(await hasGitEntry(join(child, ".git")))) {
+      if ((await readdir(child)).length === 0) continue;
+    } else if (!(await strictStatus(child))) continue;
+
+    return ` M ${JSON.stringify(name)}\n`;
+  }
+
+  return "";
+}
+
+// Read-only porcelain, including a modified gitlink for hidden nested edits.
+// An empty string means a clean worktree (no staged, unstaged,
 // or untracked changes). Mirrors logRange/diffRange validation + CONFLICT-on-
 // git-failure convention. Used by the takeover return route to refuse a return
 // whose uncommitted tracked edits / untracked files would otherwise be silently
@@ -41,14 +86,7 @@ export async function statusPorcelain(
   log.debug({ worktreePath: wt }, "statusPorcelain");
 
   try {
-    const { stdout } = await runGit(wt, [
-      "status",
-      "--porcelain=v1",
-      "--untracked-files=all",
-      "--end-of-options",
-    ]);
-
-    return stdout;
+    return await strictStatus(wt);
   } catch (err) {
     throw new MaisterError("CONFLICT", `git status failed: ${errorText(err)}`, {
       cause: asError(err),

@@ -98,6 +98,7 @@ export function PackageFilesEditor({
   kindLabels,
   labels,
   initialSelectedPath = null,
+  manifest = null,
   mcpCatalog = null,
   onFilesChange,
   onDirtyChange,
@@ -133,8 +134,8 @@ export function PackageFilesEditor({
   );
   const tree = useMemo(() => buildFileTree(effectiveFiles), [effectiveFiles]);
   const contentIssues = useMemo(
-    () => validatePackageArtifactContent(effectiveFiles),
-    [effectiveFiles],
+    () => validatePackageArtifactContent(effectiveFiles, manifest),
+    [effectiveFiles, manifest],
   );
   const selectedFile = useMemo(
     () => effectiveFiles.find((file) => file.path === selectedPath) ?? null,

@@ -17,6 +17,9 @@ import {
   testPlatformRunnerRow,
   testRunnerSnapshot,
 } from "@/lib/__tests__/runner-fixtures";
+import { promoteRun } from "@/lib/runs/promote";
+import { insertActivePrincipal } from "@/test-support/active-principal";
+import { raceInLockOrder } from "@/test-support/fault-barriers";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -233,6 +236,48 @@ describe("workbench lifecycle claim persistence", () => {
       lifecycleOperationName: "drop",
     });
   });
+
+  it.each([
+    ["drop", "replay"], ["replay", "drop"], ["drop", "promote"], ["promote", "drop"],
+  ] as const)(
+    "serializes %s before %s on the workspace before the Run",
+    async (first, second) => {
+      const { runId, workspaceId } = await seedWorkspace();
+      const input = { runId, workspaceId, operation: "drop", expectedRunStatus: "Review" } as const;
+      const { attemptId } = await claimLifecycleOperation(input);
+      const drop = () => recordDrop({
+        runId, workspaceId, attemptId, runKind: "flow",
+        expectedRunStatus: "Review", nextRunStatus: "Abandoned",
+        removedAt: new Date(), removalKind: "drop",
+        archivedBranch: null, archivedAt: null, archivedCommit: null,
+        preservationOutcome: "not_needed",
+      });
+      const replay = () => claimLifecycleOperation({
+        ...input,
+        replay: { attemptId, assertOwner: async () => undefined },
+      });
+      const sessionUser = await insertActivePrincipal(db, { role: "member" });
+      const promote = () => promoteRun(runId, {}, {
+        sessionUser, authorize: async () => undefined,
+      }, db);
+      const writers = { drop, replay, promote };
+      const results = await raceInLockOrder<unknown>(
+        testDatabase.pool, "SELECT 1 FROM workspaces WHERE id=$1 FOR UPDATE", [workspaceId],
+        [writers[first], writers[second]],
+      );
+
+      expect(results[first === "drop" ? 0 : 1]).toMatchObject({ status: "fulfilled" });
+      expect(results[first === "drop" ? 1 : 0]).toMatchObject(first === "replay"
+        ? { status: "fulfilled", value: { attemptId } }
+        : { status: "rejected", reason: { code: second === "promote" ? "PRECONDITION" : "CONFLICT" } });
+      const { rows } = await testDatabase.pool.query(
+        "SELECT r.status, w.removed_at FROM runs r JOIN workspaces w ON w.run_id=r.id WHERE r.id=$1",
+        [runId],
+      );
+
+      expect(rows).toEqual([{ status: "Abandoned", removed_at: expect.any(Date) }]);
+    },
+  );
 
   // B6 (ADR-177 amendment): the drop names itself on the terminal event.
   it("recordDrop abandons the run with a run.abandoned whose cause names the workbench", async () => {

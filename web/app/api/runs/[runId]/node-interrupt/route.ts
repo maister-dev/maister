@@ -50,7 +50,7 @@ function errorResponse(err: unknown, ctx: { runId: string }): NextResponse {
 
   if (unavailable) {
     log.warn(
-      { ...ctx, code: "PRECONDITION", reason: "run_unavailable", status: 404 },
+      { code: "PRECONDITION", reason: "run_unavailable", status: 404 },
       "node interrupt refused",
     );
 

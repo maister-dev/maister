@@ -31,8 +31,12 @@ BEGIN
       WHEN 'tasks' THEN task:=NEW.id; pid:=NEW.project_id;
       WHEN 'task_comments' THEN task:=NEW.task_id; pid:=NEW.project_id;
       WHEN 'task_clarifications' THEN task:=NEW.task_id; SELECT project_id INTO pid FROM tasks WHERE id=task;
-      WHEN 'runs' THEN rid:=NEW.id; pid:=NEW.project_id;
-      WHEN 'hitl_requests','run_results' THEN rid:=NEW.run_id; SELECT project_id INTO pid FROM runs WHERE id=rid;
+      WHEN 'runs' THEN
+        IF NEW.agent_conversation_id IS NOT NULL THEN RETURN NEW; END IF;
+        rid:=NEW.id; pid:=NEW.project_id;
+      WHEN 'hitl_requests','run_results' THEN
+        rid:=NEW.run_id;
+        SELECT project_id INTO pid FROM public.runs WHERE id=rid AND agent_conversation_id IS NULL;
       ELSE pid:=NEW.project_id;
     END CASE;
     IF pid IS NULL THEN RETURN NEW; END IF;

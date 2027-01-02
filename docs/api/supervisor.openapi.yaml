@@ -244,8 +244,12 @@ paths:
     post:
       tags: [execution-host]
       operationId: stageCResolveRevision
-      summary: Observe a full approved branch ref and exact commit
-      description: An optional pinnedCommit asks the host to expand a commit prefix and verify reachability from the advertised branch tip.
+      summary: Verify an approved branch revision or a retained archive
+      description: >
+        For a branch the optional pinnedCommit asks the host to expand a commit prefix and verify
+        reachability from the advertised branch tip. A private archive ref requires the full pinnedCommit
+        from the preservation receipt. Both resolution and ownWorktree preparation with retainedRef
+        verify the same released handle, generation, repository and exact archive commit on the owning host.
       x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/SourceQuery
       parameters:
         - { name: X-Maister-Execution-Host-Key, in: header, required: true, schema: { type: string } }
@@ -262,7 +266,7 @@ paths:
                 ref: { type: string }
                 pinnedCommit: { type: string, pattern: '^[0-9a-fA-F]{7,64}$' }
       responses:
-        "200": { description: Approved repository ID and branch tip with the full verified pinnedCommit when requested. }
+        "200": { description: Approved repository ID and branch tip or archive commit with the full verified pinnedCommit when requested. }
         "400": { description: Invalid full ref or repository identifier. }
         "404": { description: Approved repository is absent. }
         "409": { description: Ref refusal or addressed host key mismatch. }
@@ -683,7 +687,7 @@ paths:
       tags: [execution-host]
       operationId: stageCPublish
       summary: Publish the approved commit from its retained workspace
-      description: The selected-host pilot accepts push, promote and openPullRequest with a workspaceOperation owner. A clean owned worktree, configured repository ID and exact prior target are required. A promotion can compute a merge or rebase candidate in a private ref and keep the reviewed checkout unchanged. An openPullRequest command binds distinct source and base refs and the reviewed base commit. The host verifies the push and uses its configured provider credentials before confirming the PR URL and number. Replay can settle the proved target and an existing PR after interrupted receipt persistence.
+      description: The selected-host pilot accepts push, promote and openPullRequest with a workspaceOperation owner. A clean owned worktree, configured repository ID and exact prior target are required. A promotion can compute a merge or rebase candidate in a private ref and keep the reviewed checkout unchanged. An openPullRequest command binds distinct source and base refs and the reviewed base commit. Under ADR-257 (`workspace.retained.branch-update.v1`), a `push` command may carry `payload.updateExisting` to enforce update-existing-only publication under an exact `expectedPriorHead` lease and, when provided, verify the original open PR identity (`number`, `url`, `baseRef`) before push and on recovery replay. The host verifies the push and uses its configured provider credentials before confirming the PR URL and number. Replay can settle the proved target and an existing PR after interrupted receipt persistence. A push receipt may include a PR only for that negotiated update. It must mark the original PR as reused, match its number and canonical URL, and report the requested head as the observed target.
       x-stage-c-schema: stage-c-workspace.schema.yaml#/definitions/StageCPublishRequest
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, pattern: '^ws_[a-f0-9]{32}$' } }
@@ -692,7 +696,88 @@ paths:
         required: true
         content:
           application/json:
-            schema: { type: object }
+            schema:
+              type: object
+              additionalProperties: false
+              required: [workspaceProtocol, command, owner, payload]
+              properties:
+                workspaceProtocol: { type: integer, enum: [1] }
+                command:
+                  type: object
+                  additionalProperties: false
+                  required: [id, kind, issuedAt]
+                  properties:
+                    id: { type: string, minLength: 1, maxLength: 128 }
+                    kind: { type: string, enum: [workspace.publish] }
+                    issuedAt: { type: string, format: date-time }
+                owner: { type: object }
+                payload:
+                  type: object
+                  additionalProperties: false
+                  required: [generation, expected, publication]
+                  properties:
+                    generation: { type: integer, minimum: 1, maximum: 9007199254740991 }
+                    expected:
+                      type: object
+                      additionalProperties: false
+                      required: [head, remoteId, targetRef, priorTarget]
+                      properties:
+                        head: { type: string, minLength: 1, maxLength: 64, pattern: '^([a-f0-9]{40}|[a-f0-9]{64})$' }
+                        remoteId: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$' }
+                        targetRef: { type: string, minLength: 1, maxLength: 256, pattern: '^refs/heads/[^\s\x00-\x1f]+$' }
+                        priorTarget:
+                          type: string
+                          nullable: true
+                          minLength: 1
+                          maxLength: 64
+                          pattern: '^([a-f0-9]{40}|[a-f0-9]{64})$'
+                    reviewDigest: { type: string, minLength: 1, maxLength: 64, pattern: '^[a-f0-9]{64}$' }
+                    grantRevision: { type: string, pattern: '^[1-9][0-9]{0,18}$', description: 'Optional monotonic grant revision; requires reviewDigest when provided.' }
+                    publication: { type: string, enum: [push, openPullRequest, promote] }
+                    integration:
+                      type: string
+                      enum: [merge, rebase]
+                      description: 'For promotion to an existing approved target, compute and retain the candidate on the host before updating the target under its exact prior SHA.'
+                    pullRequest:
+                      type: object
+                      additionalProperties: false
+                      required: [baseRef, baseCommit, title, body, draft]
+                      properties:
+                        baseRef: { type: string, minLength: 1, maxLength: 256, pattern: '^refs/heads/[^\s\x00-\x1f]+$' }
+                        baseCommit: { type: string, minLength: 1, maxLength: 64, pattern: '^([a-f0-9]{40}|[a-f0-9]{64})$' }
+                        title: { type: string, minLength: 1, maxLength: 256 }
+                        body: { type: string, maxLength: 32768 }
+                        draft: { type: boolean }
+                    updateExisting:
+                      type: object
+                      additionalProperties: false
+                      description: |
+                        ADR-257 existing-branch continuation lease. Before a push,
+                        the host must verify the integration branch at the reviewed
+                        baseCommit, distinct from the destination and matching
+                        the original PR base when present. Replay of older commands
+                        without that pair can only reconcile an observed push.
+                      required: [mode, predecessorRunId, expectedPriorHead]
+                      oneOf:
+                        - required: [baseRef, baseCommit]
+                        - not:
+                            anyOf:
+                              - required: [baseRef]
+                              - required: [baseCommit]
+                      properties:
+                        mode: { type: string, enum: [existing_only] }
+                        predecessorRunId: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9][A-Za-z0-9_.:-]*$' }
+                        expectedPriorHead: { type: string, minLength: 1, maxLength: 64, pattern: '^([a-f0-9]{40}|[a-f0-9]{64})$' }
+                        baseRef: { type: string, minLength: 1, maxLength: 256, pattern: '^refs/heads/[^\s\x00-\x1f]+$' }
+                        baseCommit: { type: string, minLength: 1, maxLength: 64, pattern: '^([a-f0-9]{40}|[a-f0-9]{64})$' }
+                        pullRequest:
+                          type: object
+                          additionalProperties: false
+                          required: [number, url, baseRef]
+                          properties:
+                            number: { type: integer, minimum: 1, maximum: 9007199254740991 }
+                            url: { type: string, format: uri, pattern: '^https://', maxLength: 2048 }
+                            baseRef: { type: string, minLength: 1, maxLength: 256, pattern: '^refs/heads/[^\s\x00-\x1f]+$' }
       responses:
         "202":
           description: Accepted. The Location header selects the retained publication receipt.
@@ -714,10 +799,10 @@ paths:
         - { name: generation, in: query, required: true, schema: { type: integer, minimum: 1 } }
         - { name: base, in: query, schema: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' } }
         - { name: checkpointId, in: query, schema: { type: string, format: uuid }, description: Exclusive of base. }
-        - { name: fingerprint, in: query, schema: { type: string, enum: [review, restart, current] }, description: Review requires an explicit base and fits the 64 KiB evidence limit. Restart requires a checkpointId. Current captures HEAD and index evidence without a range. }
+        - { name: fingerprint, in: query, schema: { type: string, enum: [review, restart, current, writable] }, description: Review requires an explicit base and fits the 64 KiB evidence limit. Restart requires a checkpointId. Current captures parent Git state. Writable also hashes dirty bytes and nested checkouts. Neither current nor writable accepts a range. }
       responses:
         "200":
-          description: Run, workspace, generation, verified base and per-file statistics. Fingerprinted reads include sha256 and checkpoint reads include the checkpoint ID.
+          description: Run, workspace, generation, verified base and per-file statistics. Review includes sha256. Current, restart and writable include restart state. Checkpoint reads include the checkpoint ID.
           content:
             application/json:
               schema:
@@ -731,6 +816,10 @@ paths:
                   baseCommit: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
                   checkpointId: { type: string, format: uuid }
                   sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+                  writableFingerprintVersion:
+                    type: integer
+                    enum: [1]
+                    description: Returned by current when the host supports a separate writable read.
                   files:
                     type: array
                     items:
@@ -751,8 +840,22 @@ paths:
                     properties:
                       checkpointHead: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
                       head: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
+                      headRef:
+                        type: string
+                        maxLength: 1024
+                        pattern: '^(?:HEAD|refs/heads/[^\s\x00]+)$'
+                        description: Symbolic branch or HEAD for a detached checkout. Missing identity permits recording an assigned answer and blocks writable Resume.
                       tree: { type: string, pattern: '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' }
                       indexDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+                      nestedDigest:
+                        type: string
+                        pattern: '^[a-f0-9]{64}$'
+                        nullable: true
+                        description: Legacy nested-only fingerprint. Insufficient for writable Resume.
+                      writableDigest:
+                        type: string
+                        pattern: '^[a-f0-9]{64}$'
+                        description: Writable fingerprint of raw dirty tracked and untracked bytes and nested Git checkouts. Omitted when exact evidence is unavailable.
         "400": { description: Invalid handle or query. }
         "404": { description: No retained workspace on this host. }
         "409": { description: "Workspace generation, Git range or size limit check failed." }
@@ -1464,13 +1567,14 @@ paths:
         ADR-245) correlate the snapshot with `/health` to eliminate restart
         races; all three must appear together whenever any profile-2 identity
         field or flag (`multiWindowUploadV2`, `workspaceFileRefV1`,
-        `workspaceGitRecovery`, `operationalWorkspace`,
+        `workspaceGitRecovery`, `workspaceBranchUpdate`, `operationalWorkspace`,
         `workspaceOutputVerification`, `isolation`) is present.
         Responses vary on `x-maister-capability-profile`,
-        `x-maister-workspace-git-recovery`, `x-maister-operational-workspace`,
+        `x-maister-workspace-git-recovery`, `x-maister-workspace-branch-update`,
+        `x-maister-operational-workspace`,
         `x-maister-workspace-output-verification`,
-        `x-maister-execution-host-key`, and
-        `x-maister-execution-isolation`. A 404 is the only bounded legacy signal.
+        `x-maister-execution-host-key`, `x-maister-execution-isolation`, and
+        `x-maister-conversation-workspace`. A 404 is the only bounded legacy signal.
         Malformed `MAISTER_STRUCTURED_ASK_FILE_RUNNERS` degrades fail-closed
         (omitting AI file-runner qualification with WARN logging, never HTTP
         500). Malformed or partial documents fail closed and cannot select
@@ -1495,6 +1599,14 @@ paths:
             Opt in to workspaceGitRecovery with capability profile 2.
             Connectors require an active lease that negotiated Git recovery.
             Earlier profile 2 clients continue receiving their original shape.
+        - name: x-maister-workspace-branch-update
+          in: header
+          required: false
+          schema: { type: string, enum: ["1"] }
+          description: |
+            Opt in to workspaceBranchUpdate with capability profile 2 (ADR-257).
+            Connectors require an active lease that negotiated workspace.retained.branch-update.v1.
+            Earlier profile 2 clients continue receiving their original shape.
         - name: x-maister-operational-workspace
           in: header
           required: false
@@ -1518,7 +1630,12 @@ paths:
           description: |
             Addressed host key required alongside `x-maister-capability-profile: 2`
             to receive host-scoped `workspaceProtocol`, `workspaceSyncResolver`,
-            `workspaceGitRecovery`, `operationalWorkspace`, or `isolation`.
+            `workspaceGitRecovery`, `workspaceBranchUpdate`, `operationalWorkspace`, `conversationWorkspace`, or `isolation`.
+        - name: x-maister-conversation-workspace
+          in: header
+          required: false
+          schema: { type: string, enum: ["1"] }
+          description: Opt in to the private empty-directory lifecycle on a matching addressed profile 2 host.
         - name: x-maister-execution-isolation
           in: header
           required: false
@@ -1533,10 +1650,10 @@ paths:
           headers:
             Vary:
               required: true
-              description: Always `x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation`.
+              description: Always `x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-workspace-branch-update, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation, x-maister-conversation-workspace`.
               schema:
                 type: string
-                enum: ["x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation"]
+                enum: ["x-maister-capability-profile, x-maister-workspace-git-recovery, x-maister-workspace-branch-update, x-maister-operational-workspace, x-maister-workspace-output-verification, x-maister-execution-host-key, x-maister-execution-isolation, x-maister-conversation-workspace"]
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExecutionHostCapabilities" }
@@ -2227,8 +2344,23 @@ paths:
         compute is never stored. `refresh=1` (or `true`) forces a compute that
         started at or after the request arrived. See
         `docs/system-analytics/host-diagnostics.md`.
+
+        (Implemented — ADR-258) A client that understands the closed
+        conversation evidence schema opts in per request. Project the shared
+        snapshot into the negotiated response after the cache read. Never
+        add a field to the cached response served to legacy readers.
+        A missing, repeated or unsupported negotiation header yields the
+        unchanged response without conversation evidence. A legacy host
+        can ignore the header. Absence leaves conversation admission closed.
       operationId: getSupervisorDiagnostics
       parameters:
+        - name: X-MAIster-Conversation-Diagnostics
+          in: header
+          required: false
+          description: |
+            Implemented (ADR-258). A single value of 1 permits the optional
+            adapters[].smoke.conversationV1 field. It grants no authority.
+          schema: { type: string, enum: ["1"] }
         - name: refresh
           in: query
           required: false
@@ -2242,6 +2374,10 @@ paths:
       responses:
         "200":
           description: Runtime diagnostics snapshot.
+          headers:
+            Vary:
+              description: Implemented (ADR-258). Keep diagnostic projections for different reader versions separate.
+              schema: { type: string, example: X-MAIster-Conversation-Diagnostics }
           content:
             application/json:
               schema:
@@ -5734,6 +5870,93 @@ components:
         control partition cannot fund a new producer wallet; `wallet` — a
         teardown's own wallet is serialized or out of credit (a per-command
         refusal, never reported by health).
+    ConversationSmokeV1:
+      type: object
+      additionalProperties: false
+      description: |
+        Implemented under ADR-258. Latest purpose-specific probe of the
+        installation identified by the durable hostKey and the actual
+        adapter binary version. The runner and policy digests bind the
+        effective settings, including isolated home, environment and
+        permitted provider egress. The probe must demonstrate clean text
+        output and all three denials. Never return paths, credentials,
+        environment values, transcripts or raw failures in this record.
+
+        Only a fresh ok result for this exact tuple can qualify a private
+        preview, claim or create. Recompute the bindings at each boundary.
+        Reject future timestamps, evidence at least seven days old,
+        unknown probe versions and any newer failed or incompatible probe.
+        Require the separate live isolation receipt before the prompt.
+        Omit the record when the tuple cannot be identified. This evidence
+        grants no task capability and never replaces ordinary smoke fields.
+      required:
+        - purpose
+        - status
+        - hostKey
+        - adapter
+        - adapterVersion
+        - mode
+        - permissionMode
+        - runnerProfileDigest
+        - policyDigest
+        - os
+        - homePolicy
+        - environmentPolicy
+        - toolsDenied
+        - mcpDenied
+        - nativeSubagentsDenied
+        - probeVersion
+        - checkedAt
+      properties:
+        purpose: { type: string, enum: [project_agent_conversation] }
+        status: { type: string, enum: [ok, error, stale] }
+        hostKey: { type: string, pattern: '^[A-Za-z0-9_-]{8,64}$' }
+        adapter: { type: string, enum: [claude] }
+        adapterVersion:
+          type: string
+          minLength: 1
+          maxLength: 256
+          pattern: '^[A-Za-z0-9][A-Za-z0-9._+-]*$'
+        mode: { type: string, enum: [isolated] }
+        permissionMode: { type: string, enum: [default] }
+        runnerProfileDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        policyDigest: { type: string, pattern: '^[a-f0-9]{64}$' }
+        os: { type: string, enum: [linux] }
+        homePolicy: { type: string, enum: [ephemeral] }
+        environmentPolicy: { type: string, enum: [provider_only] }
+        toolsDenied: { type: boolean }
+        mcpDenied: { type: boolean }
+        nativeSubagentsDenied: { type: boolean }
+        probeVersion: { type: integer, enum: [1] }
+        checkedAt: { type: string, format: date-time }
+      oneOf:
+        - type: object
+          properties:
+            status: { type: string, enum: [ok] }
+            toolsDenied: { type: boolean, enum: [true] }
+            mcpDenied: { type: boolean, enum: [true] }
+            nativeSubagentsDenied: { type: boolean, enum: [true] }
+        - type: object
+          properties:
+            status: { type: string, enum: [error, stale] }
+      example:
+        purpose: project_agent_conversation
+        status: ok
+        hostKey: host_local_01
+        adapter: claude
+        adapterVersion: "0.109.1"
+        mode: isolated
+        permissionMode: default
+        runnerProfileDigest: "e1bfe05b7ac2d1d3c157bb066beac048a35e08355672a486a00eddcf365d333d"
+        policyDigest: "4c39f6c719777bee7bb27760fc12b09b0f04aea75ba9a75c63b7eeaa7b8a2600"
+        os: linux
+        homePolicy: ephemeral
+        environmentPolicy: provider_only
+        toolsDenied: true
+        mcpDenied: true
+        nativeSubagentsDenied: true
+        probeVersion: 1
+        checkedAt: "2026-12-30T10:00:00Z"
     SupervisorDiagnosticsResponse:
       type: object
       required: [status, version, checkedAt, adapters, envRefs]
@@ -5946,6 +6169,63 @@ components:
                         nullable: true
                       protocolVersion:
                         type: integer
+                        nullable: true
+                  conversationV1:
+                    $ref: "#/components/schemas/ConversationSmokeV1"
+                  nativeSubagentProhibition:
+                    type: object
+                    required:
+                      - status
+                      - reason
+                      - checkedAt
+                      - probeVersion
+                      - hostId
+                      - adapterVersion
+                      - mode
+                      - policyDigest
+                      - resumeVerified
+                      - staleReason
+                    additionalProperties: false
+                    description: |
+                      (Diagnostics/cache schema and fail-closed reader Implemented — ADR-255;
+                      live `adapter-smoke` evidence producer Designed.) Optional cached
+                      evidence that native runner subagent spawning prohibition denies child
+                      execution before spawn and after resume on this host, adapter version,
+                      execution mode, and policy digest. Without fresh verified evidence,
+                      launch and resume fail closed.
+                    properties:
+                      status:
+                        type: string
+                        enum: [not_required, pending, ok, skipped, error, stale]
+                      reason:
+                        type: string
+                        nullable: true
+                      checkedAt:
+                        type: string
+                        format: date-time
+                        nullable: true
+                      probeVersion:
+                        type: integer
+                        nullable: true
+                      hostId:
+                        type: string
+                        nullable: true
+                      adapterVersion:
+                        type: string
+                        nullable: true
+                      mode:
+                        type: string
+                        enum: [native, isolated]
+                        nullable: true
+                      policyDigest:
+                        type: string
+                        nullable: true
+                      resumeVerified:
+                        type: boolean
+                        nullable: true
+                      staleReason:
+                        type: string
+                        enum: [probe_contract, freshness]
                         nullable: true
                   steering:
                     type: object
@@ -6335,6 +6615,15 @@ components:
         `409 PRECONDITION {reason: legacy_field, field}`. Context mounts travel
         on the `workspace.adopt` payload (`AdoptWorkspacePayload.contextMounts`).
       properties:
+        purpose:
+          type: string
+          enum: [project_agent_conversation]
+          description: |
+            (Implemented — ADR-258) The protected conversation variant binds
+            the entire request to `ConversationSessionRestrictions`. It requires
+            a fresh host-qualified conversation smoke result and an empty
+            host-owned workspace. Available on the local-direct Linux host only.
+            Unprotected or unqualified creation fails before spawning a process.
         executionWorkspaceId:
           type: string
           pattern: "^ws_[0-9a-f]{32}$"
@@ -6641,6 +6930,10 @@ components:
             librarian tool names + `allowServers: ["maister"]`, or
             `allowServers: []` for a tool-less summary turn) and no
             `readOnlySession` is sent beside it.
+            (Implemented — ADR-258) Project agent conversations always use the
+            closed, zero-tool profile. The first permission request halts the
+            turn without human approval. Observed tool execution outside the
+            permission callback also stops the process, including read tools.
           properties:
             tools:
               type: object
@@ -6682,6 +6975,14 @@ components:
                 Absent preserves legacy inline approval. Out-of-profile denial and its
                 consecutive-denial breaker apply before either approval path. Native
                 company Flow profiles set this literal and include it in the profile digest.
+            forbidNativeSubagents:
+              type: boolean
+              description: |
+                (Implemented — ADR-255) When true, `capability_guard` denies native
+                runner subagent spawn tools (`Agent`, `Task`, `Subagent`,
+                `spawn_agent`, `delegate_subagent`, `subagent_spawn`) before child
+                execution. Requires fresh verified host/adapter/mode/policy-digest
+                evidence before session creation and resume.
             enforcedClasses:
               type: array
               minItems: 1
@@ -6732,6 +7033,9 @@ components:
         - type: object
           not:
             required: [isolationIntent]
+        - type: object
+          not:
+            required: [purpose]
     ProtectedMcpServerInput:
       description: >-
         MCP catalog entry admitted on protected `POST /sessions` requests.
@@ -6782,6 +7086,84 @@ components:
               maxItems: 32
               items:
                 $ref: "#/components/schemas/ProtectedMcpServerInput"
+        - oneOf:
+            - type: object
+              not:
+                required: [purpose]
+            - $ref: "#/components/schemas/ConversationSessionRestrictions"
+    ConversationSessionRestrictions:
+      description: |
+        Additional constraints on the shared session schema. The executor and
+        runner must specify the same model. Each turn starts a fresh process
+        with a dedicated home and an empty tool and MCP set. Only the host
+        broker can reach the approved provider. No guest network, task mounts,
+        resume, additional credentials, package discovery or permission bypass.
+      type: object
+      additionalProperties: false
+      required: [purpose, executionWorkspaceId, stepId, agentKind, reapOnEndTurn, executor, runner, enforcementProfile]
+      properties:
+        purpose: { type: string, enum: [project_agent_conversation] }
+        executionWorkspaceId: { type: string, pattern: '^ws_[0-9a-f]{32}$' }
+        stepId: { type: string, pattern: '^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$' }
+        sessionName: { type: string, enum: [default] }
+        agentKind: { type: string, enum: [code_delivery] }
+        reapOnEndTurn: { type: boolean, enum: [true] }
+        executor:
+          type: object
+          additionalProperties: false
+          required: [agent, model]
+          properties:
+            agent: { type: string, enum: [claude] }
+            model: { type: string, minLength: 1, maxLength: 256, pattern: '^[^\x00-\x1f\x7f-\x9f\s](?:[^\x00-\x1f\x7f-\x9f]*[^\x00-\x1f\x7f-\x9f\s])?$' }
+        runner:
+          type: object
+          additionalProperties: false
+          required: [version, runnerId, adapter, capabilityAgent, provider, permissionPolicy, model]
+          properties:
+            version: { type: integer, enum: [1] }
+            runnerId: { type: string, pattern: '^(?!\.{1,2}$)[A-Za-z0-9._-]{1,128}$' }
+            adapter: { type: string, enum: [claude] }
+            capabilityAgent: { type: string, enum: [claude] }
+            provider:
+              type: object
+              additionalProperties: false
+              required: [kind]
+              properties:
+                kind: { type: string, enum: [anthropic] }
+            permissionPolicy: { type: string, enum: [default] }
+            model: { type: string, minLength: 1, maxLength: 256, pattern: '^[^\x00-\x1f\x7f-\x9f\s](?:[^\x00-\x1f\x7f-\x9f]*[^\x00-\x1f\x7f-\x9f\s])?$' }
+        enforcementProfile:
+          type: object
+          enum:
+            - tools: { allow: [] }
+              mcps: { allowServers: [] }
+              enforcedClasses: [tools, mcps]
+              forbidNativeSubagents: true
+              escalationThreshold: 1
+        isolationIntent:
+          type: object
+          properties:
+            owner:
+              type: object
+              properties:
+                slot: { type: string, enum: [default] }
+            policy:
+              type: object
+              properties:
+                workspace: { type: string, enum: [none] }
+                network: { type: string, enum: [allowlist] }
+                destinationIds: { type: array, items: { type: string, enum: [anthropic-api] }, minItems: 1, maxItems: 1 }
+                serviceIds: { type: array, items: { type: string }, maxItems: 0 }
+                toolIds: { type: array, items: { type: string }, maxItems: 0 }
+                mcpIds: { type: array, items: { type: string }, maxItems: 0 }
+                readOnlyRootIds: { type: array, items: { type: string }, maxItems: 0 }
+                writableRootIds: { type: array, items: { type: string }, maxItems: 0 }
+                hardLimits: { type: array, items: { type: string }, maxItems: 0 }
+                limits:
+                  type: object
+                  properties:
+                    timeoutMs: { type: integer, maximum: 300000 }
+                    cpuMillicores: { type: integer, minimum: 10 }
     SessionIsolationPolicy:
       type: object
       additionalProperties: false
@@ -7543,7 +7925,7 @@ components:
       description: |
         Additive Stage B execution-host capability payload. The profile-2 fields
         (`hostKey`, `bootId`, `storeId`, `multiWindowUploadV2`,
-        `workspaceFileRefV1`, `workspaceGitRecovery`, `operationalWorkspace`,
+        `workspaceFileRefV1`, `workspaceGitRecovery`, `workspaceBranchUpdate`, `operationalWorkspace`,
         `workspaceOutputVerification`, `isolation`)
         remain optional at top level for legacy v1 peers, but `hostKey`, `bootId`,
         and `storeId` are coupled and MUST all be present together whenever any
@@ -7557,6 +7939,7 @@ components:
               - required: [multiWindowUploadV2]
               - required: [workspaceFileRefV1]
               - required: [workspaceGitRecovery]
+              - required: [workspaceBranchUpdate]
               - required: [operationalWorkspace]
               - required: [workspaceOutputVerification]
               - required: [isolation]
@@ -7574,7 +7957,9 @@ components:
           maxItems: 1
           items: { type: integer, enum: [1] }
           description: Present for an addressed manager request when approved workspace sources are configured.
+        conversationWorkspace: { type: integer, enum: [1], description: "Private empty-directory operations only. Independent of general workspace sources and current launch isolation." }
         workspaceGitRecovery: { type: integer, enum: [1], description: "Supports claim-bound workspace.git.recovery.v1 on the addressed host." }
+        workspaceBranchUpdate: { type: integer, enum: [1], description: "Supports verified existing-branch update workspace.retained.branch-update.v1 on the addressed host (ADR-257)." }
         operationalWorkspace:
           type: object
           additionalProperties: false
@@ -7770,6 +8155,7 @@ components:
         - execution_host_unavailable
         - workspace_workload_cancelled
         - workspace_diff_range_invalid
+        - unsupported_checkout
         - workspace_diff_too_large
         - workspace_log_cursor_invalid
         - workspace_log_too_large

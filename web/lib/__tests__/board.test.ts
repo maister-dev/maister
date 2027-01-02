@@ -137,6 +137,14 @@ describe("Review run → OnReview", () => {
 // ---------------------------------------------------------------------------
 
 describe("Done run — InDelivery vs Done", () => {
+  it("keeps a non-code report in delivery until its human acceptance completes the task", () => {
+    const report = { ...s("Done"), nonCodeReport: true };
+
+    expect(deriveStage(report)).toBe("InDelivery");
+    expect(deriveStage({ ...report, taskStatus: "Done" })).toBe("Done");
+    expect(deriveStage(s("Done", { taskStatus: "Done" }))).toBe("InDelivery");
+  });
+
   it("Done run + workspace present → InDelivery", () => {
     expect(deriveStage(s("Done", { workspaceRemoved: false }))).toBe(
       "InDelivery",

@@ -16,10 +16,11 @@ import pino from "pino";
 import { restoreAgentMaterialization } from "../dirty-watchdog";
 import { withAcceptedAgentCleanup } from "@/lib/agents/accepted-cleanup";
 import { releaseRunContextMounts } from "@/lib/context-mounts/terminal";
-import { runs } from "@/lib/db/schema";
+import { runs, tasks } from "@/lib/db/schema";
 import { terminalCauseReason } from "@/lib/domain-events/taxonomy";
 import { MaisterError } from "@/lib/errors";
 import { commandSignals } from "@/lib/execution-host/signals";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { removeOwnedPlainAgentDirectory } from "@/lib/gc/plain-agent-directory-gc";
 import { worktreesRoot } from "@/lib/instance-config";
 import { promoteNextPending } from "@/lib/scheduler";
@@ -176,8 +177,19 @@ export async function runAgentFinalizationAfterCommit(args: {
           original.run.taskId,
         );
 
-        if (intent?.basis === "automatic")
-          await promoteNextPending({ db, pool: "flow" });
+        if (intent?.basis === "automatic") {
+          const [taskTarget] = await db
+            .select({ assignedAgentLinkId: tasks.assignedAgentLinkId })
+            .from(tasks)
+            .where(eq(tasks.id, original.run.taskId));
+          const targetPool =
+            taskTarget?.assignedAgentLinkId !== null &&
+            taskTarget?.assignedAgentLinkId !== undefined
+              ? "agent"
+              : "flow";
+
+          await promoteNextPending({ db, pool: targetPool });
+        }
       } catch (error) {
         log.error(
           {
@@ -213,6 +225,7 @@ export async function runAgentFinalizationAfterCommit(args: {
           "operational-cleanup-dispatch-deferred",
         ),
       );
+    runEventWakeBus.wakeProjection();
     await promoteNextPending({ db, pool: "agent" }).catch((error: unknown) =>
       log.error(
         {
@@ -263,13 +276,16 @@ export async function runAgentFinalizationAfterCommit(args: {
 
   if (
     result.status === "Review" &&
-    original.run.deliveryPolicySnapshot?.strategy === "publish_branch"
+    original.run.deliveryPolicySnapshot?.trigger === "auto_on_ready" &&
+    (original.run.deliveryPolicySnapshot.strategy === "publish_branch" ||
+      original.run.deliveryPolicySnapshot.strategy === "pull_request")
   ) {
     const { deliverRunIfAutoReady } = await import("@/lib/runs/auto-delivery");
 
-    await deliverRunIfAutoReady(runId, db);
+    await deliverRunIfAutoReady(runId, db, undefined, opts.executionHosts);
   }
 
+  runEventWakeBus.wakeProjection();
   await promoteNextPending({ db, pool: "agent" }).catch((err: unknown) => {
     log.error(
       { runId, errorType: err instanceof Error ? err.name : "unknown" },

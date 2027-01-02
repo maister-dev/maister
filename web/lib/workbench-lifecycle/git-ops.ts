@@ -27,8 +27,14 @@ import { log } from "./types";
 import { assertNativeProjectPublication } from "@/lib/brain/knowledge-project-publication";
 import { MaisterError } from "@/lib/errors";
 import {
+  assertDedicatedPublicBranch,
+  correctionPublicationReview,
+  createFreshPublication,
   defaultPublicationRemote,
+  requiresNewPublication,
   resolveWorkspacePublishName,
+  updateCorrectionPublication,
+  type PublishedTarget,
 } from "@/lib/workbench-git/publication";
 import {
   branchNameSchema,
@@ -236,11 +242,18 @@ export async function createWorkbenchHandoffBranch(
   });
 
   const workspace = requireWorkspace(ctx);
+
   const remote = validateInput(remoteNameSchema, args.remote, "remote");
   const handoffBranch = validateInput(
     branchNameSchema,
     args.handoffBranch,
     "branch",
+  );
+  assertDedicatedPublicBranch(
+    handoffBranch,
+    ctx.project.mainBranch,
+    workspace.baseBranch,
+    workspace.targetBranch,
   );
   const dirty = await dirtyState(workspace, deps);
 
@@ -347,6 +360,8 @@ export async function createWorkbenchHandoffBranch(
         projectRepoPath: workspace.parentRepoPath,
         remote,
         branch: handoffBranch,
+        force: true,
+        leaseSha: null,
       });
     }
 
@@ -462,6 +477,7 @@ export async function exportWorkbenchBranch(
   requireActionAllowed(ctx, "exportBranch");
 
   const workspace = requireWorkspace(ctx);
+
   const remote = validateInput(remoteNameSchema, args.remote, "remote");
   const remotes = await deps.listRemotes({
     projectRepoPath: workspace.parentRepoPath,
@@ -477,6 +493,7 @@ export async function exportWorkbenchBranch(
   // ADR-181 D4 step 2: the public name, decided before anything is claimed so a
   // refused rename (`public_name_fixed`) writes nothing.
   const publication = resolveWorkspacePublishName({
+    executionWitness: ctx.run.executionWitness,
     runId,
     remote,
     requested: args.branchName ?? null,
@@ -489,6 +506,27 @@ export async function exportWorkbenchBranch(
     ),
   });
   const publicBranch = publication.name;
+  const createOnly = requiresNewPublication(ctx.run, workspace, remote, publicBranch);
+  const correction = Boolean(ctx.run.executionWitness?.predecessorHandoff);
+  const requiresReview = correction && !workspace.branchDelivery?.pendingCreation;
+  const staleReview = () => new MaisterError("CONFLICT", "Review the current correction publication again", {
+    details: { reason: "review_source_changed" },
+  });
+
+  if ((requiresReview && (!args.publicationReview || !args.branchName || args.snapshotDirty)) ||
+      (!requiresReview && args.publicationReview))
+    throw staleReview();
+  if (args.reviewedCreation && (!createOnly || !args.branchName || args.force || args.snapshotDirty)) {
+    throw new MaisterError("CONFLICT", "Review this branch creation again", {
+      details: { reason: "review_source_changed" },
+    });
+  }
+  assertDedicatedPublicBranch(
+    publicBranch,
+    ctx.project.mainBranch,
+    workspace.baseBranch,
+    workspace.targetBranch,
+  );
 
   const porcelain = await deps.statusPorcelain({
     worktreePath: workspace.worktreePath,
@@ -555,23 +593,61 @@ export async function exportWorkbenchBranch(
     );
     // Nothing undoes the push: re-prove the slot after the snapshot and the
     // network read, so a publish whose lease lapsed never pushes.
-    await deps.renewLifecycleOperationLease({
-      workspaceId: workspace.id,
-      attemptId: claim.attemptId,
-    });
-    try {
-      await assertNativeProjectPublication(db, ctx.run);
-      await deps.pushBranch({
-        projectRepoPath: workspace.parentRepoPath,
-        remote,
-        branch: workspace.branch,
-        remoteBranch: publicBranch,
-        setUpstream: true,
-        force: args.force,
-        // The explicit-SHA lease is the confirmed head: a remote that moved on
-        // since is refused, naming its new head for a fresh confirmation.
-        ...(args.force ? { leaseSha: args.expectedHead } : {}),
+    const head = await deps.headCommit({ worktreePath: workspace.worktreePath });
+    const authorize = async (): Promise<void> => {
+      await deps.renewLifecycleOperationLease({
+        workspaceId: workspace.id,
+        attemptId: claim.attemptId,
       });
+      await assertNativeProjectPublication(db, ctx.run);
+      if (requiresReview) {
+        // The lifecycle slot may have changed hands since the initial read.
+        const latest = await deps.loadContext(runId);
+        const review = await correctionPublicationReview({
+          runId, remote, workspace: requireWorkspace(latest), project: latest.project, task: latest.task, head,
+        });
+
+        if (review !== args.publicationReview) {
+          log.warn({ runId, workspaceId: workspace.id, attemptId: claim.attemptId },
+            "refused stale correction publication");
+          throw staleReview();
+        }
+      }
+    };
+
+    let source: PublishedTarget["source"];
+
+    try {
+      if (createOnly) {
+        await createFreshPublication({
+          database: db(), workspaceId: workspace.id,
+          fence: { kind: "lifecycle", attemptId: claim.attemptId },
+          projectRepoPath: workspace.parentRepoPath,
+          remote, branch: publicBranch, localBranch: workspace.branch, head,
+          reviewedCreation: args.reviewedCreation,
+          observedHead, authorize, push: deps.pushBranch,
+        });
+      } else if (correction) {
+        source = await updateCorrectionPublication({
+          database: db(), workspaceId: workspace.id,
+          fence: { kind: "lifecycle", attemptId: claim.attemptId },
+          projectRepoPath: workspace.parentRepoPath,
+          remote, branch: publicBranch, localBranch: workspace.branch,
+          head, prior: workspace.branchDelivery?.publishedSource,
+          confirmedHead: args.expectedHead, authorize, push: deps.pushBranch,
+        });
+      } else {
+        await authorize();
+        await deps.pushBranch({
+          projectRepoPath: workspace.parentRepoPath,
+          remote,
+          branch: workspace.branch,
+          remoteBranch: publicBranch,
+          setUpstream: true,
+          force: args.force,
+          ...(args.force ? { leaseSha: args.expectedHead } : {}),
+        });
+      }
     } catch (err) {
       throw namingRemoteHead(err, observedHead, `${remote}/${publicBranch}`);
     }
@@ -580,6 +656,7 @@ export async function exportWorkbenchBranch(
       workspaceId: workspace.id,
       remote,
       branch: publicBranch,
+      ...(source ? { source } : { localSource: { projectRepoPath: workspace.parentRepoPath, head } }),
       at: new Date(),
       fence: { kind: "lifecycle", attemptId: claim.attemptId },
     });

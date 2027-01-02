@@ -101,6 +101,38 @@ const OPEN: PrStateReadResult = {
 };
 
 describe("runPrStateScanJob", () => {
+  it("attributes local agent PR merges to the promoted commit and target", async () => {
+    const projectId = await seedProject();
+    const candidate = await seedCandidate({
+      projectId, prNumber: 912, runKind: "agent", withTask: true, prState: "open",
+    });
+    const promoted = "b".repeat(40);
+
+    await db.update(schema.runs).set({
+      status: "Done", promotedHeadSha: promoted,
+    }).where(eq(schema.runs.id, candidate.runId));
+    await db.update(schema.workspaces).set({
+      promotionState: "done", promotionMode: "pull_request", promotedAt: new Date(),
+    }).where(eq(schema.workspaces.id, candidate.workspaceId));
+
+    const scan = (baseRef: string, headSha: string) => runPrStateScanJob({
+      projectId,
+      db,
+      getPrState: async () => ({
+        kind: "state", state: "merged", mergeCommitSha: "a".repeat(40),
+        mergedAt: "2026-07-14T00:00:00.000Z", hasConflicts: false, baseRef, headSha,
+      }),
+    });
+
+    await scan("refs/heads/main", "c".repeat(40));
+    await scan("refs/heads/other", promoted);
+    expect((await workspace(candidate.workspaceId)).prState).toBe("open");
+    expect(await prMergedEvents(projectId)).toHaveLength(0);
+    await scan("refs/heads/main", promoted);
+    expect((await workspace(candidate.workspaceId)).prState).toBe("merged");
+    expect(await prMergedEvents(projectId)).toHaveLength(1);
+  });
+
   it("B02 discards an old provider merge after the tracked PR is replaced", async () => {
     const projectId = await seedProject();
     const candidate = await seedCandidate({

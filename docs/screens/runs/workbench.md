@@ -230,6 +230,30 @@ dialog. The panel's operations take the same slot — `discardChanges`,
 update reuses `sync`, and a PR finalize takes the promotion claim. The slot
 then fences against a live promotion claim in both directions. Behavior:
 [`../../system-analytics/workbench-git.md`](../../system-analytics/workbench-git.md).
+*(ADR-257 — Implemented)* For a successor Run continuing a verified prior
+published branch or open PR, the local git panel surfaces the frozen preparation
+source, destination branch, expected prior head, original PR link, and remote
+drift conflicts, requiring fresh manual confirmation before updating the
+existing branch ([`../../system-analytics/cross-run-branch-continuation.md`](../../system-analytics/cross-run-branch-continuation.md)).
+For supervisor-owned checkouts, **Review** shows the destination, expected
+prior head, integration target and original PR number when present. The
+reviewer must confirm this specific update. Changing the reviewed source,
+target or continuation invalidates consent. The request carries the reviewed
+source fingerprint, `reviewedTargetCommit` and `confirmExistingBranchUpdate`
+together. For an existing PR, the confirmation names that PR. Neither a branch
+update nor a PR update can bypass a changed integration target.
+
+If another writer takes an unpublished supervisor-owned correction's public
+branch, **Review** offers a new branch name. Confirm the new destination and
+commit before publishing the branch or opening a PR. Editing the name clears
+confirmation. An unresolved command keeps its original destination.
+
+For the latest primary project-agent Run in Review or Done, including a Run
+with an open PR on an in-flight task, authorized readers can open the
+[Return for corrections preview](../projects/task-detail.md) beside the delivery
+controls. The preview rechecks the actor, responsible agent, feedback and
+preserved source. Auxiliary Runs cannot change task resolution or start this
+handoff. Flow rework remains a separate action.
 
 ## Context usage
 

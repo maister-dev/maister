@@ -340,33 +340,34 @@ it("IT-CBE-05 exact session inspection retains superseded evidence without colle
 it("IT-CBE-06 result DTO assembly rechecks a grant revoked after initial admission", async () => {
   const source = await completedRun();
   let firstAdmission = true;
-  const racedDb = {
-    select: database.db.select.bind(database.db),
-    async transaction<T>(
-      action: (tx: SqlTransaction) => Promise<T>,
-    ): Promise<T> {
-      const result = await database.db.transaction(action);
+  async function race<T>(action: (tx: SqlTransaction) => Promise<T>): Promise<T> {
+    const result = await database.db.transaction(action);
 
-      if (firstAdmission) {
-        firstAdmission = false;
-        const grant = (
-          await database.pool.query<{ id: string; revision: number }>(
-            "SELECT id,revision FROM company_grants WHERE principal_type='user' AND principal_id=$1 AND action='knowledge:read' AND revoked_at IS NULL",
-            [source.submitterId],
-          )
-        ).rows[0]!;
+    if (firstAdmission) {
+      firstAdmission = false;
+      const grant = (
+        await database.pool.query<{ id: string; revision: number }>(
+          "SELECT id,revision FROM company_grants WHERE principal_type='user' AND principal_id=$1 AND action='knowledge:read' AND revoked_at IS NULL",
+          [source.submitterId],
+        )
+      ).rows[0]!;
 
-        await revokeCompanyGrant(database.db, source.submitterId, grant.id, {
-          expectedRevision: grant.revision,
-          reason:
-            "Revoke after initial DTO admission and before delayed projection reads.",
-          idempotencyKey: `dto-assembly-revoke:${grant.id}`,
-        });
-      }
+      await revokeCompanyGrant(database.db, source.submitterId, grant.id, {
+        expectedRevision: grant.revision,
+        reason:
+          "Revoke after initial DTO admission and before delayed projection reads.",
+        idempotencyKey: `dto-assembly-revoke:${grant.id}`,
+      });
+    }
 
-      return result;
+    return result;
+  }
+
+  const racedDb = new Proxy(database.db, {
+    get(target, property, receiver) {
+      return property === "transaction" ? race : Reflect.get(target, property, receiver);
     },
-  };
+  });
   const { loadRunPublicResult } = await import("@/lib/runs/run-result-dto");
 
   await expect(

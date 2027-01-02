@@ -5,63 +5,87 @@ import { rm } from "node:fs/promises";
 import path from "node:path";
 
 import { eq, sql } from "drizzle-orm";
-import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import pino from "pino";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 
+import { getDb } from "@/lib/db/client";
 import {
   agents,
   evaluationParticipants,
   evaluationStudies,
   executionAssignments,
-  nodeAttempts,
-  flowRevisions,
-  flows,
-  runs,
-  tasks,
-  taskLaunchIntents,
-  projectTokens,
-  workspaces,
-  taskRelations,
+  executionCommands,
+  executionHostProjectGrants,
+  executionHosts,
   hitlRequests,
+  nodeAttempts,
+  projects,
+  projectTokens,
+  runs,
+  runSessionIncarnations,
+  taskLaunchIntents,
+  taskRelations,
+  tasks,
+  workspaces,
 } from "@/lib/db/schema";
-import { respondToHitl } from "@/lib/services/hitl";
-import { previewBudgetRestart } from "@/lib/tasks/launch-budget-restart";
 import { MaisterError } from "@/lib/errors";
+import { ingestRuntimeEventBatch } from "@/lib/execution-host/events/ingest";
 import { projectHitlAnswer } from "@/lib/hitl-answer-view";
+import { getRunDetail } from "@/lib/queries/run";
+import { restartFailedFlowNode, resumeCrashedRun } from "@/lib/runs/recover";
+import { crashRunningRun } from "@/lib/runs/state-transitions";
+import { tryStartRun } from "@/lib/scheduler";
+import { respondToHitl } from "@/lib/services/hitl";
+import { addTaskRelation } from "@/lib/social/relations";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import { previewBudgetRestart } from "@/lib/tasks/launch-budget-restart";
+import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
+import {
+  assertTaskLaunchRelaunchSource,
+  captureConcurrentTaskLaunchRelaunchSource,
+  captureTaskLaunchRelaunchSource,
+  interactiveTaskLaunchRecoveryAuthority,
+  tokenTaskLaunchRecoveryAuthority,
+} from "@/lib/tasks/launch-continuation";
+import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { taskLaunchInputForRun } from "@/lib/tasks/launch-execution-input";
 import {
   acceptInteractiveTaskLaunch,
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
-import {
-  captureTaskLaunchRelaunchSource,
-  captureConcurrentTaskLaunchRelaunchSource,
-  assertTaskLaunchRelaunchSource,
-  interactiveTaskLaunchRecoveryAuthority,
-  tokenTaskLaunchRecoveryAuthority,
-} from "@/lib/tasks/launch-continuation";
 import { tokenTaskLaunchPrincipal } from "@/lib/tasks/launch-token";
-import { issueToken } from "@/lib/tokens/issue";
 import {
   establishExecutionChildAdmission,
   prepareTaskDeliveryAdmission,
 } from "@/lib/tasks/qualification-admission";
-import { taskLaunchInputForRun } from "@/lib/tasks/launch-execution-input";
+import { issueToken } from "@/lib/tokens/issue";
 import {
-  bindPendingTaskLaunchFixture,
-  seedTaskLaunchFixture,
-  type TaskLaunchFixture,
-} from "@/test-support/task-launch-admission";
+  automaticSelectorAdmissionSnapshot,
+  seedAcceptedAutomaticQualification,
+} from "@/test-support/automatic-qualification";
+import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
+import { raceInLockOrder } from "@/test-support/fault-barriers";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { seedReadyProjectSupervisor } from "@/test-support/retained-outbound-host";
+import {
+  seedTaskLaunchFixture,
+  type TaskLaunchFixture,
+} from "@/test-support/task-launch-admission";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
-import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
-import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
-import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatch";
-import { takeSchedulerLock } from "@/lib/scheduler";
-import { crashRunningRun } from "@/lib/runs/state-transitions";
-import { restartFailedFlowNode, resumeCrashedRun } from "@/lib/runs/recover";
+
+import {
+  bindBudgetSession as bindBudgetSessionForCtx,
+  budgetSource as budgetSourceForCtx,
+  committedCrash as committedCrashForCtx,
+  committedRun as committedRunForCtx,
+  pendingRun as pendingRunForCtx,
+  pendingSource as pendingSourceForCtx,
+  setupContinuationFlowManifest,
+  type LaunchContinuationContext,
+} from "./helpers/launch-continuation-fixtures";
 
 let database: StartedPostgresTestDb;
 let fixture: TaskLaunchFixture;
@@ -92,6 +116,16 @@ vi.mock("@/lib/supervisor-client", async (original) => ({
   listSessions: async () => [],
 }));
 
+function ctx(): LaunchContinuationContext {
+  return {
+    database,
+    fixture,
+    root,
+    hostFixture,
+    nextNumber: () => ++number,
+  };
+}
+
 beforeAll(async () => {
   database = await startMainPostgresTestDb({
     databaseName: "task_launch_continuation",
@@ -101,101 +135,103 @@ beforeAll(async () => {
   hostFixture = await fakeExecutionHosts(database.db);
   vi.stubEnv("MAISTER_WORKTREES_ROOT", path.join(root, "worktrees"));
   vi.stubEnv("MAISTER_RUNTIME_ROOT", path.join(root, "runtime"));
-  const manifest = {
-    schemaVersion: 1,
-    name: "Continuation",
-    nodes: [
-      {
-        id: "check",
-        type: "check",
-        action: { command: "true" },
-        retry_safe: true,
-        transitions: { success: "done" },
-      },
-    ],
-  };
-  const [flow] = await database.db
-    .select()
-    .from(flows)
-    .where(eq(flows.id, fixture.flowId));
-
-  if (!flow.enabledRevisionId)
-    throw new Error("Continuation fixture has no revision");
-  await database.db
-    .update(flowRevisions)
-    .set({ manifest })
-    .where(eq(flowRevisions.id, flow.enabledRevisionId));
-  await database.db
-    .update(flows)
-    .set({ manifest })
-    .where(eq(flows.id, flow.id));
+  await setupContinuationFlowManifest(database, fixture);
 }, 180_000);
+
 afterAll(async () => {
   await database?.stop();
   if (root) await rm(root, { recursive: true, force: true });
   vi.unstubAllEnvs();
 });
 
-async function committedRun(): Promise<{
-  taskId: string;
-  intentId: string;
-  runId: string;
-}> {
-  const taskId = randomUUID();
+const pendingRun = () => pendingRunForCtx(ctx());
+const committedRun = () => committedRunForCtx(ctx());
+const committedCrash = () => committedCrashForCtx(ctx());
+const budgetSource = () => budgetSourceForCtx(ctx());
+const bindBudgetSession = (runId: string) =>
+  bindBudgetSessionForCtx(ctx(), runId);
+const pendingSource = (
+  initialRunContext?: Parameters<typeof pendingSourceForCtx>[1],
+) => pendingSourceForCtx(ctx(), initialRunContext);
 
-  await database.db.insert(tasks).values({
-    id: taskId,
-    projectId: fixture.projectId,
-    number: ++number,
-    title: "Recover frozen input",
-    prompt: "Original committed prompt",
-    flowId: fixture.flowId,
-    runnerId: fixture.runnerId,
-  });
-  const accepted = await acceptInteractiveTaskLaunch(
-    database.db,
-    await interactiveTaskLaunchPrincipal(),
-    {
-      taskId,
-      expectedTaskRevision: 0,
-      expectedSettingsToken: await taskLaunchSettingsToken(database.db, taskId),
-    },
-    randomUUID(),
-  );
-  const prepared = await prepareTaskLaunchIntent(
-    database.db,
-    accepted.intentId,
-  );
+it.each(["cancel", "start"])(
+  "fences a concurrent cancellation and first admission in reservation order (%s first)",
+  async (first) => {
+    const { taskId, intentId, runId, stateVersion } = await pendingRun();
+    const principal = await interactiveTaskLaunchPrincipal();
+    const cancel = () => cancelInteractiveTaskLaunch(
+      database.db, principal, intentId, { expectedStateVersion: stateVersion }, randomUUID(),
+    );
+    const start = () => tryStartRun(runId, { db: database.db });
+    const results = await raceInLockOrder<unknown>(
+      database.pool, "SELECT pg_advisory_xact_lock(1818326383,hashtext($1))", [taskId],
+      first === "cancel" ? [cancel, start] : [start, cancel],
+    );
 
-  if (!prepared.runId)
-    throw new Error(`Run preparation failed: ${prepared.reason}`);
-  const runId = prepared.runId;
-  const dispatch = await prepareTaskLaunchFirstDispatch(database.db, runId);
-
-  if (!dispatch) throw new Error("Expected the first dispatch witness");
-  await database.db.transaction(async (tx) => {
-    await takeSchedulerLock(tx);
-    await dispatch.apply(tx as unknown as Db);
-    await tx
-      .update(runs)
-      .set({ status: "Running", currentStepId: "check" })
+    expect(results).toMatchObject([
+      { status: "fulfilled", value: first === "cancel" ? { state: "cancelled" } : { started: true } },
+      {
+        status: "rejected",
+        reason: { details: { reason: first === "cancel" ? "launch_worker_fenced" : "launch_state_changed" } },
+      },
+    ]);
+    const [row] = await database.db.select({
+      status: runs.status, committed: taskLaunchIntents.dispatchCommittedAt,
+    }).from(runs).innerJoin(taskLaunchIntents, eq(taskLaunchIntents.id, runs.taskLaunchIntentId))
       .where(eq(runs.id, runId));
-  });
 
-  return { taskId, intentId: accepted.intentId, runId };
-}
+    expect(row).toEqual(first === "cancel"
+      ? { status: "Abandoned", committed: null }
+      : { status: "Running", committed: expect.any(Date) });
+    if (first === "start") await crashRunningRun(runId, "agent-session-gone", { db: database.db });
+  },
+);
 
-async function committedCrash(): Promise<
-  Awaited<ReturnType<typeof committedRun>>
-> {
-  const source = await committedRun();
+it.each(["ingest", "start"])(
+  "serializes first admission and event ingestion on the Run before host capacity (%s first)",
+  async (first) => {
+    const { runId } = await pendingRun();
+    const [owner] = await database.db.select({
+      id: executionAssignments.id, hostId: executionHosts.id, hostKey: executionHosts.hostKey,
+      epoch: executionAssignments.epoch,
+    }).from(executionAssignments)
+      .innerJoin(executionHosts, eq(executionHosts.id, executionAssignments.executionHostId))
+      .where(eq(executionAssignments.runId, runId));
+    const streamId = randomUUID();
 
-  await crashRunningRun(source.runId, "agent-session-gone", {
-    db: database.db,
-  });
+    // Each race owns a single synthetic event. Leave the fake supervisor's
+    // checkpoint stream and cursor untouched for the subsequent recovery tests.
+    onTestFinished(async () => {
+      await database.pool.query(
+        "UPDATE execution_event_streams SET state='closed', closed_at=now() WHERE execution_host_id=$1 AND stream_id=$2",
+        [owner.hostId, streamId],
+      );
+    });
+    const logger = pino({ enabled: false });
+    const warnings = vi.spyOn(logger, "warn");
+    const ingest = () => ingestRuntimeEventBatch({
+      db: database.db, executionHostId: owner.hostId, logger,
+      envelopes: [{
+        envelopeVersion: 1, eventId: randomUUID(), hostKey: owner.hostKey,
+        hostBootId: hostFixture.fake.identity.bootId, streamId, sequence: "0",
+        runId, assignmentId: owner.id, assignmentEpoch: owner.epoch, hostSessionId: randomUUID(),
+        eventType: "session.update", occurredAt: new Date().toISOString(),
+        payloadSchema: "maister.session.update.v1", payload: { update: { state: "working" } },
+      }],
+    });
+    const start = () => tryStartRun(runId, { db: database.db });
+    const results = await raceInLockOrder<unknown>(
+      database.pool, "SELECT 1 FROM runs WHERE id=$1 FOR UPDATE", [runId],
+      first === "ingest" ? [ingest, start] : [start, ingest],
+    );
 
-  return source;
-}
+    expect(results[first === "start" ? 0 : 1]).toMatchObject({ status: "fulfilled", value: { started: true } });
+    expect(results[first === "ingest" ? 0 : 1]).toMatchObject({ status: "fulfilled", value: { acceptedCount: 1 } });
+    expect(warnings).not.toHaveBeenCalledWith(expect.anything(), "runtime-event-batch-retried");
+    await crashRunningRun(runId, "agent-session-gone", { db: database.db });
+  },
+);
+
 
 it("reacquires the original task reservation when restarting a failed node", async () => {
   const source = await committedRun();
@@ -265,46 +301,37 @@ it("LA08 a v2 crash recovery requires fresh current recovery authority before cl
   expect(intent.terminalOutcome).toBe("Crashed");
 });
 
-async function budgetSource(): Promise<{
-  taskId: string;
-  intentId: string;
-  runId: string;
-  hitlRequestId: string;
-}> {
-  const source = await committedCrash();
 
-  await resumeCrashedRun(source.runId, {
-    db: database.db,
-    executionHosts: hostFixture.hosts,
-    runFlow: async () => {},
-    recoveryAuthority: interactiveTaskLaunchRecoveryAuthority(
-      await interactiveTaskLaunchPrincipal(),
-    ),
-  });
-  await database.db
-    .update(runs)
-    .set({ status: "NeedsInput" })
-    .where(eq(runs.id, source.runId));
-  const hitlRequestId = randomUUID();
+it("LA08 refuses a previously previewed restart when another checkpoint owns the parked Run", async () => {
+  const source = await budgetSource();
+  const principal = await interactiveTaskLaunchPrincipal();
+  const preview = await previewBudgetRestart(database.db, principal, source.runId, source.hitlRequestId);
 
   await database.db.insert(hitlRequests).values({
-    id: hitlRequestId,
+    id: randomUUID(),
     runId: source.runId,
+    kind: "hook_trip",
     stepId: "check",
-    kind: "budget_breach",
-    prompt: "Budget requires a decision",
-    schema: {
-      kind: "budget_breach",
-      scope: "run",
-      meter: "tokens",
-      current: 120,
-      limit: 100,
-      decisions: ["raise", "abandon"],
-    },
+    prompt: "Newer checkpoint",
+    schema: { kind: "hook_trip", rule: "repetition" },
   });
+  await expect(respondToHitl({
+    runId: source.runId,
+    hitlRequestId: source.hitlRequestId,
+    body: { optionId: "restart", restartLaunch: preview.request },
+  }, { kind: "user", userId: fixture.userId, label: "Fixture user" }, {
+    db: database.db,
+    executionHosts: hostFixture.hosts,
+    restartPrincipal: principal,
+  })).rejects.toMatchObject({
+    code: "CONFLICT",
+    details: { reason: "stale_checkpoint_question" },
+  });
+  const [gate] = await database.db.select().from(hitlRequests)
+    .where(eq(hitlRequests.id, source.hitlRequestId));
 
-  return { ...source, hitlRequestId };
-}
+  expect(gate.response).toBeNull();
+});
 
 it("LA08 budget restart without a displayed request witness refuses before changing the source execution", async () => {
   const source = await budgetSource();
@@ -333,8 +360,280 @@ it("LA08 budget restart without a displayed request witness refuses before chang
   expect(intent.state).toBe("run_bound");
 });
 
+
+it.each(["checkpointed", "unconfirmed"] as const)(
+  "recovers a budget decision after host session expiry (%s)", async (state) => {
+    const { runId, hitlRequestId } = await budgetSource();
+    const principal = await interactiveTaskLaunchPrincipal();
+    const db = database.db;
+    const admin = { kind: "user" as const, userId: fixture.userId, label: "Fixture user" };
+    const deps = { db, executionHosts: hostFixture.hosts, restartPrincipal: principal };
+    const { request } = await previewBudgetRestart(db, principal, runId, hitlRequestId);
+    const confirm = () => respondToHitl({
+      runId, hitlRequestId, body: { optionId: "restart", restartLaunch: request },
+    }, admin, deps);
+    const { sessionId, client } = await bindBudgetSession(runId);
+    if (state === "checkpointed") {
+      await client.checkpoint(sessionId);
+      const [retired] = await db.select().from(runSessionIncarnations)
+        .where(eq(runSessionIncarnations.hostSessionId, sessionId));
+
+      expect(retired.state).toBe("checkpointed");
+    }
+    hostFixture.fake.sessions.delete(sessionId);
+
+    if (state === "checkpointed") {
+      expect((await confirm()).status).toBe(202);
+      expect(hostFixture.fake.callsOf("checkpointSession")
+        .filter((call) => call.envelope?.fence.runId === runId)).toHaveLength(1);
+    } else {
+      await expect(confirm()).rejects.toMatchObject({ code: "PRECONDITION" });
+      const [gate] = await db.select().from(hitlRequests).where(eq(hitlRequests.id, hitlRequestId));
+
+      expect(gate).toMatchObject({ respondedAt: null, response: { stage: "failed" } });
+      const abandon = await respondToHitl({
+        runId, hitlRequestId, body: { optionId: "abandon" },
+      }, admin, deps);
+
+      expect(abandon.ok).toBe(true);
+    }
+  },
+);
+
+it.each([
+  ["before issue", "placement drift"],
+  ["after issue", "placement drift"],
+  ["before issue", "withdrawn host"],
+  ["after issue", "withdrawn host"],
+  ["before issue", "new blocker"],
+  ["after issue", "new blocker"],
+] as const)("reconciles a lost restart worker %s on %s", async (boundary, change) => {
+  const { runId, hitlRequestId, taskId } = await budgetSource();
+  const principal = await interactiveTaskLaunchPrincipal();
+  const db = database.db;
+  const preview = () => previewBudgetRestart(db, principal, runId, hitlRequestId);
+  const [project] = await db.select().from(projects).where(eq(projects.id, fixture.projectId));
+  const withdrawn = change === "withdrawn host";
+  const admin = { kind: "user" as const, userId: fixture.userId, label: "Fixture user" };
+  const deps = { db, executionHosts: hostFixture.hosts, restartPrincipal: principal };
+  const first = await preview();
+  const confirm = (restartLaunch: typeof first.request) =>
+    respondToHitl(
+      { runId, hitlRequestId, body: { optionId: "restart", restartLaunch } },
+      admin, deps,
+    );
+  const { sessionId, client } = await bindBudgetSession(runId);
+  // Persist both sides of the issue boundary, discarding the delivery
+  // closure just as a worker exit before the wire call would.
+  const checkpointId = await getDb().transaction(async (tx) => {
+    const checkpoint = boundary === "after issue"
+      ? await client.prepareQuestionCheckpoint(tx, sessionId, null)
+      : null;
+
+    await tx.update(hitlRequests).set({
+      response: {
+        stage: "claimed", optionId: "restart", claimId: randomUUID(),
+        restartLaunch: first.request, checkpointCommandId: checkpoint?.commandId ?? null,
+      },
+    }).where(eq(hitlRequests.id, hitlRequestId));
+
+    return checkpoint?.commandId;
+  });
+  try {
+    if (withdrawn) {
+      await db.update(projects).set({ repoUrl: "https://git.example.test/team/repo.git" })
+        .where(eq(projects.id, fixture.projectId));
+      const host = await seedReadyProjectSupervisor(db, {
+        projectId: fixture.projectId, adminId: fixture.userId, runnerId: fixture.runnerId, slots: 2,
+      });
+      await db.update(projects).set({ defaultExecutionHostId: host.hostId })
+        .where(eq(projects.id, fixture.projectId));
+      await db.update(executionHostProjectGrants).set({ revokedAt: new Date() })
+        .where(eq(executionHostProjectGrants.hostId, host.hostId));
+    } else if (change === "new blocker") {
+      const blockerId = randomUUID();
+
+      await db.insert(tasks).values({
+        id: blockerId, projectId: fixture.projectId, number: ++number,
+        title: "Blocking task", prompt: "Resolve first", flowId: fixture.flowId, runnerId: fixture.runnerId,
+      });
+      await addTaskRelation({
+        projectId: fixture.projectId, fromTaskId: blockerId, toTaskId: taskId,
+        kind: "blocks", actor: { type: "user", id: fixture.userId },
+      }, db);
+    } else {
+      await db.update(projects).set({ executionHostAutoPlacement: true })
+        .where(eq(projects.id, fixture.projectId));
+    }
+    // A fresh Run page must recover the exact confirmed request, even
+    // when the selected host can no longer issue a fresh preview.
+    const retryStored = async () => {
+      const detail = await getRunDetail(runId);
+      const pending = detail?.pendingHitls.find((row) => row.hitlRequestId === hitlRequestId);
+
+      expect(pending).toMatchObject({
+        answerState: "answer_stored", claimStage: "claimed", availableOptions: [],
+        storedResponse: { optionId: "restart", restartLaunch: first.request },
+      });
+      const saved = pending?.storedResponse;
+
+      if (!saved || !("restartLaunch" in saved)) throw new Error("Restart receipt missing");
+
+      return confirm(saved.restartLaunch);
+    };
+
+    if (checkpointId) {
+      hostFixture.fake.failOnce("checkpointSession", new MaisterError("EXECUTOR_UNAVAILABLE", "Transport deferred", {
+        details: { reason: "waiting_for_transport_capability", operation: "checkpointSession" },
+      }));
+      await expect(retryStored()).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+      const [held] = await db.select().from(hitlRequests).where(eq(hitlRequests.id, hitlRequestId));
+
+      expect(held).toMatchObject({
+        respondedAt: null, response: { stage: "claimed", checkpointCommandId: checkpointId },
+      });
+      expect(hostFixture.fake.sessions.get(sessionId)?.status).toBe("live");
+    }
+    const refusal = {
+      "new blocker": { code: "PRECONDITION", message: expect.stringContaining("classification: blocked") },
+      "withdrawn host": { code: "PRECONDITION", details: { reason: "host_ineligible" } },
+      "placement drift": { code: "CONFLICT", details: { reason: "launch_settings_changed" } },
+    };
+
+    await expect(retryStored()).rejects.toMatchObject(refusal[change]);
+    const [gate] = await db.select().from(hitlRequests).where(eq(hitlRequests.id, hitlRequestId));
+
+    expect(gate).toMatchObject({
+      respondedAt: null, response: { stage: "failed", restartLaunch: first.request },
+    });
+    expect(hostFixture.fake.sessions.get(sessionId)?.status).toBe(checkpointId ? "exited" : "live");
+    if (change !== "placement drift") {
+      const checkpointCalls = hostFixture.fake.callsOf("checkpointSession")
+        .filter((op) => op.args[0] === sessionId);
+      expect(checkpointCalls.map((op) => op.envelope?.command.id))
+        .toEqual(checkpointId ? [checkpointId, checkpointId] : []);
+      const discard = await respondToHitl({
+        runId, hitlRequestId, body: { optionId: "abandon" },
+      }, admin, deps);
+      expect(discard.status).toBe(200);
+      const [discarded] = await db.select().from(runs).where(eq(runs.id, runId));
+      expect(discarded.status).toBe("Failed");
+      hostFixture.fake.sessions.delete(sessionId);
+      return;
+    }
+  } finally {
+    hostFixture.fake.clearFaults();
+    await db.update(projects).set({
+      executionHostAutoPlacement: project.executionHostAutoPlacement,
+      defaultExecutionHostId: project.defaultExecutionHostId,
+      repoUrl: project.repoUrl,
+    })
+      .where(eq(projects.id, fixture.projectId));
+  }
+  await db.update(tasks).set({ prompt: "New decision after worker loss", revision: sql`${tasks.revision}+1` })
+    .where(eq(tasks.id, taskId));
+  const fresh = await preview();
+
+  if (boundary === "before issue") {
+    // An interrupted older worker has no explicit command marker. A new
+    // confirmation may replace it only after checking the retained request.
+    await db.update(hitlRequests).set({
+      response: { stage: "claimed", optionId: "restart", claimId: randomUUID(), restartLaunch: first.request },
+    }).where(eq(hitlRequests.id, hitlRequestId));
+  }
+  const response = await confirm(fresh.request);
+
+  expect(response.status).toBe(202);
+  const commands = await db.select().from(executionCommands).where(eq(executionCommands.runId, runId));
+
+  const checkpoints = commands.filter((command) => command.kind === "session.checkpoint");
+
+  expect(checkpoints).toMatchObject([{
+    targetSessionId: sessionId, state: "succeeded", ...(checkpointId ? { id: checkpointId } : {}),
+  }]);
+  expect(hostFixture.fake.callsOf("checkpointSession").filter((op) => op.args[0] === sessionId))
+    .toHaveLength(checkpointId ? 2 : 1);
+  const { intentId } = await response.json();
+  const [intent] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, intentId));
+
+  await cancelInteractiveTaskLaunch(db, principal, intent.id, {
+    expectedStateVersion: intent.stateVersion,
+  }, randomUUID());
+  hostFixture.fake.sessions.delete(sessionId);
+});
+
+it("releases the exact failed budget restart claim when placement changes before the second preparation", async () => {
+  const source = await budgetSource();
+  const principal = await interactiveTaskLaunchPrincipal();
+  const db = database.db;
+  const preview = () => previewBudgetRestart(db, principal, source.runId, source.hitlRequestId);
+  const first = await preview();
+  const confirm = (restartLaunch: typeof first.request) =>
+    respondToHitl(
+      {
+        runId: source.runId, hitlRequestId: source.hitlRequestId,
+        body: { optionId: "restart", restartLaunch },
+      },
+      { kind: "user", userId: fixture.userId, label: "Fixture user" },
+      { db, executionHosts: hostFixture.hosts, restartPrincipal: principal },
+    );
+
+  // The commit that stores the claim also changes placement, so both real
+  // preparations run on opposite sides of a deterministic revision change.
+  await database.pool.query(`
+    CREATE FUNCTION drift_budget_placement() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      UPDATE projects SET execution_host_auto_placement=true
+        WHERE id=(SELECT project_id FROM runs WHERE id=NEW.run_id);
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER drift_budget_placement AFTER UPDATE OF response ON hitl_requests
+      FOR EACH ROW WHEN (NEW.kind='budget_breach' AND NEW.response->>'stage'='claimed')
+      EXECUTE FUNCTION drift_budget_placement();
+  `);
+  try {
+    await expect(confirm(first.request)).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "launch_settings_changed" },
+    });
+    const [gate] = await db.select().from(hitlRequests).where(eq(hitlRequests.id, source.hitlRequestId));
+    expect(gate).toMatchObject({
+      respondedAt: null, response: { stage: "failed", restartLaunch: first.request },
+    });
+  } finally {
+    await database.pool.query("DROP FUNCTION drift_budget_placement() CASCADE");
+    await db.update(projects).set({ executionHostAutoPlacement: false })
+      .where(eq(projects.id, fixture.projectId));
+  }
+  await db.update(tasks).set({ prompt: "Revised restart plan", revision: sql`${tasks.revision}+1` })
+    .where(eq(tasks.id, source.taskId));
+  const fresh = await preview();
+  expect(fresh.request.expectedTaskRevision).toBe(first.request.expectedTaskRevision + 1);
+  const accepted = await confirm(fresh.request);
+  expect(accepted.status).toBe(202);
+  expect(await (await confirm(fresh.request)).json()).toEqual(await accepted.json());
+  expect(await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.taskId, source.taskId)))
+    .toHaveLength(2);
+});
+
 it("LA08 budget restart atomically hands off to one fresh manual intent, rolls back on failed audit and replays its exact stored decision", async () => {
   const source = await budgetSource();
+  const helperId = randomUUID();
+  const agentId = "fixture:" + randomUUID();
+
+  // A helper awaiting review has no primary delivery reservation.
+  await seedAcceptedAutomaticQualification(database, fixture.projectId, source.taskId);
+  await database.db.insert(agents).values({
+    id: agentId, packageName: "fixture", versionLabel: "v1", origin: "authored",
+    name: "Reviewer", description: "Fixture", workspace: "none", mode: "session",
+    triggers: ["manual"], riskTier: "standard", sourcePath: "fixture.md",
+  });
+  await database.db.insert(runs).values({
+    id: helperId, projectId: fixture.projectId, taskId: source.taskId,
+    runKind: "agent", agentId, sourceAgentId: agentId, agentWorkspace: "none",
+    executionRole: "auxiliary", flowVersion: "agent", status: "Review",
+    taskAdmissionSnapshot: await automaticSelectorAdmissionSnapshot(database, source.taskId),
+    launchedAt: new Date(), activitySortAt: new Date(), activityTimestampProvenance: "launch",
+  });
   const principal = await interactiveTaskLaunchPrincipal();
   const preview = await previewBudgetRestart(
     database.db,
@@ -410,6 +709,10 @@ it("LA08 budget restart atomically hands off to one fresh manual intent, rolls b
 
   expect(responses.map((response) => response.status)).toEqual([202, 202]);
   expect(receipts[0]).toEqual(receipts[1]);
+  const [helper] = await database.db.select({ status: runs.status }).from(runs)
+    .where(eq(runs.id, helperId));
+
+  expect(helper.status).toBe("Review");
   expect(receipts[0]).toMatchObject({
     state: "restart_queued",
     runStatus: "Failed",
@@ -859,38 +1162,6 @@ it("LA08 a v2 manual parent derives real child admission, and changed plan, inpu
   });
 });
 
-async function pendingSource(
-  initialRunContext?: Parameters<typeof bindPendingTaskLaunchFixture>[2],
-): Promise<{ taskId: string; sourceRunId: string; projectId: string }> {
-  const taskId = randomUUID();
-
-  await database.db.insert(tasks).values({
-    id: taskId,
-    projectId: fixture.projectId,
-    number: ++number,
-    title: "Fresh retry",
-    prompt: "Original frozen source",
-    flowId: fixture.flowId,
-    runnerId: fixture.runnerId,
-  });
-  const accepted = await acceptInteractiveTaskLaunch(
-    database.db,
-    await interactiveTaskLaunchPrincipal(),
-    {
-      taskId,
-      expectedTaskRevision: 0,
-      expectedSettingsToken: await taskLaunchSettingsToken(database.db, taskId),
-    },
-    randomUUID(),
-  );
-  const bound = await bindPendingTaskLaunchFixture(
-    database,
-    accepted.intentId,
-    initialRunContext,
-  );
-
-  return { taskId, sourceRunId: bound.runId, projectId: fixture.projectId };
-}
 
 it("LA08 scoped source lineage retains the real Flow pin and scheduled request, without borrowing active-run authority", async () => {
   const agentId = `fixture:${randomUUID()}`;

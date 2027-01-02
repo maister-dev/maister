@@ -1,5 +1,6 @@
 import "server-only";
 
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 import type { Db } from "@/lib/evaluations/db";
 import type { EvaluationRecipeDefinition } from "@/lib/evaluations/types";
 
@@ -224,7 +225,7 @@ export async function addObservedParticipants(
           runKind: runs.runKind,
         })
         .from(runs)
-        .where(eq(runs.id, runId));
+        .where(and(eq(runs.id, runId), runIdVisibleToViewerSql(runs.id, null)));
 
       if (!run) {
         throw new MaisterError("PRECONDITION", `run not found: ${runId}`);

@@ -1,9 +1,10 @@
 import "server-only";
 
-import type { Project, Workspace } from "@/lib/db/schema";
+import type { Project, Run, Workspace } from "@/lib/db/schema";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type {
   DeliveryPolicy,
+  DeliveryPolicyTrigger,
   StoredDeliveryPolicy,
 } from "@/lib/runs/delivery-policy";
 import type {
@@ -13,7 +14,7 @@ import type {
   PromotionRun,
 } from "./types";
 
-import { and, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 
 import { log } from "./types";
 
@@ -23,10 +24,12 @@ import {
   ensureUserActor,
   findActiveAssignmentForRun,
 } from "@/lib/assignments/service";
-import { projects, runs, tasks, workspaces } from "@/lib/db/schema";
+import { projects, runResults, runs, tasks, workspaces } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { evaluateAgentTaskResultEvidence } from "@/lib/tasks/completion-evidence";
 import { recordArtifact } from "@/lib/flows/graph/artifact-store";
 import {
+  assertDeliveryPolicyRestrictions,
   deliveryPolicyFromLegacyPromotionMode,
   resolveDeliveryPolicy,
   strategyFromLegacyPromotionMode,
@@ -121,6 +124,72 @@ export async function loadProject(
   return rows[0] ?? null;
 }
 
+/** Revalidate the actual operation after any provider, Git or readiness wait. */
+export async function assertCurrentDeliveryPolicy(
+  db: ExecutionDb,
+  projectId: string,
+  policy: DeliveryPolicy,
+  continuation?: FlowClaim["branchContinuation"],
+  options?: {
+    effectiveTrigger?: DeliveryPolicyTrigger;
+    isAddressedWorkspace?: boolean;
+  },
+): Promise<void> {
+  const project = await loadProject(db, projectId);
+
+  if (!project) {
+    throw new MaisterError("PRECONDITION", `project not found: ${projectId}`, {
+      details: { reason: "project_not_found" },
+    });
+  }
+
+  assertDeliveryPolicyRestrictions({
+    policy,
+    projectMainBranch: project.mainBranch ?? policy.targetBranch,
+    projectRestrictions: project.deliveryPolicyRestrictions,
+    isBranchContinuation: Boolean(continuation),
+    effectiveTrigger: options?.effectiveTrigger,
+    isAddressedWorkspace: options?.isAddressedWorkspace,
+  });
+}
+
+export async function authorizePromotionEffect(
+  db: ExecutionDb,
+  claim: FlowClaim,
+  ctx: PromoteRunContext,
+): Promise<void> {
+  await assertCurrentDeliveryPolicy(
+    db,
+    claim.run.projectId,
+    claim.policy,
+    claim.branchContinuation,
+    {
+      effectiveTrigger: claim.effectiveTrigger,
+      isAddressedWorkspace: claim.workspace.ownershipKind === "host_owned",
+    },
+  );
+  await ctx.authorize(claim.run.projectId);
+  log.debug(
+    { runId: claim.run.id, attemptId: claim.attemptId, strategy: claim.policy.strategy },
+    "promotion effect authorized",
+  );
+}
+
+/** A rejected create has no publication to pin. Never release an uncertain push here. */
+export async function rejectFreshBranchPromotion(
+  db: ExecutionDb,
+  claim: FlowClaim,
+  cause: unknown,
+): Promise<never> {
+  const message = "Choose a new public branch for this correction";
+
+  await markPromotionFailed(db, claim.workspace.id, claim.attemptId, { target: null, error: message });
+  log.info({
+    runId: claim.run.id, attemptId: claim.attemptId, commandId: claim.addressedCommand,
+  }, "released refused branch creation");
+  throw new MaisterError("CONFLICT", message, { cause, details: { reason: "fresh_branch_required" } });
+}
+
 export async function markPromotionFailed(
   db: ExecutionDb,
   workspaceId: string,
@@ -136,11 +205,14 @@ export async function markPromotionFailed(
     const ws = rows[0];
 
     if (!ws || ws.promotionAttemptId !== attemptId) return;
+    const mergedBranchDelivery = branchDelivery
+      ? { ...ws.branchDelivery, ...branchDelivery }
+      : undefined;
     await tx
       .update(workspaces)
       .set({
         promotionState: "failed",
-        ...(branchDelivery ? { branchDelivery } : {}),
+        ...(mergedBranchDelivery ? { branchDelivery: mergedBranchDelivery } : {}),
       })
       .where(
         and(
@@ -149,6 +221,47 @@ export async function markPromotionFailed(
         ),
       );
   });
+}
+
+/**
+ * Enforce that a primary `agent_task` run carries a valid, `complete` result at
+ * its exact current revision before claiming or executing any promotion
+ * (ADR-255, T10). Valid `partial`/`blocked` results remain readable in Review
+ * and recoverable, never promotable.
+ */
+export async function assertAgentTaskPromotionResultReady(
+  tx: ExecutionDb,
+  run: Pick<Run, "id" | "resultContract">,
+): Promise<void> {
+  if (run.resultContract?.kind !== "agent_task") return;
+
+  const [newest] = await tx
+    .select({
+      revision: runResults.revision,
+      validity: runResults.validity,
+      schemaSha256: runResults.schemaSha256,
+      value: runResults.value,
+    })
+    .from(runResults)
+    .where(eq(runResults.runId, run.id))
+    .orderBy(desc(runResults.revision))
+    .limit(1);
+
+  const check = evaluateAgentTaskResultEvidence({
+    id: run.id,
+    resultContract: run.resultContract,
+    newestResult: newest ?? null,
+  });
+
+  if (!check.ok) {
+    log.warn(
+      { runId: run.id, reason: check.reason, ...check.details },
+      "promotion refused: assigned agent_task result is not completable",
+    );
+    throw new MaisterError("PRECONDITION", `promotion blocked — ${check.message}`, {
+      details: { reason: check.reason, ...check.details },
+    });
+  }
 }
 
 export async function createMergeConflictAssignment(args: {
@@ -287,9 +400,9 @@ export async function recordPrArtifact(args: {
 
 export function resolvePromotionPolicy(args: {
   input: PromoteRunInput;
-  run: PromotionRun;
-  workspace: Workspace;
-  project: Project | null;
+  run: Pick<PromotionRun, "deliveryPolicySnapshot">;
+  workspace: Pick<Workspace, "targetBranch" | "branchDelivery" | "ownershipKind" | "promotionMode">;
+  project: Pick<Project, "mainBranch" | "promotionMode" | "deliveryPolicyDefault" | "deliveryPolicyRestrictions"> | null;
 }): DeliveryPolicy {
   const projectMainBranch =
     args.project?.mainBranch ??
@@ -297,8 +410,27 @@ export function resolvePromotionPolicy(args: {
     args.workspace.targetBranch ??
     "main";
   const snapshot = args.run.deliveryPolicySnapshot;
+  const isBranchContinuation = Boolean(
+    args.workspace.branchDelivery?.continuationWitness,
+  );
+  const restrictions = args.project?.deliveryPolicyRestrictions ?? null;
 
-  if (snapshot?.strategy === "publish_branch") return snapshot;
+  const isAddressedWorkspace = args.workspace.ownershipKind === "host_owned";
+
+  if (snapshot?.strategy === "publish_branch" && !isBranchContinuation) {
+    assertDeliveryPolicyRestrictions({
+      policy: snapshot,
+      projectMainBranch,
+      projectRestrictions: restrictions,
+      isBranchContinuation,
+      isAddressedWorkspace,
+      effectiveTrigger: args.input.autoOnReady
+        ? "auto_on_ready"
+        : snapshot.trigger,
+    });
+
+    return snapshot;
+  }
 
   const legacyPolicy = deliveryPolicyFromLegacyPromotionMode({
     projectPromotionMode:
@@ -313,7 +445,7 @@ export function resolvePromotionPolicy(args: {
     ? { strategy: strategyFromLegacyPromotionMode(args.input.mode) }
     : {};
 
-  return resolveDeliveryPolicy({
+  const resolved = resolveDeliveryPolicy({
     projectDefault: basePolicy,
     projectPromotionMode: args.workspace.promotionMode,
     projectMainBranch,
@@ -325,6 +457,19 @@ export function resolvePromotionPolicy(args: {
         : {}),
     },
   });
+
+  assertDeliveryPolicyRestrictions({
+    policy: resolved,
+    projectMainBranch,
+    projectRestrictions: restrictions,
+    isBranchContinuation,
+    isAddressedWorkspace,
+    effectiveTrigger: args.input.autoOnReady
+      ? "auto_on_ready"
+      : resolved.trigger,
+  });
+
+  return resolved;
 }
 
 // ADR-181 D11 step 2 — the ONE rule a promotion target passes, for a promotion
@@ -371,15 +516,18 @@ export function scratchPromotionTarget(
   return target;
 }
 
+export { assertDedicatedPublicBranch } from "@/lib/workbench-git/publication";
+
 // ADR-181 D4 step 2 for a promotion: an existing publication on origin fixes
-// the name, else the project template renders it (a promotion never takes a
-// request). The name belongs to the WORKSPACE's run — a shared tree's branch is
+// the name. An unpublished addressed correction may request a dedicated name.
+// The name belongs to the WORKSPACE's run — a shared tree's branch is
 // the allocator's, whichever sibling promotes it.
 export async function publicBranchForPromotion(
   db: ExecutionDb,
   claim: Pick<FlowClaim, "run" | "workspace">,
   project: Project | null,
   remote = "origin",
+  requested: string | null = null,
 ): Promise<string> {
   if (!claim.workspace.branch) {
     throw new MaisterError(
@@ -388,15 +536,13 @@ export async function publicBranchForPromotion(
     );
   }
   const ownerRunId: string = claim.workspace.runId ?? claim.run.id;
-  const ownerTaskId: string | null =
-    ownerRunId === claim.run.id
-      ? (claim.run.taskId ?? null)
-      : ((
-          await db
-            .select({ taskId: runs.taskId })
-            .from(runs)
-            .where(eq(runs.id, ownerRunId))
-        )[0]?.taskId ?? null);
+  const owner = ownerRunId === claim.run.id
+    ? claim.run
+    : (await db
+        .select({ taskId: runs.taskId, executionWitness: runs.executionWitness })
+        .from(runs)
+        .where(eq(runs.id, ownerRunId)))[0];
+  const ownerTaskId = owner?.taskId;
   const taskRows = ownerTaskId
     ? await db
         .select({ number: tasks.number, title: tasks.title })
@@ -415,13 +561,15 @@ export async function publicBranchForPromotion(
 
   return resolveWorkspacePublishName({
     runId: ownerRunId,
+    executionWitness: owner?.executionWitness,
     remote,
-    requested: null,
+    requested,
     workspace: {
       branch: claim.workspace.branch,
       publishedBranch: claim.workspace.publishedBranch,
       publishedRemote: claim.workspace.publishedRemote,
       prUrl: claim.workspace.prUrl,
+      branchDelivery: claim.workspace.branchDelivery,
     },
     project,
     task,

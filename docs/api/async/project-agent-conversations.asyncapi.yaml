@@ -1,0 +1,138 @@
+asyncapi: 2.6.0
+id: urn:maister:async:project-agent-conversations
+info:
+  title: Private project agent conversation changes
+  version: "1.0.0"
+  description: |
+    Implemented under ADR-258. The session-only streamProjectAgentConversation
+    handshake in ../web.openapi.yaml opens text/event-stream with
+    Cache-Control: private, no-cache, no-store, no-transform,
+    Vary: Cookie, Authorization and X-Accel-Buffering: no.
+    Each SSE event tells the owner when to fetch a fresh authorized snapshot.
+    Its version is the conversation's committed decimal revision. No Run,
+    message, source, prior cursor, account identifier or counter is disclosed.
+  contact:
+    name: MAIster maintainers
+  license:
+    name: MIT
+defaultContentType: application/json
+servers:
+  local:
+    url: http://localhost:3000
+    protocol: http
+    description: Local Next.js server.
+channels:
+  /api/projects/{slug}/agents/{agentId}/conversations/{conversationId}/stream:
+    parameters:
+      slug:
+        description: Project identified by its current slug.
+        schema: { type: string, minLength: 1, maxLength: 64, pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$' }
+      agentId:
+        description: Qualified agent identifier, decoded exactly once. Reject a dot segment or any consecutive dots.
+        schema: { type: string, minLength: 1, maxLength: 192, pattern: '^[A-Za-z0-9._-]+(?::[A-Za-z0-9._-]+)?$' }
+      conversationId:
+        description: Private thread belonging to this project, agent and owner.
+        schema: { type: string, minLength: 1, maxLength: 128 }
+    bindings:
+      http: { type: response, method: GET }
+    subscribe:
+      operationId: subscribeProjectAgentConversation
+      summary: Invalidate one private conversation view
+      description: |
+        Require an active browser session, project membership, readRepoFiles,
+        thread ownership and current access to every dependency, including
+        uncited context. Recheck on connect and before every frame, including
+        replay and heartbeat. Before opening, hide inaccessible resources
+        behind the same 404 as missing resources. On access loss close without
+        sending a final frame. Clear private client state before refetching.
+
+        Reject unknown or duplicate query keys with 400. Last-Event-ID takes
+        precedence over the optional lastEventId query. Reject a malformed
+        effective cursor before opening. Subscribe to the private wake bus
+        before reading the committed version. Read again after each wake
+        and before a heartbeat so a lost wake cannot strand an update.
+        Wait on equality, emit changed for one advance and reset for an
+        absent, ahead or skipped cursor. An authorized reader requiring a
+        fresh authority snapshot receives an authority_resync reset.
+
+        The SSE id equals the version for changed and reset. Clients refetch
+        through the authorized detail endpoint. Send an id-less heartbeat
+        every 15 seconds. Close after five minutes since opening or the most
+        recent changed or reset event, even when heartbeats were delivered.
+        Release listeners and timers on abort, failure or close.
+      bindings:
+        http:
+          headers:
+            type: object
+            properties:
+              Last-Event-ID:
+                type: string
+                pattern: '^(0|[1-9][0-9]{0,18})$'
+          query:
+            type: object
+            additionalProperties: false
+            properties:
+              lastEventId:
+                type: string
+                pattern: '^(0|[1-9][0-9]{0,18})$'
+      message:
+        oneOf:
+          - $ref: "#/components/messages/ConversationChanged"
+          - $ref: "#/components/messages/ConversationReset"
+          - $ref: "#/components/messages/ConversationHeartbeat"
+components:
+  messages:
+    ConversationChanged:
+      name: conversation.changed
+      title: The conversation advanced by one revision
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/ConversationChangedFrame"
+      examples:
+        - payload: { type: conversation.changed, version: "18" }
+      x-sse-example: "id: 18\nevent: conversation.changed\ndata: {\"type\":\"conversation.changed\",\"version\":\"18\"}\n\n"
+    ConversationReset:
+      name: conversation.reset
+      title: Replace the local snapshot and resume from this revision
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/ConversationResetFrame"
+      examples:
+        - payload: { type: conversation.reset, version: "21", reason: cursor_stale }
+      x-sse-example: "id: 21\nevent: conversation.reset\ndata: {\"type\":\"conversation.reset\",\"version\":\"21\",\"reason\":\"cursor_stale\"}\n\n"
+    ConversationHeartbeat:
+      name: conversation.heartbeat
+      title: The connection remains open without advancing the cursor
+      contentType: application/json
+      payload:
+        $ref: "#/components/schemas/ConversationHeartbeatFrame"
+      examples:
+        - payload: { type: conversation.heartbeat }
+      x-sse-example: "event: conversation.heartbeat\ndata: {\"type\":\"conversation.heartbeat\"}\n\n"
+  schemas:
+    ConversationChangedFrame:
+      type: object
+      additionalProperties: false
+      required: [type, version]
+      properties:
+        type: { type: string, const: conversation.changed }
+        version: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+      example: { type: conversation.changed, version: "18" }
+    ConversationResetFrame:
+      type: object
+      additionalProperties: false
+      required: [type, version, reason]
+      properties:
+        type: { type: string, const: conversation.reset }
+        version: { type: string, pattern: '^(0|[1-9][0-9]{0,18})$' }
+        reason:
+          type: string
+          enum: [cursor_missing, cursor_ahead, cursor_stale, authority_resync]
+      example: { type: conversation.reset, version: "21", reason: cursor_stale }
+    ConversationHeartbeatFrame:
+      type: object
+      additionalProperties: false
+      required: [type]
+      properties:
+        type: { type: string, const: conversation.heartbeat }
+      example: { type: conversation.heartbeat }

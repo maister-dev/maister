@@ -181,11 +181,10 @@ async function readRejectedAgentCreateOwner(
   return turn;
 }
 
-/** A Space turn that never bound a session can stop on an exact host rejection. */
-export async function hasRejectedSpaceTurnCreateEvidence(
+async function unboundTurnAssignment(
   db: Db,
-  input: { runId: string; assignmentId: string; turnId: string },
-): Promise<boolean> {
+  input: { runId: string; assignmentId: string },
+) {
   const [binding] = await db
     .select({
       assignment: executionAssignments,
@@ -203,7 +202,7 @@ export async function hasRejectedSpaceTurnCreateEvidence(
       ),
     );
 
-  if (!binding) return false;
+  if (!binding) return null;
   const [incarnation] = await db
     .select({ id: runSessionIncarnations.id })
     .from(runSessionIncarnations)
@@ -223,7 +222,49 @@ export async function hasRejectedSpaceTurnCreateEvidence(
     )
     .limit(1);
 
-  if (incarnation || boundSession) return false;
+  return incarnation || boundSession ? null : binding;
+}
+
+/** A private turn cannot inherit a receipt from an ordinary agent or a previous assignment. */
+export async function hasRejectedConversationCreateEvidence(
+  db: Db,
+  input: { runId: string; assignmentId: string; conversationId: string },
+): Promise<boolean> {
+  const binding = await unboundTurnAssignment(db, input);
+  if (!binding) return false;
+  const commands = await db
+    .select({ command: executionCommands })
+    .from(executionCommands)
+    .innerJoin(runs, eq(runs.id, executionCommands.runId))
+    .where(
+      and(
+        eq(runs.id, input.runId),
+        eq(runs.executionAssignmentId, input.assignmentId),
+        eq(runs.agentConversationId, input.conversationId),
+        inArray(executionCommands.kind, [
+          "session.create",
+          "session.prompt",
+          "session.steer",
+        ]),
+      ),
+    )
+    .limit(2);
+  if (commands.length !== 1) return false;
+  const owner = readQuiescentCreateRejectionOwner(commands[0].command, binding);
+  return (
+    owner?.variant === "project_agent_conversation" &&
+    owner.turnRunId === input.runId &&
+    owner.conversationId === input.conversationId
+  );
+}
+
+/** A Space turn that never bound a session can stop on an exact host rejection. */
+export async function hasRejectedSpaceTurnCreateEvidence(
+  db: Db,
+  input: { runId: string; assignmentId: string; turnId: string },
+): Promise<boolean> {
+  const binding = await unboundTurnAssignment(db, input);
+  if (!binding) return false;
   const commands = await db
     .select()
     .from(executionCommands)
@@ -345,7 +386,7 @@ export async function lockUndispatchedAgentAssignment(
   );
 }
 
-async function hasAssignmentDispatchEvidence(
+export async function hasAssignmentDispatchEvidence(
   db: Db,
   assignment: Pick<ExecutionAssignment, "id" | "runId">,
 ): Promise<boolean> {

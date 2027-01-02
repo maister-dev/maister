@@ -72,6 +72,7 @@ class UnknownSessionUpdateShape extends Error {
 
 export const canonicalArtifactProjector: ExecutionEventProjector = {
   consumerName: CANONICAL_PROJECTION_CONSUMERS.artifact,
+  sharedRunOnly: true,
   prepare: prepareArtifactContent,
   project: projectCanonicalArtifactEvent,
 };

@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { expect, it } from "vitest";
 
-import { readStubSessionRecords } from "../_seed/session-records";
+import { appendStubSessionPrompt, readStubSessionRecords, writeStubSessionRecord } from "../_seed/session-records";
 
 it("reads canonical supervisor session records separately from typed diagnostic sidecars", async () => {
   const directory = await mkdtemp(path.join(tmpdir(), "stub-session-records-"));
@@ -19,10 +19,19 @@ it("reads canonical supervisor session records separately from typed diagnostic 
   };
 
   try {
-    await writeFile(
-      path.join(directory, `${sessionId}.json`),
-      JSON.stringify(record),
-    );
+    const file = path.join(directory, `${sessionId}.json`);
+    const initial = { ...record, prompts: [] };
+
+    writeStubSessionRecord(file, initial);
+    // Emulate a browser that opened the file immediately before prompt publication.
+    const reader = await open(file, "r");
+
+    try {
+      appendStubSessionPrompt(file, record.prompts[0]);
+      expect(JSON.parse(await reader.readFile("utf8"))).toEqual(initial);
+    } finally {
+      await reader.close();
+    }
     await writeFile(
       path.join(directory, `${sessionId}.${commandId}.recursive-turn.json`),
       JSON.stringify({

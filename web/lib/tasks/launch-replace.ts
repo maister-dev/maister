@@ -25,10 +25,12 @@ import {
   applyPreparedTaskLaunch,
 } from "./launch-intent";
 import {
+  lockTaskLaunchProject,
   lockTaskLaunchReservation,
   lockTaskLaunchBoundRun,
 } from "./launch-locks";
 import { cancelLockedTaskLaunch } from "./launch-cancel";
+import { launchIntentRole } from "./launch-role";
 import { taskLaunchForUser, taskLaunchForTokenWrite } from "./launch-access";
 import { assertTaskLaunchTokenAuthentication } from "./launch-token";
 
@@ -71,6 +73,24 @@ export async function replaceInteractiveTaskLaunch(
   return replaceTaskLaunch(
     db,
     interactiveTaskLaunchAuthority(principal),
+    intentId,
+    request,
+    requestKey,
+    () => taskLaunchForUser(db, intentId, principal.userId),
+  );
+}
+
+/** This endpoint explicitly requests a helper even when the task has an assignment. */
+export async function replaceInteractiveHelperTaskLaunch(
+  db: Db,
+  principal: InteractiveTaskLaunchPrincipal,
+  intentId: string,
+  request: TaskLaunchReplaceRequest,
+  requestKey: string,
+): Promise<TaskLaunchReceipt> {
+  return replaceTaskLaunch(
+    db,
+    { ...interactiveTaskLaunchAuthority(principal), helperAuxiliary: true },
     intentId,
     request,
     requestKey,
@@ -124,6 +144,7 @@ async function replaceTaskLaunch(
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(1818326382, hashtext(${`${authority.principalKind}:${authority.principalId}:${initial.projectId}:replace:${requestKey}`}))`,
     );
+    await lockTaskLaunchProject(tx, initial.projectId);
     await lockTaskLaunchReservation(tx, initial.taskId);
     await authority.assert(tx, initial.projectId, actions);
     const replay = await replayTaskLaunch(
@@ -147,6 +168,14 @@ async function replaceTaskLaunch(
       .for("update");
 
     if (!intent) throw launchRefusal("launch_not_found", "PRECONDITION");
+    // applyPreparedTaskLaunch rechecks the resolved assignment under the task
+    // lock. The endpoint alone does not determine an explicit agent's role.
+    const successorRole = prepared.authority.helperAuxiliary ||
+      prepared.authority.serverSource?.snapshot.kind === "agent_trigger" ||
+      (prepared.resolved.kind === "agent" && !prepared.isAssignedPrimaryAgent)
+      ? "auxiliary" : "primary";
+    if (launchIntentRole(intent) !== successorRole)
+      throw launchRefusal("launch_state_changed");
     await cancelLockedTaskLaunch(tx, intent, {
       expectedStateVersion,
       receipt: null,

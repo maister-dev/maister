@@ -14,12 +14,12 @@ export function boardTaskGate(input: {
   triageFlagOrigin?: TriageFlagOrigin | null;
   queuePaused?: boolean;
   clarificationPending: boolean;
-  blockedByCount: number;
+  relationBlocked: boolean;
 }): BoardTaskGate {
   if (input.queuePaused) return "queue_paused";
   if (isManualTriageHold(input)) return "flagged";
   if (input.clarificationPending) return "clarification_pending";
-  if (input.blockedByCount > 0) return "blocked";
+  if (input.relationBlocked) return "blocked";
 
   return "launchable";
 }

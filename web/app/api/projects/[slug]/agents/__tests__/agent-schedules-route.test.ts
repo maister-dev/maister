@@ -31,7 +31,7 @@ vi.mock("@/lib/agents/project-links", () => ({
 function patchRequest(body: Record<string, unknown>): NextRequest {
   return new Request("http://x/api/projects/proj/agents/core%3Atriager", {
     method: "PATCH",
-    headers: { "content-type": "application/json" },
+    headers: { origin: "http://x", "content-type": "application/json" },
     body: JSON.stringify({
       review: {
         installRevision: "install",
@@ -218,7 +218,7 @@ describe("PATCH /api/projects/[slug]/agents/[agentId] schedules contract (ADR-24
     const badJsonRes = await route.PATCH(
       new Request("http://localhost/api/projects/proj/agents/core%3Atriager", {
         method: "PATCH",
-        headers: { "content-type": "application/json" },
+        headers: { origin: "http://localhost", "content-type": "application/json" },
         body: "{not-json",
       }) as NextRequest,
       { params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }) },
@@ -247,7 +247,7 @@ describe("PATCH /api/projects/[slug]/agents/[agentId] schedules contract (ADR-24
     const unauthed = await route.PATCH(
       new Request("http://localhost/api/projects/proj/agents/core%3Atriager", {
         method: "PATCH",
-        headers: { "content-type": "application/json" },
+        headers: { origin: "http://localhost", "content-type": "application/json" },
         body: "{bad json",
       }) as NextRequest,
       { params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }) },
@@ -261,7 +261,7 @@ describe("PATCH /api/projects/[slug]/agents/[agentId] schedules contract (ADR-24
     const forbidden = await route.PATCH(
       new Request("http://localhost/api/projects/proj/agents/core%3Atriager", {
         method: "PATCH",
-        headers: { "content-type": "application/json" },
+        headers: { origin: "http://localhost", "content-type": "application/json" },
         body: "{bad json",
       }) as NextRequest,
       { params: Promise.resolve({ slug: "proj", agentId: "core%3Atriager" }) },

@@ -1,5 +1,8 @@
 import "server-only";
 
+import { assertLockedChangeOriginAvailable } from "@/lib/agent-conversations/change-origin";
+import { reviewedVaultPrincipalPrefix } from "@/lib/agent-memory-vault/reviewed-principal";
+
 import type { SQL } from "drizzle-orm";
 import type { ProjectAction } from "@/lib/authz";
 import type { KnowledgePrincipalIdentity } from "@/lib/brain/knowledge-access";
@@ -19,6 +22,9 @@ import {
   vaultBindingAvailability,
 } from "@/lib/agent-memory-vault/availability";
 import { unavailableMemory } from "@/lib/agent-memory-vault/store";
+import {
+  vaultReviewAttachmentPolicy,
+} from "@/lib/agent-memory-vault/project-access";
 import { projectRolesForActions } from "@/lib/authz";
 import { isBrainSchemaApplied } from "@/lib/brain/guard";
 import { resolveKnowledgePrincipal } from "@/lib/brain/knowledge-access";
@@ -28,8 +34,9 @@ import {
   knowledgeProposalReviewActions,
 } from "@/lib/brain/knowledge-proposal-query";
 import { knowledgeSourceReadPolicy } from "@/lib/brain/knowledge-query-policy";
+import { reviewedVaultPromotionOriginsSql } from "@/lib/brain/promotion-source-authority";
 import { getDb } from "@/lib/db/client";
-import { MaisterError } from "@/lib/errors";
+import { MaisterError, isMaisterError } from "@/lib/errors";
 import {
   InvalidKeysetCursorError,
   parseCursorPayload,
@@ -244,6 +251,7 @@ async function reviewPolicy(
   userId: string,
   view: ReviewView = "pending",
   scopes?: readonly string[],
+  target?: ReviewSelector,
 ) {
   await tx.execute(sql`SET LOCAL jit=off`);
   const principal = { kind: "user", userId } as const;
@@ -288,6 +296,7 @@ async function reviewPolicy(
         OR (bp.status='accepted' AND EXISTS (SELECT 1 FROM agent_memory_promotions promoted WHERE promoted.proposal_id=bp.id))
     FROM brain_proposals bp JOIN projects p ON p.id=bp.project_id AND p.archived_at IS NULL
     WHERE (${reviewState(sql`bp.status`, view)}) AND bp.kind NOT IN ('knowledge_add','knowledge_correct')
+      ${target ? (target.kind === "brain" ? sql`AND bp.id=${target.id}` : sql`AND false`) : sql``}
       AND CASE WHEN bp.status='pending' THEN (${canReviewBrain}) ELSE (${canReadBrain}) END
       AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(coalesce(bp.source_restrictions,'[]'::jsonb)) ref
         WHERE NOT (${knowledgeSourceReadPolicy(actor, sql`ref`)}))
@@ -297,8 +306,9 @@ async function reviewPolicy(
       kp.created_at,kp.project_id,kp.company_id,NULL::text,coalesce(p.name,'Company'),
       kp.knowledge_attribution->>'id',kp.status,kp.status='rejected' OR kp.published_record_id IS NOT NULL
     FROM knowledge_readable_proposals kp LEFT JOIN projects p ON p.id=kp.project_id
-    WHERE kp.status<>'pending' OR kp.inspection_action='review'
-      OR (${view === "detail"} AND kp.inspection_action='propose')`
+    WHERE (kp.status<>'pending' OR kp.inspection_action='review'
+      OR (${view === "detail"} AND kp.inspection_action='propose'))
+      ${target ? (target.kind === "knowledge" ? sql`AND kp.id=${target.id}` : sql`AND false`) : sql``}`
     : sql``;
 
   const vaultProjectAction = sql`CASE WHEN vp.state='pending'
@@ -311,7 +321,7 @@ async function reviewPolicy(
     SELECT 1 FROM unnest(vp.source_project_ids) source_id WHERE NOT (${projectContextReadPolicy(actor, sql`source_id`)})
   )`;
 
-  return sql`${knowledge}${ready ? sql`,` : sql``} current_reviews(kind,id,version,title,allowed,created_at,project_id,company_id,agent_id,owner_label,author,domain_state,outcome_available) AS (
+  const policy = sql`${knowledge}${ready ? sql`,` : sql``} review_candidates(kind,id,version,title,allowed,created_at,project_id,company_id,agent_id,owner_label,author,domain_state,outcome_available) AS (
     SELECT 'vault', vp.id, vp.version::text, vp.changes->0->>'path',
       CASE WHEN vp.state<>'pending' THEN ARRAY[]::text[]
            WHEN (${vaultBindingAvailability(sql`l.enabled`, sql`l.memory_enabled`)})='available'
@@ -325,16 +335,95 @@ async function reviewPolicy(
     LEFT JOIN agent_project_links l ON l.project_id=v.project_id AND l.agent_id=v.agent_id
     LEFT JOIN company_specialist_bindings b ON b.company_id=v.company_id AND b.agent_id=v.agent_id AND b.detached_at IS NULL
     LEFT JOIN company_specialist_binding_revisions reviewed ON (reviewed.binding_id,reviewed.revision)=(b.id,b.revision)
-    WHERE (${reviewState(sql`vp.state`, view)}) AND vp.state<>'redacted' AND (
+    WHERE (${reviewState(sql`vp.state`, view)}) AND vp.state<>'redacted'
+      ${target ? (target.kind === "vault" ? sql`AND vp.id=${target.id}` : sql`AND false`) : sql``}
+      AND (
       (p.id IS NOT NULL AND l.project_id IS NOT NULL AND (${vaultProjectAction})
         AND NOT EXISTS (SELECT 1 FROM unnest(vp.source_project_ids) source_id WHERE source_id IS DISTINCT FROM p.id))
       OR (v.company_id IS NOT NULL AND (${actor.user.role === "admin"} OR (vp.state<>'pending' AND (${vaultInstallationReader})))
         AND reviewed.snapshot->'installationGrant'->>'reach'='active_projects'))
       AND EXISTS (SELECT 1 FROM agent_memory_cutover)
+      AND ${vaultReviewAttachmentPolicy(sql`vp.operation_id`, sql`vp.vault_id`)}
       AND NOT EXISTS (SELECT 1 FROM agent_memory_operation_revisions refs
          JOIN agent_memory_redactions r ON (r.vault_id,r.note_id,r.revision_id)=(refs.vault_id,refs.note_id,refs.revision_id)
          WHERE refs.vault_id=v.id AND refs.operation_id IN (vp.operation_id,vp.applied_operation_id))
       AND ${vaultSourcePolicy(actor, ready)}${other}
+  )`;
+
+  return authorizedReviewPolicy(tx, userId, policy, target);
+}
+
+/** Filter the same authorized relation before pagination, counts and version digests.
+ * Native source restrictions cannot express withdrawal of a historical human answer. */
+async function authorizedReviewPolicy(
+  tx: Db,
+  userId: string,
+  policy: SQL,
+  target?: ReviewSelector,
+): Promise<SQL> {
+  const targetFilter = target
+    ? sql` AND c.kind=${target.kind} AND c.id=${target.id}`
+    : sql``;
+  const governed = sql`${policy}, review_origins(kind,id,destination_kind,destination_id) AS (
+    SELECT c.kind,c.id,'vault',c.id FROM review_candidates c
+    JOIN agent_memory_proposals p ON p.id=c.id
+    JOIN agent_memory_operations op ON op.id=p.operation_id
+    WHERE c.kind='vault' AND starts_with(op.principal_key,${reviewedVaultPrincipalPrefix})${targetFilter}
+    UNION ALL
+    SELECT c.kind,c.id,d.kind,d.id FROM review_candidates c
+    JOIN (${reviewedVaultPromotionOriginsSql()}) origin ON origin.proposal_id=c.id
+    CROSS JOIN LATERAL (VALUES
+      ('vault',origin.approval_id),
+      (CASE WHEN c.kind='knowledge' THEN 'knowledge_add' ELSE 'brain' END,
+       CASE WHEN origin.promoted THEN c.id END)
+    ) d(kind,id)
+    WHERE c.kind IN ('brain','knowledge') AND d.id IS NOT NULL${targetFilter}
+  )`;
+  // A single approval may support many promotions. Lock its receipt once and
+  // authorize its closure once for this transaction, failing closed on ambiguity.
+  const { rows } = await tx.execute<{
+    destination_kind: "vault" | "brain" | "knowledge_add";
+    destination_id: string;
+    sourceClosure: unknown;
+  }>(sql`${governed}
+    SELECT r.destination_kind,r.destination_id,r.source_closure AS "sourceClosure"
+    FROM project_agent_conversation_change_receipts r
+    WHERE EXISTS (SELECT 1 FROM review_origins o WHERE o.destination_kind=r.destination_kind
+      AND o.destination_id=r.destination_id)
+    ORDER BY r.destination_kind,r.destination_id FOR SHARE OF r`);
+  const origins = Map.groupBy(
+    rows,
+    (row) => row.destination_kind + ":" + row.destination_id,
+  );
+  const permitted: string[] = [];
+
+  for (const [key, locked] of origins) {
+    try {
+      await assertLockedChangeOriginAvailable(tx, locked, userId);
+      permitted.push(key);
+    } catch (error) {
+      if (
+        !isMaisterError(error) ||
+        ![
+          "UNAUTHORIZED",
+          "PRECONDITION",
+          "ACCOUNT_INACTIVE",
+          "PASSWORD_CHANGE_REQUIRED",
+        ].includes(error.code)
+      )
+        throw error;
+      log.debug(
+        { kind: locked[0].destination_kind, reason: "source_unavailable" },
+        "Withheld source-dependent review",
+      );
+    }
+  }
+
+  return sql`${governed}, current_reviews AS (
+    SELECT c.* FROM review_candidates c WHERE ${target ? sql`c.kind=${target.kind} AND c.id=${target.id} AND ` : sql``}NOT EXISTS (
+      SELECT 1 FROM review_origins o WHERE o.kind=c.kind AND o.id=c.id
+        AND NOT ((o.destination_kind||':'||o.destination_id)=ANY(${sql.param(permitted)}::text[]))
+    )
   )`;
 }
 
@@ -492,7 +581,7 @@ export async function readProposalReviewMetadata(
       "UNAUTHORIZED",
       "Token scope does not permit this proposal kind",
     );
-  const policy = await reviewPolicy(tx, userId, "detail", scopes);
+  const policy = await reviewPolicy(tx, userId, "detail", scopes, selection);
   const [row] = (
     await tx.execute<ReviewRow>(sql`${policy} SELECT ${columns} FROM current_reviews
     WHERE kind=${selection.kind} AND id=${selection.id}`)

@@ -17,10 +17,14 @@ import {
   operationalLaunchLog,
 } from "@/lib/agents/operational-remote-launch";
 import { allocateAgentRetryWorktree } from "@/lib/agents/retry-allocation";
+import { resolveAgentSelectedSkills } from "@/lib/capabilities/selected-skills";
 import { captureAddressedAgentContexts } from "@/lib/context-mounts/addressed-capture";
 import { workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { captureAddressedAgentPackages } from "@/lib/execution-host/workspace-input-capture";
+import {
+  captureAddressedAgentPackages,
+  captureAddressedSelectedSkills,
+} from "@/lib/execution-host/workspace-input-capture";
 import { observeSelectedWorkspaceRevision } from "@/lib/execution-host/workspace-preparation";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
@@ -121,17 +125,35 @@ async function captureAddressedInputs(
       : undefined;
 
   try {
-    const packageInputs = await captureAddressedAgentPackages(
-      capture
-        ? await packageSkillMaterializationRoots(
-            capture.definition,
-            db,
-            input.projectId,
-          )
-        : [],
-      definition.parsed.capabilityProfile?.skills,
-      skillOwner,
-    );
+    const packageInputs =
+      ctx.link.selectedSkillPins !== null
+        ? await (async () => {
+            const selected = await resolveAgentSelectedSkills(db, {
+              projectId: input.projectId,
+              agentId: input.agentId,
+              providerPackageName: definition.packageName,
+              providerPackageInstallId: definition.packageInstallId,
+              declaredSkills: definition.parsed.capabilityProfile?.skills,
+              selectedSkillPins: ctx.link.selectedSkillPins,
+              mode: "enforce",
+            });
+
+            return captureAddressedSelectedSkills(
+              selected.resolved,
+              Boolean(skillOwner),
+            );
+          })()
+        : await captureAddressedAgentPackages(
+            capture
+              ? await packageSkillMaterializationRoots(
+                  capture.definition,
+                  db,
+                  input.projectId,
+                )
+              : [],
+            definition.parsed.capabilityProfile?.skills,
+            skillOwner,
+          );
 
     captured = {
       files: [

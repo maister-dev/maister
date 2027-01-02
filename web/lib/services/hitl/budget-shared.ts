@@ -14,7 +14,9 @@ import type {
 
 import { and, eq, inArray } from "drizzle-orm";
 
+import { confirmedBudgetCheckpoint } from "./budget-restart-checkpoint";
 import {
+  closeTerminalHitlRunStateInTx,
   log,
   terminalizeHitlRunFailedInTx,
   type TerminalizedHitlRunRow,
@@ -27,10 +29,10 @@ import { causeReason } from "@/lib/domain-events/taxonomy";
 import { MaisterError } from "@/lib/errors";
 import { releaseAssignmentForRun } from "@/lib/execution-host";
 import { loadActiveRunSession } from "@/lib/runs/active-run-session";
-import { closeFlowNodeQuestions } from "@/lib/runs/flow-question-lifecycle";
 import { actorForUserId } from "@/lib/social/activity";
 import { addTaskComment } from "@/lib/social/comments";
 import { emitWebhookEvent } from "@/lib/webhooks/outbox";
+import { assertIndependentPublicationAllowed } from "@/lib/workbench-git/branch-continuation";
 import { reviewBudgetExport } from "@/lib/workbench-lifecycle/budget-park";
 import {
   archiveWorkbench,
@@ -64,6 +66,8 @@ export async function loadBudgetBreachAvailabilityContext(args: {
     .select({
       id: workspaces.id,
       removedAt: workspaces.removedAt,
+      ownershipKind: workspaces.ownershipKind,
+      branchDelivery: workspaces.branchDelivery,
     })
     .from(workspaces)
     .where(eq(workspaces.runId, args.runId));
@@ -79,6 +83,8 @@ export async function loadBudgetBreachAvailabilityContext(args: {
     parentRunId: args.runRow.parentRunId ?? null,
     agentWorkspace: args.runRow.agentWorkspace ?? null,
     hasOwnedWorkspace: workspace !== null && workspace.removedAt === null,
+    hasBranchContinuation: Boolean(workspace?.branchDelivery?.continuationWitness),
+    hostOwnedWorkspace: workspace?.ownershipKind === "host_owned",
   };
 }
 
@@ -173,6 +179,7 @@ export async function markBudgetParkedRun(args: {
       .set({
         status: "Abandoned",
         currentStepId: null,
+        resumeRequestedAt: null,
         endedAt,
       })
       .where(
@@ -204,8 +211,13 @@ export async function markBudgetParkedRun(args: {
       );
     }
 
-    if (row.runKind === "flow")
-      await closeFlowNodeQuestions(tx, args.runId, "budget breach parked");
+    await closeTerminalHitlRunStateInTx({
+      tx,
+      runId: args.runId,
+      runKind: row.runKind,
+      endedAt,
+      flowQuestionCloseReason: "budget breach parked",
+    });
     await releaseAssignmentForRun(tx, args.runId, "abandoned");
 
     if (row.projectId) {
@@ -268,6 +280,7 @@ export async function preflightParkExportBranch(args: {
       `workspace unavailable for budget park export: ${args.runId}`,
     );
   }
+  assertIndependentPublicationAllowed(workspace.branchDelivery);
   if (workspace.ownershipKind === "host_owned")
     return reviewBudgetExport(
       args.db,
@@ -363,12 +376,11 @@ export async function addBudgetSystemCommentBestEffort(args: {
   }
 }
 
-export async function checkpointBudgetLiveSession(args: {
+async function checkpointBudgetLiveSession(args: {
   db: Db;
   executionHosts: ExecutionHosts;
   runId: string;
   hitlRequestId: string;
-  phase: "restart" | "park";
 }): Promise<boolean> {
   const active = await loadActiveRunSession(args.db, args.runId);
 
@@ -378,6 +390,8 @@ export async function checkpointBudgetLiveSession(args: {
   }
 
   const sessionId = active.hostSessionId;
+
+  if (await confirmedBudgetCheckpoint(args.db, args.runId, sessionId)) return true;
   const client = await args.executionHosts.forRun(args.runId, {
     teardown: true,
   });
@@ -389,7 +403,7 @@ export async function checkpointBudgetLiveSession(args: {
       hitlRequestId: args.hitlRequestId,
       sessionName: active.sessionName,
       sessionId,
-      phase: args.phase,
+      phase: "park",
     },
     "budget_breach checkpointed live session before composite side effects",
   );
@@ -409,7 +423,6 @@ export async function performBudgetPark(args: {
     executionHosts: args.executionHosts,
     runId: args.runId,
     hitlRequestId: args.hitlRequestId,
-    phase: "park",
   });
 
   if (args.decision.mode === "snapshot") {

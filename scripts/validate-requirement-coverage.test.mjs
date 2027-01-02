@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join } from "node:path";
 import test from "node:test";
 
 import {
   COVERAGE_GROUPS,
+  assignmentCaseFailures,
   checkGroupCoverage,
   declaredIds,
   evaluateCoverage,
@@ -16,8 +18,178 @@ import {
   planTaskIds,
   planTaskStates,
   repoRoot,
+  runnableTestIds,
   testIdsInSource,
 } from "./validate-requirement-coverage.mjs";
+
+test("assignment coverage needs a runnable case, not disabled or descriptive titles", () => {
+  const ts = createRequire(new URL("../web/package.json", import.meta.url))("typescript");
+  const ids = runnableTestIds(ts, "test.ts", `
+    describe("IT-DTA-01", () => { it("unlabelled", () => {}); });
+    describe.skip("disabled", () => { it("IT-DTA-02", () => {}); });
+    test.skip("E2E-DTA-03", () => {});
+    test.fixme("E2E-DTA-04", () => {});
+    it.todo("IT-DTA-05");
+    it("IT-DTA-06", () => {});
+  `, ["DTA"]);
+
+  assert.deepEqual([...ids], ["IT-DTA-06"]);
+});
+
+test("assignment case identity is unique across collected titles and bound to its suite", () => {
+  const ts = createRequire(new URL("../web/package.json", import.meta.url))("typescript");
+  const file = "web/lib/agent.integration.test.ts";
+  const cases = [];
+
+  runnableTestIds(ts, file, `
+    it("IT-DTA-01", () => {});
+    it("IT-DTA-01 repeated", () => {});
+    it("E2E-DTA-08", () => {});
+  `, ["DTA"], (id) => cases.push({ file, id }));
+  cases.push({ file: "web/lib/agent.test.ts", id: "IT-DTA-02" });
+  assert.deepEqual(assignmentCaseFailures(cases), [
+    `IT-DTA-01: duplicate case in ${file} and ${file}`,
+    `E2E-DTA-08: wrong test tier in ${file}`,
+    "IT-DTA-02: wrong test tier in web/lib/agent.test.ts",
+  ]);
+});
+
+test("conversation coverage accepts localized loop cases and enforces each registered tier", () => {
+  const ts = createRequire(new URL("../web/package.json", import.meta.url))("typescript");
+  const group = COVERAGE_GROUPS["project-agent-conversations"];
+  const cases = [];
+  const file = "web/e2e/conversation.spec.ts";
+  const ids = runnableTestIds(ts, file, [
+    'for (const lang of ["en", "ru"]) {',
+    '  test(`E2E-PAC-09 (${lang})`, async () => {});',
+    '  test.skip(`E2E-PAC-10 (${lang})`, async () => {});',
+    '}',
+    'for (let i = 0; i < 2; i++) test(`${i} E2E-PAC-09`, async () => {});',
+    'describe.skip("hidden", () => { for (const n of [1]) it("IT-PAC-02", () => {}); });',
+    'test("IT-PAC-03", async () => {});',
+  ].join("\n"), group.prefixes, (id) => cases.push({ file, id }));
+
+  assert.deepEqual([...ids], ["E2E-PAC-09", "IT-PAC-03"]);
+  assert.equal(cases.length, 3);
+  assert.equal(group.requireRunnableCases, true);
+  assert.deepEqual(assignmentCaseFailures(cases, group), [`IT-PAC-03: wrong test tier in ${file}`]);
+});
+
+test("direct task assignment group covers all 66 contracts and 54 implementation tasks and rejects invalid mutations", () => {
+  const group = COVERAGE_GROUPS["direct-task-assignment"];
+  assert.ok(group, "direct-task-assignment must be registered");
+  const inventory = checkGroupCoverage(group);
+  const { ids, rows, tasks } = inventory;
+  assert.deepEqual(inventory.failures, []);
+  assert.equal(ids.length, 66);
+  assert.equal(rows.size, 66);
+  assert.equal(tasks.filter((id) => group.implementationPhases.test(id)).length, 54);
+  assert.equal(group.implementationPhases.test("T01a"), false);
+  assert.equal(group.implementationPhases.test("T01b"), false);
+  assert.equal(group.implementationPhases.test("T01c"), false);
+  assert.equal(group.implementationPhases.test("T09a"), true);
+  assert.equal(group.implementationPhases.test("T18a"), true);
+  assert.equal(group.implementationPhases.test("T45a"), true);
+
+  const failures = (change) => evaluateCoverage({ ...group, ...inventory, ...change }).join("\n");
+  const missing = new Map(rows);
+
+  missing.delete("DTA-01");
+  assert.match(failures({ ids: ids.filter((id) => id !== "DTA-01"), rows: missing }), /DTA-01: missing declaration/);
+  const changeFirst = (change) => new Map(rows).set("DTA-01", { ...rows.get("DTA-01"), ...change });
+
+  for (const primaryTest of ["`IT-DTA-02`", "`E2E-DTA-01`", "`IT-DTA-01` `IT-DTA-02`"]) {
+    assert.match(failures({ rows: changeFirst({ primaryTest }) }), /DTA-01: wrong primary test, expected IT-DTA-01/);
+  }
+
+  // Missing task referenced by a row & orphaned implementation task
+  assert.match(failures({ rows: changeFirst({ tasks: ["T99"] }) }), /DTA-01: names task T99/);
+  const dropT09a = new Map(rows);
+  dropT09a.set("EDGE-DTA-01", { ...rows.get("EDGE-DTA-01"), tasks: ["T09"] });
+  assert.match(failures({ rows: dropT09a }), /T09a: implementation task named by no requirement row/);
+
+  // Duplicate row rejected by matrixRows
+  assert.throws(
+    () =>
+      matrixRows(
+        "| DTA-01 | a | T02 | `IT-DTA-01` | Planned |\n| DTA-01 | b | T02 | `IT-DTA-01` | Planned |",
+        group.prefixes,
+      ),
+    /duplicate matrix row DTA-01/,
+  );
+
+  // Invalid status rejected
+  assert.match(
+    failures({ rows: changeFirst({ status: "Ready" }) }),
+    /DTA-01: unsupported status Ready/,
+  );
+
+  // Missing title & unchecked task rejected on Implemented row
+  const implemented = changeFirst({ status: "Implemented" });
+  const checkedT02 = new Map(inventory.taskStates).set("T02", true);
+  const withoutTitle = new Set(inventory.suiteIds);
+  withoutTitle.delete("IT-DTA-01");
+  assert.match(
+    failures({ rows: implemented, taskStates: checkedT02, suiteIds: withoutTitle }),
+    /DTA-01: primary test IT-DTA-01 resolves to no test/,
+  );
+  const uncheckedT02 = new Map(inventory.taskStates).set("T02", false);
+  const withTitle = new Set(inventory.suiteIds).add("IT-DTA-01");
+  assert.match(
+    failures({ rows: implemented, taskStates: uncheckedT02, suiteIds: withTitle }),
+    /DTA-01: Implemented row references unchecked task T02/,
+  );
+});
+
+test("project agent conversations retain each requirement, enforcing task and primary tier across promotions", () => {
+  const group = COVERAGE_GROUPS["project-agent-conversations"];
+  assert.ok(group, "project-agent-conversations must be registered");
+  const inventory = checkGroupCoverage(group);
+  const { ids, rows, tasks, taskStates, suiteIds } = inventory;
+  assert.deepEqual(inventory.failures, []);
+  assert.equal(ids.length, 40);
+  assert.equal(tasks.filter((id) => group.implementationPhases.test(id)).length, 41);
+  const failures = (change) => evaluateCoverage({ ...group, ...inventory, ...change }).join("\n");
+  const changeRow = (id, change) => new Map(rows).set(id, { ...rows.get(id), ...change });
+
+  const removed = new Map(rows);
+  removed.delete("EDGE-PAI-03");
+  const missing = failures({
+    ids: ids.filter((id) => id !== "EDGE-PAI-03"),
+    rows: removed,
+    tasks: tasks.filter((id) => id !== "T29a"),
+  });
+  assert.match(missing, /EDGE-PAI-03: missing declaration/);
+  assert.match(missing, /T29a: missing plan task/);
+  assert.match(failures({ ids: [...ids, "PAC-01"] }), /duplicate requirement PAC-01/);
+  assert.throws(() => matrixRows(
+    [row("PAE-01", "T10", "IT-PAE-01"), row("PAE-01", "T11", "IT-PAE-01")].join("\n"),
+    group.prefixes,
+  ), /duplicate matrix row PAE-01/);
+  assert.match(failures({ ids: ids.filter((id) => id !== "PAR-03") }), /PAR-03: matrix row for an id/);
+  assert.match(failures({ rows: changeRow("PAC-10", { tasks: ["T99"] }) }), /PAC-10: names task T99/);
+  const swapped = changeRow("PAC-01", { tasks: rows.get("PAC-02").tasks });
+  swapped.set("PAC-02", { ...rows.get("PAC-02"), tasks: rows.get("PAC-01").tasks });
+  assert.match(failures({ rows: swapped }), /PAC-01: wrong enforcing tasks/);
+  assert.match(failures({ rows: changeRow("EDGE-PAC-02", { tasks: ["T13"] }) }),
+    /EDGE-PAC-02: wrong enforcing tasks/);
+  for (const primaryTest of ["IT-AWH-04", "E2E-PAC-05", "E2E-AWH-04 IT-AWH-01", "E2E-AWH-040"]) {
+    assert.match(failures({ rows: changeRow("AWH-04", { primaryTest }) }), /AWH-04: wrong primary test/);
+  }
+  assert.match(failures({ rows: changeRow("AWH-04", { status: "Implemented for Claude; Codex ineligible" }) }),
+    /AWH-04: unsupported status/);
+
+  const promoted = changeRow("EDGE-PAC-02", { status: "Implemented" });
+  const checked = new Map(taskStates).set("T13", true).set("T13a", true);
+  const titles = new Set(suiteIds);
+  titles.delete("IT-EDGE-PAC-02");
+  assert.match(failures({ rows: promoted, taskStates: checked, suiteIds: titles }),
+    /EDGE-PAC-02: primary test IT-EDGE-PAC-02 resolves to no test/);
+  titles.add("IT-EDGE-PAC-02");
+  assert.match(failures({ rows: promoted, taskStates: new Map(checked).set("T13a", false), suiteIds: titles }),
+    /EDGE-PAC-02: Implemented row references unchecked task T13a/);
+  assert.equal(failures({ rows: promoted, taskStates: checked, suiteIds: titles }), "");
+});
 
 test("execution isolation keeps 24 fixed requirements and 44 owners even if both sides lose an ID", () => {
   const group = COVERAGE_GROUPS["execution-isolation"];

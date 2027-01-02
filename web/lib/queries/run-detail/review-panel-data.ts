@@ -8,6 +8,7 @@ import type {
   DeliveryPolicyStrategy,
 } from "@/lib/runs/delivery-policy";
 import type { ReviewedPromotionSource } from "@/lib/runs/promotion-operation";
+import type { ExistingBranchUpdateConfirmation } from "@/lib/workbench-git/branch-continuation";
 
 import { eq } from "drizzle-orm";
 import pino from "pino";
@@ -28,9 +29,11 @@ import {
 import { requireLocalProjectPath } from "@/lib/project-source";
 import { deliveryPolicyFromLegacyPromotionMode } from "@/lib/runs/delivery-policy";
 import { readAddressedReviewSource } from "@/lib/runs/review-source";
+import { assertValidBranchContinuationWitness, localContinuationReviewSource } from "@/lib/workbench-git/branch-continuation";
 import {
   diffNameStatus,
   diffRange,
+  remoteBranchHead,
   resolveBaseCommit,
   resolveBaseRef,
   resolveRefSha,
@@ -65,6 +68,7 @@ export type ReviewPanelData = {
   driftDetected: boolean;
   legacyNeedsRelaunch: boolean;
   reviewedSource?: ReviewedPromotionSource;
+  continuation?: ExistingBranchUpdateConfirmation;
   addressedReviewUnavailable?: boolean;
   addressedDirty?: boolean;
 };
@@ -95,6 +99,12 @@ export async function buildAddressedReviewPanelData(
     );
   }
 
+  const witness = workspace.branchDelivery?.continuationWitness
+    ? assertValidBranchContinuationWitness(workspace.branchDelivery.continuationWitness)
+    : null;
+  const promotionMode = witness
+    ? witness.predecessor.pr ? "pull_request" : "publish_branch"
+    : deliveryPolicy.strategy;
   const { workspace: before } = await readAddressedWorkspaceStatus(
     db,
     workspace,
@@ -105,7 +115,7 @@ export async function buildAddressedReviewPanelData(
       workspace,
       signal: AbortSignal.timeout(8_000),
     }),
-    deliveryPolicy.strategy === "publish_branch" || !workspace.projectId
+    (promotionMode === "publish_branch" && !witness) || !workspace.projectId
       ? null
       : readAddressedWorkspacePublicationTarget(db, workspace, {
           remoteId: workspace.projectId,
@@ -130,8 +140,17 @@ export async function buildAddressedReviewPanelData(
     targetBranch,
     reviewedTargetCommit: target?.priorTarget ?? null,
     addressedDirty: workingTree !== "clean",
-    promotionMode: deliveryPolicy.strategy,
+    promotionMode,
     deliveryPolicy,
+    ...(witness ? {
+      continuation: {
+        predecessorRunId: witness.predecessor.runId,
+        remote: witness.published.remote,
+        remoteBranch: witness.published.branch,
+        expectedPriorHead: witness.published.expectedPriorHead,
+        expectedPrNumber: witness.predecessor.pr?.number ?? null,
+      },
+    } : {}),
     diff: await prepareDiff(source.diff, source.truncated),
     driftDetected: false,
     legacyNeedsRelaunch: false,
@@ -144,6 +163,7 @@ export async function buildAddressedReviewPanelData(
 
 export async function buildReviewPanelData(
   detail: RunDetailForReview,
+  db: Db = getDb(),
 ): Promise<ReviewPanelData> {
   const targetBranch = detail.targetBranch ?? detail.projectMainBranch;
   const deliveryPolicy =
@@ -152,7 +172,20 @@ export async function buildReviewPanelData(
       projectPromotionMode: detail.promotionMode,
       projectMainBranch: targetBranch,
     });
-  const promotionMode = deliveryPolicy.strategy;
+  const [workspace] = await db
+    .select({ branchDelivery: workspaces.branchDelivery })
+    .from(workspaces)
+    .where(eq(workspaces.runId, detail.runId));
+  const witness = workspace?.branchDelivery?.continuationWitness
+    ? assertValidBranchContinuationWitness(
+        workspace.branchDelivery.continuationWitness,
+      )
+    : null;
+  const promotionMode = witness
+    ? witness.predecessor.pr
+      ? "pull_request"
+      : "publish_branch"
+    : deliveryPolicy.strategy;
 
   const worktreePath = requireLocalProjectPath(
     detail.worktreePath,
@@ -260,7 +293,16 @@ export async function buildReviewPanelData(
   // panel flips to the drift state — it is never pre-computed at render.
   let reviewedTargetCommit: string | null = null;
 
-  if (promotionMode !== "publish_branch") {
+  if (witness) {
+    reviewedTargetCommit = await remoteBranchHead({
+      projectRepoPath: requireLocalProjectPath(detail.projectRepoPath, "run-review"),
+      remote: witness.target.remote,
+      branch: witness.target.branch,
+    }).catch(() => {
+      log.warn({ runId: detail.runId }, "could not verify the reviewed integration target");
+      return null;
+    });
+  } else if (promotionMode !== "publish_branch") {
     try {
       reviewedTargetCommit = await resolveBaseCommit({
         projectRepoPath: requireLocalProjectPath(
@@ -281,6 +323,26 @@ export async function buildReviewPanelData(
     reviewedTargetCommit,
     promotionMode,
     deliveryPolicy,
+    ...(witness && headSha
+      ? {
+          reviewedSource: localContinuationReviewSource(
+            headSha,
+            witness,
+            workspace?.branchDelivery?.continuationReceipt,
+          ),
+        }
+      : {}),
+    ...(witness
+      ? {
+          continuation: {
+            predecessorRunId: witness.predecessor.runId,
+            remote: witness.published.remote,
+            remoteBranch: witness.published.branch,
+            expectedPriorHead: witness.published.expectedPriorHead,
+            expectedPrNumber: witness.predecessor.pr?.number ?? null,
+          },
+        }
+      : {}),
     diff,
     driftDetected: false,
     legacyNeedsRelaunch: false,

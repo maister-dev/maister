@@ -411,23 +411,6 @@ async function runInReadTx<T>(
   return fn(db as SqlTransaction);
 }
 
-function targetIdForLog(target: InjectedMemoryTarget): string {
-  switch (target.kind) {
-    case "run":
-      return target.runId;
-    case "snapshots":
-      return `${target.snapshotIds.length} snapshots`;
-    case "librarian_turns":
-      return `${target.turnIds.length} librarian_turns`;
-    case "space_turns":
-      return `${target.turnIds.length} space_turns`;
-    case "scratch_messages":
-      return `${target.runId}:${target.messageIds.length}`;
-    case "node_attempts":
-      return `${target.runId}:${target.attemptIds.length}`;
-  }
-}
-
 function emptyScopeCounts(): Record<InjectedMemoryScope, number> {
   return {
     personal: 0,
@@ -526,6 +509,8 @@ async function fetchTargetSnapshots(
            )) AS original_message_unrecorded
     FROM brain_snapshots s
     WHERE ${filter}
+      AND (s.run_id IS NULL OR EXISTS (
+        SELECT 1 FROM runs r WHERE r.id=s.run_id AND r.agent_conversation_id IS NULL))
     ORDER BY created_at ASC, id ASC
   `);
 
@@ -548,7 +533,7 @@ async function fetchRunVaultInjectionBlocks(
     await tx.execute(sql`
       SELECT run_kind, company_id
       FROM runs
-      WHERE id = ${runId}
+      WHERE id = ${runId} AND agent_conversation_id IS NULL
       LIMIT 1
     `)
   ).rows;
@@ -2083,7 +2068,6 @@ export async function loadInjectedMemoryForViewer(
       log.debug(
         {
           targetKind: target.kind,
-          targetId: targetIdForLog(target),
           viewerId,
           snapshotCount: 0,
           visibleItems: 0,
@@ -2101,7 +2085,6 @@ export async function loadInjectedMemoryForViewer(
     log.debug(
       {
         targetKind: target.kind,
-        targetId: targetIdForLog(target),
         viewerId,
         snapshotCount: blocks.length,
         visibleItems: visibleCount,
@@ -2114,7 +2097,6 @@ export async function loadInjectedMemoryForViewer(
       log.warn(
         {
           targetKind: target.kind,
-          targetId: targetIdForLog(target),
           viewerId,
           maskedItems: maskedCount,
         },
@@ -2146,6 +2128,7 @@ export async function loadTranscriptMemoryForViewer(
     WITH prompts AS (
       SELECT id, node_attempt_id, prompt_dispatch_key FROM run_messages
       WHERE run_id = ${runId} AND role = 'user' AND prompt_dispatch_key IS NOT NULL
+        AND EXISTS (SELECT 1 FROM runs r WHERE r.id=${runId} AND r.agent_conversation_id IS NULL)
         AND id = ANY(${sql.param(page.map((m) => m.id))}::text[])
     )
     ${
@@ -2223,10 +2206,11 @@ export async function loadRunInjectedMemoryForViewer(
       await tx.execute(sql`
         SELECT agent_memory_hash
         FROM runs
-        WHERE id = ${runId}
+        WHERE id = ${runId} AND agent_conversation_id IS NULL
         LIMIT 1
       `)
     ).rows;
+    if (!runRows[0]) throw unavailablePeekRun();
     const agentMemoryHash =
       typeof runRows[0]?.agent_memory_hash === "string"
         ? runRows[0].agent_memory_hash
@@ -2279,8 +2263,10 @@ export async function recordBrainSnapshotFeedback(
         SELECT id, project_id, company_id, run_id, node_attempt_id, surface,
                librarian_turn_id, space_discussion_turn_id,
                retrieval_mode, rendered_chars, returned_items, dismissed_refs
-        FROM brain_snapshots
+        FROM brain_snapshots s
         WHERE id = ${snapshotId}
+          AND (s.run_id IS NULL OR EXISTS (
+            SELECT 1 FROM runs r WHERE r.id=s.run_id AND r.agent_conversation_id IS NULL))
         FOR UPDATE
       `)
     ).rows;

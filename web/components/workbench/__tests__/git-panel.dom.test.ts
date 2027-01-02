@@ -275,6 +275,85 @@ afterEach(() => {
 });
 
 describe("WorkbenchGitPanel", () => {
+  it("confirms a reviewed addressed continuation without offering local publication tools", async () => {
+    const reviewedSource = {
+      head: "a".repeat(40),
+      fingerprint: `sha256:${"f".repeat(64)}`,
+    };
+    const expectedPriorHead = "c".repeat(40);
+    states = [gitState({
+      runStatus: "Review",
+      dirty: { tracked: 0, untracked: 0 },
+      workspaceStatus: { workingTree: "clean", headState: "detached" },
+      branchContinuation: {
+        predecessorRunId: "previous",
+        preparationRef: `refs/heads/${PUBLIC}`,
+        preparationCommitSha: expectedPriorHead,
+        remote: "origin",
+        remoteBranch: PUBLIC,
+        expectedPriorHead,
+        targetBranch: "main",
+        expectedTargetCommit: "b".repeat(40),
+        originalPr: {
+          number: 7,
+          url: "https://github.com/acme/test/pull/7",
+          baseBranch: "main",
+          headBranch: PUBLIC,
+        },
+        receipt: null,
+        liveRemoteHead: expectedPriorHead,
+        hasConflict: false,
+        reviewedSource,
+      },
+    })];
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const panel = render();
+
+    await settle();
+    const continuationDds = [
+      ...must("git-panel-branch-continuation").querySelectorAll("dd"),
+    ];
+
+    for (const dd of continuationDds) {
+      expect(dd.className).toContain("break-all");
+      expect(dd.className).not.toContain("truncate");
+    }
+    expect(continuationDds[1]?.getAttribute("title")).toContain(
+      expectedPriorHead,
+    );
+    await click(must("git-panel-continuation-confirm"));
+    const current = states[0];
+
+    states = [{ ...current, targetHead: "d".repeat(40) }];
+    panel.rerender({ refreshTick: 1 });
+    await act(async () => { vi.advanceTimersByTime(1_000); });
+    await settle();
+    expect(gets()).toHaveLength(2);
+    expect(byTestId("git-panel-continuation-dialog")).toBeNull();
+    expect(must("git-panel-continuation-refreshed").textContent).toBe(
+      "workbenchGit.continuation.refreshedNotice",
+    );
+    expect(posts()).toHaveLength(0);
+    expect(byTestId("git-panel-handoff-open")).toBeNull();
+    expect(byTestId("git-panel-action-exportBranch")).toBeNull();
+    await click(must("git-panel-continuation-confirm"));
+    expect(byTestId("git-panel-continuation-refreshed")).toBeNull();
+    expect(must("git-panel-continuation-dialog").textContent).toContain("main @ dddddddddddd");
+    await click(must("git-panel-continuation-submit"));
+    expect(posts()).toMatchObject([{
+      url: `/api/runs/${RUN}/promote`,
+      body: {
+        deliveryPolicyOverride: { strategy: "pull_request", targetBranch: "main" },
+        reviewedSource,
+        reviewedTargetCommit: "d".repeat(40),
+        confirmExistingBranchUpdate: {
+          predecessorRunId: "previous", remote: "origin", remoteBranch: PUBLIC,
+          expectedPriorHead, expectedPrNumber: 7,
+        },
+      },
+    }]);
+  });
+
   it("reads git-state exactly once on open and shows the internal branch", async () => {
     render();
     await settle();
@@ -449,6 +528,93 @@ describe("WorkbenchGitPanel", () => {
       branchName: "feature/hand-picked",
       snapshotDirty: false,
       force: false,
+    });
+  });
+
+  it("submits the displayed correction name and review for the selected remote even without edits", async () => {
+    const token = "a".repeat(64);
+
+    states = [gitState({
+      dirty: { tracked: 0, untracked: 0 },
+      publicationReviews: [{ remote: "team", token: "b".repeat(64) }, { remote: "origin", token }],
+    })];
+    render();
+    await settle();
+    await click(must("git-panel-action-exportBranch"));
+    expect(posts()[0].body).toEqual({
+      remote: "origin", branchName: PUBLIC, publicationReview: token,
+      snapshotDirty: false, force: false,
+    });
+  });
+
+  it.each([
+    { scenario: "unchanged", head: "c".repeat(40), branch: "review/custom" },
+    { scenario: "new commit", head: "a".repeat(40), branch: "review/custom" },
+    { scenario: "new name", head: "c".repeat(40), branch: "review/other" },
+  ])("binds an interrupted creation confirmation to the displayed destination and commit ($scenario)", async ({ head, branch }) => {
+    const pending = {
+      remote: "team", branch: "review/custom", head: "c".repeat(40),
+      attemptId: "b598e629-4929-4a78-ba43-a0a8e1ed3659",
+    };
+
+    states = [gitState({
+      dirty: { tracked: 0, untracked: 0 },
+      head,
+      pendingCreation: pending, remotes: ["origin", pending.remote],
+      suggestedPublicBranch: pending.branch,
+    })];
+    render();
+    await settle();
+    const name = must<HTMLInputElement>("git-panel-name");
+
+    expect(name.value).toBe(pending.branch);
+    if (branch !== pending.branch) await type(name, branch);
+    await click(must("git-panel-action-exportBranch"));
+    const dialog = must("git-panel-creation-dialog");
+
+    expect(dialog.textContent).toContain(`${pending.remote}/${pending.branch}`);
+    expect(dialog.textContent).toContain(`${pending.remote}/${branch}`);
+    expect(dialog.textContent).toContain(pending.head.slice(0, 12));
+    expect(dialog.textContent).toContain(head.slice(0, 12));
+    expect(posts()).toHaveLength(0);
+    await click(must("git-panel-creation-confirm"));
+    expect(posts()[0].body).toEqual({
+      remote: pending.remote, branchName: branch,
+      reviewedCreation: { attemptId: pending.attemptId, head },
+      force: false, snapshotDirty: false,
+    });
+  });
+
+  it("refreshes the reconciled destination and waits for a separate decision on the new commit", async () => {
+    const target = { remote: "team", branch: "review/landed" };
+    const token = "b".repeat(64);
+    const clean = {
+      remotes: ["origin", target.remote], suggestedPublicBranch: target.branch,
+      dirty: { tracked: 0, untracked: 0 },
+    };
+
+    states = [
+      gitState({
+        ...clean,
+        pendingCreation: { ...target, head: "c".repeat(40), attemptId: "b598e629-4929-4a78-ba43-a0a8e1ed3659" },
+      }),
+      gitState({
+        ...clean, publicBranch: target.branch, publishedRemote: target.remote,
+        publicationReviews: [{ remote: "origin", token: "d".repeat(64) }, { remote: target.remote, token }],
+      }),
+    ];
+    mutation = () => json({ code: "CONFLICT", details: { reason: "review_source_changed" } }, 409);
+    render();
+    await settle();
+    await click(must("git-panel-action-exportBranch"));
+    await click(must("git-panel-creation-confirm"));
+    expect(posts()).toHaveLength(1);
+    expect(must("git-panel-error").textContent).toBe("workbenchGit.errors.review_source_changed");
+    expect(must("git-panel-public-chip").textContent).toContain(target.branch);
+    mutation = () => json({ ok: true });
+    await click(must("git-panel-action-exportBranch"));
+    expect(posts()[1].body).toEqual({
+      remote: target.remote, branchName: target.branch, publicationReview: token, force: false, snapshotDirty: false,
     });
   });
 
@@ -1231,8 +1397,15 @@ describe("WorkbenchGitPanel — Pull request", () => {
 
   // ADR-207: partial work is recorded on the Run BEFORE the PR exists, because
   // the flag freezes once a PR is recorded.
-  it("records partial work on the Run before opening the PR", async () => {
-    states = [published()];
+  it("keeps authored edits and removes the generated issue closure before opening a partial PR", async () => {
+    states = [published({
+      prDefaults: {
+        title: "ABC-1: Fix it",
+        body: "Run link",
+        closingReference: "Closes acme/app#7",
+        targetBranch: "main",
+      },
+    })];
     mutation = (call) =>
       call.method === "PATCH"
         ? json({ ok: true, runId: RUN, deliveryPolicy: {} })
@@ -1240,7 +1413,10 @@ describe("WorkbenchGitPanel — Pull request", () => {
     render();
     await settle();
 
+    expect(must("git-panel-pr-closing-reference").textContent).toBe("Closes acme/app#7");
+    await type(must<HTMLTextAreaElement>("git-panel-pr-body"), "My notes");
     await click(must("git-panel-pr-partial"));
+    expect(byTestId("git-panel-pr-closing-reference")).toBeNull();
     await click(must("git-panel-action-openPr"));
 
     expect(calls.filter((c) => c.method !== "GET")).toEqual([
@@ -1249,7 +1425,11 @@ describe("WorkbenchGitPanel — Pull request", () => {
         method: "PATCH",
         body: { action: "set_task_resolution", resolvesTask: false },
       },
-      expect.objectContaining({ url: `/api/runs/${RUN}/pr`, method: "POST" }),
+      expect.objectContaining({
+        url: `/api/runs/${RUN}/pr`,
+        method: "POST",
+        body: expect.objectContaining({ body: "My notes" }),
+      }),
     ]);
   });
 

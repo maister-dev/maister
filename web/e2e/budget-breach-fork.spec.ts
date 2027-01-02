@@ -1,7 +1,10 @@
+import { randomUUID } from "node:crypto";
+
 import { test, expect } from "@playwright/test";
 
 import { expectActionAfterHydration } from "./helpers/action-hydration";
 import { browserBaseURL } from "./_seed/browser-address";
+import { withE2EDb } from "./_seed/db";
 import { loadRunFixture } from "./_seed/run-fixtures";
 
 test.describe.configure({ mode: "serial" });
@@ -63,6 +66,92 @@ test.describe("Budget breach fork HITL surface", () => {
     await expect(panel.getByTestId("budget-breach-restart")).toBeVisible();
     await expect(panel.getByTestId("budget-breach-park")).toBeVisible();
     await expect(panel.getByTestId("budget-breach-abandon")).toBeVisible();
+  });
+
+  test("a fresh Run page retries the saved restart and restores options after a stale refusal", async ({
+    page,
+  }) => {
+    const fx = loadRunFixture("budgetFork");
+    const restartLaunch = await withE2EDb(async (pool) => {
+      // The confirming client disappeared before issuing a checkpoint. The
+      // next viewer must recover its exact decision despite the task edit.
+      const {
+        rows: [task],
+      } = await pool.query<{
+        id: string;
+        flow_id: string;
+        revision: number;
+      }>(
+        `UPDATE tasks SET revision = revision + 1
+         WHERE id = (SELECT task_id FROM runs WHERE id = $1)
+         RETURNING id, flow_id, revision`,
+        [fx.runId],
+      );
+      const request = {
+        taskId: task.id,
+        flowId: task.flow_id,
+        relaunchOfRunId: fx.runId,
+        expectedTaskRevision: task.revision - 1,
+        expectedSettingsToken: "saved-before-task-edit",
+      };
+      const claim = await pool.query(
+        `UPDATE hitl_requests SET response = $2
+         WHERE id = $1 AND response IS NULL AND responded_at IS NULL`,
+        [
+          fx.hitlRequestId,
+          {
+            optionId: "restart",
+            stage: "claimed",
+            claimId: randomUUID(),
+            checkpointCommandId: null,
+            restartLaunch: request,
+          },
+        ],
+      );
+
+      expect(claim.rowCount).toBe(1);
+
+      return request;
+    });
+    const retry = page
+      .getByTestId("hitl-answer-stored")
+      .getByRole("button", { name: "Retry delivery" });
+
+    await expectActionAfterHydration(retry, () =>
+      page.goto(`/runs/${fx.runId}`, { waitUntil: "commit" }),
+    );
+    await expect(page.getByTestId("budget-breach-abandon")).toHaveCount(0);
+    const submitted = page.waitForResponse(
+      (res) =>
+        res
+          .url()
+          .endsWith(`/api/runs/${fx.runId}/hitl/${fx.hitlRequestId}/respond`) &&
+        res.request().method() === "POST",
+    );
+
+    await retry.click();
+    const response = await submitted;
+
+    expect(response.request().postDataJSON()).toEqual({
+      optionId: "restart",
+      restartLaunch,
+    });
+    expect(response.status()).toBe(409);
+    await expect(page.getByTestId("budget-breach-abandon")).toBeEnabled();
+    await expect(retry).toHaveCount(0);
+    const gate = await withE2EDb((pool) =>
+      pool.query(
+        "SELECT response, responded_at FROM hitl_requests WHERE id = $1",
+        [fx.hitlRequestId],
+      ),
+    );
+
+    expect(gate.rows).toMatchObject([
+      {
+        response: { stage: "failed", optionId: "restart", restartLaunch },
+        responded_at: null,
+      },
+    ]);
   });
 
   test("raise submits the existing resume path", async ({

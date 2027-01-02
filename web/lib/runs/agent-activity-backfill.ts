@@ -58,6 +58,7 @@ async function identityPage(
     .where(
       and(
         AGENT_ORIGIN,
+        isNull(runs.agentConversationId),
         state.afterRunId ? gt(runs.id, state.afterRunId) : undefined,
       ),
     )
@@ -195,6 +196,7 @@ async function factsPage(
     .where(
       and(
         isNotNull(runs.sourceAgentId),
+        isNull(runs.agentConversationId),
         state.afterRunId ? gt(runs.id, state.afterRunId) : undefined,
       ),
     )

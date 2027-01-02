@@ -7,6 +7,7 @@ export * from "./schema/flows-packages";
 export * from "./schema/agents-catalog";
 export * from "./schema/runs-core";
 export * from "./schema/agents-runtime";
+export * from "./schema/agent-conversations";
 export * from "./schema/domain-events";
 export * from "./schema/evaluations";
 export * from "./schema/run-attempts-outcomes";

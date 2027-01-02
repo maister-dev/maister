@@ -6,6 +6,14 @@ import type {
   JudgeSettings,
 } from "@/lib/config.schema";
 import type { SupervisorDiagnosticsStatus } from "@/lib/execution-host";
+import type { RunnerSnapshot } from "@/lib/acp-runners/resolve";
+
+import { runnerSupervisorInput } from "@/lib/acp-runners/spawn-intent";
+import { assertConversationPolicySupported } from "@/lib/agents/execution-policy";
+import { MaisterError } from "@/lib/errors";
+
+import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
+import { conversationPolicyDigest } from "../../../runtime/conversation-smoke";
 
 import {
   ENFORCEABILITY_BY_AGENT,
@@ -13,7 +21,46 @@ import {
   type EnforceabilityTable,
 } from "./enforcement";
 
-import { MaisterError } from "@/lib/errors";
+export function isConversationRunner(runner: RunnerSnapshot): boolean {
+  return (
+    runner.adapter === "claude" &&
+    runner.capabilityAgent === "claude" &&
+    runner.permissionPolicy === "default" &&
+    runner.provider?.kind === "anthropic" &&
+    Object.keys(runner.provider).length === 1 &&
+    !Object.keys(runner.env ?? {}).length
+  );
+}
+
+export function assertConversationEnforcementEvidence(
+  input: Readonly<{
+    runner: RunnerSnapshot;
+    diagnostics: SupervisorDiagnosticsStatus;
+    hostKey: string;
+    policyDigest: string;
+  }>,
+): void {
+  const { runner, hostKey, diagnostics, policyDigest } = input;
+
+  // The smoke digest deliberately normalizes permissions. Check the actual
+  // runner before computing it so a bypass profile cannot reuse that proof.
+  if (!isConversationRunner(runner))
+    throw new MaisterError(
+      "EXECUTOR_UNAVAILABLE",
+      "Conversation runner is unavailable",
+      {
+        details: { reason: "native_subagent_prohibition_unproven" },
+      },
+    );
+  assertConversationPolicySupported({
+    hostKey,
+    diagnostics,
+    runnerProfileDigest: runnerSmokeProfileDigest(
+      runnerSupervisorInput({ snapshot: runner }),
+    ),
+    policyDigest: conversationPolicyDigest(policyDigest),
+  });
+}
 
 // ADR-130 (DES-6): the async launch evidence gate for strict tools/mcps. Mirrors
 // `assertReadOnlySessionEvidence`. It admits a strict-enforced launch only when the
@@ -66,6 +113,7 @@ export async function assertCapabilityGuardEvidence(args: {
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
       `strict capability enforcement for agent "${args.agent}" cannot launch — supervisor diagnostics unavailable: ${diagnostics.message}`,
+      { details: { reason: "capability_enforcement_unproven" } },
     );
   }
 
@@ -78,6 +126,7 @@ export async function assertCapabilityGuardEvidence(args: {
     throw new MaisterError(
       "EXECUTOR_UNAVAILABLE",
       `strict capability enforcement for agent "${args.agent}" cannot launch — capabilityEnforcement smoke is ${evidence?.status ?? "missing"}: ${evidence?.reason ?? "run the smoke ritual (pnpm -C supervisor smoke:acp --capability-enforcement)"}`,
+      { details: { reason: "capability_enforcement_unproven" } },
     );
   }
 }

@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
+import type { TaskLaunchInputV1Snapshot } from "./launch-types";
 import type {
   TaskAdmissionV1Snapshot,
   TaskExecutionChildProof,
@@ -8,11 +9,17 @@ import type {
 
 import { createHash } from "node:crypto";
 
-import { and, eq, sql } from "drizzle-orm";
+import { and, count, eq, inArray, isNotNull, sql } from "drizzle-orm";
 
 import { AGENT_EXECUTION_STATUS } from "@/lib/agents/activity-status";
 import { retryDigest } from "@/lib/agents/retry-digest";
-import { runs, tasks, taskQualifications } from "@/lib/db/schema";
+import {
+  hitlRequests,
+  runs,
+  taskClarifications,
+  tasks,
+  taskQualifications,
+} from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
@@ -30,6 +37,78 @@ export type TaskQualificationInput = {
   target: string;
 };
 
+function qualificationInputDigest(
+  snapshot: TaskLaunchInputV1Snapshot,
+  inputRevision: number,
+): string {
+  const { number: _number, ...semanticInput } = snapshot;
+
+  return createHash("sha256")
+    .update(canonicalCommandJson({ ...semanticInput, inputRevision }))
+    .digest("hex");
+}
+
+/** Count the nonblocking triage answers that continued the same qualifier Run. */
+export async function loadQualifierAnswerAdvances(
+  db: Db,
+  runIds: readonly string[],
+): Promise<ReadonlyMap<string, number>> {
+  if (runIds.length === 0) return new Map();
+  const rows = await db
+    .select({
+      runId: hitlRequests.runId,
+      taskId: taskClarifications.taskId,
+      advances: count(),
+    })
+    .from(hitlRequests)
+    .innerJoin(
+      taskClarifications,
+      and(
+        eq(taskClarifications.sourceHitlRequestId, hitlRequests.id),
+        eq(taskClarifications.originRunId, hitlRequests.runId),
+        eq(taskClarifications.taskId, hitlRequests.taskId),
+      ),
+    )
+    .where(
+      and(
+        inArray(hitlRequests.runId, runIds),
+        eq(hitlRequests.kind, "agent_question"),
+        eq(hitlRequests.reTriggerMode, "triage"),
+        eq(hitlRequests.successorRunId, hitlRequests.runId),
+        isNotNull(hitlRequests.respondedAt),
+        eq(taskClarifications.status, "answered"),
+        eq(taskClarifications.blocking, false),
+      ),
+    )
+    .groupBy(hitlRequests.runId, taskClarifications.taskId);
+
+  return new Map(
+    rows.map((row) => [`${row.runId}:${row.taskId}`, row.advances]),
+  );
+}
+
+/** Reconstruct the launch digest only if every advance belongs to this qualifier. */
+export async function matchesQualifierAfterAnswers(
+  db: Db,
+  current: TaskQualificationInput,
+  frozen: { inputRevision: number; inputDigest: string },
+  advances: number | undefined,
+): Promise<boolean> {
+  if (!advances || current.inputRevision !== frozen.inputRevision + advances)
+    return false;
+  const { task, snapshot } = await loadTaskQualificationMaterial(
+    db,
+    current.projectId,
+    current.taskId,
+  );
+
+  return (
+    task.qualificationInputRevision === current.inputRevision &&
+    qualificationInputDigest(snapshot, frozen.inputRevision) ===
+      frozen.inputDigest
+  );
+}
+
 /** Caller owns the task lock when this snapshot participates in a write CAS. */
 export async function loadTaskQualificationInput(
   tx: Db,
@@ -41,15 +120,10 @@ export async function loadTaskQualificationInput(
     projectId,
     taskId,
   );
-  const { number: _number, ...semanticInput } = snapshot;
-  const inputDigest = createHash("sha256")
-    .update(
-      canonicalCommandJson({
-        ...semanticInput,
-        inputRevision: task.qualificationInputRevision,
-      }),
-    )
-    .digest("hex");
+  const inputDigest = qualificationInputDigest(
+    snapshot,
+    task.qualificationInputRevision,
+  );
 
   return {
     taskId,

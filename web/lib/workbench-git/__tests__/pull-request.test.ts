@@ -31,6 +31,8 @@ const STATE = {
   mergedAt: "2026-09-26T08:00:00Z",
   mergeCommitSha: null,
   baseRef: "refs/heads/main",
+  headRef: "refs/heads/feature/x",
+  isCrossRepository: false,
   hasConflicts: null,
   headSha: "a".repeat(40),
 };
@@ -39,6 +41,7 @@ function read(project: typeof GITHUB | null = GITHUB) {
   return readRecordedPullRequest({
     project,
     parentRepoPath: "/repos/app",
+    prUrl: "https://github.com/acme/app/pull/42",
     prNumber: 42,
   });
 }
@@ -53,6 +56,9 @@ describe("readRecordedPullRequest", () => {
 
     await expect(read()).resolves.toEqual({
       state: "merged",
+      baseRef: "refs/heads/main",
+      headRef: "refs/heads/feature/x",
+      isCrossRepository: false,
       headSha: "a".repeat(40),
     });
     expect(getPrState).toHaveBeenCalledWith({
@@ -87,6 +93,13 @@ describe("readRecordedPullRequest", () => {
     vi.mocked(getPrState).mockResolvedValue(answer as never);
 
     await expect(read()).rejects.toMatchObject(refusal);
+  });
+
+  it("refuses another repository even when the PR number is unchanged", async () => {
+    await expect(read({ provider: "github", repoUrl: "https://github.com/other/app.git" })).rejects.toMatchObject({
+      details: { reason: "repository_identity_mismatch" },
+    });
+    expect(getPrState).not.toHaveBeenCalled();
   });
 
   it("refuses a checkout with no remote without asking any provider", async () => {

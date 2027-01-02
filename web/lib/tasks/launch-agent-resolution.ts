@@ -1,9 +1,12 @@
 import "server-only";
 
+import { taskAgentFiles, type TaskAgentFiles } from "./launch-agent-files";
+import { agentBaseOverride } from "./agent-base-branch";
 import { isMaisterError } from "@/lib/errors";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import {
   readAddressedSharedRoot,
+  resolveAddressedSnapshotRevision,
   resolveAddressedWorkspaceRevision,
   observeSelectedWorkspaceRevision,
 } from "@/lib/execution-host/workspace-preparation";
@@ -16,20 +19,30 @@ import type { Db } from "@/lib/execution-host/db";
 import { transportForSelectedHostId } from "@/lib/execution-host/default-transport";
 import type { Run } from "@/lib/db/schema";
 import type { StoredIsolationCapture } from "@/lib/db/isolation-storage-types";
-import type { TaskLaunchRequest, TaskLaunchV2Request } from "./launch-schema";
+import type { TaskLaunchPlacementPolicy, TaskLaunchRequest, TaskLaunchV2Request } from "./launch-schema";
 import type { TaskLaunchSettingsV2Snapshot } from "./launch-types";
 import type { TaskLaunchServerSourceSnapshot } from "./launch-server-source";
 import type { LaunchAgentRunInput } from "@/lib/agents/launch-types";
 
 import { and, eq, isNotNull } from "drizzle-orm";
 
+import {
+  loadTaskAgentAttachmentAdditionalMcpRefs,
+  taskAgentAttachmentDigest,
+  inheritedHelperAttachmentDigest,
+  taskAgentPackageChanged,
+  taskAgentPackageContentDigest,
+} from "./agent-attachment-digest";
+import { assertAssignedPrimaryAgentDeliveryPolicy } from "./launch-target-assignment";
 import { launchRefusal, taskLaunchSelectedConfiguration } from "@/lib/tasks/launch-refusal";
 import { loadTaskQualificationInput } from "./qualification";
 import { canCaptureTaskIsolation, taskIsolationRevisionFence } from "./launch-isolation";
 import { taskIsolationMetadataToken } from "./launch-isolation-capture";
 import { captureConcurrentTaskLaunchRelaunchSource } from "./launch-continuation";
 import { assertStoredTaskLaunchServerSource } from "./launch-server-source";
+import { launchSourceHostIds } from "./launch-source-authority";
 
+import { loadAttachedPackagesAndReadyImports } from "@/lib/capabilities/selected-skills";
 import {
   resolveAgentContextExecutionPolicy,
   resolveAgentLaunchRuntime,
@@ -55,10 +68,15 @@ import {
   resolveAgentConfig,
   validateInstanceConfig,
 } from "@/lib/agents/config";
-import { loadProjectMcpBindings } from "@/lib/mcp/binding-service";
+import { loadProjectMcpBindings, loadProjectMcpOverlays } from "@/lib/mcp/binding-service";
+import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
+import { resolveCurrentAgentMcps } from "@/lib/agents/project-instance-profile";
 import {
+  type DeliveryPolicy,
   deliveryPolicyForLaunch,
-  resolveDeliveryPolicy,
+  snapshotResolvesTask,
+  resolveLayeredDeliveryPolicy,
+  supportsDirectAgentAutomaticDelivery,
   legacyPromotionModeFromStrategy,
 } from "@/lib/runs/delivery-policy";
 import { assertNoBlindShip } from "@/lib/runs/execution-policy";
@@ -69,7 +87,17 @@ import {
   listVisibleProjectBranches,
   resolveVisibleProjectBase,
 } from "@/lib/scratch-runs/project-git-visibility";
-import { resolveBaseCommit, assertBaseCommitReachable } from "@/lib/worktree";
+import {
+  resolveBaseCommit,
+  assertBaseCommitReachable,
+  fetchRemote,
+  remoteBranchHead,
+  statusPorcelain,
+} from "@/lib/worktree";
+import {
+  assertValidBranchContinuationWitness,
+  type BranchContinuationWitnessV1,
+} from "@/lib/workbench-git/branch-continuation";
 import { loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { readRunnerIsolationSettings } from "@/lib/acp-runners/isolation-settings";
 import { splitQualifiedAgentId } from "@/lib/agents/effective";
@@ -79,35 +107,24 @@ import { buildOptionalTaskIsolationCapture } from "@/lib/execution-isolation/opt
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
 
-export function taskAgentPackageChanged(cause: unknown): MaisterError {
-  return new MaisterError(
-    "PRECONDITION",
-    "The selected agent package cannot be reproduced; inspect its installation and launch again",
-    {
-      details: { reason: "launch_agent_package_changed" },
-      cause,
-    },
-  );
-}
-
-export async function taskAgentPackageContentDigest(
-  directory: string,
-): Promise<string> {
-  try {
-    return await localDirectoryContentDigest(directory);
-  } catch (cause) {
-    throw taskAgentPackageChanged(cause);
-  }
-}
+export {
+  loadTaskAgentAttachmentAdditionalMcpRefs,
+  taskAgentAttachmentDigest,
+  taskAgentPackageChanged,
+  taskAgentPackageContentDigest,
+};
 
 export type TaskAgentLaunchSnapshot = Readonly<{
   version: 1;
+  linkId?: string;
   packageInstallId: string;
   definitionSha256: string;
   configurationDigest: string;
   attachmentDigest: string;
   metadataDigest: string;
   selection: Readonly<{
+    executionHostId?: string;
+    placement?: TaskLaunchPlacementPolicy;
     runnerId: string | null;
     workspace: "none" | "repo_read" | "worktree" | null;
   }>;
@@ -128,9 +145,9 @@ export type TaskAgentLaunchSnapshot = Readonly<{
 
 export type ResolvedAgentLaunchSettings = Omit<
   Extract<TaskLaunchSettingsV2Snapshot, { kind: "agent" }>,
-  "baseCommit"
+  "baseCommit" | "deliveryPolicy"
 > &
-  Readonly<{ agentSnapshot: TaskAgentLaunchSnapshot }>;
+  Readonly<{ agentSnapshot: TaskAgentLaunchSnapshot; deliveryPolicy: DeliveryPolicy }>;
 
 export function taskAgentIsolationCapture(settings: ResolvedAgentLaunchSettings): StoredIsolationCapture | null {
   const decision = settings.sessions[0]?.isolationDecision;
@@ -143,8 +160,10 @@ export async function agentTaskLaunchCapabilityDigest(
   db: Db,
   projectId: string,
 ): Promise<string> {
-  const [bindings, imports, records] = await Promise.all([
+  const [bindings, overlays, scopes, imports, records] = await Promise.all([
     loadProjectMcpBindings(projectId, db),
+    loadProjectMcpOverlays(projectId, db),
+    readPackageMcpScopes(db, projectId),
     db
       .select({
         id: capabilityImports.id,
@@ -174,36 +193,45 @@ export async function agentTaskLaunchCapabilityDigest(
 
   return retryDigest({
     bindings: [...bindings].sort((a, b) => a.refId.localeCompare(b.refId)),
+    ...(overlays.size ? {
+      overlays: [...overlays].sort(([a], [b]) => a.localeCompare(b))
+        .map(([refId, overlay]) => ({ refId, digest: retryDigest(overlay) })),
+    } : {}),
+    ...(scopes.length ? { scopes } : {}),
     imports: imports.sort((a, b) => a.id.localeCompare(b.id)),
     records: records.sort((a, b) => a.id.localeCompare(b.id)),
   });
 }
 
-/** Freeze execution-relevant attachment fields without timestamps or credentials. */
-export function taskAgentAttachmentDigest(
-  link: typeof agentProjectLinks.$inferSelect,
-): string {
-  return retryDigest({
-    id: link.id,
-    enabled: link.enabled,
-    runnerOverrideId: link.runnerOverrideId,
-    branchBase: link.branchBase,
-    executionPolicyOverride: link.executionPolicyOverride,
-    config: link.config,
-    canReadBrain: link.canReadBrain,
-    canWriteBrain: link.canWriteBrain,
-    memoryEnabled: link.memoryEnabled,
-    crossProjectReach: link.crossProjectReach,
-    contextRepos: link.contextRepos,
-  });
+// `taskAgentAttachmentDigest` is defined in `./agent-attachment-digest` and re-exported above.
+
+function selectedAgentHost(selection: Partial<TaskLaunchV2Request>): string | undefined {
+  return selection.placement?.kind === "pinned"
+    ? selection.placement.executionHostId
+    : selection.executionHostId;
 }
 
-/** SQL/catalog-only fence, safe inside admission and first-dispatch transactions. */
+type AgentMetadataTokens = Readonly<{ current: string; legacy: string | null }>;
+
+function checkedHelperDigest(value: string | null): string {
+  if (value === null) throw launchRefusal("launch_settings_changed");
+
+  return value;
+}
+
+/** Only current tokens are issued. Replay checks derive both formats from one locked read. */
 export async function agentTargetMetadataToken(
+  ...args: Parameters<typeof agentTargetMetadataTokens>
+): Promise<string> {
+  return (await agentTargetMetadataTokens(...args)).current;
+}
+
+export async function agentTargetMetadataTokens(
   db: Db,
   project: typeof projects.$inferSelect,
-  selection: Partial<TaskLaunchRequest>,
-): Promise<string> {
+  selection: Partial<TaskLaunchV2Request>,
+  agentFiles: TaskAgentFiles = taskAgentFiles,
+): Promise<AgentMetadataTokens> {
   if (!selection.agentId)
     throw launchRefusal("launch_agent_target_invalid", "CONFIG");
   const { packageName } = splitQualifiedAgentId(selection.agentId);
@@ -249,7 +277,8 @@ export async function agentTargetMetadataToken(
   )
     throw launchRefusal("launch_agent_unavailable", "PRECONDITION");
   const catalog = await loadProjectRunnerCatalog(db, project, {
-    executionHostId: selection.executionHostId,
+    executionHostId: selectedAgentHost(selection),
+    placement: selection.placement,
   });
   const chosenRunner = selection.runnerId
     ? catalog.find((runner) => runner.id === selection.runnerId)
@@ -258,7 +287,23 @@ export async function agentTargetMetadataToken(
   if (selection.runnerId && (!chosenRunner?.enabled || !chosenRunner.ready))
     throw launchRefusal("launch_runner_unavailable", "PRECONDITION");
 
-  return retryDigest({
+  const additionalMcpRefs = await loadTaskAgentAttachmentAdditionalMcpRefs(
+    db,
+    link.id,
+  );
+
+  if (link.selectedSkillPins !== null) {
+    const sources = await loadAttachedPackagesAndReadyImports(db, project.id);
+    await agentFiles.validateSkills(db, {
+      projectId: project.id,
+      agentId: selection.agentId,
+      providerPackageName: packageName,
+      providerPackageInstallId: installed.install.id,
+      selectedSkillPins: link.selectedSkillPins,
+    }, sources);
+  }
+
+  const metadata = {
     project: {
       id: project.id,
       repository:
@@ -274,6 +319,9 @@ export async function agentTargetMetadataToken(
       defaultRunnerId: project.defaultRunnerId,
       promotionMode: project.promotionMode,
       deliveryPolicy: project.deliveryPolicyDefault,
+      ...(project.deliveryPolicyRestrictions
+        ? { deliveryPolicyRestrictions: project.deliveryPolicyRestrictions }
+        : {}),
       executionPolicy: project.executionPolicyDefault,
     },
     selection: {
@@ -293,7 +341,6 @@ export async function agentTargetMetadataToken(
       runnerId: agent.runnerId,
       recommended: agent.recommended,
     },
-    attachmentDigest: taskAgentAttachmentDigest(link),
     install: {
       id: installed.install.id,
       revision: installed.install.resolvedRevision,
@@ -308,18 +355,31 @@ export async function agentTargetMetadataToken(
       .map((runner) => ({ id: runner.id, digest: retryDigest(runner) }))
       .sort((left, right) => left.id.localeCompare(right.id)),
     capabilities: await agentTaskLaunchCapabilityDigest(db, project.id),
-  });
+  };
+  const legacy = inheritedHelperAttachmentDigest(link, additionalMcpRefs);
+
+  return {
+    current: retryDigest({ ...metadata, attachmentDigest: taskAgentAttachmentDigest(link, { additionalMcpRefs }) }),
+    legacy: legacy && retryDigest({ ...metadata, attachmentDigest: legacy }),
+  };
 }
 
-/** Add the saved task settings and source binding without performing filesystem work. */
+/** Combine current task settings and source authority with the checked package inputs. */
 export async function agentTaskLaunchMetadataToken(
+  ...args: Parameters<typeof agentTaskLaunchMetadataTokens>
+): Promise<string> {
+  return (await agentTaskLaunchMetadataTokens(...args)).current;
+}
+
+export async function agentTaskLaunchMetadataTokens(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
-  selection: Partial<TaskLaunchRequest>,
-): Promise<string> {
-  return retryDigest({
-    target: await agentTargetMetadataToken(db, project, selection),
+  selection: Partial<TaskLaunchV2Request>,
+  agentFiles: TaskAgentFiles = taskAgentFiles,
+): Promise<AgentMetadataTokens> {
+  const target = await agentTargetMetadataTokens(db, project, selection, agentFiles);
+  const metadata = {
     task: taskLaunchSelectedConfiguration(task),
     relaunchSource: selection.relaunchOfRunId
       ? await captureConcurrentTaskLaunchRelaunchSource(db, {
@@ -328,7 +388,12 @@ export async function agentTaskLaunchMetadataToken(
           taskId: task.id,
         })
       : null,
-  });
+  };
+
+  return {
+    current: retryDigest({ ...metadata, target: target.current }),
+    legacy: target.legacy && retryDigest({ ...metadata, target: target.legacy }),
+  };
 }
 
 function agentResolutionToken(
@@ -407,13 +472,17 @@ export async function resolvePreparedAgentTaskLaunchSettings(
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
   prepared: ResolvedAgentLaunchSettings,
+  agentFiles: TaskAgentFiles = taskAgentFiles,
+  attachmentFormat: keyof AgentMetadataTokens = "current",
 ): Promise<ResolvedAgentLaunchSettings> {
-  const metadataDigest = await agentTaskLaunchMetadataToken(
+  const tokens = await agentTaskLaunchMetadataTokens(
     db,
     task,
     project,
     selection,
+    agentFiles,
   );
+  const metadataDigest = checkedHelperDigest(tokens[attachmentFormat]);
 
   if (metadataDigest !== prepared.agentSnapshot.metadataDigest)
     throw launchRefusal("launch_settings_changed");
@@ -450,12 +519,20 @@ export function storedTaskAgentLaunchTrigger(
   };
 }
 
+type TaskAgentResolutionOptions = Readonly<{
+  assignedPrimary?: boolean;
+  attachmentFormat?: keyof AgentMetadataTokens;
+  agentFiles?: TaskAgentFiles;
+  branchContinuation?: BranchContinuationWitnessV1 | null;
+}>;
+
 /** Same registered definition, attachment, trust, runner and read-only capability checks as direct agent launch. */
 export async function resolveAgentTaskLaunchSettings(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
+  options?: TaskAgentResolutionOptions,
 ): Promise<ResolvedAgentLaunchSettings> {
   return resolveAgentTaskLaunchSettingsForTrigger(
     db,
@@ -464,6 +541,7 @@ export async function resolveAgentTaskLaunchSettings(
     selection,
     { source: "manual" },
     "board",
+    options,
   );
 }
 
@@ -474,6 +552,7 @@ export async function resolveServerAgentTaskLaunchSettings(
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchV2Request>,
   source: TaskLaunchServerSourceSnapshot,
+  options?: TaskAgentResolutionOptions,
 ): Promise<ResolvedAgentLaunchSettings> {
   if (
     source.projectId !== project.id ||
@@ -492,6 +571,7 @@ export async function resolveServerAgentTaskLaunchSettings(
     selection,
     storedTaskAgentLaunchTrigger(source),
     "server",
+    options,
   );
 
   if (
@@ -563,7 +643,6 @@ export async function resolveServerAgentTaskLaunchSettings(
       project.repoPath === null ||
       pinnedHostId !== null;
     if (remoteSource) {
-      const { launchSourceHostIds } = await import("./launch-source-authority");
       const candidateHostIds = pinnedHostId
         ? [pinnedHostId]
         : await launchSourceHostIds(db, project.id, { kind: "anyEligible" });
@@ -647,6 +726,7 @@ export async function resolveInteractiveTaskAgentHandoffSettings(
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
   originalRun: Run,
+  options?: TaskAgentResolutionOptions,
 ): Promise<ResolvedAgentLaunchSettings> {
   const [source] = await db
     .select()
@@ -684,6 +764,7 @@ export async function resolveInteractiveTaskAgentHandoffSettings(
       payload: source.triggerPayload,
     },
     "handoff",
+    options,
   );
 }
 
@@ -691,9 +772,10 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   db: Db,
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
-  selection: Partial<TaskLaunchRequest>,
+  selection: Partial<TaskLaunchV2Request>,
   trigger: LaunchAgentRunInput["trigger"],
   source: "board" | "server" | "handoff",
+  options?: TaskAgentResolutionOptions,
 ): Promise<ResolvedAgentLaunchSettings> {
   if (
     Object.values(selection.packageVersions ?? {}).some(
@@ -703,18 +785,23 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     throw launchRefusal("launch_request_setup_required", "PRECONDITION");
   if (!selection.agentId || selection.flowId)
     throw launchRefusal("launch_agent_target_invalid", "CONFIG");
-  const metadataDigest = await agentTaskLaunchMetadataToken(
+  const attachmentFormat = options?.attachmentFormat ?? "current";
+  const tokens = await agentTaskLaunchMetadataTokens(
     db,
     task,
     project,
     selection,
+    options?.agentFiles,
   );
+  const metadataDigest = checkedHelperDigest(tokens[attachmentFormat]);
   const runtime = await resolveAgentLaunchRuntime({
     agentId: selection.agentId,
     projectId: project.id,
     taskId: task.id,
     workspace: selection.workspace,
     launchOverrideRunnerId: selection.runnerId,
+    placement: selection.placement ?? (selection.executionHostId
+      ? { kind: "pinned", executionHostId: selection.executionHostId } : undefined),
     trigger,
     db,
   });
@@ -724,6 +811,15 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     runtime.effective.parsed.flow
   )
     throw launchRefusal("launch_agent_target_unsupported", "PRECONDITION");
+  const requiredMcps = runtime.effective.parsed.capabilityProfile?.mcps ?? [];
+
+  const additionalMcpRefs = await loadTaskAgentAttachmentAdditionalMcpRefs(
+    db,
+    runtime.link.id,
+  );
+  const effectiveExternalMcps = await resolveCurrentAgentMcps(
+    db, runtime.link, requiredMcps, additionalMcpRefs,
+  );
   const configuration = resolveAgentConfig(
     runtime.effective.parsed.config,
     runtime.link.config ?? null,
@@ -738,6 +834,10 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   const workspace = selection.workspace ?? runtime.effective.parsed.workspace;
   const declaredRef =
     workspace === "repo_read" ? runtime.effective.parsed.workspaceRef : null;
+
+  // A fixed read-only source also owns the branch used for reachability at dispatch.
+  if (declaredRef && declaredRef !== "trigger" && selection.baseBranch && selection.baseBranch !== declaredRef)
+    throw launchRefusal("launch_target_unavailable", "PRECONDITION");
 
   const resolvedWorkspaceRef =
     declaredRef === "trigger"
@@ -772,36 +872,103 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
               }),
           trigger,
         })
-      : runtime.effective.parsed.workspaceRef;
-  const baseBranch =
-    selection.baseBranch ??
-    (declaredRef === "trigger"
+      : declaredRef;
+  const override = agentBaseOverride({
+    workspaceRef: declaredRef === "trigger"
       ? project.sourceKind === "remote"
         ? resolvedWorkspaceRef
         : null
-      : declaredRef) ??
-    runtime.link.branchBase ??
-    runtime.effective.parsed.recommended?.branch_base ??
-    task.baseBranch ??
-    project.mainBranch;
-  const targetBranch =
+      : declaredRef,
+    branchBase: runtime.link.branchBase ?? null,
+    recommended: runtime.effective.parsed.recommended?.branch_base,
+  });
+  const baseBranch = selection.baseBranch ?? override?.branch ?? task.baseBranch ?? project.mainBranch;
+  const explicitTargetBranch =
     selection.targetBranch ??
     selection.deliveryPolicy?.targetBranch ??
     task.targetBranch ??
-    baseBranch;
-  const deliveryPolicy = deliveryPolicyForLaunch(
-    resolveDeliveryPolicy({
-      projectDefault: project.deliveryPolicyDefault,
-      projectPromotionMode: project.promotionMode,
-      projectMainBranch: project.mainBranch,
-      launchOverride: { ...selection.deliveryPolicy, targetBranch },
-    }),
-  );
+    null;
+  const isNonCodeReport = workspace !== "worktree";
+  const branchContinuation = options?.branchContinuation
+    ? assertValidBranchContinuationWitness(options.branchContinuation)
+    : null;
+  const [predecessor] = branchContinuation
+    ? await db
+        .select({ ownership: workspaces.ownershipKind, policy: runs.deliveryPolicySnapshot })
+        .from(workspaces)
+        .innerJoin(runs, eq(runs.id, workspaces.runId))
+        .where(
+          and(
+            eq(workspaces.id, branchContinuation.predecessor.workspaceId),
+            eq(workspaces.runId, branchContinuation.predecessor.runId),
+            eq(workspaces.projectId, project.id),
+          ),
+        )
+    : [];
+  if (branchContinuation && (!predecessor || selection.relaunchOfRunId !== branchContinuation.predecessor.runId))
+    throw launchRefusal("launch_settings_changed");
+  const reportPolicy = { strategy: "merge", push: "never", trigger: "manual" } as const;
+  // Reports inherit branch context, but an explicit Git effect cannot be fulfilled.
+  const requestedPolicy = selection.deliveryPolicy;
+
+  if (
+    isNonCodeReport && requestedPolicy &&
+    (requestedPolicy.strategy !== reportPolicy.strategy ||
+      requestedPolicy.push !== reportPolicy.push ||
+      requestedPolicy.trigger !== reportPolicy.trigger)
+  )
+    throw launchRefusal("delivery_policy_inconsistent", "PRECONDITION");
+  const requireManualReview = Boolean(options?.assignedPrimary) &&
+    !supportsDirectAgentAutomaticDelivery(project.sourceKind);
+  const layeredDelivery = resolveLayeredDeliveryPolicy({
+    projectDefault: project.deliveryPolicyDefault,
+    projectPromotionMode: project.promotionMode,
+    projectMainBranch: project.mainBranch,
+    projectRestrictions: isNonCodeReport
+      ? null
+      : project.deliveryPolicyRestrictions,
+    linkOverride: runtime.link.deliveryPolicyOverride,
+    launchOverride: {
+      ...(isNonCodeReport ? reportPolicy : selection.deliveryPolicy),
+      ...(explicitTargetBranch !== null ? { targetBranch: explicitTargetBranch } : {}),
+    },
+    baseFallbackBranch: baseBranch,
+    isDirectAgent: Boolean(options?.assignedPrimary),
+    isBranchContinuation: branchContinuation !== null,
+    isAddressedWorkspace: requireManualReview || predecessor?.ownership === "host_owned",
+  });
+  const deliveryPolicy = isNonCodeReport
+    ? {
+        ...reportPolicy,
+        targetBranch: layeredDelivery.policy.targetBranch,
+        targetBranchOrigin: layeredDelivery.origins.targetBranch,
+        deliveryObligation: "non_code_report" as const,
+      }
+    : {
+        ...deliveryPolicyForLaunch(layeredDelivery.policy, {
+          requireManualBranchContinuation: branchContinuation !== null,
+          requireManualReview,
+        }),
+        targetBranchOrigin: layeredDelivery.origins.targetBranch,
+        deliveryObligation: "code_delivery" as const,
+        // The original PR body already commits to this resolution decision.
+        ...(branchContinuation?.predecessor.pr
+          ? { resolvesTask: snapshotResolvesTask(predecessor?.policy) }
+          : {}),
+      };
+  const targetBranch = deliveryPolicy.targetBranch;
   const executionPolicy =
     selection.executionPolicy ?? resolveAgentContextExecutionPolicy(runtime);
 
-  if (deliveryPolicy.strategy === "publish_branch" && workspace !== "worktree")
-    throw launchRefusal("launch_agent_target_unsupported", "PRECONDITION");
+  const autoPromote = branchContinuation
+    ? false
+    : options?.assignedPrimary
+      ? (selection.autoPromote ?? deliveryPolicy.trigger === "auto_on_ready")
+      : (selection.autoPromote ?? true);
+
+  if (options?.assignedPrimary) {
+    assertAssignedPrimaryAgentDeliveryPolicy(deliveryPolicy, autoPromote);
+  }
 
   assertNoBlindShip(executionPolicy);
   const {
@@ -809,19 +976,23 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     provider: _provider,
     ...identity
   } = runtime.resolution.runnerSnapshot;
+  const executionHostId = selectedAgentHost(selection);
   const agentSnapshot: TaskAgentLaunchSnapshot = {
     version: 1,
+    linkId: runtime.link.id,
     packageInstallId: runtime.effective.packageInstallId,
     definitionSha256: buildAgentActivitySnapshot(
       selection.agentId,
       runtime.effective,
     ).definitionSha256,
     configurationDigest: retryDigest(configuration),
-    attachmentDigest: taskAgentAttachmentDigest(
-      runtime.link as typeof agentProjectLinks.$inferSelect,
-    ),
+    attachmentDigest: attachmentFormat === "legacy"
+      ? checkedHelperDigest(inheritedHelperAttachmentDigest(runtime.link, additionalMcpRefs))
+      : taskAgentAttachmentDigest(runtime.link, { additionalMcpRefs }),
     metadataDigest,
     selection: {
+      ...(executionHostId ? { executionHostId } : {}),
+      ...(selection.placement?.kind === "anyEligible" ? { placement: selection.placement } : {}),
       runnerId: selection.runnerId ?? null,
       workspace: selection.workspace ?? null,
     },
@@ -842,6 +1013,8 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
           projectId: project.id,
           agentId: selection.agentId,
           effective: runtime.effective,
+          selectedSkillCount: runtime.link.selectedSkillPins?.length ?? 0,
+          effectiveExternalMcps,
           runner: runtime.resolution.runnerSnapshot,
           workspace,
           packageContentDigest: agentSnapshot.packageContentDigest,
@@ -909,7 +1082,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
     deliveryPolicy,
     executionPolicy,
     promotionMode: legacyPromotionModeFromStrategy(deliveryPolicy.strategy),
-    autoPromote: selection.autoPromote ?? true,
+    autoPromote,
     brainContext: selection.brainContext ?? null,
     packageVersions: selection.packageVersions ?? {},
     relaunchSource: selection.relaunchOfRunId
@@ -928,7 +1101,7 @@ async function resolveAgentTaskLaunchSettingsForTrigger(
   };
 
   if (
-    (await agentTaskLaunchMetadataToken(db, task, project, selection)) !==
+    (await agentTaskLaunchMetadataTokens(db, task, project, selection, options?.agentFiles))[attachmentFormat] !==
     metadataDigest
   )
     throw launchRefusal("launch_settings_changed");
@@ -947,9 +1120,33 @@ export async function agentTaskLaunchSettingsToken(
   task: typeof tasks.$inferSelect,
   project: typeof projects.$inferSelect,
   selection: Partial<TaskLaunchRequest>,
+  options?: Readonly<{ assignedPrimary?: boolean }>,
 ): Promise<string> {
-  return (await resolveAgentTaskLaunchSettings(db, task, project, selection))
-    .resolutionToken;
+  return (
+    await resolveAgentTaskLaunchSettings(db, task, project, selection, options)
+  ).resolutionToken;
+}
+
+/** A local reader without a workspace ref runs directly in the parent checkout. */
+export async function assertTaskAgentParentCheckout(
+  projectRepoPath: string,
+  baseCommit: string,
+): Promise<void> {
+  if (
+    (await resolveBaseCommit({ projectRepoPath, baseRef: "HEAD" })) !== baseCommit ||
+    (await statusPorcelain({ worktreePath: projectRepoPath })).trim()
+  )
+    throw launchRefusal("launch_workspace_changed", "PRECONDITION");
+}
+
+/** The branch list must be complete and scoped to project-visible refs. */
+export function taskLaunchBranchesVisible(
+  branches: readonly string[],
+  source: string,
+  deliveryTarget?: string,
+): boolean {
+  return branches.includes(source) &&
+    (deliveryTarget === undefined || branches.includes(deliveryTarget));
 }
 
 /** None has no repository requirement; automatic qualification evidence remains a separate real repository fact. */
@@ -965,12 +1162,36 @@ export async function resolveTaskLaunchBase(
   },
   request: Partial<TaskLaunchRequest>,
   addressedHostId?: string,
+  preservedSnapshotRef?: string | null,
+  branchContinuation?: BranchContinuationWitnessV1 | null,
 ): Promise<{ baseCommit: string | null; currentBaseCommit: string | null }> {
   if (settings.workspace === "none") {
     if (request.baseCommit)
       throw launchRefusal("launch_agent_target_invalid", "CONFIG");
 
     return { baseCommit: null, currentBaseCommit: null };
+  }
+  // A read-only report has a source commit, but never writes to a delivery branch.
+  const needsDeliveryTarget = settings.workspace === "worktree" && settings.targetBranch !== settings.baseBranch;
+  const verifiedContinuation = branchContinuation
+    ? assertValidBranchContinuationWitness(branchContinuation)
+    : null;
+
+  if (verifiedContinuation) {
+    if (settings.targetBranch !== verifiedContinuation.target.branch) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Integration target branch changed after existing-branch continuation was previewed",
+        { details: { reason: "target_branch_changed" } },
+      );
+    }
+    if (settings.baseBranch === verifiedContinuation.published.branch) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Preparation branch must stay separated from workspace baseBranch",
+        { details: { reason: "ref_separation_violated" } },
+      );
+    }
   }
   if (addressedHostId) {
     const shared = settings.agentSnapshot?.sharedRoot;
@@ -989,6 +1210,77 @@ export async function resolveTaskLaunchBase(
         viewerUserId: null,
         baseBranch,
       });
+    if (verifiedContinuation) {
+      await visible(verifiedContinuation.target.branch);
+      const targetObs = await observeSelectedWorkspaceRevision(
+        project.id,
+        verifiedContinuation.target.branch,
+        transport,
+      );
+      const prepObs = await resolveAddressedWorkspaceRevision(
+        project.id,
+        verifiedContinuation.preparation.ref,
+        verifiedContinuation.preparation.commitSha,
+        transport,
+      );
+      if (prepObs.commit.toLowerCase() !== verifiedContinuation.published.expectedPriorHead.toLowerCase()) {
+        throw new MaisterError(
+          "CONFLICT",
+          "The published branch advanced after correction review",
+          {
+            details: {
+              reason: "prior_head_changed",
+              expectedPriorHead: verifiedContinuation.published.expectedPriorHead,
+              observedRemoteHead: prepObs.commit,
+            },
+          },
+        );
+      }
+      if (
+        !prepObs.pinnedCommit ||
+        prepObs.pinnedCommit.toLowerCase() !==
+          verifiedContinuation.preparation.commitSha.toLowerCase()
+      ) {
+        throw new MaisterError(
+          "CONFLICT",
+          "Approved existing-branch preparation commit is unavailable on the assigned host",
+          { details: { reason: "seed_preservation_unavailable" } },
+        );
+      }
+
+      return {
+        baseCommit: prepObs.pinnedCommit.toLowerCase(),
+        currentBaseCommit: targetObs.toLowerCase(),
+      };
+    }
+    if (request.baseCommit && preservedSnapshotRef) {
+      const preservedObs = await resolveAddressedSnapshotRevision(
+        project.id,
+        preservedSnapshotRef,
+        request.baseCommit,
+        transport,
+      );
+      if (
+        !preservedObs.pinnedCommit ||
+        preservedObs.pinnedCommit.toLowerCase() !==
+          request.baseCommit.toLowerCase()
+      ) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "Preserved handoff seed commit is unavailable on the assigned host",
+          { details: { reason: "seed_preservation_unavailable" } },
+        );
+      }
+      const targetObs = await observeSelectedWorkspaceRevision(
+        project.id,
+        settings.baseBranch,
+        transport,
+      );
+      return {
+        baseCommit: preservedObs.pinnedCommit.toLowerCase(),
+        currentBaseCommit: targetObs.toLowerCase(),
+      };
+    }
     const observeBase = async (ref: string) => {
       await visible(ref);
       const base = await resolveAddressedWorkspaceRevision(project.id, ref, request.baseCommit, transport);
@@ -996,7 +1288,7 @@ export async function resolveTaskLaunchBase(
         throw new MaisterError("ACP_PROTOCOL", "The supervisor did not verify the requested base commit");
       return { baseCommit: base.pinnedCommit ?? base.commit, currentBaseCommit: base.commit };
     };
-    if (settings.targetBranch !== settings.baseBranch) {
+    if (needsDeliveryTarget) {
       await visible(settings.targetBranch);
       await observeSelectedWorkspaceRevision(project.id, settings.targetBranch, transport);
     }
@@ -1024,17 +1316,16 @@ export async function resolveTaskLaunchBase(
     repoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
     viewerUserId: null,
   };
-  const branches = new Set(await listVisibleProjectBranches(gitSource));
+  const branches = await listVisibleProjectBranches(gitSource);
 
-  if (
-    !branches.has(settings.baseBranch) ||
-    !branches.has(settings.targetBranch)
-  )
+  if (!taskLaunchBranchesVisible(
+    branches, settings.baseBranch, needsDeliveryTarget ? settings.targetBranch : undefined,
+  ))
     throw launchRefusal("launch_target_unavailable", "PRECONDITION");
   const currentBaseCommit = await resolveVisibleProjectBase(
     gitSource,
     settings.workspace === "repo_read" && settings.agentSnapshot
-      ? (settings.agentSnapshot.workspaceRef ?? "HEAD")
+      ? (settings.agentSnapshot.workspaceRef ?? settings.baseBranch)
       : settings.baseBranch,
     "origin",
   );
@@ -1043,14 +1334,106 @@ export async function resolveTaskLaunchBase(
   if (sharedSeed && request.baseCommit && request.baseCommit !== sharedSeed)
     throw launchRefusal("launch_settings_changed");
   const selectedCommit = sharedSeed ?? request.baseCommit;
-  const baseCommit = selectedCommit
-    ? await assertBaseCommitReachable({
-        projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-resolution"),
-        baseRef: settings.baseBranch,
-        baseCommit: selectedCommit,
-        preferRemote: "origin",
-      })
-    : currentBaseCommit;
+  const projectRepoPath = requireLocalProjectPath(
+    project.repoPath,
+    "tasks/launch-agent-resolution",
+  );
+  let baseCommit: string;
+
+  if (verifiedContinuation) {
+    const liveHead = await remoteBranchHead({
+      projectRepoPath,
+      remote: verifiedContinuation.preparation.remote,
+      branch: verifiedContinuation.published.branch,
+    });
+
+    if (
+      !liveHead ||
+      liveHead.toLowerCase() !==
+        verifiedContinuation.preparation.commitSha.toLowerCase()
+    ) {
+      throw new MaisterError(
+        "CONFLICT",
+        "Approved existing-branch preparation head changed on remote before preparation",
+        {
+          details: {
+            reason: liveHead ? "prior_head_changed" : "target_ref_missing",
+            expectedPriorHead: verifiedContinuation.preparation.commitSha,
+            observedRemoteHead: liveHead,
+          },
+        },
+      );
+    }
+
+    let resolvedCommit = await resolveBaseCommit({
+      projectRepoPath,
+      baseRef: verifiedContinuation.preparation.commitSha,
+    }).catch(() => null);
+
+    if (!resolvedCommit) {
+      await fetchRemote({
+        projectRepoPath,
+        name: verifiedContinuation.preparation.remote,
+      });
+      resolvedCommit = await resolveBaseCommit({
+        projectRepoPath,
+        baseRef: verifiedContinuation.preparation.commitSha,
+      }).catch(() => null);
+    }
+
+    if (
+      !resolvedCommit ||
+      resolvedCommit.toLowerCase() !==
+        verifiedContinuation.preparation.commitSha.toLowerCase()
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Approved existing-branch preparation commit could not be resolved locally",
+        { details: { reason: "seed_preservation_unavailable" } },
+      );
+    }
+
+    baseCommit = resolvedCommit.toLowerCase();
+  } else if (selectedCommit && preservedSnapshotRef) {
+    let resolvedRefSha: string;
+
+    try {
+      resolvedRefSha = await resolveBaseCommit({
+        projectRepoPath,
+        baseRef: preservedSnapshotRef,
+      });
+    } catch {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Preserved return seed ref is no longer reachable in the repository",
+        { details: { reason: "seed_preservation_unavailable" } },
+      );
+    }
+    if (resolvedRefSha.toLowerCase() !== selectedCommit.toLowerCase()) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Preserved return seed ref no longer matches the reviewed commit",
+        { details: { reason: "seed_preservation_unavailable" } },
+      );
+    }
+    baseCommit = resolvedRefSha.toLowerCase();
+  } else {
+    baseCommit = selectedCommit
+      ? await assertBaseCommitReachable({
+          projectRepoPath,
+          baseRef: settings.baseBranch,
+          baseCommit: selectedCommit,
+          preferRemote: "origin",
+        })
+      : currentBaseCommit;
+  }
+
+  if (
+    settings.workspace === "repo_read" &&
+    settings.agentSnapshot &&
+    !settings.agentSnapshot.workspaceRef
+  )
+    await assertTaskAgentParentCheckout(projectRepoPath, baseCommit);
 
   return { baseCommit, currentBaseCommit };
 }

@@ -2,7 +2,7 @@ import type { OfflineWorkspaceCommandDriver } from "../../workspace-workload-iso
 import type { RuntimeLimits } from "../../runtime-limits";
 // ADR-166 test harness: boot the supervisor routes in-process on a REAL
 // execution-host state store (temp dir) with a fake ACP adapter fixture.
-import type { FastifyInstance } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import type { HostState } from "../../host-state";
 import type { VerifiedIsolationSource } from "../../workload-profile";
 import type { ProtectedProjectSetupDriver } from "../../protected-project-setup";
@@ -155,7 +155,11 @@ export async function bootHost(
       now: opts.now,
     });
   const registry = new SessionRegistry(logger);
-  const app = Fastify({ logger: false });
+  const requestLogger: FastifyBaseLogger = logger;
+  const app = Fastify({
+    loggerInstance: requestLogger,
+    logController: new Fastify.LogController({ disableRequestLogging: true }),
+  });
   const workspaceRoots = opts.workspaceRoots ?? [await realpath(runtimeRoot)];
   const spawnOverrides: SpawnOverrides = opts.spawnOverrides ?? {
     binary: process.execPath,

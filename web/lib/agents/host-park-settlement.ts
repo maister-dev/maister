@@ -51,7 +51,12 @@ export type HostParkedTurnSettlement = Readonly<{
  */
 export async function settleHostParkedAgentTurn(
   tx: Db,
-  input: Readonly<{ runId: string; turnId: string; commandId: string }>,
+  input: Readonly<{
+    runId: string;
+    turnId: string;
+    commandId: string;
+    parkedWorkspaceSnapshot: AgentTurn["parkedWorkspaceSnapshot"];
+  }>,
 ): Promise<HostParkedTurnSettlement> {
   // The successor's `max + 1` ordinal is allocated under the run lock.
   await tx
@@ -92,6 +97,7 @@ export async function settleHostParkedAgentTurn(
     .update(agentTurns)
     .set({
       state: message ? "superseded" : "applied",
+      parkedWorkspaceSnapshot: input.parkedWorkspaceSnapshot,
       completedAt: now,
       updatedAt: now,
     })
@@ -104,7 +110,12 @@ export async function settleHostParkedAgentTurn(
     );
   if (!message) {
     log.warn(
-      { runId: turn.runId, turnId: turn.id, variant: turn.variant },
+      {
+        runId: turn.runId,
+        turnId: turn.id,
+        variant: turn.variant,
+        hasWorkspaceCheckpoint: input.parkedWorkspaceSnapshot !== null,
+      },
       "agent-turn-host-pressure-parked",
     );
 

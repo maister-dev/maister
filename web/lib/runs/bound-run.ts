@@ -3,6 +3,7 @@ import "server-only";
 import { and, eq, sql } from "drizzle-orm";
 
 import * as schemaModule from "@/lib/db/schema";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { isTerminalRunStatus } from "@/lib/runs/run-status-sets";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
@@ -56,7 +57,7 @@ export async function resolveActiveBoundRun(
     })
     .from(runs)
     .where(
-      and(eq(runs.id, boundRunId), eq(runs.projectId, projectId)),
+      and(sharedRunById(boundRunId), eq(runs.projectId, projectId)),
     )) as ActiveBoundRun[];
 
   const run = rows[0];

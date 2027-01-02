@@ -482,6 +482,14 @@ describe("authorized descendant projections", () => {
         "UPDATE runs SET run_kind='scratch',project_id=NULL,local_package_id=$1,created_by_user_id=$2 WHERE id=$3",
         [localPackage, userId, scratch],
       );
+      // A Run owner alone cannot establish visibility without its scratch record.
+      expect((await requestSnapshot(root, scratch)).status).toBe(409);
+      await database.pool.query(
+        `INSERT INTO scratch_runs
+           (run_id,local_package_id,initial_prompt,base_branch,base_commit,dialog_status,created_by_user_id)
+         VALUES ($1,$2,'Inspect package','main','deadbeef','Running',$3)`,
+        [scratch, localPackage, userId],
+      );
       const response = await requestSnapshot(root, scratch);
 
       expect(response.status).toBe(200);
@@ -1523,6 +1531,19 @@ describe("authorized descendant projections", () => {
         page.items.find((item) => item.runId === child)?.resultStatus,
       ).toBe(expected);
       expect(JSON.stringify(page)).not.toContain("authorized value");
+      if (expected === "valid") {
+        await database.pool.query(
+          "UPDATE project_members SET role='viewer' WHERE user_id=$1",
+          [userId],
+        );
+        const viewer = await requestSnapshot(root, child);
+
+        expect(viewer.status).toBe(200);
+        expect(await viewer.json()).toMatchObject({
+          publicResult: { value: { summary: "authorized value" } },
+          capabilities: { canReadTranscript: false },
+        });
+      }
     },
   );
 

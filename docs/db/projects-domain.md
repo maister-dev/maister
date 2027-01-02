@@ -101,7 +101,7 @@ erDiagram
         text promotion_mode "project-default promotion mode (local_merge|pull_request); override-chain source (§3.4)"
         jsonb delivery_policy_default "ADR-085 Designed: strategy/push/trigger/targetBranch"
         jsonb execution_policy_default "migration 0055: default execution policy {preset,overrides}, nullable"
-        jsonb task_queue_settings "ADR-121 (0087): {edgeDrain?,maxInFlightAuto?}, nullable (NULL = env defaults)"
+        jsonb task_queue_settings "ADR-121 (0087) / ADR-255 (0560): {edgeDrain?,maxInFlightAuto?,allowAgentAutoLaunch?}, nullable (NULL = env defaults, allowAgentAutoLaunch defaults false)"
         jsonb auto_promotion "ADR-126 (0089): lane config {enabled,lanes[]}, nullable (NULL = defaults+master OFF)"
         text public_branch_template "NOT NULL default feature/{task_key}-{slug} (ADR-181, 0179): publish-name template"
         timestamp created_at
@@ -179,6 +179,18 @@ erDiagram
     }
 ```
 
+> **Note (ADR-255, migration `0563` — Implemented):** `projects` gains sparse
+> nullable `delivery_policy_restrictions jsonb` (checked by
+> `projects_delivery_policy_restrictions_check`) to separate mandatory
+> project-wide delivery limits (`allowedStrategies`, `allowAutoPush`,
+> `allowAutoTrigger`, `allowedTargetBranches`,
+> `requirePullRequestForProtectedTargets`) from `delivery_policy_default`.
+> Migration `0566_assignment_authority_fences` requires the compatible
+> `maister.direct_task_assignment_writer = 'v1'` for inserts specifying restrictions
+> or `task_queue_settings.allowAgentAutoLaunch`, and for updates changing either.
+> Migration `0567_assignment_recovery_guards` also requires this writer to change
+> `delivery_policy_default` while restrictions exist.
+>
 > **Note (ADR-064):** `FLOW_GRAPH_LAYOUTS` was dropped in migration `0030`.
 > Authored flow-graph node positions now live in the `flow.yaml` `presentation`
 > section, not a DB table.

@@ -1,3 +1,4 @@
+import { insertActivePrincipal } from "@/test-support/active-principal";
 import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
@@ -19,6 +20,8 @@ import {
 
 let db: NodePgDatabase;
 
+let actorId: string;
+
 vi.mock("@/lib/db/client", async (orig) => {
   const actual = await orig<typeof import("@/lib/db/client")>();
 
@@ -31,12 +34,12 @@ vi.mock("@/lib/authz", async (orig) => {
   return {
     ...actual,
     requireActiveSession: async () => ({
-      id: "u1",
+      id: actorId,
       role: "admin",
       accountStatus: "active",
       mustChangePassword: false,
     }),
-    requireProjectAction: async () => ({ user: { id: "u1" }, role: "owner" }),
+    requireProjectAction: async () => ({ user: { id: actorId }, role: "owner" }),
   };
 });
 
@@ -82,6 +85,7 @@ async function projectRow(): Promise<{
 beforeAll(async () => {
   started = await startMainPostgresTestDb({ databaseName: "maister_test" });
   db = started.db;
+  actorId = (await insertActivePrincipal(db, { role: "admin" })).id;
 
   projectId = randomUUID();
   runnerId = randomUUID();

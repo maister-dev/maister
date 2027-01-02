@@ -5,6 +5,7 @@ import type {
   RunInspectorChildRun,
   RunInspectorFlowSummary,
 } from "@/components/runs/run-inspector";
+import type { RunStatusKey } from "@/lib/runs/run-status-tone";
 import type { loadRunDetailLayoutData } from "@/lib/queries/run-detail/run-detail-loader";
 import type { buildRunDetailTranslations } from "@/components/runs/detail/run-detail-labels";
 
@@ -83,6 +84,12 @@ export function buildInspectorModel({
     t,
     locale,
     tTiming,
+    runStatusLabels,
+    runKindLabels,
+    deliveryStrategyLabels,
+    deliveryPushLabels,
+    deliveryTriggerLabels,
+    executionPresetLabels,
     costLabels,
     inspectorActionLabels,
   } = translations;
@@ -92,7 +99,10 @@ export function buildInspectorModel({
   const wallClockLabel = tTiming("duration");
 
   const inspectorFacts = [
-    { label: t("flowCenterStatus"), value: detail.status },
+    {
+      label: t("flowCenterStatus"),
+      value: runStatusLabels[detail.status as RunStatusKey] ?? detail.status,
+    },
     ...(detail.cutoverFailure
       ? [
           {
@@ -106,20 +116,25 @@ export function buildInspectorModel({
         ]
       : []),
     { label: t("agentCenterRunner"), value: detail.agent ?? "-" },
-    { label: t("inspectorRunKind"), value: detail.runKind },
-    { label: t("headerBranch"), value: detail.branch },
-    { label: t("baseBranch"), value: detail.baseBranch ?? "-" },
-    ...(policy?.strategy === "publish_branch"
+    {
+      label: t("inspectorRunKind"),
+      value: runKindLabels[detail.runKind] ?? detail.runKind,
+    },
+    ...(detail.agentWorkspace === "none" ? [] : [
+      { label: t("headerBranch"), value: detail.branch },
+      { label: t("baseBranch"), value: detail.baseBranch ?? "-" },
+    ]),
+    ...(detail.reportDeliveryState || policy?.strategy === "publish_branch"
       ? []
       : [{ label: t("targetBranch"), value: detail.targetBranch ?? "-" }]),
-    {
+    ...(detail.agentWorkspace === "none" ? [] : [{
       label: t("inspectorWorktree"),
       value: detail.pruned
         ? `${displayWorktreePath} (${t("inspectorWorktreeRemoved")})`
         : detail.archived
           ? `${displayWorktreePath} (${t("inspectorWorktreeArchived")})`
           : displayWorktreePath,
-    },
+    }]),
     ...(detail.prNumber !== null || detail.prUrl
       ? [
           {
@@ -135,18 +150,19 @@ export function buildInspectorModel({
     { label: wallClockLabel, value: formatRunDuration(wallDurationMs) },
     {
       label: t("deliveryPolicyTitle"),
-      value:
-        policy?.strategy === "publish_branch"
-          ? t("promotionPublishBranch")
+      value: detail.reportDeliveryState
+        ? t(`reportDelivery.${detail.reportDeliveryState}`)
+        : policy?.strategy === "publish_branch"
+          ? deliveryStrategyLabels.publish_branch
           : policy
-            ? `${policy.strategy} / ${policy.push} / ${policy.trigger}`
+            ? `${deliveryStrategyLabels[policy.strategy]} / ${deliveryPushLabels[policy.push]} / ${deliveryTriggerLabels[policy.trigger]}`
             : t("policyLegacy"),
     },
     {
       label: t("executionPolicyTitle"),
       value: detail.executionPolicy
-        ? `${detail.executionPolicy.preset}${detail.executionPolicy.overrides ? " *" : ""}`
-        : "supervised",
+        ? `${executionPresetLabels[detail.executionPolicy.preset]}${detail.executionPolicy.overrides ? ` (${executionPresetLabels.custom})` : ""}`
+        : executionPresetLabels.supervised,
     },
     {
       label: t("settingsTitle"),
@@ -259,7 +275,10 @@ export function buildInspectorModel({
     (action) => action.id === "promote" || action.id === "promotePullRequest",
   );
   const headerPromotionOperation =
-    showReview && reviewData && headerPromotionPolicy?.disabled === false
+    showReview &&
+    reviewData &&
+    !reviewData.continuation &&
+    headerPromotionPolicy?.disabled === false
       ? {
           runId: detail.runId,
           targetBranch: reviewData.targetBranch,

@@ -1,68 +1,63 @@
 import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
-
-import { and, desc, eq, gt } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { and, eq, gt } from "drizzle-orm";
+import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-
 import { objectDigest } from "../../../../runtime/object-integrity";
 import { buildCompiledMcp, connectCompiledMcp } from "../../../../mcp/test-support/compiled-client";
-
 import { lockAgentEventClaim } from "@/lib/agents/event-claims";
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { operationalContractFixture } from "@/test-support/operational-agent";
-import { testRunnerSnapshot } from "@/lib/__tests__/runner-fixtures";
 import { finalizeAgentRun } from "@/lib/agents/launch";
-import {
-  cancelOpenAgentQuestionsForTask,
-  cancelOpenAgentQuestionsForTaskInTransaction,
-  createOrActivateAgentQuestion,
-  recoverPendingAgentQuestions,
-} from "@/lib/services/agent-question";
+import { cancelOpenAgentQuestionsForTask, cancelOpenAgentQuestionsForTaskInTransaction, createOrActivateAgentQuestion, recoverPendingAgentQuestions } from "@/lib/services/agent-question";
 import { respondToHitl } from "@/lib/services/hitl";
-import {
-  reserveStructuredAskUpload,
-  uploadStructuredAskMedia,
-} from "@/lib/services/structured-ask-uploads";
+import { reserveStructuredAskUpload, uploadStructuredAskMedia } from "@/lib/services/structured-ask-uploads";
 import { prepareAgentQuestionMedia } from "@/lib/services/agent-question-media";
 import { readRuntimeObjectContent } from "@/lib/execution-host/runtime-objects";
 import { issueUserAccessToken } from "@/lib/tokens/issue";
 import { mediaStructuredAskDeclarationSchema } from "@/lib/structured-ask";
 import { validateHitlResponse } from "@/lib/flows/hitl-validate";
+import { createFakeExecutionHost, fakeExecutionHosts, fencedError, type FakeExecutionHost } from "@/test-support/fake-execution-host";
+import { startMainPostgresTestDb, type StartedPostgresTestDb } from "@/test-support/pg-container";
+
 import {
-  createFakeExecutionHost,
-  fakeExecutionHosts,
-  fencedError,
-  type FakeExecutionHost,
-} from "@/test-support/fake-execution-host";
-import {
-  startMainPostgresTestDb,
-  type StartedPostgresTestDb,
-} from "@/test-support/pg-container";
+  type AgentQuestionTestContext,
+  type Seed,
+  mediaForm,
+  seed as seedForCtx,
+  input,
+  hostsFor as hostsForCtx,
+  liveSource as liveSourceForCtx,
+  deletedSessions as deletedSessionsForCtx,
+  activateQuestion as activateQuestionForCtx,
+  createSiblingQuestion as createSiblingQuestionForCtx,
+  seedHumanUser as seedHumanUserForCtx,
+  maxEventId as maxEventIdForCtx,
+} from "./helpers/agent-question-fixtures";
 
 let testDatabase: StartedPostgresTestDb;
 let db: NodePgDatabase<typeof schema>;
 let fake: FakeExecutionHost;
+let activeSessionUserId = "";
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+vi.mock("@/lib/authz", async (original) => ({
+  ...(await original<typeof import("@/lib/authz")>()),
+  requireActiveSession: async () => ({ id: activeSessionUserId }),
+}));
 
-type Seed = {
-  projectId: string;
-  taskId: string;
-  runId: string;
-  agentId: string;
-  acpSessionId: string;
-};
-
-const mediaForm = {
-  kind: "structured_ask",
-  version: 2,
-  sections: [{ title: "Review", questions: [
-    { id: "correction", type: "file", label: "Correction", required: true },
-  ] }],
-} as const;
+function testCtx(): AgentQuestionTestContext {
+  return {
+    testDatabase,
+    db,
+    fake,
+    setActiveSessionUserId: (userId: string) => {
+      activeSessionUserId = userId;
+    },
+  };
+}
 
 beforeAll(async () => {
   testDatabase = await startMainPostgresTestDb({
@@ -82,179 +77,38 @@ beforeEach(async () => {
   fake = createFakeExecutionHost();
 });
 
-async function seed(options: { agentId?: string } = {}): Promise<Seed> {
-  const projectId = randomUUID();
-  const taskId = randomUUID();
-  const runId = randomUUID();
-  const agentId = options.agentId ?? `test:${randomUUID().slice(0, 8)}`;
-  const acpSessionId = randomUUID();
-
-  await db.insert(schema.projects).values({
-    id: projectId,
-    slug: `human-ask-${projectId.slice(0, 8)}`,
-    name: "Human ask",
-    repoPath: `/tmp/${projectId}`,
-    taskKey: "ASK",
-  });
-  await db.insert(schema.tasks).values({
-    id: taskId,
-    projectId,
-    number: 1,
-    title: "Clarify target",
-    prompt: "Deploy the service",
-  });
-  await db.insert(schema.agents).values({
-    id: agentId,
-    packageName: "test",
-    versionLabel: "v1",
-    origin: "authored",
-    name: "Test agent",
-    description: "Test agent",
-    workspace: "none",
-    mode: "session",
-    triggers: [],
-    riskTier: "standard",
-    sourcePath: "/tmp/test-agent.md",
-  }).onConflictDoNothing({ target: schema.agents.id });
-  await db.insert(schema.runs).values({
-    id: runId,
-    runKind: "agent",
-    projectId,
-    taskId,
-    agentId,
-    status: "Running",
-    currentStepId: "agent",
-    flowVersion: "agent",
-    flowRevision: "manual",
-    agentWorkspace: "none",
-  });
-  await db.insert(schema.runSessions).values({
-    id: randomUUID(),
-    runId,
-    sessionName: "default",
-    acpSessionId,
-    runnerSnapshot: testRunnerSnapshot("claude-code", "claude"),
-  });
-
-  return { projectId, taskId, runId, agentId, acpSessionId };
-}
-
-function input(seed: Seed) {
-  return {
-    projectId: seed.projectId,
-    taskId: seed.taskId,
-    sourceRunId: seed.runId,
-    sourceAgentId: seed.agentId,
-    question: "Which deployment target should be used?",
-    schema: {
-      schemaVersion: 1,
-      fields: [
-        {
-          name: "target",
-          type: "enum" as const,
-          required: true,
-          options: ["staging", "production"],
-        },
-      ],
-    },
-    reTriggerMode: "agent" as const,
-  };
-}
-
-// The fake registered as THE local host, with the run's `launch` assignment
-// minted so the teardown binds the way a driven run's would.
-async function hostsFor(seed: Pick<Seed, "runId">) {
-  const { hosts } = await fakeExecutionHosts(db, { fake, runId: seed.runId });
-
-  return hosts;
-}
-
-// A live supervisor session for the seeded source run, as its driver left it.
-function liveSource(
-  sessionId: string,
-  seed: Seed,
-  acpSessionId: string = seed.acpSessionId,
-): void {
-  fake.sessions.set(sessionId, {
-    sessionId,
-    runId: seed.runId,
-    stepId: "agent",
-    acpSessionId,
-    executionWorkspaceId: "ws-source",
-    assignmentEpoch: 1,
-    createdByCommandId: "seed",
-    status: "live",
-  });
-}
-
-function deletedSessions(): string[] {
-  return fake.callsOf("deleteSession").map((call) => call.args[0] as string);
-}
-
-async function activateQuestion(seed: Seed, question = input(seed).question) {
-  return await createOrActivateAgentQuestion(
-    { ...input(seed), question },
-    { db, executionHosts: await hostsFor(seed) },
-  );
-}
-
-async function createSiblingQuestion(seed: Seed, question: string) {
-  const runId = randomUUID();
-  const acpSessionId = randomUUID();
-
-  await db.insert(schema.runs).values({
-    id: runId,
-    runKind: "agent",
-    projectId: seed.projectId,
-    taskId: seed.taskId,
-    agentId: seed.agentId,
-    status: "Running",
-    currentStepId: "agent",
-    flowVersion: "agent",
-    flowRevision: "manual",
-    agentWorkspace: "none",
-  });
-  await db.insert(schema.runSessions).values({
-    id: randomUUID(),
-    runId,
-    sessionName: "default",
-    acpSessionId,
-    runnerSnapshot: testRunnerSnapshot("claude-code", "claude"),
-  });
-
-  return await activateQuestion({ ...seed, runId, acpSessionId }, question);
-}
-
-async function seedHumanUser(userId: string): Promise<void> {
-  await db.insert(schema.users).values({
-    id: userId,
-    name: "Human responder",
-    email: `${userId}@example.test`,
-    accountStatus: "active",
-  });
-}
-
-/**
- * The events ONE action wrote, not every event on the task.
- *
- * Creating the question is itself a decision opening now — `createHitlRequest`
- * is the single writer of `hitl_requests` and emits `run.needs_input` in the
- * same transaction (ADR-169 amendment) — so a task-wide `toEqual` compares the
- * ANSWER's events against the creation's too. Snapshot the high-water mark
- * before the act and read past it; that keeps these assertions exact without
- * making them re-list every kind the bus grows later.
- */
-async function maxEventId(): Promise<number> {
-  const [row] = await db
-    .select({ id: schema.domainEvents.id })
-    .from(schema.domainEvents)
-    .orderBy(desc(schema.domainEvents.id))
-    .limit(1);
-
-  return row?.id ?? 0;
-}
-
 describe("agent-question lifecycle (ADR-136, integration)", () => {
+  const seed = (options?: { agentId?: string }) => seedForCtx(testCtx(), options);
+  const hostsFor = (seeded: Pick<Seed, "runId">) => hostsForCtx(testCtx(), seeded);
+  const liveSource = (sessionId: string, seeded: Seed, acpSessionId?: string) => liveSourceForCtx(testCtx(), sessionId, seeded, acpSessionId);
+  const deletedSessions = () => deletedSessionsForCtx(testCtx());
+  const activateQuestion = (seeded: Seed, question?: string) => activateQuestionForCtx(testCtx(), seeded, question);
+  const createSiblingQuestion = (seeded: Seed, question: string) => createSiblingQuestionForCtx(testCtx(), seeded, question);
+  const seedHumanUser = (userId: string) => seedHumanUserForCtx(testCtx(), userId);
+  const maxEventId = () => maxEventIdForCtx(testCtx());
+
+  it("refuses assigned-only continuation fields before opening a legacy question or stopping its source", async () => {
+    const seeded = await seed();
+    const executionHosts = await hostsFor(seeded);
+
+    liveSource("supervisor-session-1", seeded);
+    for (const continuation of [
+      { continuationVersion: 1, continuationDisposition: "record_only" },
+      { continuationDisposition: "resume" },
+      { continuationInstruction: "Continue with the answer" },
+    ] as const) {
+      await expect(createOrActivateAgentQuestion(
+        { ...input(seeded), requestKey: "non-assigned", ...continuation },
+        { db, executionHosts },
+      )).rejects.toMatchObject({
+        code: "CONFIG", details: { reason: "continuation_requires_assigned_primary" },
+      });
+    }
+    expect(deletedSessions()).toEqual([]);
+    expect(await db.select().from(schema.hitlRequests)
+      .where(eq(schema.hitlRequests.runId, seeded.runId))).toHaveLength(0);
+  });
+
   it("persists intent, terminates the source, then atomically activates one assignment", async () => {
     const seeded = await seed();
     const hosts = await hostsFor(seeded);

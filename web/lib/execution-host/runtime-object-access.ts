@@ -23,7 +23,7 @@ import {
 } from "@/lib/brain/knowledge-run-disclosure";
 import { assertLocalPackageAssistantActor } from "@/lib/scratch-runs/authorization";
 import { authorizeProjectScratchRun } from "@/lib/scratch-runs/visibility";
-import { authorizeRunMediaReader } from "@/lib/services/workspace-media";
+import { authorizeRunMediaReader } from "@/lib/services/run-media-access";
 
 function runtimeObjectNotFound(): MaisterError {
   return new MaisterError("PRECONDITION", "runtime object was not found", {
@@ -32,7 +32,7 @@ function runtimeObjectNotFound(): MaisterError {
 }
 
 function assertNativeObjectVisibility(loaded: RuntimeObjectWithRun): void {
-  if (loaded.runKind === "librarian" || loaded.runKind === "space_librarian") {
+  if (loaded.privateAgentRun || loaded.runKind === "librarian" || loaded.runKind === "space_librarian") {
     throw runtimeObjectNotFound();
   }
   if (loaded.object.logicalName === WORKSPACE_MEDIA_OBJECT_NAME || loaded.object.logicalName === STRUCTURED_ASK_UPLOAD_OBJECT_NAME) throw runtimeObjectNotFound();

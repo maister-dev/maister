@@ -3,6 +3,9 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { SQL } from "drizzle-orm";
+
+import { PgDialect } from "drizzle-orm/pg-core";
 import { NextRequest } from "next/server";
 import {
   afterEach,
@@ -41,6 +44,14 @@ import { authorizeReviewFeedback } from "@/lib/services/human-hitl-authority";
 vi.mock("@/lib/services/human-hitl-authority", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/services/human-hitl-authority")>()),
   authorizeReviewFeedback: vi.fn(),
+}));
+
+vi.mock("@/lib/brain/knowledge-run-disclosure", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/lib/brain/knowledge-run-disclosure")
+  >()),
+  assertRunKnowledgeDisclosure: vi.fn(async () => undefined),
+  authorizeRunKnowledgeDisclosure: vi.fn(async () => []),
 }));
 
 vi.mock("@/lib/review-comments/feedback-packet", () => ({
@@ -165,9 +176,22 @@ const updateChain = (table: unknown) => {
 
   return {
     set: (vals: Row) => ({
-      where: () => {
+      where: (predicate: SQL) => {
         dbState.updates.push({ table: name, set: vals });
-        const updated = dbState.tables[name].map((r) => {
+        // Terminal cleanup only closes unanswered, non-continuation questions.
+        // Respect the actual WHERE guards even when a response was just stored.
+        const rows = dbState.tables[name];
+        const condition = name === "hitl_requests" ? new PgDialect().sqlToQuery(predicate) : null;
+        const matches = (row: Row): boolean => {
+          if (!condition) return true;
+          const { sql, params } = condition;
+
+          return (!sql.includes('"run_id" = $1') || row.runId === params[0]) &&
+            (!sql.includes('"responded_at" is null') || row.respondedAt == null) &&
+            (!sql.includes('"flow_node_attempt_id" is null') || row.flowNodeAttemptId == null) &&
+            (!sql.includes('"assigned_question_version" is null') || row.assignedQuestionVersion == null);
+        };
+        const updated = rows.filter(matches).map((r) => {
           Object.assign(r, vals);
 
           return r;
@@ -732,6 +756,13 @@ async function invokePost(runId: string, hitlRequestId: string, body: unknown) {
   });
 }
 
+// Core `respondToHitl` state-machine scenarios (permission happy path,
+// assignment claim/completion, optionId validation, permission_not_pending 410,
+// EXECUTOR_UNAVAILABLE retry matrix, form/human happy path & artifact-write
+// retry, approve decision) live in `web/lib/services/__tests__/hitl.test.ts`.
+// This suite focuses on HTTP route contract, status/payload serialization,
+// ADR-166 command-queue invariants, auth-first ordering, NeedsInputIdle,
+// consensus resolution, decision_request, and budget_breach routes.
 describe("HITL respond route — kind=permission", () => {
   it("serializes the resume-owned claim reason without private throw context", async () => {
     const { runId, hitlRequestId } = seedPermissionRow();
@@ -749,23 +780,6 @@ describe("HITL respond route — kind=permission", () => {
     });
     expect(body.details).toEqual({ reason: "permission_resume_in_flight" });
     expect(deliverPermissionSpy).not.toHaveBeenCalled();
-  });
-
-  it("happy two-phase: stores response, delivers, marks respondedAt; returns 200", async () => {
-    const { runId, hitlRequestId } = seedPermissionRow();
-
-    const res = await invokePost(runId, hitlRequestId, { optionId: "allow" });
-
-    expect(res.status).toBe(200);
-    expect(deliverPermissionSpy).toHaveBeenCalledWith(
-      "sup-1",
-      "req-1",
-      "allow",
-    );
-    const hitl = dbState.tables.hitl_requests[0];
-
-    expect(hitl.response).toEqual({ optionId: "allow" });
-    expect(hitl.respondedAt).toBeInstanceOf(Date);
   });
 
   // ADR-166 I1: the `session.input` command is queued inside the Phase-1 claim
@@ -887,29 +901,6 @@ describe("HITL respond route — kind=permission", () => {
     expect(deliverInputSpy).not.toHaveBeenCalled();
   });
 
-  it("linked assignment is claimed by the responding actor and completed", async () => {
-    const { runId, hitlRequestId } = seedPermissionRow();
-    const assignmentId = seedAssignment(hitlRequestId, runId);
-
-    const res = await invokePost(runId, hitlRequestId, { optionId: "allow" });
-
-    expect(res.status).toBe(200);
-    expect(dbState.tables.actor_identities[0]).toMatchObject({
-      projectId: "proj-1",
-      kind: "user",
-      userId: "u-test",
-    });
-    expect(dbState.tables.assignments[0]).toMatchObject({
-      id: assignmentId,
-      status: "completed",
-      assigneeActorId: dbState.tables.actor_identities[0].id,
-      completedByActorId: dbState.tables.actor_identities[0].id,
-    });
-    expect(
-      dbState.tables.assignment_events.map((event) => event.eventKind),
-    ).toEqual(["claimed", "responded"]);
-  });
-
   it("rejects a distinct actor response when the assignment is already claimed", async () => {
     const { runId, hitlRequestId } = seedPermissionRow();
 
@@ -944,19 +935,6 @@ describe("HITL respond route — kind=permission", () => {
     expect(res.status).toBe(200);
     expect(dbState.tables.scratch_runs[0].dialogStatus).toBe("Running");
     expect(dbState.tables.runs[0].status).toBe("Running");
-  });
-
-  it("rejects optionId not in declared options with 400", async () => {
-    const { runId, hitlRequestId } = seedPermissionRow({
-      options: [{ optionId: "allow" }],
-    });
-
-    const res = await invokePost(runId, hitlRequestId, {
-      optionId: "rogue",
-    });
-
-    expect(res.status).toBe(400);
-    expect(deliverPermissionSpy).not.toHaveBeenCalled();
   });
 
   // ADR-177 amendment 2026-09-26 (D-G2): a dead session's answer is never a
@@ -1007,33 +985,6 @@ describe("HITL respond route — kind=permission", () => {
     expect(dbState.tables.hitl_requests[0].respondedAt).toBeNull();
   });
 
-  it("permission_not_pending on a live session → 410, the row closes, the run is untouched", async () => {
-    const { runId, hitlRequestId } = seedPermissionRow();
-
-    dbState.tables.run_session_incarnations.push({
-      id: "inc-1",
-      runId,
-      hostSessionId: "sup-1",
-      state: "active",
-    });
-    deliverPermissionSpy.mockRejectedValueOnce(
-      new MaisterError("HITL_TIMEOUT", "not pending", {
-        details: { reason: "permission_not_pending" },
-      }),
-    );
-
-    const res = await invokePost(runId, hitlRequestId, { optionId: "allow" });
-
-    expect(res.status).toBe(410);
-    expect(await res.json()).toEqual({
-      code: "HITL_TIMEOUT",
-      message: "This request is no longer pending; the run has moved on.",
-      details: { reason: "permission_not_pending" },
-    });
-    expect(dbState.tables.runs[0].status).toBe("NeedsInput");
-    expect(dbState.tables.hitl_requests[0].respondedAt).toBeInstanceOf(Date);
-  });
-
   it("EXECUTOR_UNAVAILABLE from supervisor → 503 + state preserved", async () => {
     const { runId, hitlRequestId } = seedPermissionRow();
 
@@ -1055,57 +1006,6 @@ describe("HITL respond route — kind=permission", () => {
     expect(dbState.tables.hitl_requests[0].response).toEqual({
       optionId: "allow",
     });
-  });
-
-  it("retry after EXECUTOR_UNAVAILABLE with a DIFFERENT optionId returns 409 (atomic claim contract)", async () => {
-    const { runId, hitlRequestId } = seedPermissionRow();
-
-    deliverPermissionSpy.mockRejectedValueOnce(
-      new MaisterError("EXECUTOR_UNAVAILABLE", "no supervisor"),
-    );
-
-    const first = await invokePost(runId, hitlRequestId, { optionId: "allow" });
-
-    expect(first.status).toBe(503);
-    // First call claimed the row with `allow`. A second submission must
-    // not silently overwrite the user's prior choice.
-    expect(dbState.tables.hitl_requests[0].response).toEqual({
-      optionId: "allow",
-    });
-
-    const second = await invokePost(runId, hitlRequestId, {
-      optionId: "deny",
-    });
-
-    expect(second.status).toBe(409);
-    expect(await second.json()).toMatchObject({
-      code: "CONFLICT",
-      details: { reason: "option_mismatch" },
-    });
-    expect(deliverPermissionSpy).toHaveBeenCalledTimes(1);
-  });
-
-  it("retry after EXECUTOR_UNAVAILABLE with the SAME optionId is idempotent and succeeds", async () => {
-    const { runId, hitlRequestId } = seedPermissionRow();
-
-    deliverPermissionSpy.mockRejectedValueOnce(
-      new MaisterError("EXECUTOR_UNAVAILABLE", "no supervisor"),
-    );
-
-    const first = await invokePost(runId, hitlRequestId, { optionId: "allow" });
-
-    expect(first.status).toBe(503);
-
-    const second = await invokePost(runId, hitlRequestId, {
-      optionId: "allow",
-    });
-
-    expect(second.status).toBe(200);
-    expect(dbState.tables.hitl_requests[0].response).toEqual({
-      optionId: "allow",
-    });
-    expect(dbState.tables.hitl_requests[0].respondedAt).toBeInstanceOf(Date);
-    expect(deliverPermissionSpy).toHaveBeenCalledTimes(2);
   });
 
   it("already-delivered (respondedAt set) → 409", async () => {
@@ -1135,18 +1035,6 @@ describe("HITL respond route — kind=permission", () => {
     expect((await res.json()).details).toEqual({
       reason: "not_awaiting_input",
     });
-    expect(deliverPermissionSpy).not.toHaveBeenCalled();
-  });
-
-  it("already-delivered with the SAME optionId is idempotent and returns 200", async () => {
-    const { runId, hitlRequestId } = seedPermissionRow({
-      respondedAt: new Date(),
-      response: { optionId: "allow" },
-    });
-
-    const res = await invokePost(runId, hitlRequestId, { optionId: "allow" });
-
-    expect(res.status).toBe(200);
     expect(deliverPermissionSpy).not.toHaveBeenCalled();
   });
 
@@ -1189,56 +1077,6 @@ describe("HITL respond route — kind=permission", () => {
 });
 
 describe("HITL respond route — kind=form / kind=human", () => {
-  it("form happy path: atomicWrite + commit + queueMicrotask runFlow; 200", async () => {
-    const { runId, hitlRequestId, stepId } = seedFormRow("form");
-    const payload = { approved: true };
-
-    const res = await invokePost(runId, hitlRequestId, { response: payload });
-
-    expect(res.status).toBe(200);
-
-    const artifactPath = join(
-      runtimeRoot,
-      ".maister",
-      "demo",
-      "runs",
-      runId,
-      `input-${stepId}.json`,
-    );
-
-    expect(existsSync(artifactPath)).toBe(true);
-    const onDisk = JSON.parse(await readFile(artifactPath, "utf8"));
-
-    expect(onDisk).toEqual(payload);
-    expect(dbState.tables.hitl_requests[0].respondedAt).toBeInstanceOf(Date);
-    // runs.status stays NeedsInput so runFlow's resume path fires
-    // instead of restarting the flow at step 0. The runner is the one
-    // that performs the NeedsInput → Running transition.
-    expect(dbState.tables.runs[0].status).toBe("NeedsInput");
-    await new Promise((r) => setImmediate(r));
-    expect(runFlowSpy).toHaveBeenCalledWith(runId);
-  });
-
-  it("human round-trip identical to form except kind is human", async () => {
-    const { runId, hitlRequestId, stepId } = seedFormRow("human");
-    const payload = { decision: "approve", comments: "lgtm" };
-
-    const res = await invokePost(runId, hitlRequestId, { response: payload });
-
-    expect(res.status).toBe(200);
-    const artifactPath = join(
-      runtimeRoot,
-      ".maister",
-      "demo",
-      "runs",
-      runId,
-      `input-${stepId}.json`,
-    );
-    const onDisk = JSON.parse(await readFile(artifactPath, "utf8"));
-
-    expect(onDisk).toEqual(payload);
-  });
-
   it("form already-delivered (respondedAt set) → 409", async () => {
     const { runId, hitlRequestId } = seedFormRow("form", {
       respondedAt: new Date(),
@@ -1448,26 +1286,6 @@ describe("HITL respond route — kind=form / kind=human", () => {
     await new Promise((r) => setImmediate(r));
     expect(runFlowSpy).not.toHaveBeenCalled();
   });
-
-  it("artifact-write failure returns 503 retryable and does NOT mark respondedAt", async () => {
-    const { runId, hitlRequestId } = seedFormRow("form");
-    const payload = { approved: true };
-    const writeSpy = vi
-      .spyOn(await import("@/lib/atomic"), "atomicWriteJson")
-      .mockRejectedValueOnce(new Error("EACCES"));
-    const res = await invokePost(runId, hitlRequestId, { response: payload });
-
-    expect(res.status).toBe(503);
-    expect(await res.json()).toMatchObject({
-      code: "EXECUTOR_UNAVAILABLE",
-      details: { reason: "delivery_unavailable" },
-    });
-    expect(dbState.tables.hitl_requests[0].respondedAt).toBeNull();
-    // Response IS stored — the user's intent is captured durably
-    // so a retry replays the same value.
-    expect(dbState.tables.hitl_requests[0].response).toEqual(payload);
-    writeSpy.mockRestore();
-  });
 });
 
 describe("HITL respond route — graph review decision (M11a)", () => {
@@ -1507,23 +1325,6 @@ describe("HITL respond route — graph review decision (M11a)", () => {
     expect(row.workspacePolicy).toBe("keep");
     expect(row.reworkTarget).toBe("implement");
     expect(row.respondedAt).toBeInstanceOf(Date);
-  });
-
-  it("approve decision (terminal target): 200, no rework_target/workspace_policy", async () => {
-    const { runId, hitlRequestId } = seedFormRow("human", {
-      schema: reviewSchema,
-    });
-
-    const res = await invokePost(runId, hitlRequestId, {
-      response: { decision: "approve" },
-    });
-
-    expect(res.status).toBe(200);
-    const row = dbState.tables.hitl_requests[0];
-
-    expect(row.decision).toBe("approve");
-    expect(row.reworkTarget).toBeNull();
-    expect(row.workspacePolicy).toBeNull();
   });
 
   it("undeclared decision → 422 NEEDS_INPUT, no mutation (pre-claim)", async () => {
@@ -1783,7 +1584,7 @@ describe("HITL respond route — error cases", () => {
         `http://localhost/api/runs/${runId}/hitl/${hitlRequestId}/respond`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", origin: "http://localhost" },
           body: "{not valid",
         },
       ),

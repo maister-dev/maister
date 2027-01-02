@@ -3,7 +3,12 @@ import type { ConsensusRunnerSlotPreview } from "@/lib/acp-runners/consensus-pre
 import type { FlowRunnerSlotPreview } from "@/lib/acp-runners/flow-preflight";
 import type { TaskLaunchHostOptions } from "@/lib/execution-host/project-preference";
 import type { NodeEnforcementRefusal } from "@/lib/flows/enforcement-refusal";
-import type { DeliveryPolicy } from "@/lib/runs/delivery-policy";
+import type {
+  DeliveryPolicy,
+  DeliveryTargetOrigin,
+  ProjectDeliveryPolicyRestrictions,
+  StoredDeliveryPolicy,
+} from "@/lib/runs/delivery-policy";
 import type {
   BudgetAxis,
   BudgetLimits,
@@ -11,11 +16,35 @@ import type {
   ExecutionPolicy,
 } from "@/lib/runs/execution-policy";
 import type { TaskIsolationPreview } from "@/lib/tasks/launch-isolation";
+import type { AgentBaseOverride } from "@/lib/tasks/agent-base-branch";
 import type { TaskLaunchPlacementPolicy } from "@/lib/tasks/launch-schema";
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 import type { TaskLaunchLifecycle } from "@/lib/tasks/launch-v2-receipt";
 import type { TaskQualificationSummary } from "@/lib/tasks/qualification-queries";
+import type { TaskLaunchStatusCode } from "@/lib/tasks/task-next-action";
+import type { AttachmentEligibilityBlocker } from "@/lib/tasks/execution-target-schema";
 
+export type LaunchTaskAgentOption = {
+  linkId: string;
+  agentId: string;
+  name: string;
+  packageName: string;
+  eligible: boolean;
+  blockers: readonly AttachmentEligibilityBlocker[];
+};
+
+export type LaunchAssignedAgentSummary = LaunchTaskAgentOption & {
+  runnerId: string | null;
+  workspace?: "none" | "repo_read" | "worktree";
+  deliveryObligation?: "code_delivery" | "non_code_report" | null;
+  targetBranchOrigin?: DeliveryTargetOrigin;
+  baseBranchFixed?: boolean;
+  baseOverrideOrigin?: AgentBaseOverride["origin"];
+  automaticDeliverySupported?: boolean;
+  continuationSupport: "supported" | "resume_unsupported";
+};
+
+import { launchAutoPromote, unheldDeliveryTrigger } from "@/lib/runs/delivery-trigger";
 import { readLaunchErrorDetails } from "@/lib/runs/launch-progress";
 import { buildScheduledLaunchBody as buildSharedScheduledLaunchBody } from "@/lib/scheduled-launches/draft";
 
@@ -106,6 +135,8 @@ export type LaunchOptions = {
   executionHostOptions?: TaskLaunchHostOptions;
   placementV2?: TaskLaunchPlacementPolicy;
   activeVersionedLaunch?: TaskLaunchLifecycle;
+  activeLaunchPlacement?: TaskLaunchPlacementPolicy;
+  competingLaunch?: true;
   assignedHost?: { id: string; displayName: string };
   enrolledChoices?: Array<{ id: string; displayName: string }>;
   enrolledChoicesCursor?: string;
@@ -119,6 +150,8 @@ export type LaunchOptions = {
   // typed optional so an older/partial payload still gates via launchability.
   relaunch?: LaunchVerdict;
   flows: LaunchFlowOption[];
+  assignedAgent?: LaunchAssignedAgentSummary;
+  taskAgents?: LaunchTaskAgentOption[];
   runners: LaunchRunnerOption[];
   selectedHostRunner?: {
     id: string;
@@ -144,6 +177,7 @@ export type LaunchOptions = {
   defaultBaseBranch: string | null;
   defaultTargetBranch: string | null;
   deliveryPolicyDefault: DeliveryPolicy;
+  deliveryPolicyRestrictions?: ProjectDeliveryPolicyRestrictions | null;
   executionPolicyDefault: ExecutionPolicy;
   availablePackageVersions: AvailablePackageVersion[];
   task: {
@@ -151,11 +185,14 @@ export type LaunchOptions = {
     projectId: string;
     number: number;
     flowId?: string | null;
+    assignedAgentLinkId?: string | null;
+    targetRevision?: number;
     revision: number;
   };
-  settingsToken: string;
+  settingsToken: string | null;
   qualification: TaskQualificationSummary | null;
   activeLaunch: TaskLaunchReceipt | null;
+  launchStatus?: TaskLaunchStatusCode | null;
 };
 
 // Only the non-keep choices are sent — the server treats keep (and an absent
@@ -194,6 +231,15 @@ const LAUNCH_UNAVAILABLE_REASON_KEY: Record<string, string> = {
   flow_capability_unavailable: "launchUnavailableReason.capabilityUnavailable",
   queue_paused: "launchUnavailableReason.queuePaused",
   launch_task_held: "launchUnavailableReason.flagged",
+  target_ineligible: "launchUnavailableReason.targetIneligible",
+  launch_target_unavailable: "launchUnavailableReason.fixedSourceUnavailable",
+  assignment_changed: "launchUnavailableReason.assignmentChanged",
+  concurrent_primary_agent_forbidden:
+    "launchUnavailableReason.concurrentPrimaryAgentForbidden",
+  delivery_policy_inconsistent:
+    "launchUnavailableReason.deliveryPolicyInconsistent",
+  automatic_participation_unavailable:
+    "launchUnavailableReason.automaticParticipationUnavailable",
 };
 
 export type LaunchPreviewSelection = {
@@ -202,7 +248,12 @@ export type LaunchPreviewSelection = {
   executionHostId?: string;
   packageVersions?: string;
   draftKey?: string;
+  heldKey?: string;
 };
+
+export function launchHostValue(placement: TaskLaunchPlacementPolicy): string {
+  return placement.kind === "pinned" ? placement.executionHostId : "anyEligible";
+}
 
 export function launchPreviewMatches(
   preview: LaunchPreviewSelection | null,
@@ -213,7 +264,8 @@ export function launchPreviewMatches(
     preview.runnerId === selection.runnerId &&
     preview.executionHostId === selection.executionHostId &&
     (preview.packageVersions ?? "") === (selection.packageVersions ?? "") &&
-    (preview.draftKey ?? "") === (selection.draftKey ?? "")
+    (preview.draftKey ?? "") === (selection.draftKey ?? "") &&
+    (!selection.heldKey || selection.heldKey === preview.heldKey)
   );
 }
 
@@ -245,6 +297,7 @@ export interface LaunchPopoverProps {
   label: string;
   disabledLabel: string;
   disabledReason?: string;
+  trackingOnly?: boolean;
   hasRuns?: boolean;
   // ADR-119: the runs-history "Run again" button. When true, the create gate
   // reads the `relaunch` (force) verdict and the POST carries allowConcurrent.
@@ -268,14 +321,42 @@ export function effectiveLaunchVerdict<
 export function buildLaunchBody(args: {
   taskId: string;
   flowId: string;
+  assignedAgent?: {
+    agentId: string;
+    targetRevision: number;
+    workspace?: "none" | "repo_read" | "worktree";
+  } | null;
   runnerId: string;
   initialRunnerId: string | null;
   baseBranch: string;
   targetBranch: string;
-  deliveryPolicy: DeliveryPolicy;
-  executionPolicy: ExecutionPolicy;
+  deliveryPolicy?: StoredDeliveryPolicy;
+  executionPolicy?: ExecutionPolicy;
   packageVersions?: Record<string, VersionChoice>;
 }): Record<string, unknown> {
+  if (args.assignedAgent) {
+    const workspace = args.assignedAgent.workspace ?? "worktree";
+    const body: Record<string, unknown> = {
+      taskId: args.taskId,
+      agentId: args.assignedAgent.agentId,
+      workspace,
+      expectedTargetRevision: args.assignedAgent.targetRevision,
+      ...(args.deliveryPolicy !== undefined
+        ? { deliveryPolicy: args.deliveryPolicy }
+        : {}),
+      ...(args.executionPolicy ? { executionPolicy: args.executionPolicy } : {}),
+    };
+
+    if (args.runnerId && args.runnerId !== args.initialRunnerId)
+      body.runnerId = args.runnerId;
+    if (workspace !== "none" && args.baseBranch)
+      body.baseBranch = args.baseBranch;
+    if (workspace === "worktree" && args.targetBranch)
+      body.targetBranch = args.targetBranch;
+
+    return body;
+  }
+
   const body: Record<string, unknown> = {
     taskId: args.taskId,
     flowId: args.flowId,
@@ -290,6 +371,17 @@ export function buildLaunchBody(args: {
   if (args.targetBranch) body.targetBranch = args.targetBranch;
 
   return body;
+}
+
+export function prPushWarningKey(
+  runKind: "flow" | "agent",
+  deliveryPolicy: DeliveryPolicy,
+  executionPolicy: ExecutionPolicy,
+): "prAutomaticPush" | "prManualPush" | "prPushAfterRelease" {
+  if (launchAutoPromote(deliveryPolicy)) return "prAutomaticPush";
+  const trigger = unheldDeliveryTrigger({ runKind, deliveryPolicySnapshot: deliveryPolicy, executionPolicy });
+
+  return trigger === "auto_on_ready" ? "prPushAfterRelease" : "prManualPush";
 }
 
 export function buildScheduledLaunchBody(args: {
@@ -324,7 +416,10 @@ export function buildScheduledLaunchBody(args: {
 
   return {
     ...shared,
-    launchRequest,
+    launchRequest: {
+      ...launchRequest,
+      autoPromote: launchAutoPromote(args.deliveryPolicy),
+    },
   };
 }
 
@@ -337,7 +432,9 @@ export function branchFallback(options: LaunchOptions): string {
   );
 }
 
-export function runnerLabel(runner: LaunchRunnerOption): string {
+export function runnerLabel(
+  runner: Pick<LaunchRunnerOption, "id" | "model">,
+): string {
   return `${runner.id} · ${runner.model}`;
 }
 
@@ -659,7 +756,9 @@ export function deriveLaunchDialogState(input: {
   const launchVerdict = options
     ? effectiveLaunchVerdict(options, input.forceRelaunch)
     : null;
+  const requiresBranchSelection = options?.assignedAgent?.workspace !== "none";
   const waitForSource = Boolean(
+    requiresBranchSelection &&
     options?.placementV2 &&
     options.branchesUnavailable &&
     input.baseBranch &&
@@ -677,9 +776,10 @@ export function deriveLaunchDialogState(input: {
     Boolean(options?.flowPublicationRequired && !input.allowFlowPublication) ||
     Boolean(input.execCompletion && !options?.autonomousCompletionAvailable) ||
     input.savingBinding ||
-    !input.flowId ||
-    !input.baseBranch ||
-    (!waitForSource && !options?.branches.includes(input.baseBranch)) ||
+    (!input.flowId && !options?.assignedAgent) ||
+    (requiresBranchSelection &&
+      (!input.baseBranch ||
+        (!waitForSource && !options?.branches.includes(input.baseBranch)))) ||
     input.hasPackageSetup ||
     input.budgetInvalid;
   const scheduleDisabled = Boolean(
@@ -687,7 +787,8 @@ export function deriveLaunchDialogState(input: {
     waitForSource ||
     input.schedulePreviewInvalidOrPast ||
     input.hasRunnerDraft ||
-    options?.flowPublicationRequired,
+    options?.flowPublicationRequired ||
+    options?.assignedAgent,
   );
   const showOverride =
     options !== null &&

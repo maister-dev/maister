@@ -5,14 +5,16 @@ import { migrate } from "drizzle-orm/node-postgres/migrator";
 import { expect, it } from "vitest";
 
 import * as schema from "@/lib/db/schema";
-import { mintAssignment } from "@/lib/execution-host/assignments";
 import { getHostById } from "@/lib/execution-host/hosts";
 import {
   seedLocalHost,
   seedProject,
   seedRun,
 } from "@/test-support/execution-host-seed";
-import { reserveHistoricalHostWorkspace } from "@/test-support/historical-host-workspace";
+import {
+  reserveHistoricalHostWorkspace,
+  seedHistoricalAssignment,
+} from "@/test-support/historical-host-workspace";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import { startMainPostgresTestDbUpTo } from "@/test-support/pg-container";
 
@@ -42,10 +44,9 @@ it("upgrades populated host and command ledgers without changing old witnesses o
 
     if (!local) throw new Error("Expected the seeded host");
     const assignment = await executionDb.transaction(async (tx) => {
-      const owner = await mintAssignment(tx, {
+      const owner = await seedHistoricalAssignment(tx, {
         runId: run,
         hostId: id,
-        reason: "launch",
       });
 
       await reserveHistoricalHostWorkspace(

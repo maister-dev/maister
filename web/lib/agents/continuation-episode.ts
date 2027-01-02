@@ -8,7 +8,7 @@ import type { OperationalProbeContext } from "./operational-diagnostics";
 
 import { randomUUID } from "node:crypto";
 
-import { and, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { continuationObservation } from "./continuation-observation";
@@ -63,7 +63,10 @@ export async function rearmAgentContinuationSettlement(
           eq(runs.id, input.runId),
           eq(runs.projectId, input.projectId),
           eq(runs.runKind, "agent"),
-          eq(runs.agentKind, "operational"),
+          or(
+            eq(runs.agentKind, "operational"),
+            and(eq(runs.agentKind, "code_delivery"), eq(runs.executionRole, "primary")),
+          ),
           eq(runs.status, "Running"),
         ),
       )
@@ -424,7 +427,7 @@ export async function recordAgentContinuationFailure(
         failure: diagnostic,
       });
     }
-    log[definitive || exhausted ? "info" : "debug"](
+    log[exhausted ? "error" : definitive ? "info" : "debug"](
       {
         runId: claim.runId,
         assignmentId: claim.assignmentId,
@@ -433,7 +436,9 @@ export async function recordAgentContinuationFailure(
         integrityLimit: diagnostic.integrityLimit,
         dueAt: changed.dueAt,
       },
-      "agent-continuation-failure-recorded",
+      exhausted
+        ? "agent-continuation-episode-exhausted"
+        : "agent-continuation-failure-recorded",
     );
   });
 }
@@ -805,7 +810,7 @@ export async function settleAgentContinuation(
           failure.reason,
           new Date(),
         );
-      log.warn(
+      log.error(
         {
           runId: claim.runId,
           assignmentId: claim.assignmentId,

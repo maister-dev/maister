@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
 import { buildCompiledMcp, connectHttpMcp } from "../../test-support/compiled-client";
+import { readyQualification } from "../../test-support/qualification";
 
 const initialize = {
   jsonrpc: "2.0",
@@ -37,6 +38,7 @@ const started = new Set<string>();
 const disconnected = new Set<string>();
 const revoked = new Set<string>();
 const seen: string[] = [];
+const capturedCalls: Array<Readonly<{ method: string | undefined; route: string | undefined; body: unknown }>> = [];
 const reviewCalls: Array<Readonly<{ route: string; authorization: string | undefined; body: unknown }>> = [];
 const reviewPath = "/api/v1/ext/runs/isolated-run/hitl/review-gate";
 const reviewFingerprints = {
@@ -64,6 +66,40 @@ const upstream = createServer((req, res) => {
           message: "confirmationFingerprint no longer matches the reviewed workspace",
           details: { reason: "stale_review_preview_fingerprint", privatePath: "/private/isolated-worktree" },
         }));
+      }
+    });
+    return;
+  }
+  if (
+    req.url === "/api/v1/ext/projects/demo/task-targets" ||
+    req.url === "/api/v1/ext/projects/demo/tasks/task-1/triage" ||
+    req.url === "/api/v1/ext/runs/assigned-run/hitl/assigned-ask/respond" ||
+    req.url === "/api/v1/ext/projects/demo/agents/team%3Adev/binding/preview" ||
+    req.url === "/api/v1/ext/projects/demo/agents/team%3Adev/binding"
+  ) {
+    let buffer = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => { buffer += chunk; });
+    req.on("end", () => {
+      capturedCalls.push({
+        method: req.method,
+        route: req.url,
+        body: buffer.length ? JSON.parse(buffer) : undefined,
+      });
+      res.setHeader("Content-Type", "application/json");
+      if (req.url === "/api/v1/ext/projects/demo/agents/team%3Adev/binding" && req.method === "PATCH") {
+        res.end(JSON.stringify({
+          operationId: "op-http-1",
+          status: "stored",
+          nativeKind: "agent_binding",
+          nativeId: "link-1",
+        }));
+      } else if (req.url === "/api/v1/ext/projects/demo/agents/team%3Adev/binding/preview") {
+        res.end(JSON.stringify({ impactDigest: "d".repeat(64), blockers: [], allowed: true }));
+      } else if (req.url === "/api/v1/ext/runs/assigned-run/hitl/assigned-ask/respond") {
+        res.end(JSON.stringify({ answerState: "delivered", answeredVia: "personal_token" }));
+      } else {
+        res.end(JSON.stringify({ ok: true }));
       }
     });
     return;
@@ -173,6 +209,256 @@ it("CT-EXTM-01 serves independent HTTP requests after initialization", async () 
   expect(replies[0]).not.toContain("beta");
   expect(replies[1]).toContain("beta");
   expect(replies[1]).not.toContain("alpha");
+});
+
+it("exposes task_target_list and forwards structured routing and legacy triage_set payloads over Streamable HTTP", async () => {
+  const catalogRes = await post(list);
+  expect(catalogRes.status).toBe(200);
+  const catalogText = await catalogRes.text();
+  expect(catalogText).toContain("task_target_list");
+  expect(catalogText).toContain("expectedTargetRevision");
+
+  const targetsCall = await post({
+    jsonrpc: "2.0",
+    id: 41,
+    method: "tools/call",
+    params: { name: "task_target_list", arguments: { slug: "demo" } },
+  });
+  expect(targetsCall.status).toBe(200);
+  expect(await targetsCall.text()).not.toContain('"isError":true');
+  expect(capturedCalls.at(-1)).toEqual({
+    method: "GET",
+    route: "/api/v1/ext/projects/demo/task-targets",
+    body: undefined,
+  });
+
+  const structuredArgs = {
+    qualification: readyQualification,
+    requestKey: "b486bbac-b29a-4e1d-a384-a07a4202ad50",
+    expectedInputRevision: 1,
+    expectedQualificationRevision: null,
+    expectedTargetRevision: 2,
+    routing: {
+      targetKind: "agent",
+      attachmentId: "11111111-1111-4111-8111-111111111111",
+      expectedLinkRevision: 4,
+      enqueue: false,
+    },
+  };
+  const structuredCall = await post({
+    jsonrpc: "2.0",
+    id: 42,
+    method: "tools/call",
+    params: {
+      name: "triage_set",
+      arguments: { slug: "demo", taskId: "task-1", ...structuredArgs },
+    },
+  });
+  expect(structuredCall.status).toBe(200);
+  expect(await structuredCall.text()).not.toContain('"isError":true');
+  expect(capturedCalls.at(-1)).toEqual({
+    method: "POST",
+    route: "/api/v1/ext/projects/demo/tasks/task-1/triage",
+    body: structuredArgs,
+  });
+
+  const legacyCall = await post({
+    jsonrpc: "2.0",
+    id: 43,
+    method: "tools/call",
+    params: {
+      name: "triage_set",
+      arguments: { slug: "demo", taskId: "task-1", flowId: "bugfix", enqueue: false },
+    },
+  });
+  expect(legacyCall.status).toBe(200);
+  expect(await legacyCall.text()).not.toContain('"isError":true');
+  expect(capturedCalls.at(-1)).toEqual({
+    method: "POST",
+    route: "/api/v1/ext/projects/demo/tasks/task-1/triage",
+    body: { flowId: "bugfix", enqueue: false },
+  });
+});
+
+it("forwards hitl_respond chosenDisposition and P6/P7 agent binding fields over Streamable HTTP while rejecting new_attempt locally", async () => {
+  for (const [idx, chosenDisposition] of (["resume", "record_only"] as const).entries()) {
+    const res = await post({
+      jsonrpc: "2.0",
+      id: 60 + idx,
+      method: "tools/call",
+      params: {
+        name: "hitl_respond",
+        arguments: {
+          runId: "assigned-run",
+          hitlRequestId: "assigned-ask",
+          response: { answers: { next: chosenDisposition } },
+          chosenDisposition,
+        },
+      },
+    });
+
+    expect(res.status).toBe(200);
+    expect(await res.text()).not.toContain('"isError":true');
+    expect(capturedCalls.at(-1)).toEqual({
+      method: "POST",
+      route: "/api/v1/ext/runs/assigned-run/hitl/assigned-ask/respond",
+      body: {
+        response: { answers: { next: chosenDisposition } },
+        chosenDisposition,
+      },
+    });
+  }
+
+  const beforeInvalid = capturedCalls.length;
+  const rejected = await post({
+    jsonrpc: "2.0",
+    id: 62,
+    method: "tools/call",
+    params: {
+      name: "hitl_respond",
+      arguments: {
+        runId: "assigned-run",
+        hitlRequestId: "assigned-ask",
+        response: { answers: { next: "restart" } },
+        chosenDisposition: "new_attempt",
+      },
+    },
+  });
+
+  expect(rejected.status).toBe(200);
+  expect(await rejected.text()).toContain('"isError":true');
+  expect(capturedCalls).toHaveLength(beforeInvalid);
+
+  const p6p7Fields = {
+    selectedSkillPins: [
+      {
+        packageName: "team",
+        attachmentId: "att-1",
+        packageInstallId: "inst-1",
+        resolvedRevision: "rev-1",
+        bundleId: "bundle-1",
+        slug: "review-code",
+        treeDigest: "a".repeat(64),
+      },
+    ],
+    toolAuthorityOverride: {
+      allowedTools: ["Read", "Grep"],
+      strictEnforcement: true,
+    },
+    nativeSubagentPolicy: "forbidden",
+    deliveryPolicyOverride: {
+      strategy: "pull_request",
+      trigger: "manual",
+      targetBranch: "main",
+    },
+  };
+
+  // Agent binding tools are exposed on the personal-assistant Streamable HTTP profile.
+  const reservation = createServer();
+  const profilePort = await listen(reservation);
+
+  await new Promise<void>((resolve, reject) =>
+    reservation.close((error) => (error ? reject(error) : resolve())),
+  );
+  const apiPort = (upstream.address() as { port: number }).port;
+  const personalHttp = spawn(
+    process.execPath,
+    [fileURLToPath(new URL("../../dist/main.js", import.meta.url))],
+    {
+      env: {
+        NODE_ENV: "production",
+        MCP_HOST: "127.0.0.1",
+        MCP_PORT: String(profilePort),
+        MAISTER_MCP_TOOLSET: "personal-assistant",
+        MAISTER_API_BASE_URL: `http://127.0.0.1:${apiPort}`,
+      },
+    },
+  );
+
+  personalHttp.stdout?.resume();
+  personalHttp.stderr?.resume();
+
+  try {
+    await vi.waitFor(
+      async () => {
+        if (personalHttp.exitCode !== null)
+          throw new Error("personal-assistant MCP HTTP exited early");
+        expect((await fetch(`http://127.0.0.1:${profilePort}/health`)).status).toBe(
+          200,
+        );
+      },
+      { timeout: 5000 },
+    );
+
+    const postPersonal = (payload: object) =>
+      fetch(`http://127.0.0.1:${profilePort}/mcp`, {
+        method: "POST",
+        headers: { ...headers, authorization: "Bearer personal-agent-http" },
+        body: JSON.stringify(payload),
+      });
+
+    const previewRes = await postPersonal({
+      jsonrpc: "2.0",
+      id: 63,
+      method: "tools/call",
+      params: {
+        name: "agent_binding_preview",
+        arguments: {
+          slug: "demo",
+          agentId: "team:dev",
+          action: "update",
+          installRevision: "inst-1",
+          linkId: "link-1",
+          expectedRevision: 2,
+          schedulesRevision: 1,
+          ...p6p7Fields,
+        },
+      },
+    });
+
+    expect(previewRes.status).toBe(200);
+    expect(await previewRes.text()).not.toContain('"isError":true');
+    expect(capturedCalls.at(-1)).toMatchObject({
+      method: "POST",
+      route: "/api/v1/ext/projects/demo/agents/team%3Adev/binding/preview",
+      body: expect.objectContaining(p6p7Fields),
+    });
+
+    const updateRes = await postPersonal({
+      jsonrpc: "2.0",
+      id: 64,
+      method: "tools/call",
+      params: {
+        name: "agent_update",
+        arguments: {
+          slug: "demo",
+          agentId: "team:dev",
+          installRevision: "inst-1",
+          impactDigest: "d".repeat(64),
+          operationKey: "agent-update-http-p6-01",
+          linkId: "link-1",
+          expectedRevision: 2,
+          schedulesRevision: 1,
+          ...p6p7Fields,
+        },
+      },
+    });
+
+    expect(updateRes.status).toBe(200);
+    expect(await updateRes.text()).not.toContain('"isError":true');
+    expect(capturedCalls.at(-1)).toMatchObject({
+      method: "PATCH",
+      route: "/api/v1/ext/projects/demo/agents/team%3Adev/binding",
+      body: expect.objectContaining(p6p7Fields),
+    });
+  } finally {
+    if (personalHttp.exitCode === null) {
+      const closed = once(personalHttp, "close");
+
+      personalHttp.kill();
+      await closed;
+    }
+  }
 });
 
 it("preserves snapshot pagination for the legacy HTTP catalog", async () => {

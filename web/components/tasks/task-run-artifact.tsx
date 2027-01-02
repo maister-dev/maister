@@ -1,8 +1,16 @@
 import type { ReactElement } from "react";
 import type { PrStateChipLabels } from "@/components/pr-state-chip";
+import type { ReportDeliveryState } from "@/lib/queries/report-delivery";
 import type { TaskRunArtifact } from "@/lib/queries/task-detail";
 
 import { PrStateChip } from "@/components/pr-state-chip";
+
+export type TaskRunArtifactLabels = {
+  report: Record<ReportDeliveryState, string>;
+  notDelivered: string;
+  merged: string;
+  pr: PrStateChipLabels;
+};
 
 // D10: what a Run actually delivered, never the configured strategy.
 export function TaskRunArtifactView({
@@ -10,9 +18,11 @@ export function TaskRunArtifactView({
   labels,
 }: {
   artifact: TaskRunArtifact;
-  labels: { notDelivered: string; merged: string; pr: PrStateChipLabels };
+  labels: TaskRunArtifactLabels;
 }): ReactElement {
   switch (artifact.kind) {
+    case "report":
+      return <span data-testid="task-run-report-delivery">{labels.report[artifact.state]}</span>;
     case "pr":
       return (
         <span className="inline-flex items-center gap-1.5">

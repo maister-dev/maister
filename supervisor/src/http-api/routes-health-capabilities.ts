@@ -5,8 +5,10 @@ import {
   CAPABILITY_PROFILE_HEADER,
   EXECUTION_HOST_CAPABILITY_VARY,
   EXECUTION_HOST_KEY_HEADER,
+  CONVERSATION_WORKSPACE_HEADER,
   EXECUTION_ISOLATION_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
+  WORKSPACE_BRANCH_UPDATE_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
   WORKSPACE_OUTPUT_VERIFICATION_HEADER,
 } from "../../../runtime/execution-host-address";
@@ -136,8 +138,13 @@ export function registerHealthCapabilitiesRoutes(ctx: HttpApiContext): void {
       Boolean(opts.companyWorkspaceEnabled) ||
       process.env.MAISTER_COMPANY_WORKSPACE_ENABLED === "1" ||
       hostState.countActiveCompanyBindings() > 0;
+    const addressed = req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey;
+    // Empty-directory lifecycle stays available for disposal after withdrawal.
+    // Launch authority still requires current, independently verified isolation.
+    const conversationWorkspace =
+      addressed && profileV2 && req.headers[CONVERSATION_WORKSPACE_HEADER] === "1";
     const canPrepare =
-      req.headers[EXECUTION_HOST_KEY_HEADER] === hostState.hostKey &&
+      addressed &&
       (workspaceSources.size > 0 ||
         Boolean(process.env.MAISTER_WORKSPACE_DIRECTORIES) ||
         companyWorkspaceEnabled);
@@ -145,6 +152,7 @@ export function registerHealthCapabilitiesRoutes(ctx: HttpApiContext): void {
     reply.status(200).send({
       ...capabilities,
       ...(isolation ? { isolation } : {}),
+      ...(conversationWorkspace ? { conversationWorkspace: 1 } : {}),
       ...(profileV2 && req.headers[WORKSPACE_OUTPUT_VERIFICATION_HEADER] === "1"
         ? { workspaceOutputVerification: 1 }
         : {}),
@@ -154,6 +162,9 @@ export function registerHealthCapabilitiesRoutes(ctx: HttpApiContext): void {
             workspaceSyncResolver: 1,
             ...(profileV2 && req.headers[WORKSPACE_GIT_RECOVERY_HEADER] === "1"
               ? { workspaceGitRecovery: 1 }
+              : {}),
+            ...(profileV2 && req.headers[WORKSPACE_BRANCH_UPDATE_HEADER] === "1"
+              ? { workspaceBranchUpdate: 1 }
               : {}),
             ...(profileV2 && req.headers[OPERATIONAL_WORKSPACE_HEADER] === "1"
               ? {

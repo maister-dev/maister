@@ -1,9 +1,13 @@
 import "server-only";
 
+import type { AgentRouteWhenSource } from "@/lib/agents/definition";
 import type { FlowYamlV1 } from "@/lib/config.schema";
+import type { Db } from "@/lib/execution-host/db";
+import type { AgentTaskParticipation } from "@/lib/tasks/execution-witness-types";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { asc, eq, sql } from "drizzle-orm";
+import pino from "pino";
 
 import { declaredFlowRunnerUnavailable } from "@/lib/acp-runners/declared-flow-runner";
 import { hasReadyPlatformRunner } from "@/lib/acp-runners/ready-runner";
@@ -13,8 +17,15 @@ import { readProjectFlowSetupOwner } from "@/lib/execution-host/project-setup-ow
 import { distinctFlowRef } from "@/lib/flows/package-flow-ref";
 import { readProjectCapabilityRefs } from "@/lib/flows/project-capability-refs";
 import { isProjectFlowLaunchable } from "@/lib/flows/project-flow-launchability";
+import { evaluateProjectAttachmentsTaskEligibility } from "@/lib/tasks/execution-target";
+import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
 
-const { flowRevisions, flows, packageInstalls, platformAcpRunners } = schema;
+const { flowRevisions, flows, packageInstalls, platformAcpRunners, projects } =
+  schema;
+const log = pino({
+  name: "queries-project-catalog",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 function db(): NodePgDatabase<typeof schema> {
   return getDb();
@@ -41,6 +52,166 @@ export interface ExtRunnerSummary {
   model: string;
   capabilityAgent: string;
   readinessStatus: "Unknown" | "Ready" | "NotReady";
+}
+
+// ADR-255 (DTA-02, DAR-01): one opted-in, eligible project agent attachment
+// projected from the shared `tasks/execution-target.ts` eligibility evaluator.
+export interface AssignableAgentSummary {
+  attachmentId: string;
+  agentId: string;
+  name: string;
+  description: string;
+  packageName: string;
+  packageVersionLabel: string | null;
+  routeWhen: string | null;
+  routeWhenSource: AgentRouteWhenSource;
+  linkRevision: number;
+  taskParticipation: AgentTaskParticipation;
+  runnerId: string | null;
+}
+
+// ADR-255 (DAR-02): safe launchable Flow summary in the scoped task-targets
+// discovery directory. Exposes only routing hints — no raw manifests or drafts.
+export interface ExtTaskTargetFlowSummary {
+  id: string;
+  ref: string;
+  label: string;
+  summary: string | null;
+  routeWhen: string | null;
+  labels: string[];
+}
+
+// ADR-255 (DAR-02): safe eligible project agent attachment summary in the
+// scoped task-targets discovery directory. Deliberately omits runnerId,
+// runnerOverrideId, private prompts, tool/MCP config, and credentials.
+export interface ExtTaskTargetAgentSummary {
+  attachmentId: string;
+  agentId: string;
+  label: string;
+  description: string;
+  routeWhen: string | null;
+  routeWhenSource: AgentRouteWhenSource;
+  taskParticipation: Exclude<AgentTaskParticipation, "off">;
+  linkRevision: number;
+}
+
+export interface ProjectTaskTargetsCatalog {
+  flows: ExtTaskTargetFlowSummary[];
+  agents: ExtTaskTargetAgentSummary[];
+}
+
+/**
+ * ADR-255 (DTA-02): eligible project agent attachments for direct task
+ * assignment. Uses the same shared evaluator as settings review, task writes,
+ * preview, and launch admission.
+ */
+export async function listAssignableAgentSummaries(
+  projectId: string,
+  client: NodePgDatabase<typeof schema> | Db = db(),
+): Promise<AssignableAgentSummary[]> {
+  const eligibility = await evaluateProjectAttachmentsTaskEligibility(
+    projectId,
+    client as Db,
+    { requireOptIn: true },
+  );
+
+  return [...eligibility.values()]
+    .filter((entry) => entry.eligible)
+    .sort(
+      (a, b) =>
+        a.name.localeCompare(b.name) ||
+        a.agentId.localeCompare(b.agentId) ||
+        a.linkId.localeCompare(b.linkId),
+    )
+    .map((entry) => ({
+      attachmentId: entry.linkId,
+      agentId: entry.agentId,
+      name: entry.name,
+      description: entry.description,
+      packageName: entry.packageName,
+      packageVersionLabel: entry.packageVersionLabel,
+      routeWhen: entry.routeWhen,
+      routeWhenSource: entry.routeWhenSource,
+      linkRevision: entry.linkRevision,
+      taskParticipation: entry.taskParticipation,
+      runnerId: entry.runnerId,
+    }));
+}
+
+/**
+ * ADR-255 (DAR-02): bounded authorized directory of launchable Flows and
+ * eligible project agent attachments for task qualification and routing.
+ * Discloses only safe ID, label, guidance, permitted participation, and
+ * revision — never drafts, private prompts, tool config, credentials, or
+ * arbitrary runner choices.
+ */
+export async function listProjectTaskTargets(
+  projectId: string,
+  client: NodePgDatabase<typeof schema> | Db = db(),
+): Promise<ProjectTaskTargetsCatalog> {
+  const [launchableFlows, eligibleAgents, projectRows] = await Promise.all([
+    listLaunchableFlowSummaries(
+      projectId,
+      client as NodePgDatabase<typeof schema>,
+    ),
+    listAssignableAgentSummaries(projectId, client),
+    (client as NodePgDatabase<typeof schema>)
+      .select({ taskQueueSettings: projects.taskQueueSettings })
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .limit(1),
+  ]);
+  const allowAgentAutoLaunch = resolveAllowAgentAutoLaunch({
+    taskQueueSettings: projectRows[0]?.taskQueueSettings ?? null,
+  });
+
+  const projectedFlows: ExtTaskTargetFlowSummary[] = launchableFlows.map(
+    (flow) => ({
+      id: flow.id,
+      ref: flow.ref,
+      label: flow.metadata?.title ?? flow.ref,
+      summary: flow.metadata?.summary ?? null,
+      routeWhen: flow.metadata?.route_when ?? null,
+      labels: flow.metadata?.labels ?? [],
+    }),
+  );
+
+  // ADR-255 (P5/DAR-06): project denial reduces automatic participation to manual.
+  const projectedAgents: ExtTaskTargetAgentSummary[] = eligibleAgents
+    .filter(
+      (
+        entry,
+      ): entry is AssignableAgentSummary & {
+        taskParticipation: Exclude<AgentTaskParticipation, "off">;
+      } => entry.taskParticipation !== "off",
+    )
+    .map((entry) => ({
+      attachmentId: entry.attachmentId,
+      agentId: entry.agentId,
+      label: entry.name,
+      description: entry.description,
+      routeWhen: entry.routeWhen,
+      routeWhenSource: entry.routeWhenSource,
+      taskParticipation:
+        entry.taskParticipation === "automatic" && allowAgentAutoLaunch
+          ? "automatic"
+          : "manual",
+      linkRevision: entry.linkRevision,
+    }));
+
+  log.debug(
+    {
+      projectId,
+      flowCount: projectedFlows.length,
+      agentCount: projectedAgents.length,
+    },
+    "project task execution targets projected",
+  );
+
+  return {
+    flows: projectedFlows,
+    agents: projectedAgents,
+  };
 }
 
 function flowMetadataProjection(

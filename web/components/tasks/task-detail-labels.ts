@@ -16,21 +16,20 @@ import type { loadTaskDetailPageData } from "@/lib/queries/task-detail-page";
 
 import { getLocale, getTranslations } from "next-intl/server";
 
+import {
+  buildDeliveryStrategyLabels,
+  deliveryStrategyMessageKey,
+} from "@/components/runs/delivery-strategy-label";
+import { buildTaskReturnActionLabels } from "@/components/tasks/task-return-labels";
+import { ASSIGNED_QUESTION_BLOCKER_REASONS } from "@/lib/hitl-assigned-question-view";
 import { formatTokenCount } from "@/lib/runs/cost-summary-facts";
 import { expandExecutionPolicy } from "@/lib/runs/execution-policy";
 
 type TaskDetail = Pick<TaskDetailData, "totals" | "completionRefusal"> & {
-  task: Pick<TaskDetailData["task"], "status" | "source" | "triageConfidence">;
+  task: Pick<TaskDetailData["task"], "status" | "source" | "triageConfidence"> &
+    Partial<Pick<TaskDetailData["task"], "assignedAgent" | "flowId" | "flowRef" | "assignedAgentLinkId">>;
 };
 type TaskLaunchConfig = Awaited<ReturnType<typeof resolveTaskLaunchConfig>>;
-
-const DELIVERY_STRATEGY_LABEL: Record<string, string> = {
-  merge: "strategyMerge",
-  rebase_merge: "strategyRebaseMerge",
-  pull_request: "strategyPullRequest",
-  ai_rebase_merge: "strategyAiRebaseMerge",
-  publish_branch: "strategyPublishBranch",
-};
 
 const EXECUTION_PRESET_LABEL: Record<ExecutionPreset, string> = {
   supervised: "execPresetSupervised",
@@ -181,10 +180,16 @@ export async function buildTaskDetailTranslations({
       delivery_completion_not_applied: t("event.deliveryCompletionNotApplied"),
       backlog_admitted: t("event.backlogAdmitted"),
       source_detached: t("event.sourceDetached"),
+      execution_target_changed: t("event.executionTargetChanged"),
     } satisfies Record<TaskActivityEventKind, string>,
   };
 
   const artifactLabels = {
+    report: {
+      report: tRun("reportDelivery.report"),
+      review: tRun("reportDelivery.review"),
+      accepted: tRun("reportDelivery.accepted"),
+    },
     notDelivered: t("notDelivered"),
     merged: t("mergedLocally"),
     pr: {
@@ -196,15 +201,23 @@ export async function buildTaskDetailTranslations({
     },
   };
 
-  const launchExecutionPolicy = launchConfig
+  const showGitDelivery = !launchConfig?.assignedAgent ||
+    (launchConfig.assignedAgent.eligible && launchConfig.assignedAgent.workspace === "worktree");
+  const launchExecutionPolicy = launchConfig && (!launchConfig.assignedAgent || launchConfig.assignedAgent.eligible)
     ? expandExecutionPolicy(launchConfig.executionPolicy)
     : null;
   const launchConfigItems: TaskLaunchConfigItem[] = launchConfig
     ? [
         {
-          label: t("lcFlow"),
-          value: launchConfig.flow?.refId ?? "—",
-          help: t("lcHelpFlow"),
+          label: launchConfig.assignedAgent
+            ? tBoard("executionTarget")
+            : t("lcFlow"),
+          value: launchConfig.assignedAgent
+            ? `${tBoard("agentTarget")} · ${launchConfig.assignedAgent.name}`
+            : (launchConfig.flow?.refId ?? "—"),
+          help: launchConfig.assignedAgent
+            ? tBoard("editTargetExclusiveHint")
+            : t("lcHelpFlow"),
         },
         {
           label: t("lcRunner"),
@@ -215,19 +228,22 @@ export async function buildTaskDetailTranslations({
         },
         {
           label: t("lcBaseBranch"),
-          value: launchConfig.baseBranch,
+          value: launchConfig.assignedAgent?.workspace === "none" || launchConfig.assignedAgent?.eligible === false
+            ? "—" : launchConfig.baseBranch,
           help: t("lcHelpBaseBranch"),
         },
         {
           label: t("lcTargetBranch"),
-          value: launchConfig.targetBranch,
+          value: showGitDelivery ? launchConfig.targetBranch : "—",
           help: t("lcHelpTargetBranch"),
         },
         {
           label: t("lcDeliveryStrategy"),
-          value: tLaunch(
-            DELIVERY_STRATEGY_LABEL[launchConfig.deliveryPolicy.strategy],
-          ),
+          value: showGitDelivery
+            ? tLaunch(
+                deliveryStrategyMessageKey(launchConfig.deliveryPolicy.strategy),
+              )
+            : "—",
           help: t("lcHelpDeliveryStrategy"),
         },
         {
@@ -255,11 +271,13 @@ export async function buildTaskDetailTranslations({
         },
         {
           label: t("lcPromotionTrigger"),
-          value: launchExecutionPolicy
-            ? tLaunch(
-                EXECUTION_PROMOTION_LABEL[launchExecutionPolicy.promotion],
-              )
-            : "—",
+          value: !showGitDelivery
+            ? "—"
+            : launchConfig.assignedAgent
+              ? tLaunch(launchConfig.deliveryPolicy.trigger === "auto_on_ready" ? "triggerAutoOnReady" : "triggerManual")
+              : launchExecutionPolicy
+                ? tLaunch(EXECUTION_PROMOTION_LABEL[launchExecutionPolicy.promotion])
+                : "—",
           help: t("lcHelpPromotionTrigger"),
         },
       ]
@@ -267,7 +285,7 @@ export async function buildTaskDetailTranslations({
 
   const headerActionLabels: TaskHeaderActionsLabels = {
     runAgainUnavailable: t("runAgainUnavailable"),
-    launchFirst: t("launchFirst"),
+    launchFirst: detail.task.assignedAgentLinkId ? tBoard("launchFirst") : t("launchFirst"),
     launchBlocked: t("launchBlocked"),
     openRun: t("action.openRun"),
     respond: t("action.respond"),
@@ -276,6 +294,8 @@ export async function buildTaskDetailTranslations({
     completeTask: t("completeTask"),
     completingTask: t("completingTask"),
     completeTaskFailed: t("completeTaskFailed"),
+    acceptResult: t("acceptResult"),
+    acceptingResult: t("acceptingResult"),
     runAgain: t("runAgain"),
     startNewAttempt: t("startNewAttempt"),
     startNewAttemptHint: t("startNewAttemptHint"),
@@ -291,6 +311,10 @@ export async function buildTaskDetailTranslations({
     editErrorGeneric: tBoard("editErrorGeneric"),
     runAgent: t("runAgent"),
     sendToTriage: t("sendToTriage"),
+    allowTriageReassignment: t("allowTriageReassignment"),
+    allowTriageReassignmentHint: t("allowTriageReassignmentHint", {
+      target: detail.task.assignedAgent?.name ?? detail.task.flowRef ?? (detail.task.flowId ? tLaunch("flow") : "—"),
+    }),
     agentActionBusy: t("agentActionBusy"),
     agentPickerLabel: t("agentPickerLabel"),
     agentActionFailed: t("agentActionFailed"),
@@ -315,7 +339,10 @@ export async function buildTaskDetailTranslations({
     }),
     empty: t("runsEmpty"),
     attempt: t("runsAttempt"),
-    flow: t("runsFlow"),
+    legacyAttempt: t("runsLegacyAttempt"),
+    agent: t("runsAgent"),
+    flow: tBoard("executionTarget"),
+    agentTarget: tBoard("agentTarget"),
     runnerModel: t("runsRunnerModel"),
     status: t("runsStatus"),
     delivery: t("runsDelivery"),
@@ -327,7 +354,8 @@ export async function buildTaskDetailTranslations({
     links: t("runsLinks"),
     open: t("runsOpen"),
     resolvingBadge: t("resolvingBadge"),
-    strategyPublishBranch: tLaunch("strategyPublishBranch"),
+    returnedFrom: t("returnedFrom"),
+    strategies: buildDeliveryStrategyLabels((key) => tLaunch(key)),
     durationUnits: {
       h: tTiming("units.h"),
       min: tTiming("units.min"),
@@ -430,10 +458,35 @@ export async function buildTaskDetailTranslations({
     artifactLabels,
     resultCard: {
       title: t("resultTitle"),
+      recordedExecutor: t("recordedExecutor"),
+      currentAssignee: t("currentAssignee"),
       resolvingRun: t("resolvingRun"),
       resolvingUnknown: t("resolvingUnknown"),
       openChanges: t("openChanges"),
+      openRun: t("action.openRun"),
+      reportTitle: t("reportReviewTitle"),
+      reportAcceptedBadge: t("reportAcceptedBadge"),
+      reportPendingAcceptance: t("reportPendingAcceptance"),
+      reportEvidenceRestricted: t("reportEvidenceRestricted"),
+      reportOutcomeIncomplete: t("reportOutcomeIncomplete"),
+      reportRevision: t("reportRevision"),
+      evidenceArtifactsLabel: t("evidenceArtifactsLabel"),
+      verificationChecksLabel: t("verificationChecksLabel"),
+      verificationStatus: {
+        passed: t("verificationStatus.passed"),
+        failed: t("verificationStatus.failed"),
+        skipped: t("verificationStatus.skipped"),
+        not_run: t("verificationStatus.not_run"),
+      },
+      verificationSources: {
+        observed: t("verificationObserved"),
+        reported: t("verificationReported"),
+      },
+      acceptResult: t("acceptResult"),
+      acceptingResult: t("acceptingResult"),
+      acceptFailed: t("completeTaskFailed"),
     },
+    returnAction: await buildTaskReturnActionLabels(),
     completionRefused: detail.completionRefusal
       ? t("completionRefused", {
           reason: t(`refusalReason.${detail.completionRefusal.reason}`),
@@ -441,6 +494,26 @@ export async function buildTaskDetailTranslations({
       : null,
     statementShowFull: t("statementShowFull"),
     clarificationHistory: {
+      openRun: t("action.openRun"),
+      openSuccessorRun: t("openSuccessorRun"),
+      reasonLabels: Object.fromEntries(
+        ASSIGNED_QUESTION_BLOCKER_REASONS.map((reason) => [
+          reason, tRun(`assignedQuestion.blockers.${reason}`),
+        ]),
+      ),
+      dispositionLabels: {
+        resume: tRun("assignedQuestion.dispositions.resume.label"),
+        new_attempt: tRun("assignedQuestion.dispositions.new_attempt.label"),
+        record_only: tRun("assignedQuestion.dispositions.record_only.label"),
+      },
+      outcomeLabels: {
+        pending: t("continuationOutcome.pending"),
+        queued: t("continuationOutcome.queued"),
+        continued: t("continuationOutcome.continued"),
+        refused: t("continuationOutcome.refused"),
+        skipped: t("continuationOutcome.skipped"),
+        terminal: t("continuationOutcome.terminal"),
+      },
       answer: t("clarificationAnswer"),
       awaiting: t("awaitingClarification"),
       question: t("clarificationQuestion"),

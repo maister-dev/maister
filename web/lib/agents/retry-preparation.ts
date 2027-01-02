@@ -24,7 +24,7 @@ import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { launchSourceHostIds } from "@/lib/tasks/launch-source-authority";
 import { prepareProjectSpecialistReplacement } from "./project-specialist-retry";
 import { buildOperationalContract } from "./launch-contract";
-import { retainedProjectAgentProfile } from "./project-instance-profile";
+import { assertRetainedAgentSkillPins, retainedProjectAgentProfile } from "./project-instance-profile";
 
 import {
   executionHostProjectGrants,
@@ -34,7 +34,8 @@ import {
   tasks,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { assertRetryAuthority, retryRefusal, retryStrategySafetyReason, deliveryRetryEvidence, qualificationTaskRetryReason, assertQualificationRetryAuthority } from "@/lib/agents/retry-guards";
+import { assertRetryAuthority, retryRefusal, retryStrategySafetyReason, deliveryRetryEvidence, qualificationTaskRetryReason, assertQualificationRetryAuthority, retryGrantsCurrent } from "@/lib/agents/retry-guards";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { retryDigest } from "@/lib/agents/retry-digest";
 export {
   assertRetryAuthority,
@@ -119,7 +120,7 @@ export async function prepareAgentRetry(
   now: Date = new Date(),
   excludeIntentId?: string,
 ): Promise<RetryPreparation> {
-  const [source] = await db.select().from(runs).where(eq(runs.id, runId));
+  const [source] = await db.select().from(runs).where(sharedRunById(runId));
 
   if (!source)
     throw new MaisterError(
@@ -183,7 +184,7 @@ export async function prepareAgentRetry(
             const [current] = await tx
               .select()
               .from(runs)
-              .where(eq(runs.id, source.id))
+              .where(sharedRunById(source.id))
               .for("share");
 
             if (!current) throw retryRefusal("retry_source_unavailable");
@@ -213,6 +214,22 @@ export async function prepareAgentRetry(
     reason = "retry_context_changed";
 
   if (context.effective.parsed.flow) reason = "retry_source_unsupported";
+  if (!reason && !(await retryGrantsCurrent(db, context.link, source.projectAgentProfile)))
+    reason = "retry_context_changed";
+  // Validate package bytes before preparation, outside the source and allocation locks.
+  if (!reason && source.projectAgentProfile?.selectedSkillPins?.length) {
+    try {
+      await assertRetainedAgentSkillPins(db, source.projectAgentProfile);
+    } catch (error) {
+      if (!(error instanceof MaisterError) || !["CONFIG", "PRECONDITION"].includes(error.code))
+        throw error;
+      log.warn(
+        { runId, projectId: source.projectId, reason: error.details?.reason },
+        "Agent retry refused because the selected skills changed",
+      );
+      reason = "retry_context_changed";
+    }
+  }
   const evidence =
     reason || replacement || strategy === "fresh_qualification"
       ? {}
@@ -300,6 +317,7 @@ export async function prepareAgentRetry(
         })
       : null;
   let candidateHostIds: readonly string[] = [];
+  const requiresRepositorySource = previewWorkspace !== "none" || strategy === "fresh_qualification";
   if (placement) {
     if (
       source.agentKind === "operational" &&
@@ -324,6 +342,7 @@ export async function prepareAgentRetry(
         db,
         source.projectId,
         placement,
+        { requiresRepositorySource },
       );
     }
   }
@@ -334,6 +353,7 @@ export async function prepareAgentRetry(
         candidateHostIds,
         catalog.map((runner) => runner.id),
         placement,
+        { requiresRepositorySource },
       )
     : (source.agentKind === "code_delivery" ||
         source.agentKind === "operational") &&

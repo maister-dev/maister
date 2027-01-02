@@ -1,6 +1,9 @@
 "use client";
 
-import type { ProjectFlow } from "@/lib/queries/project";
+import type {
+  ProjectFlow,
+  ProjectTaskAgentOption,
+} from "@/lib/queries/project";
 import type { ReactElement } from "react";
 
 import { PlusIcon } from "@heroicons/react/24/outline";
@@ -11,7 +14,7 @@ import { useState, useTransition } from "react";
 
 import { Button } from "@/components/ui/button";
 import { ModalSurface } from "@/components/ui/modal";
-import { SelectField } from "@/components/ui/select-field";
+import { TaskExecutionTargetField } from "@/components/board/task-execution-target-field";
 import { TextareaField, TextField } from "@/components/ui/text-field";
 import { readApiError } from "@/lib/api-error";
 
@@ -33,6 +36,7 @@ export interface NewTaskModalLabels {
 export interface NewTaskModalProps {
   slug: string;
   flows: ProjectFlow[];
+  taskAgents?: ProjectTaskAgentOption[];
   labels: NewTaskModalLabels;
   packagesHref: string;
 }
@@ -40,6 +44,7 @@ export interface NewTaskModalProps {
 export function NewTaskModal({
   slug,
   flows,
+  taskAgents = [],
   labels,
   packagesHref,
 }: NewTaskModalProps): ReactElement {
@@ -55,12 +60,15 @@ export function NewTaskModal({
   // M34: flow is optional — "" creates a simple-intent task that the triager
   // (or a human via the card popover) configures later.
   const [flowId, setFlowId] = useState("");
+  const [agentLinkId, setAgentLinkId] = useState("");
   const launchableFlows = flows.filter((flow) => flow.launchable === true);
+  const eligibleTaskAgents = taskAgents.filter((agent) => agent.eligible);
 
   function reset(): void {
     setTitle("");
     setPrompt("");
     setFlowId("");
+    setAgentLinkId("");
     setError(null);
   }
 
@@ -69,13 +77,17 @@ export function NewTaskModal({
     setError(null);
 
     try {
-      const res = await fetch(`/api/projects/${slug}/tasks`, {
+      const res = await fetch(`/api/projects/${encodeURIComponent(slug)}/tasks`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({
           title,
           prompt,
-          ...(flowId === "" ? {} : { flowId }),
+          ...(agentLinkId !== ""
+            ? { executionTarget: { kind: "agent", attachmentId: agentLinkId } }
+            : flowId !== ""
+              ? { flowId }
+              : {}),
         }),
       });
 
@@ -156,21 +168,27 @@ export function NewTaskModal({
           value={prompt}
           onChange={setPrompt}
         />
-        <SelectField
+        <TaskExecutionTargetField
+          agentLinkId={agentLinkId}
+          agents={eligibleTaskAgents.map((agent) => ({
+            value: agent.linkId,
+            label: agent.name + " (" + agent.packageName + ")",
+          }))}
           disabled={busy}
-          label={labels.flowLabel}
-          options={[
-            { value: "", label: labels.flowNone },
-            ...launchableFlows.map((flow) => ({
-              value: flow.id,
-              label: flow.ref,
-            })),
-          ]}
-          value={flowId}
-          onChange={setFlowId}
+          flowId={flowId}
+          flowLabel={labels.flowLabel}
+          flowNone={labels.flowNone}
+          flows={launchableFlows.map((flow) => ({
+            value: flow.id,
+            label: flow.ref,
+          }))}
+          onChange={(flow, agent) => {
+            setFlowId(flow);
+            setAgentLinkId(agent);
+          }}
         />
-        {launchableFlows.length === 0 ? (
-          <p className="m-0 rounded-lg border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber">
+        {launchableFlows.length === 0 && eligibleTaskAgents.length === 0 ? (
+          <p className="m-0 rounded-lg border border-attention/40 bg-attention-soft px-3 py-2 text-[12px] text-attention">
             {labels.noEnabledFlow}{" "}
             <Link
               className="font-semibold underline underline-offset-2"
@@ -182,7 +200,7 @@ export function NewTaskModal({
         ) : null}
         {error ? (
           <div
-            className="rounded-lg border border-amber-line bg-amber-soft px-3 py-2 font-mono text-[11px] font-semibold text-amber"
+            className="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 font-mono text-[11px] font-semibold text-danger"
             role="alert"
           >
             {error}

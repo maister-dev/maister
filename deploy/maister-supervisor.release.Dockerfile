@@ -29,7 +29,7 @@ JS
 RUN mkdir /installed  && tar -xzf "${ARCHIVE}" -C /installed  && node --input-type=module -e 'import {readFileSync} from "node:fs"; const manifest = JSON.parse(readFileSync("/installed/supervisor/release-manifest.json", "utf8")); if (manifest.target !== `${process.platform}-${process.arch}`) throw new Error("Supervisor archive does not match the image platform");'
 
 FROM node:${NODE_VERSION} AS supervisor-release
-RUN apt-get update  && apt-get install -y --no-install-recommends ca-certificates git openssh-client procps tini  && rm -rf /var/lib/apt/lists/*  && mkdir -p /var/lib/maister  && chown node:node /var/lib/maister \
+RUN apt-get update  && apt-get install -y --no-install-recommends bubblewrap ca-certificates git openssh-client procps python3 tini  && rm -rf /var/lib/apt/lists/*  && mkdir -p /var/lib/maister  && chown node:node /var/lib/maister \
     && groupadd --gid 1001 maister-workload \
     && useradd --uid 1001 --gid 1001 --no-create-home --home-dir /var/lib/maister-workload --shell /usr/sbin/nologin maister-workload \
     && install -d -m 0700 -o node -g node /var/lib/maister-connector \
@@ -37,7 +37,7 @@ RUN apt-get update  && apt-get install -y --no-install-recommends ca-certificate
     && install -d -m 0700 -o maister-workload -g maister-workload /var/lib/maister-workload/operational-integrity \
     && install -d -m 0755 /run/maister-supervisor
 COPY --from=verified-release /installed/ /opt/maister/
-ENV NODE_ENV=production MAISTER_RUNTIME_ROOT=/var/lib/maister
+ENV NODE_ENV=production MAISTER_RUNTIME_ROOT=/var/lib/maister PATH="/opt/maister/supervisor/node_modules/.bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 WORKDIR /opt/maister/supervisor
 USER node
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/node", "/opt/maister/supervisor/dist/main.js"]

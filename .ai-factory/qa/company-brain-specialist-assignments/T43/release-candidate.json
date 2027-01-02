@@ -144,8 +144,8 @@
     {
       "path": "docs/system-analytics/specialist-assignments.md",
       "qualifiedSha256": "e05f1920b4660670329fa5c2edc7958ba83fbcaf7a92e22097d2e50fa9494ce8",
-      "currentSha256": "529e2191cf41fcffde61593043e829d0cfe9e9a81fb1b1f38b54a7c1b2cbcb64",
-      "reason": "Review fix: readable keysets and results, exact decision availability, durable cancellation intent and explicit native recovery routing. Historical qualification receipts retain their original source."
+      "currentSha256": "8533f4fb43611ea919b2e7eadfaa4e8079e49c6927be2209a31d41d1f1e3d933",
+      "reason": "Readable keysets and results, exact decision availability, durable cancellation intent and explicit native recovery routing. IT-AWH-05 separately checks historical specialist input and source versus carrier visibility in project agent Work. Historical qualification receipts retain their original source."
     },
     {
       "path": "docs/system-analytics/company-brain-specialists-qualification.md",

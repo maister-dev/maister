@@ -18,6 +18,15 @@ conflict resolver and reopen ([`branch-sync.md`](branch-sync.md)), archive/drop
 semantics ([`workbench-lifecycle.md`](workbench-lifecycle.md)), or graph
 re-entry ([`run-continuation.md`](run-continuation.md)).
 
+For direct-agent delivery ([ADR-255](../decisions/adr-255.md) P7, Implemented),
+layered delivery defaults and mandatory project restrictions
+(`projects.delivery_policy_restrictions` + `agent_project_links.delivery_policy_override`,
+migration `0563`) govern strategy/push/trigger/target precedence while keeping
+direct-agent auto-merge disabled, reauthorizing automated branch/PR publication
+at effect time against live `promoteRun` grants, active `promotion_hold`, and
+concurrent `switch_to_manual`, and separating `non_code_report` runs so they
+never fabricate worktrees or Git publications.
+
 ## Domain entities
 
 - **Git state** — the lazy read model of one worktree, served only by
@@ -221,11 +230,20 @@ sequenceDiagram
     participant PA as PrAdapter
     participant DB as workspaces / runs
     participant Scan as pr_state_scan
-    Op->>PR: {title, body, draft, targetBranch}
+    Op->>PR: {title, body, closingReference, draft, targetBranch}
     PR->>PR: policy(openPr), clean tree, published on origin, published head = local HEAD
-    PR->>DB: claim lifecycle slot (prOpen) — every refusal lands before it
+    PR->>DB: check current pull_request and target policy, claim lifecycle slot (prOpen)
+    PR->>DB: recheck project restrictions and promoteRun grant
+    opt publication has a recorded source
+        PR->>DB: verify recorded repository, branch and commit under the claim
+        PR->>PA: pin provider repository and expected HEAD
+    end
     PR->>PA: createOrUpdatePr(public -> target, draft)
     PA-->>PR: {url, number, reused} (existing open PR returned untouched)
+    opt publication has a recorded source
+        PR->>PA: confirm a new PR by exact repository, head and base
+        PR->>DB: recheck origin, local and remote heads, publication, grant and claim
+    end
     PR->>DB: pr_url, pr_number, pr_state=open, target_branch + release, one UPDATE (runs.status unchanged)
     Scan->>DB: pr_state open | merged | closed, pr_has_conflicts
     Op->>Fin: {reviewedTargetCommit?, allowTargetDrift?}
@@ -271,11 +289,21 @@ sequenceDiagram
 | `GET /api/runs/{runId}/git-state` | Read model for the panel | `recoverRun` (member) | none |
 | `POST /api/runs/{runId}/snapshot-commit` | Commit dirty work (existing) | `promoteRun` | `{commitMessage}` |
 | `POST /api/runs/{runId}/discard-changes` | Rescue ref, then reset + clean (op `discardChanges`) | `promoteRun` | `{}` |
-| `POST /api/runs/{runId}/export-branch` | Publish (existing route, extended) | `promoteRun` | `{remote?, branchName?, force?, snapshotDirty?, commitMessage?}` |
+| `POST /api/runs/{runId}/export-branch` | Publish a branch | `promoteRun` | `{remote?, branchName?, publicationReview?, reviewedCreation?, force?, expectedHead?, snapshotDirty?, commitMessage?}` |
 | `POST /api/runs/{runId}/sync` | Update (existing route, extended) | `promoteRun` | `{onto?, strategy?, agent?, push?, runnerId?}` |
-| `POST /api/runs/{runId}/pr` | Open or find the provider PR | `promoteRun` | `{title?, body?, draft?, targetBranch?}` |
+| `POST /api/runs/{runId}/pr` | Open or find the provider PR | `promoteRun` | `{title?, body?, closingReference?, draft?, targetBranch?}` |
 | `POST /api/runs/{runId}/pr/finalize` | Finalize a PR-backed run to `Done` | `promoteRun` | `{reviewedTargetCommit?, allowTargetDrift?}` (`Review` only) |
 | `POST /api/runs/{runId}/reattach` | Re-create a removed worktree | `recoverRun` | `{}` |
+
+For a correction, snapshot dirty work separately. Confirm the public
+`branchName` and send the panel's `publicationReview` fingerprint for the
+clean candidate. For an interrupted creation, review the pending attempt
+and current commit before another push and send `reviewedCreation` with
+`attemptId` and `head`. A changed candidate or destination requires fresh
+review. [Interrupted publication](cross-run-branch-continuation.md#interrupted-publication)
+describes verification without another push. A force request must supply
+`expectedHead` equal to the full remote SHA the operator confirmed. Omit
+`expectedHead` for every other request.
 
 `runId` is the only trusted locator; branch, paths, remotes, target and PR
 identity are DB or git state. Strict JSON schemas reject unknown fields (400 on
@@ -289,15 +317,31 @@ is `CONFLICT`, the rest `PRECONDITION`), and an unknown run is 404 with
 
 - Open PR (and Promote) sends the operator's "Partial work — keep the task open"
   choice to `PATCH /api/runs/{runId}/delivery-policy` as `resolvesTask:false`
-  before the PR is created; once a PR is recorded or promotion is claiming/done,
+  before the PR is created. During the PR claim, after PR recording or while promotion is claiming/done,
   the route refuses `409 CONFLICT {reason:"delivery_already_started"}`.
-- The PR body prefill appends `Closes <scope_key>#<n>` when the task's binding is
+- The server suggests a separate `closingReference` of `Closes <scope_key>#<n>` when the task's binding is
   `github`, its `source_instance` equals the project's GitHub host, `external_key`
   is numeric, `scope_key` is a GitHub owner/repository pair and `resolvesTask`
-  is true. The body stays editable.
+  is true. Selecting Partial removes that suggestion while keeping authored
+  text. On submission, the server compares the suggested line with the current
+  task under the claim. Changed suggestions return `closing_reference_changed`.
+- Branch export and PR opening require a same-origin session. The main,
+  base and target branches cannot be public export destinations. A fresh
+  correction must use an unused name. Once promoted, a Run cannot replace
+  its delivery evidence with a different PR.
 - A panel PR merged on the provider **before** `pr/finalize` completes its task
   when finalize emits `run.done`; the earlier `run.pr_merged` skips silently
   because the Run is not yet `Done` (see [`tasks.md`](tasks.md#completion-after-a-confirmed-merge)).
+- If Review promotion verifies a merged PR still cached as closed, it
+  returns that PR to scanning. The scanner checks the promoted head and
+  integration target and delivers one merge event for the task even when
+  the provider has removed the source branch. Each provider reply is
+  conditional on the promotion state and attempt observed at the start of
+  the scan. A delayed read from a claim cannot undo its finalization.
+
+[Agent work history](project-agent-work-history.md) reads a publication
+generation only from matching continuation and promotion receipts.
+An old merge or the current provider head cannot stand in for that generation.
 
 ## Expectations
 
@@ -367,7 +411,8 @@ is `CONFLICT`, the rest `PRECONDITION`), and an unknown run is 404 with
   in `Review` (enforced by `syncRunTarget`'s workbench admission).
 - Open PR MUST be idempotent by `(published_branch, targetBranch)`, MUST refuse
   `PRECONDITION` when the tree is dirty, the branch is unpublished or published
-  elsewhere than `origin`, or the published head differs from the local HEAD,
+  elsewhere than `origin`, the published head differs from the local HEAD,
+  or current project restrictions forbid `pull_request` or its target,
   MUST NOT change `runs.status`, and MUST write `pr_url`, `pr_number`,
   `pr_state='open'` only after the provider answered (enforced by
   `openPullRequest`).
@@ -453,6 +498,14 @@ is `CONFLICT`, the rest `PRECONDITION`), and an unknown run is 404 with
 - Branch published to a remote other than `origin` → open PR refuses
   `MaisterError("PRECONDITION")` `published_remote_not_origin`; cross-repository
   PRs are out of scope.
+- Open PR, first promotion and correction promotion bind provider lookup and
+  creation to the verified publication repository, branch, head and base.
+  A different origin or provider repository refuses with
+  `repository_identity_mismatch` even at the same SHA. A change during
+  provider lookup or creation leaves the PR unattached. The scanner and
+  finalizers also require the provider response URL and PR number to identify
+  the recorded repository and PR. A missing identity or a redirect to a
+  different repository leaves the last known state intact.
 - An open PR for the same head/base already exists → it is returned untouched
   (`reused:true`); the request's title, body and draft are not applied. A
   different PR than the stored one clears the old PR's ADR-140 fields.
@@ -551,7 +604,8 @@ result. Source worktree paths are resolved only on the host.
   [ADR-148](../decisions.md#adr-148-run-workspace-lifecycle-cleanup-and-reconciliation),
   [ADR-160](../decisions.md#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip),
   [ADR-166](../decisions.md#adr-166-local-execution-host-contract--durable-host-identity-epoch-fenced-assignments-command-ledger-opaque-adopted-workspaces),
-  [ADR-228](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim).
+  [ADR-228](../decisions.md#adr-228-failed-and-crashed-flow-node-rework-claim),
+  [ADR-257](../decisions/adr-257.md) (Implemented — cross-run existing-branch continuation authority, manual-only confirmation, bypass prevention on independent export/sync/PR paths; see [`cross-run-branch-continuation.md`](cross-run-branch-continuation.md)).
 - API: [`../api/web.openapi.yaml`](../api/web.openapi.yaml) (routes
   `git-state`, `discard-changes`, `pr`, `pr/finalize`, `reattach`; extended
   `export-branch` and `sync`); webhook `run.promoted.source` in

@@ -58,6 +58,7 @@ import { verifyToken } from "@/lib/tokens/verify";
 import { reserveMediaPublication } from "@/lib/execution-host/media-publication-evidence";
 import { workspaceCaptureControl } from "@/lib/execution-host/workspace-capture-control";
 import {
+  agents,
   capabilityImports,
   projectDependencySetupReceipts,
   platformAcpRunners,
@@ -75,6 +76,7 @@ import {
   executionEventStreams,
   runs,
   tasks,
+  taskLaunchHostReservations,
   taskLaunchIntents,
   workspaces,
 } from "@/lib/db/schema";
@@ -110,12 +112,13 @@ import { advanceAddressedWorkspaceAdmission, dispatchQueuedWorkspaceCommand } fr
 import { WorkspaceMediaEvidenceSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { readAddressedWorkspaceChangePreview, readAddressedWorkspaceFileMedia, readAddressedWorkspaceRepositoryFiles, readAddressedWorkspaceChangeSummary, readAddressedWorkspaceReviewFingerprint, readAddressedWorkspaceStatus, reserveHostWorkspace } from "@/lib/execution-host/workspace-preparation";
 import { reserveWorkspaceWorkload } from "@/lib/execution-host/workspace-workloads";
-import { reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
+import { probeHostCapacityWaitReason, reserveRunHostCapacity } from "@/lib/execution-host/host-capacity";
 import { promoteNextPending, takeSchedulerLock, tryStartRun } from "@/lib/scheduler";
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import { acceptInteractiveTaskLaunch, taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
 import { claimTaskLaunchIntent } from "@/lib/tasks/launch-dispatch-claim";
 import { prepareTaskLaunchIntent,dispatchBoundTaskLaunchIntent, holdQueuedTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
+import { holdChangedTaskLaunches, lockTaskLaunchesForEdit } from "@/lib/tasks/launch-edit";
 import { acceptVersionedInteractiveTaskLaunch, taskLaunchV2Preview } from "@/lib/tasks/launch-v2";
 import { reconcilePendingTaskLaunchSources } from "@/lib/tasks/launch-v2-source";
 import { taskLaunchPolicyNeutralPreview } from "@/lib/tasks/launch-resolution";
@@ -263,7 +266,9 @@ it("IT-EDGE-HPL-04 retains one debit when workers die before and after assignmen
     expect(provisional).toEqual([{ host_id: hostId, state: "provisional", run_id: expect.any(String), assignment_id: null }]);
     const runId = provisional[0].run_id;
     expect(await listCommandsForRun(db, runId)).toEqual([]);
+    expect(await probeHostCapacityWaitReason(db, hostId)).toBe("launch_execution_host_capacity");
     await expireAdmissionLease(database, intentId);
+    expect(await probeHostCapacityWaitReason(db, hostId)).toBeNull();
 
     await db.update(executionHosts).set({ readiness: "unknown" }).where(eq(executionHosts.id, hostId));
     await promoteNextPending({ db, pool: "flow" });
@@ -271,9 +276,23 @@ it("IT-EDGE-HPL-04 retains one debit when workers die before and after assignmen
       state: "queued", reason: "launch_execution_host_unavailable",
       runId: null, preparationIdentity: pending.preparationIdentity,
     });
-    expect(await readDebit()).toEqual(provisional);
+    expect(await readDebit()).toEqual([{ ...provisional[0], state: "released" }]);
     expect(await listCommandsForRun(db, runId)).toEqual([]);
     await db.update(executionHosts).set({ readiness: "ready" }).where(eq(executionHosts.id, hostId));
+    const [peer] = await db.insert(tasks).values({
+      id: randomUUID(), projectId, number: 2, title: "Claim the released slot",
+      prompt: "Check the approved repository", flowId, runnerId,
+    }).returning();
+    const peerPreview = await taskLaunchV2Preview(db, peer.id, { flowId, placement });
+    const peerRequest = await acceptVersionedInteractiveTaskLaunch(db, await interactiveTaskLaunchPrincipal(), {
+      taskId: peer.id, flowId, placement, expectedTaskRevision: peerPreview.taskRevision, expectedSettingsToken: peerPreview.settingsToken,
+    }, randomUUID());
+    await reconcilePendingTaskLaunchSources(db);
+    const peerClaim = await claimTaskLaunchIntent(db, peerRequest.requestId);
+    expect(peerClaim?.identity).toMatchObject({ executionHostId: hostId });
+    expect(await probeHostCapacityWaitReason(db, hostId)).toBe("launch_execution_host_capacity");
+    await expireAdmissionLease(database, peerRequest.requestId);
+    await holdQueuedTaskLaunchIntent(db, peerRequest.requestId, new MaisterError("PRECONDITION", "Review required"));
     await vi.waitFor(async () => {
       const { rows: [row] } = await database.pool.query<{ due: boolean }>(
         "SELECT due_at<=clock_timestamp() AS due FROM task_launch_intents WHERE id=$1", [intentId],
@@ -281,6 +300,9 @@ it("IT-EDGE-HPL-04 retains one debit when workers die before and after assignmen
       expect(row.due).toBe(true);
     }, { timeout: 5_000 });
 
+    await killAdmissionWorker("provisional", intentId);
+    expect(await readDebit()).toEqual(provisional);
+    await expireAdmissionLease(database, intentId);
     await killAdmissionWorker("bound", intentId);
     expect(await readIntent()).toMatchObject({ state: "run_bound", runId, preparationIdentity: pending.preparationIdentity });
     const assignment = await getActiveAssignment(db, runId);
@@ -383,6 +405,95 @@ it("IT-HPL-03 advances an eligible request past 100 earlier busy pins", async ()
   );
 }, 180_000);
 
+it("reclaims the same transferred host slot after agent pool admission is deferred", async () => {
+  await withSelectedHostCase("stage_d_reclaim_bound", async ({ database, root, resources }) => {
+    const db = database.db;
+    const { projectId, userId, repo, flowId, runnerId } = await seedTaskLaunchFixture(database, root);
+    const supervisor = await startRealSupervisor({
+      env: { MAISTER_WORKSPACE_REPOSITORIES: JSON.stringify({ [projectId]: repo }) },
+      fixtureAdapters: ["codex"],
+    });
+
+    resources.defer(() => supervisor.kill());
+    resources.defer(closeDb);
+    resources.defer(stopRuntimeEventConsumers);
+    resources.defer(() => { session.userId = ""; });
+    session.userId = userId;
+    const { hostKey } = await identityOf(supervisor.url);
+
+    vi.stubEnv("DB_URL", database.databaseUrl);
+    vi.stubEnv("MAISTER_SUPERVISOR_URL", supervisor.url);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_KEY", hostKey);
+    vi.stubEnv("MAISTER_SELECTED_EXECUTION_HOST_MAX_CONCURRENT_RUNS", "1");
+    vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "3");
+    const registered = await ensureLocalExecutionDataPlane({ db });
+    if (registered.status !== "registered") throw new Error("The fixture supervisor refused registration");
+    const hostId = registered.host.id;
+    const actor = await interactiveTaskLaunchPrincipal();
+    const { agentId, installedPath } = await seedTaskAgentFlowFacadeFixture(database, {
+      projectId, flowId, root, triggers: ["manual"],
+    });
+    const source = join(installedPath, "maister-agents", "facade.md");
+    await writeFile(source, (await readFile(source, "utf8"))
+      .replace(/^flow:.*\n/mu, "").replace("workspace: worktree", "workspace: none"));
+    await db.update(agents).set({ workspace: "none" }).where(eq(agents.id, agentId));
+    const selection = { agentId, placement: { kind: "pinned", executionHostId: hostId } } as const;
+    const submit = async (number: number) => {
+      const [task] = await db.insert(tasks).values({
+        id: randomUUID(), projectId, number, title: "Agent pool wait", prompt: "Report", runnerId,
+      }).returning();
+      const preview = await taskLaunchV2Preview(db, task.id, selection);
+      const receipt = await acceptVersionedInteractiveTaskLaunch(db, actor, {
+        taskId: task.id, ...selection, expectedTaskRevision: preview.taskRevision,
+        expectedSettingsToken: preview.settingsToken,
+      }, randomUUID());
+
+      return receipt.requestId;
+    };
+    await seedRun(db, { projectId, runKind: "agent", agentWorkspace: "none", status: "Running" });
+    const owner = await submit(1);
+    const other = await submit(2);
+    await reconcilePendingTaskLaunchSources(db);
+    const bound = await prepareTaskLaunchIntent(db, owner);
+
+    expect(bound).toMatchObject({ state: "run_bound", snapshot: { workspace: "none" } });
+    if (!bound.runId) throw new Error("Expected a bound pending Run");
+    const runId = bound.runId;
+    const assignment = await getActiveAssignment(db, runId);
+    const reservations = () => db.select().from(taskLaunchHostReservations)
+      .where(eq(taskLaunchHostReservations.hostId, hostId));
+    const initial = await reservations();
+
+    expect(initial).toEqual([expect.objectContaining({
+      intentId: owner, state: "transferred", assignmentId: assignment?.id, runId,
+    })]);
+    await vi.waitFor(async () => {
+      await advanceAddressedWorkspaceAdmission(db, runId);
+      await projectExecutionEvents({ db, projector: canonicalLifecycleProjector, runId });
+      const [workspace] = await db.select().from(workspaces).where(eq(workspaces.runId, runId));
+      expect(workspace?.workspaceMaterializationGeneration).toBe(1);
+    }, { timeout: 15_000 });
+    vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "1");
+    expect((await tryStartRun(runId, { db })).started).toBe(false);
+    const [deferred] = await db.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, owner));
+
+    expect(deferred).toMatchObject({ state: "queued", reason: "launch_capacity_wait", runId });
+    vi.stubEnv("MAISTER_MAX_CONCURRENT_AGENTS", "3");
+    expect(await prepareTaskLaunchIntent(db, other)).toMatchObject({
+      state: "queued", reason: "launch_execution_host_capacity", runId: null,
+    });
+    await vi.waitFor(async () => {
+      const [row] = await db.select({ due: sql<boolean>`${taskLaunchIntents.dueAt} <= clock_timestamp()` })
+        .from(taskLaunchIntents).where(eq(taskLaunchIntents.id, owner));
+      expect(row.due).toBe(true);
+    }, { timeout: 5_000 });
+    expect(await prepareTaskLaunchIntent(db, owner)).toMatchObject({ state: "run_bound", runId });
+    expect((await tryStartRun(runId, { db })).started).toBe(true);
+    expect(await getActiveAssignment(db, runId)).toMatchObject({ id: assignment?.id, executionHostId: hostId });
+    expect(await reservations()).toEqual(initial);
+  });
+}, 180_000);
+
 it("IT-HPL-03 yields the last slot to an equally ranked backlogged pool after a flow debit", async () => {
   await withSelectedHostCase(
     "stage_d_pool_contention",
@@ -445,6 +556,19 @@ it("IT-HPL-03 yields the last slot to an equally ranked backlogged pool after a 
       return claimTaskLaunchIntent(tx, firstFlow);
     });
     expect(first?.identity).toMatchObject({ executionHostId: hostId });
+    const rollback = new Error("Restore the active claim for the expiry path");
+    await expect(db.transaction(async (tx) => {
+      const [row] = await tx.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, firstFlow));
+      const locked = await lockTaskLaunchesForEdit(tx, projectId, row.taskId);
+      await tx.update(tasks).set({ queuePaused: true }).where(eq(tasks.id, row.taskId));
+      await holdChangedTaskLaunches(tx, projectId, row.taskId, locked);
+      const state = await tx.execute(sql`
+        select i.cleanup_state, i.state, h.state as reservation
+        from task_launch_intents i join task_launch_host_reservations h on h.intent_id = i.id
+        where i.id = ${firstFlow}`);
+      expect(state.rows).toEqual([{ cleanup_state: "pending", state: "held", reservation: "released" }]);
+      throw rollback;
+    })).rejects.toBe(rollback);
     await expireAdmissionLease(database, firstFlow);
     await holdQueuedTaskLaunchIntent(db, firstFlow, new MaisterError("PRECONDITION", "The fixture refused the untouched source"));
 
@@ -1592,6 +1716,20 @@ it("IT-RPC-03 IT-RPC-07 IT-RPC-08 IT-EDGE-RPC-05 recovers B's inputs and preflig
       expect((await getActiveAssignment(db, runId))?.id).toBe(assignment.id);
       await db.update(runs).set({ flowDriverToken: null, flowDriverLeaseExpiresAt: null }).where(eq(runs.id, runId));
       const activeReview = await review();
+      const observe = (fingerprint: "current" | "writable") => readAddressedWorkspaceChangeSummary(
+        db, workspace, { fingerprint }, AbortSignal.timeout(10_000),
+      );
+      const parentState = await observe("current");
+      expect(parentState.writableFingerprintVersion).toBe(1);
+      expect(parentState.restart?.writableDigest).toBeUndefined();
+      const writableState = await observe("writable");
+      expect(writableState.restart).toMatchObject({
+        ...parentState.restart,
+        writableDigest: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      });
+      await expect(validateExecutionHostReadResult(second, hostId, {
+        operation: "getWorkspaceChangeSummary", arguments: [handle, { generation, fingerprint: "current" }],
+      }, { status: 200, body: writableState })).rejects.toMatchObject({ code: "ACP_PROTOCOL" });
       await db.transaction((tx) => releaseAssignmentForRun(tx, runId, "run_terminal"));
       const summary = await review();
       expect(summary).toEqual(activeReview);
@@ -1940,6 +2078,19 @@ it("C-13/C-14 isolate transport and retain a slot through partition, restart and
     };
     const aRun = await prepare(registered.host, "host-a");
     const { runId, assignment, commandId } = await prepare(peer, "host-b");
+    // Dispatch only confirms acceptance. Both independent Git preparations
+    // must finish before we can expect their first event to be acknowledged.
+    await Promise.all([
+      { host: registered.host, commandId: aRun.commandId, runId: aRun.runId },
+      { host: peer, commandId, runId },
+    ].map(async (target) => {
+      const transport = transportForExecutionHost(target.host);
+      await vi.waitFor(async () => {
+        expect(await transport.getWorkspaceCommandReceipt?.(target.commandId)).toMatchObject({
+          phase: "completed", commandId: target.commandId, owner: { runId: target.runId },
+        });
+      }, { timeout: 15_000 });
+    }));
     const readStream = async (hostId: string) => (await db.select().from(executionEventStreams)
       .where(eq(executionEventStreams.executionHostId, hostId)))[0];
     await vi.waitFor(async () => {

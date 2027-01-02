@@ -179,6 +179,24 @@ export const PromptOwnerSchema = z.discriminatedUnion("kind", [
 export type PromptOwner = z.infer<typeof PromptOwnerSchema>;
 export type PromptOwnerReference = PromptOwner["ref"];
 
+export function initialAgentPromptKey(assignmentId: string): string {
+  return `agent_turn:initial:${assignmentId}:0`;
+}
+
+/** The only allowed use of the ordinary agent owner on a private Run. */
+export function isConversationPromptOwner(
+  owner: PromptOwner,
+  key: string | null,
+): boolean {
+  return (
+    owner.kind === "agent_turn" &&
+    owner.ref.variant === "initial" &&
+    owner.ref.promptOrdinal === 0 &&
+    owner.ref.turnId === owner.ref.assignmentId &&
+    key === initialAgentPromptKey(owner.ref.assignmentId)
+  );
+}
+
 /** Every prompt a Flow node attempt can own: its action, a permission resume,
  * its gates and its consensus substeps. */
 export const FLOW_NODE_ATTEMPT_VARIANTS = flowRefs.map(

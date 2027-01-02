@@ -8,6 +8,8 @@ import {
   type MockInstance,
 } from "vitest";
 
+import { readyQualification } from "../../test-support/qualification";
+
 import { dispatchTool, toolNamesForToolset, TOOL_SPECS } from "@/tools";
 import { TOOLSETS } from "@/toolsets";
 
@@ -245,6 +247,7 @@ describe("TOOL_SPECS registry", () => {
       "task_find_by_source",
       "task_source_bind",
       "task_get",
+      "task_target_list",
       "flow_list",
       "runner_list",
       "evaluation_context_get",
@@ -337,10 +340,9 @@ describe("TOOL_SPECS registry", () => {
     }
   });
 
-  it("task_create supports prompt or statement and does not require flowId", () => {
-    expect(
-      (TOOL_SPECS.task_create.inputSchema as { required: string[] }).required,
-    ).toEqual(["slug", "title"]);
+  it("public task creation and preview require a prompt and leave routing optional", () => {
+    for (const name of ["task_create", "task_creation_preview"])
+      expect(TOOL_SPECS[name].inputSchema.required).toEqual(["slug", "title", "prompt"]);
   });
 
   it("documents that hitl_respond can answer human gates only with exact personal-token scope", () => {
@@ -750,21 +752,17 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
     expect(new Headers(init.headers).get("Idempotency-Key")).toBe("accept-1");
   });
 
-  it("task_create → POST /api/v1/ext/projects/{slug}/tasks (strips executorOverrideId — the strict route refuses it)", async () => {
-    mockOnce({ taskId: "t1" }, 201);
+  it("task_create refuses executorOverrideId before POST and forwards an explicit Flow", async () => {
+    const args = { slug: "demo", title: "Fix bug", prompt: "Do the thing", flowId: "bugfix" };
+    const request = { name: "task_create", ctx: httpCtx, baseUrl: BASE_URL };
 
-    await dispatchTool({
-      name: "task_create",
-      args: {
-        slug: "demo",
-        title: "Fix bug",
-        prompt: "Do the thing",
-        flowId: "bugfix",
-        executorOverrideId: "exec-1",
-      },
-      ctx: httpCtx,
-      baseUrl: BASE_URL,
-    });
+    expect(await dispatchTool({
+      ...request,
+      args: { ...args, executorOverrideId: "exec-1" },
+    })).toMatchObject({ isError: true, status: 422 });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    mockOnce({ taskId: "t1" }, 201);
+    await dispatchTool({ ...request, args });
 
     const { url, init } = lastRequest();
 
@@ -1050,6 +1048,24 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
     expect(parsedBody(init)).toBeUndefined();
   });
 
+  it("task_target_list → GET /api/v1/ext/projects/{slug}/task-targets (no body)", async () => {
+    mockOnce({ flows: [], agents: [] }, 200);
+
+    await dispatchTool({
+      name: "task_target_list",
+      args: { slug: "demo" },
+      ctx: httpCtx,
+      baseUrl: BASE_URL,
+    });
+
+    const { url, init } = lastRequest();
+
+    expect(init.method).toBe("GET");
+    expect(url).toBe(`${BASE_URL}/api/v1/ext/projects/demo/task-targets`);
+    expect(headerAuth(init)).toBe(AUTH);
+    expect(parsedBody(init)).toBeUndefined();
+  });
+
   it("flow_list → GET /api/v1/ext/projects/{slug}/flows (no body)", async () => {
     mockOnce({ flows: [] }, 200);
 
@@ -1086,22 +1102,19 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
     expect(parsedBody(init)).toBeUndefined();
   });
 
-  it("task_update forwards the revision guard and strips unsupported executorOverrideId", async () => {
-    mockOnce({ id: "task-1" }, 200);
+  it("task_update refuses executorOverrideId before PATCH and forwards the revision guard", async () => {
+    const args = {
+      slug: "demo", taskId: "task-1", title: "New title", prompt: "New prompt", expectedRevision: 0,
+    };
+    const request = { name: "task_update", ctx: httpCtx, baseUrl: BASE_URL };
 
-    await dispatchTool({
-      name: "task_update",
-      args: {
-        slug: "demo",
-        taskId: "task-1",
-        title: "New title",
-        prompt: "New prompt",
-        expectedRevision: 0,
-        executorOverrideId: null,
-      },
-      ctx: httpCtx,
-      baseUrl: BASE_URL,
-    });
+    expect(await dispatchTool({
+      ...request,
+      args: { ...args, executorOverrideId: null },
+    })).toMatchObject({ isError: true, status: 422 });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    mockOnce({ id: "task-1" }, 200);
+    await dispatchTool({ ...request, args });
 
     const { url, init } = lastRequest();
 
@@ -1946,6 +1959,44 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
     });
   });
 
+  it("triage_set forwards structured routing union (agent/flow/none) and expectedTargetRevision", async () => {
+    mockOnce({ qualificationId: "q-1", publicationState: "candidate" }, 202);
+    const attachmentId = "11111111-1111-4111-8111-111111111111";
+
+    await dispatchTool({
+      name: "triage_set",
+      args: {
+        slug: "demo",
+        taskId: "task-1",
+        requestKey: "22222222-2222-4222-8222-222222222222",
+        expectedInputRevision: 2,
+        expectedQualificationRevision: null,
+        expectedTargetRevision: 1,
+        routing: {
+          targetKind: "agent",
+          attachmentId,
+          expectedLinkRevision: 3,
+          enqueue: false,
+        },
+        qualification: readyQualification,
+      },
+      ctx: httpCtx,
+      baseUrl: BASE_URL,
+    });
+
+    expect(parsedBody(lastRequest().init)).toMatchObject({
+      expectedInputRevision: 2,
+      expectedQualificationRevision: null,
+      expectedTargetRevision: 1,
+      routing: {
+        targetKind: "agent",
+        attachmentId,
+        expectedLinkRevision: 3,
+        enqueue: false,
+      },
+    });
+  });
+
   // The description is the ONLY signal the agent gets that a ref is accepted —
   // main.ts registers a passthrough z.record, so the per-field inputSchema is
   // never advertised. Losing this text silently strands agents on UUIDs.
@@ -1994,20 +2045,16 @@ describe("dispatchTool — per-tool outbound request mapping", () => {
     });
   });
 
-  it("triage_set leaves a non-numeric confidence string untouched (genuine bad input surfaces at the route, is not silently zeroed)", async () => {
-    mockOnce({ ok: true }, 200);
-
-    await dispatchTool({
+  it("triage_set rejects non-numeric confidence before projecting the verdict", async () => {
+    const refusal = await dispatchTool({
       name: "triage_set",
       args: { slug: "demo", taskId: "task-1", confidence: "high" },
       ctx: httpCtx,
       baseUrl: BASE_URL,
     });
 
-    // "high" is not a finite number → forwarded verbatim so the ext route
-    // returns a clear invalid_type error, rather than the seam turning it into
-    // NaN/0 and hiding the mistake.
-    expect(parsedBody(lastRequest().init)).toEqual({ confidence: "high" });
+    expect(refusal).toMatchObject({ isError: true, status: 422, code: "CONFIG" });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("relation_add coerces a stringified integer toNumber (the numeric normalization spans integer fields, not just confidence)", async () => {

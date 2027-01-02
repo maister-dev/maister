@@ -36,7 +36,7 @@ export function LaunchPackagesSection({
 }): ReactElement | null {
   const t = useTranslations("launch");
 
-  if (options.availablePackageVersions.length === 0) return null;
+  if (options.assignedAgent || options.availablePackageVersions.length === 0) return null;
 
   return (
     <details

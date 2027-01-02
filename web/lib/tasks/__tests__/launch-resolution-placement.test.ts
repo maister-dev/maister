@@ -93,6 +93,8 @@ const sampleTask = {
   id: "task-1",
   projectId: "proj-1",
   flowId: "flow-1",
+  assignedAgentLinkId: null,
+  targetRevision: 0,
   runnerId: null,
   baseBranch: "main",
   targetBranch: "main",
@@ -155,7 +157,8 @@ function createFakeDb(hostRow: Record<string, unknown> | null) {
         else if (table === platformAcpRunners)
           rows = [{ id: "runner-1", revision: 0n, policy: null }];
         else if (table === executionHosts) rows = hostRow ? [hostRow] : [];
-        else if (table === tasks) rows = [{ task: sampleTask, project: localProject }];
+        else if (table === tasks)
+          rows = [{ task: sampleTask, project: localProject }];
 
         const chain: Record<string, unknown> = {
           innerJoin: () => chain,

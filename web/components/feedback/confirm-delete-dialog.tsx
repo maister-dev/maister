@@ -12,6 +12,7 @@ interface ConfirmDeleteDialogProps {
   busy: boolean;
   cancelLabel: string;
   confirmLabel: string;
+  confirmDisabled?: boolean;
   error: string | null;
   testId: string;
   title: string;
@@ -24,6 +25,7 @@ export function ConfirmDeleteDialog({
   busy,
   cancelLabel,
   confirmLabel,
+  confirmDisabled,
   error,
   testId,
   title,
@@ -52,7 +54,7 @@ export function ConfirmDeleteDialog({
           {cancelLabel}
         </Button>
         <Button
-          disabled={busy}
+          disabled={busy || confirmDisabled}
           type="button"
           variant="danger"
           onClick={onConfirm}

@@ -555,6 +555,7 @@ test("R2-12 published OpenAPI and AsyncAPI schemas match production supervisor Z
   const v2OptionsPayload = {
     taskId: "task-1",
     taskRevision: 2,
+    targetRevision: 0,
     settingsToken: "a".repeat(64),
     placement: { kind: "anyEligible" },
     isolation: isolationPreview,
@@ -583,6 +584,12 @@ test("R2-12 published OpenAPI and AsyncAPI schemas match production supervisor Z
     true,
     JSON.stringify(extAjv.errors),
   );
+  const { targetRevision, ...missingTarget } = v2OptionsPayload;
+  for (const [api, validator] of [["web", webAjv], ["ext", extAjv]]) {
+    const schema = `${api}#/components/schemas/TaskLaunchOptionsV2`;
+    assert.equal(validator.validate(schema, missingTarget), false);
+    assert.equal(validator.validate(schema, { ...missingTarget, targetRevision: targetRevision - 1 }), false);
+  }
 });
 
 test("remote project design keeps one closed profile separate from live Stage D operations", () => {
@@ -1041,6 +1048,8 @@ test("Stage D v2 launch contract keeps source-pending fields distinct from froze
     for (const contract of [validate, ajv.compile(shared.receipt)]) {
       for (const receipt of [pending, accepted, bound])
         assert.equal(contract(receipt), true, JSON.stringify(contract.errors));
+      for (const receipt of [placed, bound])
+        assert.equal(contract({ ...receipt, queueReason: "launch_attachment_capacity_wait" }), true, JSON.stringify(contract.errors));
       assert.equal(contract({ ...accepted, queueReason: "unknown" }), false);
       assert.equal(contract({ ...bound, readinessDetail }), false);
     }

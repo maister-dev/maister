@@ -7,6 +7,8 @@ import type { Db as PrStateScanDb } from "@/lib/execution-host/db";
 import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
+import { matchesRecordedPullRequest } from "../../../../runtime/workspace-publication";
+
 import { observeTrackedPr } from "@/lib/execution-host/project-checks";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
@@ -83,6 +85,7 @@ type CandidateRow = {
   host_kind: string | null;
   host_id: string | null;
   promotion_attempt_id: string | null;
+  promotion_state: string;
   promoted_head_sha: string | null;
   target_branch: string | null;
   id: string;
@@ -353,6 +356,7 @@ async function loadCandidates(
         h.kind AS host_kind,
         w.execution_host_id AS host_id,
         w.promotion_attempt_id,
+        w.promotion_state,
         r.promoted_head_sha,
         w.pr_number AS pr_number,
         w.pr_url AS pr_url,
@@ -387,6 +391,12 @@ async function processCandidate(args: {
     args;
   const outboundHostId =
     candidate.host_kind === "outbound" ? candidate.host_id : null;
+  // The row CAS below fences changes to the recorded URL while the provider
+  // is answering. First bind this lookup to that URL, even for a mutable origin.
+  if (!outboundHostId && !matchesRecordedPullRequest(remoteUrl, candidate.pr_url, candidate.pr_number)) {
+    log.warn({ projectId, prNumber: candidate.pr_number }, "skipped PR outside the recorded repository");
+    return "skipped";
+  }
   // Outbound workspaces and remote projects observe PRs through the bound host
   // so Web-global provider credentials are never sent to host-scoped origins.
   const result = outboundHostId
@@ -503,10 +513,21 @@ function currentPrObservation(candidate: CandidateRow, state: PrState): SQL {
     AND ${candidate.promoted_head_sha}::text = ${state.headSha ?? null}
     AND 'refs/heads/' || workspaces.target_branch = ${state.baseRef ?? null}
     AND EXISTS (SELECT 1 FROM runs r WHERE r.id=workspaces.run_id AND r.promoted_head_sha=${candidate.promoted_head_sha})`;
+  // Workspace-only PRs use the retained publication until finalization,
+  // then the immutable promoted SHA. Legacy Flow observations predate both.
+  const local = candidate.host_kind !== "outbound";
+  const legacy = local && candidate.run_kind !== "agent" && !candidate.promoted_head_sha;
+  const parked = sql`workspaces.promotion_state <> 'done'
+    AND workspaces.branch_delivery->'publishedSource'->>'head' = ${state.headSha ?? null}
+    AND 'refs/heads/' || workspaces.target_branch = ${state.baseRef ?? null}`;
+
+  // Review keeps its attempt ID when it commits. A provider read started
+  // during that claim cannot replace the new observation after finalization.
   return sql`workspaces.id = ${candidate.id}
     AND workspaces.run_id=${candidate.run_id}
     AND workspaces.execution_host_id IS NOT DISTINCT FROM ${candidate.host_id}
     AND workspaces.promotion_attempt_id IS NOT DISTINCT FROM ${candidate.promotion_attempt_id}
+    AND workspaces.promotion_state = ${candidate.promotion_state}
     AND workspaces.pr_number = ${candidate.pr_number}
     AND workspaces.pr_url IS NOT DISTINCT FROM ${candidate.pr_url}
     AND workspaces.target_branch IS NOT DISTINCT FROM ${candidate.target_branch}
@@ -520,7 +541,7 @@ function currentPrObservation(candidate: CandidateRow, state: PrState): SQL {
       FROM run_publications p
       WHERE p.workspace_id = workspaces.id AND p.phase = 'observed'
       ORDER BY p.generation DESC LIMIT 1), ${candidate.publication_id}::text IS NULL AND
-        (${candidate.host_kind !== "outbound"} OR ${promoted}))`;
+        (${legacy} OR ${promoted} OR (${local} AND ${parked})))`;
 }
 
 async function conflictsEdge(args: {

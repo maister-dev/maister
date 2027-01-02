@@ -89,16 +89,18 @@ export function RunTranscriptHistory({
       data-testid="run-transcript-history"
     >
       {loader.error ? (
-        <p role="status">
-          {t(
-            loader.error.failure.reason === "transcript_projection_poisoned"
-              ? "projectionPoisoned"
-              : loader.error.failure.status === 403
-                ? "forbidden"
-                : loader.error.failure.status === 404
-                  ? "unavailable"
-                  : "error",
-          )}{" "}
+        <div className="flex flex-wrap items-center gap-2">
+          <p className="m-0" role="status">
+            {t(
+              loader.error.failure.reason === "transcript_projection_poisoned"
+                ? "projectionPoisoned"
+                : loader.error.failure.status === 403
+                  ? "forbidden"
+                  : loader.error.failure.status === 404
+                    ? "unavailable"
+                    : "error",
+            )}
+          </p>
           <Button size="sm" variant="secondary" onPress={loader.retry}>
             {t(
               loader.error.direction === "earlier"
@@ -108,9 +110,20 @@ export function RunTranscriptHistory({
                   : "retry",
             )}
           </Button>
+        </div>
+      ) : null}
+      {loader.notice ? (
+        <p
+          data-testid={
+            loader.notice === "messageUnavailable"
+              ? "transcript-message-unavailable"
+              : undefined
+          }
+          role="status"
+        >
+          {t(loader.notice)}
         </p>
       ) : null}
-      {loader.notice ? <p role="status">{t(loader.notice)}</p> : null}
       {!pages.length && !loader.error ? (
         <p role="status">{t("loadingTranscript")}</p>
       ) : null}

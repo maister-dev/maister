@@ -9,6 +9,7 @@ import { eq } from "drizzle-orm";
 import { NextRequest } from "next/server";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 
+import { insertActivePrincipal } from "@/test-support/active-principal";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { projects, platformAcpRunners } from "@/lib/db/schema";
 import { readExportSnapshot } from "@/lib/project-config-persistence/projection";
@@ -20,10 +21,12 @@ import {
 } from "@/test-support/pg-container";
 
 let database: StartedPostgresTestDb;
+let actorId: string;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
-vi.mock("@/lib/authz", () => ({
-  requireActiveSession: async () => ({ id: "usr_bootstrap_admin" }),
+vi.mock("@/lib/authz", async (original) => ({
+  ...(await original<typeof import("@/lib/authz")>()),
+  requireActiveSession: async () => ({ id: actorId }),
   requireProjectAction: async () => undefined,
 }));
 const { PATCH: aggregate } =
@@ -68,6 +71,7 @@ beforeAll(async () => {
   database = await startMainPostgresTestDb({
     databaseName: "config_runner_routes",
   });
+  actorId = (await insertActivePrincipal(database.db, { role: "admin" })).id;
   repo = await mkdtemp(join(tmpdir(), "config-runner-"));
   await git("init", "-b", "main");
   await git("config", "user.name", "Fixture");
@@ -155,7 +159,7 @@ it("IT-CPC-09: both runner APIs report the active publication guard as actionabl
   const preview = await previewProjectConfiguration(
     database.db,
     projectId,
-    "usr_bootstrap_admin",
+    actorId,
   );
 
   expect(preview.kind).toBe("ready");
@@ -164,7 +168,7 @@ it("IT-CPC-09: both runner APIs report the active publication guard as actionabl
   const identity = {
     id: preview.previewId,
     projectId,
-    actorUserId: "usr_bootstrap_admin",
+    actorUserId: actorId,
   };
   const token = randomUUID();
 

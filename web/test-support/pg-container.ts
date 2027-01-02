@@ -29,6 +29,12 @@ import {
 
 import {
   declareWriterCapability,
+  DIRECT_TASK_ASSIGNMENT_WRITER_CAPABILITY,
+  DIRECT_TASK_ASSIGNMENT_WRITER_SETTING,
+  PROJECT_AGENT_WORK_HISTORY_WRITER_SETTING,
+  PROJECT_AGENT_WORK_HISTORY_WRITER_CAPABILITY,
+  PROJECT_AGENT_CONVERSATION_WRITER_SETTING,
+  PROJECT_AGENT_CONVERSATION_WRITER_CAPABILITY,
   REMOTE_OPERATIONAL_WRITER_CAPABILITY,
   REMOTE_OPERATIONAL_WRITER_SETTING,
   REMOTE_PROJECT_WRITER_SQL,
@@ -473,6 +479,9 @@ async function allocatePostgresContainer(
         `min_wal_size=${postgresStorage.minWalSizeMb}MB`,
         "-c",
         `autovacuum_naptime=${postgresStorage.autovacuumNaptimeSeconds}s`,
+        // Four browser workers can migrate independent databases in parallel.
+        // PostgreSQL shares its relation lock table across the entire cluster.
+        ...(lane === "e2e" ? ["-c", "max_locks_per_transaction=256"] : []),
       ])
       .withLabels({
         [DATABASE_ALLOCATION_LABEL]: allocationId,
@@ -799,7 +808,7 @@ export async function startMainPostgresTestDb(
 
 async function declareFixtureWriter(client: ClientBase): Promise<void> {
   await client.query(
-    `SET ${TASK_QUALIFICATION_WRITER_SETTING}='${TASK_QUALIFICATION_WRITER_CAPABILITY}'; SET maister.agent_preparation_writer='${AGENT_PREPARATION_WRITER_CAPABILITY}'; SET maister.task_launch_writer='v3'; SET ${SCRATCH_INPUT_DELIVERY_WRITER_SETTING}='${SCRATCH_INPUT_DELIVERY_WRITER_CAPABILITY}'; ${REMOTE_PROJECT_WRITER_SQL}; SET ${REMOTE_OPERATIONAL_WRITER_SETTING}='${REMOTE_OPERATIONAL_WRITER_CAPABILITY}'`,
+    `SET ${TASK_QUALIFICATION_WRITER_SETTING}='${TASK_QUALIFICATION_WRITER_CAPABILITY}'; SET maister.agent_preparation_writer='${AGENT_PREPARATION_WRITER_CAPABILITY}'; SET maister.task_launch_writer='v3'; SET ${SCRATCH_INPUT_DELIVERY_WRITER_SETTING}='${SCRATCH_INPUT_DELIVERY_WRITER_CAPABILITY}'; ${REMOTE_PROJECT_WRITER_SQL}; SET ${REMOTE_OPERATIONAL_WRITER_SETTING}='${REMOTE_OPERATIONAL_WRITER_CAPABILITY}'; SET ${DIRECT_TASK_ASSIGNMENT_WRITER_SETTING}='${DIRECT_TASK_ASSIGNMENT_WRITER_CAPABILITY}'; SET ${PROJECT_AGENT_WORK_HISTORY_WRITER_SETTING}='${PROJECT_AGENT_WORK_HISTORY_WRITER_CAPABILITY}'; SET ${PROJECT_AGENT_CONVERSATION_WRITER_SETTING}='${PROJECT_AGENT_CONVERSATION_WRITER_CAPABILITY}'`,
   );
 }
 
@@ -817,7 +826,7 @@ async function readMainMigrationStatements(tag: string): Promise<string[]> {
 
 /** Declare the single existing fixture connection and future pool connections. */
 export async function declareCurrentTestDatabaseWriter(
-  database: StartedPostgresTestDb,
+  database: Pick<StartedPostgresTestDb, "pool">,
 ): Promise<void> {
   if (
     database.pool.waitingCount !== 0 ||

@@ -37,7 +37,7 @@ import {
 import { createTaskLaunchServerSource } from "@/lib/tasks/launch-server-source";
 import { projectCommentCarrierMatchesSource } from "@/lib/specialist-assignments/project-source-handoff";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
-import { agentTargetMetadataToken } from "@/lib/tasks/launch-agent-resolution";
+import { agentTargetMetadataToken, agentTargetMetadataTokens } from "@/lib/tasks/launch-agent-resolution";
 import { taskExecutionChildAdmissionProof } from "@/lib/tasks/qualification-admission";
 
 type AgentFlowLaunchInput = LaunchAgentRunInput & Readonly<{ taskId: string }>;
@@ -170,7 +170,10 @@ async function agentTaskSourceSnapshot(
           }),
         }
       : {}),
-    ...(flow ? { flowId: flow.id } : {}),
+    ...(flow ? {
+      flowId: flow.id,
+      agentDeliveryPolicyOverride: context.link.deliveryPolicyOverride,
+    } : {}),
     agentId: input.agentId,
     agentActivity: buildAgentActivitySnapshot(input.agentId, context.effective),
     triggerSource: input.trigger.source,
@@ -239,6 +242,28 @@ async function agentTaskSourceSnapshot(
     ...(branchBase ? { branchBase } : {}),
     ...(agentWorkspace ? { agentWorkspace } : {}),
   };
+}
+
+/**
+ * Earlier execution-plan and delegation receipts predate the nullable attachment
+ * override. Compare their original shape only while no override is configured.
+ * Keep the stored receipt and all other source fields immutable.
+ */
+export function matchesChildLaunchSource(
+  stored: TaskLaunchServerSourceSnapshot,
+  current: TaskLaunchServerSourceSnapshot,
+): boolean {
+  if (
+    stored.execution.flowId && stored.execution.agentId &&
+    !Object.hasOwn(stored.execution, "agentDeliveryPolicyOverride") &&
+    current.execution.agentDeliveryPolicyOverride === null
+  ) {
+    const { agentDeliveryPolicyOverride: _absent, ...execution } = current.execution;
+
+    return retryDigest(stored) === retryDigest({ ...current, execution });
+  }
+
+  return retryDigest(stored) === retryDigest(current);
 }
 
 /** Trigger provenance is source data; only the caller's opaque session principal can grant manual admission. */
@@ -318,8 +343,8 @@ export async function assertStoredAgentTriggerLaunchSource(
     .from(agents)
     .where(eq(agents.id, execution.agentId))
     .for("share");
-  await db
-    .select({ id: agentProjectLinks.id })
+  const [link] = await db
+    .select({ deliveryPolicyOverride: agentProjectLinks.deliveryPolicyOverride })
     .from(agentProjectLinks)
     .where(
       and(
@@ -328,6 +353,13 @@ export async function assertStoredAgentTriggerLaunchSource(
       ),
     )
     .for("share");
+  // Pre-layered Flow intents lack this field. New sources freeze even the
+  // absence of an override and must agree with the locked attachment.
+  if (
+    execution.agentDeliveryPolicyOverride !== undefined &&
+    (!link || retryDigest(execution.agentDeliveryPolicyOverride) !== retryDigest(link.deliveryPolicyOverride))
+  )
+    throw launchRefusal("launch_source_changed", "PRECONDITION");
   const [project] = await db
     .select()
     .from(projects)
@@ -353,12 +385,13 @@ export async function assertStoredAgentTriggerLaunchSource(
     attemptId: execution.agentTriggerReservation?.attemptId ?? null,
     ...(source.agentWorkspace ? { agentWorkspace: source.agentWorkspace } : {}),
   };
-  const digest = retryDigest({
+  const metadata = await agentTargetMetadataTokens(db, project, {
+    agentId: execution.agentId,
+    ...(source.agentWorkspace ? { workspace: source.agentWorkspace } : {}),
+  });
+  const digest = (metadataDigest: string) => retryDigest({
     identity,
-    metadataDigest: await agentTargetMetadataToken(db, project, {
-      agentId: execution.agentId,
-      ...(source.agentWorkspace ? { workspace: source.agentWorkspace } : {}),
-    }),
+    metadataDigest,
     execution,
     branchBase: source.branchBase ?? null,
     ...(source.agentWorkspace ? { agentWorkspace: source.agentWorkspace } : {}),
@@ -366,7 +399,9 @@ export async function assertStoredAgentTriggerLaunchSource(
 
   if (
     source.id !== `agent:${retryDigest(identity)}` ||
-    digest !== source.revisionDigest
+    (digest(metadata.current) !== source.revisionDigest &&
+      !(execution.agentDeliveryPolicyOverride === undefined && metadata.legacy &&
+        digest(metadata.legacy) === source.revisionDigest))
   )
     throw launchRefusal("launch_source_changed", "PRECONDITION");
 }

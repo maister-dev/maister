@@ -1,6 +1,5 @@
 // ADR-181 T4.1: the PR provider boundary for the workbench-git e2e smoke — a
-// fake `gh` on the dev server's PATH (C16: a local Gitea is unreachable, the
-// Gitea adapter forces https and drops the port). It answers exactly the calls
+// fake `gh` on the dev server's PATH. It answers exactly the calls
 // the GhCliAdapter and the PR-state read make, and records every create and
 // every view in a JSON state file the spec reads back. No network, no token
 // check beyond presence.
@@ -34,6 +33,14 @@ function writeState(state) {
   fs.writeFileSync(statePath, JSON.stringify(state, null, 2));
 }
 
+function prHead(pr) {
+  return execFileSync(
+    "git",
+    ["-C", pr.repoPath, "ls-remote", "origin", `refs/heads/${pr.head}`],
+    { encoding: "utf8" },
+  ).split(/\s/)[0] || null;
+}
+
 if (argv[0] === "--version") {
   process.stdout.write("gh version 0.0.0-e2e (fake)\n");
   process.exit(0);
@@ -49,12 +56,17 @@ if (argv[0] === "auth" && argv[1] === "token" && flag("--hostname") === "github.
   process.exit(0);
 }
 
+const repository = flag("--repo") ?? "github.com/maister-e2e/workbench-git";
+
 if (argv[0] === "pr" && argv[1] === "list") {
   const head = flag("--head");
   const base = flag("--base");
   const open = readState()
-    .prs.filter((pr) => pr.head === head && pr.base === base && pr.open)
-    .map((pr) => ({ url: pr.url, number: pr.number, baseRefName: pr.base }));
+    .prs.filter((pr) => pr.repository === repository && pr.head === head && pr.base === base && pr.open)
+    .map((pr) => ({
+      url: pr.url, number: pr.number, baseRefName: pr.base,
+      headRefName: pr.head, headRefOid: prHead(pr), isDraft: pr.draft, isCrossRepository: false,
+    }));
 
   process.stdout.write(`${JSON.stringify(open)}\n`);
   process.exit(0);
@@ -65,7 +77,8 @@ if (argv[0] === "pr" && argv[1] === "create") {
   const number = state.prs.length + 1;
   const pr = {
     number,
-    url: `https://github.com/maister-e2e/workbench-git/pull/${number}`,
+    repository,
+    url: `https://${repository}/pull/${number}`,
     head: flag("--head"),
     base: flag("--base"),
     title: flag("--title"),
@@ -94,29 +107,30 @@ if (argv[0] === "pr" && argv[1] === "create") {
 if (argv[0] === "pr" && argv[1] === "view") {
   const state = readState();
   const number = Number(argv[2]);
-  const pr = state.prs.find((candidate) => candidate.number === number);
+  const pr = state.prs.find((candidate) => candidate.repository === repository && candidate.number === number);
 
   if (!pr) {
     process.stderr.write(`no pull requests found for #${argv[2]}\n`);
     process.exit(1);
   }
 
-  const tip = execFileSync(
-    "git",
-    ["-C", pr.repoPath, "ls-remote", "origin", `refs/heads/${pr.head}`],
-    { encoding: "utf8" },
-  ).split(/\s/)[0];
+  const tip = prHead(pr);
 
   state.views = [...(state.views ?? []), number];
   writeState(state);
   process.stdout.write(
     `${JSON.stringify({
+      url: pr.url,
+      number: pr.number,
       state: pr.open ? "OPEN" : "CLOSED",
       mergedAt: null,
       mergeCommit: null,
       mergeable: "MERGEABLE",
       mergeStateStatus: "CLEAN",
       headRefOid: tip || null,
+      headRefName: pr.head || null,
+      baseRefName: pr.base || null,
+      isCrossRepository: false,
     })}\n`,
   );
   process.exit(0);

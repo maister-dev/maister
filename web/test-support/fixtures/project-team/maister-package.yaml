@@ -1,0 +1,11 @@
+schemaVersion: 1
+name: project-team
+compat:
+  engine_min: "3.19.0"
+metadata:
+  title: Project team
+  summary: "Installation-neutral project agents for direct task delivery, dual-stem developer routing, verified lessons, design specs, read-only operations, and GitHub review handoffs."
+flows: []
+capabilities:
+  - { id: team-procedures, path: capability }
+mcps: []

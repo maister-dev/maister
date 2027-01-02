@@ -6,7 +6,13 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import * as schemaModule from "@/lib/db/schema";
 import { CANONICAL_PROJECTION_CONSUMERS } from "@/lib/execution-host/events/projection-consumers";
+import {
+  AGENT_TASK_CONTRACT_SHA256,
+  buildAgentTaskContract,
+} from "@/lib/run-results/agent-task-schema";
 import { reconcileRunCostRollups } from "@/lib/runs/cost-rollups";
+import { insertAssignedTask } from "@/test-support/assigned-task";
+import { insertDirectPrimaryAgentRun } from "@/test-support/primary-task-launch";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -480,6 +486,7 @@ describe("getTaskDetail — result model (D10)", () => {
 
     const detail = (await getTaskDetail("proj-cap", 501, "u-1"))!;
 
+    expect(detail.latestFlowRun).toMatchObject({ id: "d10-later-failed", hasDiff: true });
     expect(detail.resolvingRunId).toBe("d10-merged");
     expect(detail.task.source).toEqual({
       kind: "github",
@@ -593,5 +600,232 @@ describe("getTaskDetail — result model (D10)", () => {
       runId: "d10-partial",
       reason: "partial_resolution",
     });
+  });
+
+  it("withholds latestAgentReport outcome/revision/validity and gates completionReady when evidenceAuthorized is false", async () => {
+    const viewerId = "u-viewer-evidence";
+    const excludedMemberId = "u-excluded-evidence";
+    const restrictedProjectId = "proj-restricted-evidence";
+    const contract = buildAgentTaskContract();
+
+    await db.insert(schema.users).values([
+      {
+        id: viewerId,
+        email: "viewer-evidence@test.com",
+        role: "member",
+        accountStatus: "active",
+        passwordHash: "x",
+      },
+      {
+        id: excludedMemberId,
+        email: "excluded-evidence@test.com",
+        role: "member",
+        accountStatus: "active",
+        passwordHash: "x",
+      },
+    ]);
+    await db.insert(schema.projects).values({
+      id: restrictedProjectId,
+      slug: "proj-restricted-evidence",
+      name: "Restricted",
+      taskKey: "RES",
+      repoPath: "/repos/proj-restricted-evidence",
+      mainBranch: "main",
+      maisterYamlPath: "/repos/proj-restricted-evidence/maister.yaml",
+    });
+    await db.insert(schema.projectMembers).values([
+      {
+        id: "pm-viewer-evidence",
+        projectId: "proj-cap",
+        userId: viewerId,
+        role: "viewer",
+      },
+      {
+        id: "pm-excluded-evidence",
+        projectId: "proj-cap",
+        userId: excludedMemberId,
+        role: "member",
+      },
+      {
+        id: "pm-u1-restricted",
+        projectId: restrictedProjectId,
+        userId: "u-1",
+        role: "member",
+      },
+    ]);
+
+    const taskId = "task-d10-504";
+    const runId = "agent-report-restricted-run";
+    const agentId = "pkg:dev";
+    const linkId = "link-evidence-1";
+    const runnerId = "runner-evidence-1";
+
+    await db.insert(schema.platformAcpRunners).values({
+      id: runnerId,
+      adapter: "claude",
+      capabilityAgent: "claude",
+      model: "claude-sonnet-4-6",
+      provider: { kind: "anthropic" },
+      readinessStatus: "Ready",
+    });
+    await db.insert(schema.agents).values({
+      id: agentId,
+      packageName: "pkg",
+      versionLabel: "1.0.0",
+      origin: "git",
+      name: "Dev",
+      description: "Developer agent",
+      kind: "code_delivery",
+      workspace: "worktree",
+      mode: "session",
+      triggers: ["manual"],
+      riskTier: "standard",
+      sourcePath: "/packages/pkg/maister-agents/dev.md",
+      enabled: true,
+    });
+    await db.insert(schema.agentProjectLinks).values({
+      id: linkId,
+      agentId,
+      projectId: "proj-cap",
+      enabled: true,
+      taskParticipation: "manual",
+    });
+    await insertAssignedTask(db as any, {
+      id: taskId,
+      projectId: "proj-cap",
+      number: 504,
+      title: "d10 504",
+      prompt: "p",
+      status: "InFlight",
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+    });
+
+    await insertDirectPrimaryAgentRun(testDatabase.pool, {
+      status: "Done",
+      projectId: "proj-cap",
+      slug: "proj-cap",
+      taskId,
+      taskNumber: 504,
+      targetRevision: 1,
+      linkId,
+      agentId,
+      runnerId,
+      userId: "u-1",
+      workspace: "worktree",
+      deliveryPolicySnapshot: {
+        strategy: "merge",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+        resolvesTask: true,
+        deliveryObligation: "code_delivery",
+      },
+      contract,
+      contractSha256: AGENT_TASK_CONTRACT_SHA256,
+      runId,
+      timestamps: {
+        launch: new Date("2026-06-05T00:00:00Z"),
+        start: new Date("2026-06-05T00:00:00Z"),
+        end: new Date("2026-06-05T00:01:00Z"),
+      },
+    });
+    await testDatabase.pool.query(
+      `UPDATE runs SET knowledge_access = $2::jsonb WHERE id = $1`,
+      [
+        runId,
+        JSON.stringify({
+          schemaVersion: 1,
+          state: "complete",
+          generation: 1,
+          restrictions: [
+            { kind: "project_context", projectId: restrictedProjectId },
+          ],
+        }),
+      ],
+    );
+    await testDatabase.pool.query(
+      `UPDATE task_launch_intents
+          SET state = 'settled', state_version = 4, terminal_outcome = 'Done'
+        WHERE run_id = $1`,
+      [runId],
+    );
+    await db.insert(schema.workspaces).values({
+      id: `ws-${runId}`,
+      runId,
+      projectId: "proj-cap",
+      branch: `maister/${runId}`,
+      worktreePath: `/tmp/wt/${runId}`,
+      parentRepoPath: "/repos/proj-cap",
+      promotionMode: "local_merge",
+      promotionState: "done",
+    });
+    const resultValue = {
+      schemaVersion: 1,
+      outcome: "complete",
+      summary: "Sensitive report summary",
+      work: { summary: "Sensitive work details", changedPaths: [] },
+      verification: { reportedChecks: [] },
+      limitations: ["Sensitive caveat"],
+    };
+
+    await db.insert(schema.runResults).values({
+      id: `res-${runId}`,
+      runId,
+      revision: 3,
+      validity: "valid",
+      schemaRef: contract.schemaRef,
+      schemaVersion: 1,
+      schemaSha256: AGENT_TASK_CONTRACT_SHA256,
+      value: resultValue,
+      valueBytes: Buffer.byteLength(JSON.stringify(resultValue), "utf8"),
+      producerKind: "agent_session",
+      producerRef: agentId,
+      engineVersion: "3.19.0",
+    });
+
+    // Authorized member sees full evidence and completionReady === true.
+    const authorized = (await getTaskDetail("proj-cap", 504, "u-1"))!;
+
+    expect(authorized.latestAgentReport).toMatchObject({
+      runId,
+      obligation: "code_delivery",
+      outcome: "complete",
+      summary: "Sensitive report summary",
+      workSummary: "Sensitive work details",
+      limitations: ["Sensitive caveat"],
+      revision: 3,
+      validity: "valid",
+      evidenceAuthorized: true,
+    });
+    expect(authorized.latestFlowRun?.completionReady).toBe(true);
+
+    // Both readBoard-only viewer (no readRepoFiles) and disclosure-excluded
+    // member must receive withheld fields and completionReady === false.
+    for (const unauthorizedUserId of [viewerId, excludedMemberId]) {
+      const restricted = (await getTaskDetail(
+        "proj-cap",
+        504,
+        unauthorizedUserId,
+      ))!;
+
+      expect(restricted.latestAgentReport).toEqual({
+        runId,
+        obligation: "code_delivery",
+        outcome: null,
+        summary: "",
+        workSummary: null,
+        limitations: [],
+        revision: null,
+        validity: null,
+        resultSha256: "",
+        targetRevision: 1,
+        artifactVersion: null,
+        canAcceptNonCode: false,
+        evidenceAuthorized: false,
+      });
+      expect(restricted.latestFlowRun?.completionReady).toBe(false);
+    }
   });
 });

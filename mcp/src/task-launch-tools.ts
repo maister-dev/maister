@@ -246,7 +246,7 @@ export function taskLaunchRouting(
     const query = new URLSearchParams(
       Object.entries(selection).map(([key, value]): [string, string] => [
         key,
-        key === "packageVersions" ? JSON.stringify(value) : String(value),
+        key === "packageVersions" || key === "deliveryPolicy" ? JSON.stringify(value) : String(value),
       ]),
     );
     if (placement && typeof placement === "object" && "kind" in placement) {

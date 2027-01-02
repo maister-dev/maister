@@ -20,6 +20,12 @@ import { GET as getHistory } from "@/app/api/projects/[slug]/agents/[agentId]/ru
 import { GET as getIncidents } from "@/app/api/projects/[slug]/agents/[agentId]/incidents/route";
 import { POST as acknowledgeIncidents } from "@/app/api/projects/[slug]/agents/[agentId]/incidents/acknowledge/route";
 import { GET as getDefinition } from "@/app/api/projects/[slug]/agents/[agentId]/definition/route";
+import { loadProjectAgentsPanelData } from "@/lib/agents/project-agents-view";
+import { seedProject } from "@/test-support/execution-host-seed";
+import {
+  addProjectMember,
+  removeProjectMember,
+} from "@/test-support/librarian-seed";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -62,6 +68,85 @@ function contract(name: string, value: unknown): void {
   const validate = ajv.compile(schemas[name]);
 
   expect(validate(value), JSON.stringify(validate.errors)).toBe(true);
+}
+
+async function expectAttachedActivityDisclosure(
+  projectId: string,
+  agentId: string,
+  member: string,
+  viewer: string,
+  ordinaryRunId: string,
+): Promise<void> {
+  const source = { projectId: await seedProject(database.db), userId: member };
+  const completedRunId = randomUUID();
+  const activeRunId = randomUUID();
+
+  await addProjectMember(database.db, { ...source, role: "member" });
+  await database.pool.query(
+    `INSERT INTO runs(id,project_id,flow_version,run_kind,source_agent_id,status,
+        activity_sort_at,activity_timestamp_provenance,ended_at,knowledge_access)
+     VALUES ($1,$3,'fixture','agent',$4,'Done',now(),'legacy_estimate',now(),$5::jsonb),
+            ($2,$3,'fixture','agent',$4,'Running',now()+interval '1 second','legacy_estimate',null,$5::jsonb)`,
+    [
+      completedRunId,
+      activeRunId,
+      projectId,
+      agentId,
+      JSON.stringify({
+        schemaVersion: 1,
+        state: "complete",
+        generation: 1,
+        restrictions: [
+          { kind: "project_context", projectId: source.projectId },
+        ],
+      }),
+    ],
+  );
+  const ordinary = {
+    retainedRunCount: 1,
+    activeRunCount: 0,
+    lastLaunched: { runId: ordinaryRunId },
+    lastCompleted: null,
+  };
+  const authorized = {
+    retainedRunCount: 3,
+    activeRunCount: 1,
+    lastLaunched: { runId: activeRunId },
+    lastCompleted: { runId: completedRunId },
+  };
+  const panel = async (userId: string, canReadRepoFiles: boolean) => {
+    const data = await loadProjectAgentsPanelData({
+      projectId,
+      userId,
+      canReadRepoFiles,
+      mcpRequirements: [],
+    });
+
+    return data.attached[0].activity;
+  };
+  const collection = async () => {
+    const response = await getCollection(
+      new NextRequest("http://localhost/api/a"),
+      {
+        params: Promise.resolve({ slug: projectId }),
+      },
+    );
+
+    expect(response.status).toBe(200);
+
+    return (await response.json()).attached[0].agent.activity;
+  };
+
+  expect(await collection()).toMatchObject(authorized);
+  expect(await panel(member, true)).toMatchObject(authorized);
+  expect.soft(await panel(viewer, false)).toMatchObject(ordinary);
+  // A render that started before a downgrade cannot carry its old grant forward.
+  await expect(panel(viewer, true)).rejects.toMatchObject({
+    code: "UNAUTHORIZED",
+  });
+  await removeProjectMember(database.db, source);
+  expect.soft(await collection()).toMatchObject(ordinary);
+  expect(await panel(member, true)).toMatchObject(ordinary);
 }
 
 it("IT-UX-07 enforces live database grants, shows pinned definitions only, and retains safe history after detach/catalog deletion", async () => {
@@ -207,13 +292,13 @@ it("IT-UX-07 enforces live database grants, shows pinned definitions only, and r
     ).status,
   ).toBe(400);
   actingUserId = member;
-  expect(
-    (
-      await getCollection(new NextRequest("http://localhost/api/a"), {
-        params: Promise.resolve({ slug: projectId }),
-      })
-    ).status,
-  ).toBe(200);
+  await expectAttachedActivityDisclosure(
+    projectId,
+    agentId,
+    member,
+    viewer,
+    runId,
+  );
   const protectedRuns = await (await getHistory(request, params)).json();
   const protectedAttempts = await (await getAttempts(request, params)).json();
 
@@ -241,12 +326,18 @@ it("IT-UX-07 enforces live database grants, shows pinned definitions only, and r
     packageVersion: "v1",
     prompt: "PINNED PROMPT\n",
     configuration: { greeting: "instance" },
+    instance: {
+      nativeSubagentPolicy: "inherited",
+      nativeSubagentProhibitionAvailable: false,
+      nativeSubagentLiveGap: expect.stringContaining("smoke evidence"),
+    },
   });
   expect(JSON.stringify(definitionValue)).not.toContain(installPath);
   const saveProfile = () =>
     patchDetail(
       new NextRequest("http://localhost/api/agent-activity", {
         method: "PATCH",
+        headers: { origin: "http://localhost", "Content-Type": "application/json" },
         body: JSON.stringify({
           promptOverride: "Project-only role",
           review: definitionValue.instance.review,

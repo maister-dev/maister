@@ -1,13 +1,18 @@
+import { readFileSync } from "node:fs";
 import { open, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import type { ExecutorAgent } from "./types";
 
 import { mkdir, readFile, rename } from "node:fs/promises";
+import { release } from "node:os";
 import { dirname, join } from "node:path";
 
 import { z } from "zod";
 
+import { ConversationSmokeV1Schema, type ConversationSmokeV1 } from "../../runtime/conversation-smoke";
 import { MAX_ATTESTED_RUNNER_PROFILES, runnerSmokeProfileDigestPattern } from "../../runtime/runner-smoke-profile";
+import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
+
 import {
   getAdapterRuntime,
   listAdapterRuntimes,
@@ -41,10 +46,24 @@ export const AttestedRunnerProfileSchema = z.strictObject({
   profileDigest: z.string().regex(runnerSmokeProfileDigestPattern), checkedAt: z.iso.datetime(),
 });
 
+const NativeSubagentProhibitionEvidenceSchema = VersionedSmokeEvidenceSchema.extend({
+  hostId: z.string().min(1).optional(),
+  adapterVersion: z.string().min(1).optional(),
+  mode: z.enum(["native", "isolated"]).optional(),
+  policyDigest: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  resumeVerified: z.boolean().optional(),
+}).strict();
+
 const AdapterSmokeCacheEntrySchema = AdapterSmokeEvidenceSchema.extend({
   readOnlySession: VersionedSmokeEvidenceSchema.optional(),
   // ADR-130: cached evidence that capability_guard enforcement is safe at the seam.
   capabilityEnforcement: VersionedSmokeEvidenceSchema.optional(),
+  // ADR-255 (P6/EDGE-DAD-01): cached evidence that native subagent prohibition
+  // denies child execution before spawn and after resume on this host/adapter tuple.
+  nativeSubagentProhibition: NativeSubagentProhibitionEvidenceSchema.optional(),
   steering: SteeringSmokeEvidenceSchema.optional(),
   attestedRunnerProfiles: z.array(AttestedRunnerProfileSchema).max(MAX_ATTESTED_RUNNER_PROFILES).optional(),
 }).strict();
@@ -87,6 +106,19 @@ type AdapterSmokeEvidence = z.infer<typeof AdapterSmokeEvidenceSchema>;
 export type AdapterSmokeStatus =
   "not_required" | "pending" | AdapterSmokeCacheEntry["status"];
 
+export type AdapterSmokeNativeSubagentDiagnostic = {
+  readonly status: AdapterSmokeStatus | "stale";
+  readonly reason: string | null;
+  readonly checkedAt: string | null;
+  readonly probeVersion: number | null;
+  readonly hostId: string | null;
+  readonly adapterVersion: string | null;
+  readonly mode: "native" | "isolated" | null;
+  readonly policyDigest: string | null;
+  readonly resumeVerified: boolean | null;
+  readonly staleReason: "probe_contract" | "freshness" | null;
+};
+
 export type AdapterSmokeDiagnostic = {
   readonly status: AdapterSmokeStatus;
   readonly reason: string | null;
@@ -94,6 +126,7 @@ export type AdapterSmokeDiagnostic = {
   readonly protocolVersion: number | null;
   readonly readOnlySession: AdapterSmokeDimensionDiagnostic;
   readonly capabilityEnforcement: AdapterSmokeCapabilityDiagnostic;
+  readonly nativeSubagentProhibition?: AdapterSmokeNativeSubagentDiagnostic;
   readonly steering: AdapterSteeringDiagnostic;
   readonly attestedRunnerProfiles?: readonly z.infer<typeof AttestedRunnerProfileSchema>[];
 };
@@ -165,6 +198,7 @@ export const SMOKE_REQUIRED_ADAPTERS: ReadonlySet<ExecutorAgent> = new Set(
 
 export const READ_ONLY_SMOKE_PROBE_VERSION = 1;
 export const CAPABILITY_ENFORCEMENT_SMOKE_PROBE_VERSION = 2;
+export const NATIVE_SUBAGENT_PROHIBITION_SMOKE_PROBE_VERSION = 1;
 const READ_ONLY_SMOKE_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1_000;
 
 export function isMissingFile(err: unknown): boolean {
@@ -229,8 +263,16 @@ export function smokeDiagnosticForAdapter(
     adapter,
     cache,
   );
+  const nativeSubagentProhibition =
+    nativeSubagentProhibitionDiagnosticForAdapter(adapter, cache, evaluatedAt);
   const steering = steeringDiagnosticForAdapter(adapter, cache);
   const entry = cache.entries[adapter];
+  const dimensions = {
+    readOnlySession,
+    capabilityEnforcement,
+    ...(nativeSubagentProhibition ? { nativeSubagentProhibition } : {}),
+    steering,
+  };
 
   if (!SMOKE_REQUIRED_ADAPTERS.has(adapter)) {
     return {
@@ -238,9 +280,7 @@ export function smokeDiagnosticForAdapter(
       reason: null,
       checkedAt: null,
       protocolVersion: null,
-      readOnlySession,
-      capabilityEnforcement,
-      steering,
+      ...dimensions,
       ...(entry?.attestedRunnerProfiles ? { attestedRunnerProfiles: entry.attestedRunnerProfiles } : {}),
     };
   }
@@ -251,9 +291,7 @@ export function smokeDiagnosticForAdapter(
       reason: cache.error,
       checkedAt: null,
       protocolVersion: null,
-      readOnlySession,
-      capabilityEnforcement,
-      steering,
+      ...dimensions,
     };
   }
 
@@ -263,9 +301,7 @@ export function smokeDiagnosticForAdapter(
       reason: `${adapter} ACP compatibility smoke has not been cached`,
       checkedAt: null,
       protocolVersion: null,
-      readOnlySession,
-      capabilityEnforcement,
-      steering,
+      ...dimensions,
     };
   }
 
@@ -274,9 +310,7 @@ export function smokeDiagnosticForAdapter(
     reason: entry.reason ?? null,
     checkedAt: entry.checkedAt,
     protocolVersion: entry.protocolVersion ?? null,
-    readOnlySession,
-    capabilityEnforcement,
-    steering,
+    ...dimensions,
     ...(entry.attestedRunnerProfiles ? { attestedRunnerProfiles: entry.attestedRunnerProfiles } : {}),
   };
 }
@@ -498,11 +532,155 @@ function capabilityEnforcementDiagnosticForAdapter(
   };
 }
 
+export function nativeSubagentProhibitionDiagnosticForAdapter(
+  adapter: ExecutorAgent,
+  cache: AdapterSmokeCacheRead,
+  evaluatedAt: Date = new Date(),
+): AdapterSmokeNativeSubagentDiagnostic | undefined {
+  const entry = cache.error ? undefined : cache.entries[adapter]?.nativeSubagentProhibition;
+
+  if (!entry) return undefined;
+  const base = {
+    checkedAt: entry.checkedAt,
+    probeVersion: entry.probeVersion ?? null,
+    hostId: entry.hostId ?? null,
+    adapterVersion: entry.adapterVersion ?? null,
+    mode: entry.mode ?? null,
+    policyDigest: entry.policyDigest ?? null,
+    resumeVerified: entry.resumeVerified ?? null,
+  };
+
+  if (entry.status === "ok") {
+    if (entry.probeVersion !== NATIVE_SUBAGENT_PROHIBITION_SMOKE_PROBE_VERSION) {
+      return {
+        ...base,
+        status: "stale",
+        reason: `${adapter} native-subagent prohibition probe version ${entry.probeVersion ?? "missing"} does not match ${NATIVE_SUBAGENT_PROHIBITION_SMOKE_PROBE_VERSION}`,
+        staleReason: "probe_contract",
+      };
+    }
+    const ageMs = evaluatedAt.getTime() - new Date(entry.checkedAt).getTime();
+
+    if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > READ_ONLY_SMOKE_MAX_AGE_MS) {
+      return {
+        ...base,
+        status: "stale",
+        reason: `${adapter} native-subagent prohibition evidence expired`,
+        staleReason: "freshness",
+      };
+    }
+  }
+
+  return {
+    ...base,
+    status: entry.status,
+    reason: entry.reason ?? null,
+    staleReason: null,
+  };
+}
+
+// Keep the strict legacy v2 document readable by older supervisors. The
+// adjacent receipt shares its mutation lock but has an independent lifetime.
+function conversationCachePath(cachePath: string): string {
+  return cachePath + ".conversation-v1.json";
+}
+
+export type ConversationInstallation = Readonly<{
+  hostKey: string;
+  storeId: string;
+  buildId: string;
+}>;
+
+// The proof survives a service restart on this installation. Replacing the
+// store, signed release, kernel or Node runtime requires another probe.
+export function conversationInstallationDigest({
+  hostKey,
+  storeId,
+  buildId,
+}: ConversationInstallation): string {
+  return workspaceEvidenceDigest({
+    hostKey,
+    storeId,
+    buildId,
+    os: process.platform,
+    kernel: release(),
+    architecture: process.arch,
+    node: process.version,
+  });
+}
+
+const installedConversationProof = z.strictObject({
+  installationDigest: z.string().regex(/^[a-f0-9]{64}$/u),
+  evidence: ConversationSmokeV1Schema,
+});
+
+export type InstalledConversationProof = z.infer<
+  typeof installedConversationProof
+>;
+
+function parseConversationCache(
+  raw: string,
+  installation: ConversationInstallation,
+): ConversationSmokeV1 | null {
+  const parsed = installedConversationProof.safeParse(JSON.parse(raw));
+
+  if (
+    !parsed.success ||
+    parsed.data.evidence.hostKey !== installation.hostKey ||
+    parsed.data.installationDigest !==
+      conversationInstallationDigest(installation)
+  )
+    return null;
+
+  return parsed.data.evidence;
+}
+
+/** Capability discovery uses a synchronous source bound to the installed host. */
+export function readConversationSmokeCacheSync(
+  cachePath: string,
+  installation: ConversationInstallation,
+): ConversationSmokeV1 | null {
+  try {
+    return parseConversationCache(
+      readFileSync(conversationCachePath(cachePath), "utf8"),
+      installation,
+    );
+  } catch (err) {
+    if (isMissingFile(err) || err instanceof SyntaxError) return null;
+    throw err;
+  }
+}
+
+export async function readConversationSmokeCache(
+  cachePath: string,
+  installation: ConversationInstallation,
+): Promise<ConversationSmokeV1 | null> {
+  try {
+    return parseConversationCache(
+      await readFile(conversationCachePath(cachePath), "utf8"),
+      installation,
+    );
+  } catch (err) {
+    if (isMissingFile(err) || err instanceof SyntaxError) return null;
+    throw err;
+  }
+}
+
 /** Call while holding the cache's private SQLite lock. */
 export async function writeAdapterSmokeCache(
   cachePath: string,
-  entries: readonly AdapterSmokeCacheWriteEntry[],
+  entries:
+    | readonly AdapterSmokeCacheWriteEntry[]
+    | { conversationV1: InstalledConversationProof | null },
 ): Promise<void> {
+  if ("conversationV1" in entries) {
+    return persistSmokeDocument(
+      conversationCachePath(cachePath),
+      entries.conversationV1 === null
+        ? null
+        : installedConversationProof.parse(entries.conversationV1),
+    );
+  }
   const existing = await readAdapterSmokeCache(cachePath);
   const checkedAt = new Date().toISOString();
   const adapters: Partial<Record<ExecutorAgent, AdapterSmokeCacheEntry>> = {
@@ -515,6 +693,9 @@ export async function writeAdapterSmokeCache(
     // invocations) — a single-dimension write must not clobber the sibling. A
     // generic write (neither dimension) replaces the entry and clears both.
     const prev = adapters[entry.adapter];
+    const nativeEvidence = prev?.nativeSubagentProhibition
+      ? { nativeSubagentProhibition: prev.nativeSubagentProhibition }
+      : {};
     const attestedRunnerProfiles = (prev?.attestedRunnerProfiles ?? [])
       .filter(({ profileDigest }) => profileDigest !== entry.runnerProfileDigest);
     const profiles = entry.runnerProfileDigest && entry.status === "ok"
@@ -530,6 +711,7 @@ export async function writeAdapterSmokeCache(
       adapters[entry.adapter] = {
         status,
         checkedAt: adapterCheckedAt,
+        ...nativeEvidence,
         ...(reason ? { reason } : {}),
         ...(protocolVersion ? { protocolVersion } : {}),
         ...(prev?.readOnlySession ? { readOnlySession: prev.readOnlySession } : {}),
@@ -543,6 +725,7 @@ export async function writeAdapterSmokeCache(
     adapters[entry.adapter] = {
       status: entry.status,
       checkedAt,
+      ...nativeEvidence,
       ...(profiles.length ? { attestedRunnerProfiles: profiles.slice(0, MAX_ATTESTED_RUNNER_PROFILES) } : {}),
       ...(entry.reason ? { reason: entry.reason } : {}),
       ...(entry.protocolVersion
@@ -600,12 +783,15 @@ export async function writeAdapterSmokeCache(
     };
   }
 
-  await persistAdapterSmokeCache(cachePath, adapters);
+  await persistSmokeDocument(cachePath, { version: 2, adapters });
 }
 
-async function persistAdapterSmokeCache(
+async function persistSmokeDocument(
   cachePath: string,
-  adapters: Partial<Record<ExecutorAgent, AdapterSmokeCacheEntry>>,
+  document:
+    | z.infer<typeof AdapterSmokeCacheV2Schema>
+    | InstalledConversationProof
+    | null,
 ): Promise<void> {
   await mkdir(dirname(cachePath), { recursive: true });
 
@@ -613,7 +799,7 @@ async function persistAdapterSmokeCache(
   try {
     const file = await open(temporaryPath, "wx", 0o600);
     try {
-      await file.writeFile(`${JSON.stringify({ version: 2, adapters }, null, 2)}\n`);
+      await file.writeFile(`${JSON.stringify(document, null, 2)}\n`);
       await file.sync();
     } finally {
       await file.close();
@@ -660,5 +846,5 @@ export async function invalidateAdapterReadOnlySmokeCache(
     },
   };
 
-  await persistAdapterSmokeCache(cachePath, adapters);
+  await persistSmokeDocument(cachePath, { version: 2, adapters });
 }

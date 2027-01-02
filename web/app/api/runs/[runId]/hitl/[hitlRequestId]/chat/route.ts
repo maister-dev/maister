@@ -12,6 +12,7 @@ import {
   parseDialogueMultipartRequest,
   validateDialogueImages,
 } from "@/lib/attachments/dialogue-attachments";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { isMultipartContentType } from "@/lib/http/bounded-multipart";
 import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
@@ -79,7 +80,7 @@ async function loadRunAndHitl(
   hitlRequestId: string,
 ) {
   const [runRows, hitlRows] = await Promise.all([
-    db.select().from(runs).where(eq(runs.id, runId)),
+    db.select().from(runs).where(sharedRunById(runId)),
     db.select().from(hitlRequests).where(eq(hitlRequests.id, hitlRequestId)),
   ]);
 

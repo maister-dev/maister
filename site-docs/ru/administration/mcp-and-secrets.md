@@ -52,7 +52,13 @@ MAIster управляет серверами MCP на трёх уровнях: 
 
 Выдайте токену отдельное право `agents:read`. Пользователю также нужен доступ к файлам проекта. Вызовите `agent_list` со `slug` проекта, затем `agent_get` с тем же `slug` и выбранным `agentId`. Проверьте `attached`, `enabled` и `blockers`. Наличие установленного пакета само по себе не разрешает запуск.
 
-Для изменения привязки выдайте пользовательскому токену `agents:configure`. Владелец должен иметь право менять настройки проекта. Передайте в `agent_binding_preview` действие и `installRevision`. Для подключения укажите `enabled`, для изменения или удаления укажите `linkId`, `expectedRevision` из `linkRevision` и `schedulesRevision`. Проверьте последствия. Вызовите `agent_attach` (с `expectedAbsent: true`), `agent_update` или `agent_detach` с теми же полями без `action`, с `impactDigest` из `digest` и уникальным `operationKey`. После таймаута повторите тот же запрос с тем же ключом. После конфликта перечитайте привязку и снова проверьте последствия.
+Для изменения привязки выдайте пользовательскому токену `agents:configure`. Владелец должен иметь право менять настройки проекта. Передайте в `agent_binding_preview` значение `slug` проекта, `agentId`, `installRevision` и одно из следующих значений `action`.
+
+- Для подключения (`attach`) укажите `enabled`. Чтобы унаследовать раннер, пропустите `runnerOverrideId`.
+- Для изменения (`update`) укажите `linkId`, `expectedRevision` из `linkRevision`, `schedulesRevision` и хотя бы одну настройку для изменения. Чтобы сбросить выбор раннера, передайте `null` в `runnerOverrideId`.
+- Для удаления привязки (`detach`) передайте те же `linkId` и ревизии, что и для `update`. Настройки не передавайте. Поле `clearAssignedTasks` допустимо только для этого действия.
+
+Проверьте последствия. Вызовите `agent_attach` (с `expectedAbsent: true`), `agent_update` или `agent_detach` с теми же полями без `action`, с `impactDigest` из `digest` и уникальным `operationKey`. После таймаута повторите тот же запрос с тем же ключом. После конфликта перечитайте привязку и снова проверьте последствия.
 
 Для запуска нужны `agents:launch` и право запуска в проекте. Передайте `effectiveRevision` из `agent_get` в `agent_preflight`. Проверьте ограничения и вызовите `agent_launch` с теми же параметрами и новым `operationKey`. Для задачи нужны `runs:launch`, `taskId`, `intent: automatic` и `schemaVersion` 1 или 2 в зависимости от настроек размещения. При ответе `open_web` продолжите в проекте. Право `runs:read` открывает состояние выполнения. Запуск Flow без задачи и подготовку локального Git worktree завершите в веб-интерфейсе.
 

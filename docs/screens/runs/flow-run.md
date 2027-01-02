@@ -449,11 +449,16 @@ When the pending HITL kind is `budget_breach`, the run-detail panel mirrors the
 Inbox decision surface: a progress block first, then icon+label actions rendered
 from server `availableOptions`. Raise submits the canonical
 `{optionId:"raise", response:{dimension,newLimit}}` payload while the route still
-accepts legacy `raiseTo`; restart submits `{optionId:"restart", response:{}}`;
-park submits snapshot or export with `branchName`; discard can submit
-`{optionId:"abandon"}` or `{response:{dropWorkspace:true}}` after confirmation.
-Unavailable options are not shown, and active non-failed claims disable the
-controls until completion.
+accepts legacy `raiseTo`. Restart submits `{optionId:"restart", restartLaunch}`
+with the confirmed launch preview. Park submits the selected mode and
+includes `branchName` only for export. Discard submits
+`{optionId:"abandon", response:{dropWorkspace}}`. Dropping the workspace
+requires confirmation.
+Unavailable options are hidden. While a restart is claimed, an authorized
+user opening the Run can select **Retry delivery** to reconcile the saved
+decision without generating another preview. Other options return after a
+definitive refusal releases that claim. An uncertain checkpoint keeps the
+claim and its original command until reconciliation.
 
 ## Consensus acceptance criteria
 

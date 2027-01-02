@@ -1439,6 +1439,7 @@ export async function runAttemptActionStage(args: {
   const capOutcome = await prepareNodeCapabilitiesAndEnforcement({
     node,
     loaded,
+    isResume: Boolean(attemptResumeSessionId),
     nodeAttemptId,
     completedAction,
     nodeExecutor,

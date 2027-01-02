@@ -24,7 +24,16 @@ nothing changes for an existing launch.
 Domain boundary: the policy type + preset table + resolvers
 (`web/lib/runs/execution-policy.ts`), the launch resolution/snapshot/authz
 (`web/lib/services/runs.ts`), and the per-axis enforcement sites in the flow
-engine, the supervisor, and the promote/delivery path. Out of scope: gate
+engine, the supervisor, and the promote/delivery path. Automatic direct-agent
+task start ([ADR-255](../decisions/adr-255.md) P5: `taskQueueSettings.allowAgentAutoLaunch`
++ `task_participation = 'automatic'`) governs admission only and never grants
+implicit delivery publication or auto-merge authority. Direct-agent delivery
+policy resolution and effect-time publication reauthorization (`ADR-255` P7,
+Implemented) enforce `promotion_hold` on every unattended lane, keep
+`autonomousCompletion = 'evidence_gated'` and the graph auto-promotion sweep
+strictly Flow-scoped, require live `promoteRun` authority on a durable actor for
+allowed `publish_branch`/`pull_request` automation, and keep direct-agent
+auto-merge disabled. Out of scope: gate
 _execution_ ([`flow-graph.md`](flow-graph.md)), readiness
 ([`readiness.md`](readiness.md)), the delivery policy's merge _mechanics_
 (ADR-058/077 — [`outbound-webhooks.md`](outbound-webhooks.md) /
@@ -190,7 +199,7 @@ server-guarded four-way fork (ADR-125):
 | Option           | Effect                                                                                                                                                                                                                                                   | Availability                                                                              |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
 | Raise & continue | Increase `runs.budget_state.ceilingOverride[scope][field]`, clear `notified[scope]`, then resume through the existing flow/agent resume path.                                                                                                            | Every valid `budget_breach` row.                                                          |
-| Restart fresh    | Terminalize the old run as `Failed` with `reason=budget_restart`, then relaunch the same task through `launchRun` or `launchAgentRun` without the old policy snapshot. The new attempt resolves the current execution policy and starts with zero spend. | Top-level task-bound flow runs and top-level task-bound `agent` worktree runs.            |
+| Restart fresh | Confirm the current request and placement. Commit the successor reservation and predecessor failure (`budget_restart`) atomically. Resolve current policy and start with zero spend. | Eligible top-level task Flow and non-operational agent sessions, including `none` and `repo_read`. A required owned workspace must still exist. |
 | Park the result  | Snapshot or export the owned worktree, archive the preserved ref, then mark the run `Abandoned` with `reason=budget_parked`.                                                                                                                             | Runs with an owned worktree row; not orchestrator children or `agent` `none`/`repo_read`. |
 | Discard          | Today's abandon behavior: run `Failed`, `BUDGET_EXCEEDED`, TTL cleanup. With `dropWorkspace:true`, remove the owned worktree and run branch after the terminal update.                                                                                   | Every valid `budget_breach` row; drop is hidden/no-op without a worktree.                 |
 

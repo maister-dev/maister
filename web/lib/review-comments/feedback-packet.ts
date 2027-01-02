@@ -47,7 +47,8 @@ const {
 // FIXME(any): this boundary accepts both a Drizzle database and its transaction.
 type Db = any;
 
-export const REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH = 10_000;
+import { REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH } from "./limits";
+export { REVIEW_FEEDBACK_SUMMARY_MAX_LENGTH };
 const TOP_LEVEL_TEMPLATE_KEY_RE = /^[A-Za-z0-9_-]+$/;
 
 export interface ReviewFeedbackTarget {

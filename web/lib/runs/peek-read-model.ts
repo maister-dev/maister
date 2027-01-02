@@ -21,6 +21,7 @@ import {
   requireActiveUserById,
   requireProjectRoleForUser,
 } from "@/lib/authz";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { getDb } from "@/lib/db/client";
 import { assertCompanyRunReadAccess } from "@/lib/agents/company-run-read-access";
 import {
@@ -127,7 +128,7 @@ export async function authorizePeekRun(
       localPackageId: runs.localPackageId,
     })
     .from(runs)
-    .where(eq(runs.id, runId))
+    .where(sharedRunById(runId))
     .limit(1);
 
   if (!run) throw unavailablePeekRun();
@@ -194,12 +195,12 @@ export async function peekPath(
   const chain = await getDb().execute<ScopeRow>(sql`
     WITH RECURSIVE chain AS (
       SELECT id, project_id, parent_run_id, run_kind, 0 AS depth, ARRAY[id] AS visited, false AS cycle
-      FROM runs WHERE id=${selectedId}
+      FROM runs WHERE ${sharedRunById(selectedId)}
       UNION ALL
       SELECT parent.id,parent.project_id,parent.parent_run_id,parent.run_kind,child.depth+1,
              child.visited || parent.id,parent.id=ANY(child.visited)
       FROM runs parent JOIN chain child ON parent.id=child.parent_run_id
-      WHERE child.id<>${anchorId} AND child.depth<64 AND NOT child.cycle
+      WHERE parent.agent_conversation_id IS NULL AND child.id<>${anchorId} AND child.depth<64 AND NOT child.cycle
     )
     SELECT id,project_id AS "projectId",parent_run_id AS "parentRunId",run_kind AS "runKind",depth,cycle FROM chain ORDER BY depth`);
   const anchorIndex = chain.rows.findIndex((row) => row.id === anchorId);
@@ -326,12 +327,20 @@ export async function peekSummaries(
 ): Promise<RunPeekSummary[]> {
   if (!ids.length) return [];
   const rows = await getDb().execute<SummaryRow>(
-    sql`SELECT ${summaryColumns(user)} FROM runs r LEFT JOIN projects p ON p.id=r.project_id LEFT JOIN tasks t ON t.id=r.task_id WHERE r.id IN (${sql.join(
+    sql`SELECT ${summaryColumns(user)} FROM runs r LEFT JOIN projects p ON p.id=r.project_id LEFT JOIN tasks t ON t.id=r.task_id WHERE r.agent_conversation_id IS NULL AND r.id IN (${sql.join(
       ids.map((id) => sql`${id}`),
       sql`, `,
     )})`,
   );
   const byId = new Map(rows.rows.map((row) => [row.id, summaryDto(row)]));
+
+  const summaries = ids.map((id) => {
+    const summary = byId.get(id);
+
+    if (!summary) throw unavailablePeekRun();
+
+    return summary;
+  });
 
   await assertRunsKnowledgeDisclosure(
     getDb(),
@@ -339,13 +348,7 @@ export async function peekSummaries(
     ids,
   );
 
-  return ids.map((id) => {
-    const summary = byId.get(id);
-
-    if (!summary) throw unavailablePeekRun();
-
-    return summary;
-  });
+  return summaries;
 }
 
 function childCursor(raw: string, anchor: string, parent: string): ChildCursor {
@@ -474,10 +477,10 @@ export async function readRunAttentionProjects(
       AND NOT ${runDisclosureGovernedSql({ id: sql`r.id`, knowledgeAccess: sql`r.knowledge_access`, resultContract: sql`r.result_contract` })}
       AND CASE WHEN r.id=${anchorRunId} THEN r.parent_run_id IS NULL AND r.root_run_id IS NULL
           ELSE (r.root_run_id IS NULL OR r.root_run_id=${anchorRunId}) AND NOT EXISTS
-            (SELECT 1 FROM runs grandchild WHERE grandchild.parent_run_id=r.id) END
+            (SELECT 1 FROM runs grandchild WHERE grandchild.parent_run_id=r.id AND grandchild.agent_conversation_id IS NULL) END
       THEN r.project_id END AS project_id
     FROM runs r LEFT JOIN ${projects} ON ${projects.id}=r.project_id
-    WHERE r.id=${anchorRunId} OR r.parent_run_id=${anchorRunId}
+    WHERE r.agent_conversation_id IS NULL AND (r.id=${anchorRunId} OR r.parent_run_id=${anchorRunId})
     LIMIT ${rendered.size + 1}
   `);
 
@@ -606,7 +609,12 @@ export async function readRunPeekSnapshot(
     });
   const [breadcrumbs, publicResult, workspace, content] = await Promise.all([
     peekSummaries(access.user, path),
-    loadRunPublicResult(getDb(), selectedId, { kind: "user", userId }),
+    loadRunPublicResult(
+      getDb(),
+      selectedId,
+      { kind: "user", userId },
+      { canReadRepoFiles: access.canReadTranscript },
+    ),
     workspaceState(access.run),
     access.run.runKind === "flow"
       ? flowContent(access.run, query.node)

@@ -27,13 +27,16 @@ const INFRA_FILES = new Set([
 
 const FRESHNESS_CLASSES: Record<string, FreshnessClass> = {
   "app/(app)/layout.tsx": "snapshot",
+  "lib/agents/activity-access.ts": "snapshot",
   "lib/mcp/readiness-host.ts": "snapshot",
   "app/(app)/settings/page.tsx": "fresh",
   "app/api/admin/acp-runners/route.ts": "fresh",
   "app/api/admin/acp-runners/[runnerId]/route.ts": "fresh",
+  "lib/agent-conversations/profile.ts": "fresh",
   "lib/agents/admission.ts": "fresh",
   "lib/agents/company-flow-launch.ts": "fresh",
   "lib/agents/company-remote-workspace.ts": "fresh",
+  "lib/agents/session-driver.ts": "fresh",
   "lib/execution-host/client/bound-sessions.ts": "fresh",
   "lib/execution-host/client/host-admin.ts": "fresh",
   "lib/execution-host/owned-session-create.ts": "fresh",

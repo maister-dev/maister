@@ -47,7 +47,7 @@ import {
   getSpecialistAssignmentInput,
 } from "@/lib/specialist-assignments/store";
 import { createCompanyGrants, revokeCompanyGrant } from "@/lib/company/grants";
-import { installPackageRevision } from "@/lib/packages/attach";
+import { installHistoricalCompanyPackage } from "@/test-support/historical-company-package";
 import { git, initRepo } from "@/test-support/git-fixture";
 import {
   startMainPostgresTestDbUpTo,
@@ -141,7 +141,7 @@ beforeAll(async () => {
     "-m",
     "Synthetic company Flow binding qualification",
   );
-  const installed = await installPackageRevision({
+  const installed = await installHistoricalCompanyPackage({
     source,
     version: "rah/company-flow-binding-v1",
     db: database.db,

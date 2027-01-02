@@ -63,6 +63,7 @@ const responseBodySchema = z.strictObject({
   additionalNote: z.string().optional(),
   reviewSourceFingerprint: z.string().optional(),
   reviewFeedbackFingerprint: z.string().optional(),
+  chosenDisposition: z.enum(["resume", "record_only"]).optional(),
 });
 
 type RouteParams = {

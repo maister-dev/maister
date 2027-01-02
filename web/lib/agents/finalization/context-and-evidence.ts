@@ -1,5 +1,6 @@
 import "server-only";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import type { Db } from "@/lib/execution-host/db";
 import type {
   AgentFinalizeOptions,
@@ -110,6 +111,7 @@ export async function loadFinalizationContext(
       knowledgeAccess: runs.knowledgeAccess,
       agentId: runs.agentId,
       sourceAgentId: runs.sourceAgentId,
+      agentConversationId: runs.agentConversationId,
       agentActivitySnapshot: runs.agentActivitySnapshot,
       launchedAt: runs.launchedAt,
       projectId: runs.projectId,
@@ -119,6 +121,7 @@ export async function loadFinalizationContext(
       parentRunId: runs.parentRunId,
       contextMounts: runs.contextMounts,
       agentKind: runs.agentKind,
+      executionRole: runs.executionRole,
       operationalIntegrityBaseline: runs.operationalIntegrityBaseline,
       operationalTerminal: runs.operationalTerminal,
       taskQualificationSnapshot: runs.taskQualificationSnapshot,
@@ -126,7 +129,7 @@ export async function loadFinalizationContext(
       deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
   if (!run) return null;
   const workspaceRows = await db
@@ -252,6 +255,7 @@ export async function prepareFinalizationEvidence(args: {
         ? decideAgentResultFromOutput({
             contract: resultContract,
             output: opts.finalOutput,
+            blockCount: opts.finalOutputBlockCount,
           })
         : decideAgentResult({
             contract: resultContract,
@@ -293,7 +297,7 @@ export async function prepareFinalizationEvidence(args: {
       const [current] = await db
         .select({ status: runs.status })
         .from(runs)
-        .where(eq(runs.id, runId));
+        .where(sharedRunById(runId));
 
       if (outcome !== "Abandoned" || current?.status !== "Abandoned")
         throw error;

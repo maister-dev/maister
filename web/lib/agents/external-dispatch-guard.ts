@@ -12,7 +12,6 @@ import { bindingChanged, lockBindingImpact } from "./binding-review";
 import { agentLaunchRevision, resolveExternalRunner } from "./external-catalog";
 import { loadAgentContext } from "./launch-runtime";
 import { isAgentLaunchError } from "./launch-types";
-import { assertExternalRetryAuthority } from "./retry-ownership";
 
 import { contentDigest } from "@/lib/evaluations/digest";
 import { lockPublicProjectAuthority } from "@/lib/tokens/public-project-authority";
@@ -32,6 +31,7 @@ export function externalAgentRevision(
       linkRevision: link.linkRevision,
       schedulesRevision: link.schedulesRevision,
       config: link.config,
+      taskParticipation: link.taskParticipation,
     },
     true,
     runner.runnerId,
@@ -73,6 +73,75 @@ export async function fenceExternalAgent(
 
   if (externalAgentRevision(current.context, resolution) !== expected)
     bindingChanged();
+}
+
+export async function assertExternalAgentIntent(db: Db, intentId: string): Promise<void> {
+  const {
+    rows: [op],
+  } =
+    await db.execute(sql`SELECT o.project_id,o.actor_user_id,substring(o.integration_scope_key from 7) AS token_id,
+    o.projection->>'agentRevision' AS revision,o.projection->>'agentId' AS agent_id,t.project_id AS binding
+    FROM external_operations o LEFT JOIN project_tokens t ON t.id=substring(o.integration_scope_key from 7)
+    WHERE o.native_receipt_id=${intentId} AND o.native_receipt_kind='task_launch' AND o.operation_kind='externalAgentLaunch'`);
+
+  if (!op) return;
+  const projectId = id.parse(op.project_id);
+
+  await lockPublicProjectAuthority(
+    db,
+    {
+      kind: op.binding ? "U" : "P",
+      tokenId: id.parse(op.token_id),
+      ownerUserId: id.parse(op.actor_user_id),
+    },
+    projectId,
+    ["agents:launch", "runs:launch"],
+    ["launchRun"],
+  );
+  await fenceExternalAgent(
+    db,
+    { projectId, agentId: id.parse(op.agent_id) },
+    id.parse(op.revision),
+  );
+}
+
+export async function assertExternalRetryAuthority(
+  db: Db,
+  intentId: string,
+): Promise<void> {
+  const {
+    rows: [owner],
+  } = await db.execute<{
+    token_id: string;
+    project_id: string;
+    actor_user_id: string;
+    binding: string | null;
+    task_id: string | null;
+  }>(sql`
+    SELECT substring(o.integration_scope_key from 7) AS token_id,o.project_id,o.actor_user_id,t.project_id AS binding,r.task_id
+    FROM external_operations o JOIN agent_retry_intents i ON i.id=o.native_receipt_id
+    JOIN runs r ON r.id=i.source_run_id
+    LEFT JOIN project_tokens t ON t.id=substring(o.integration_scope_key from 7)
+    WHERE o.native_receipt_id=${intentId} AND o.native_receipt_kind='agent_retry' AND o.operation_kind='externalAgentRetry'`);
+
+  if (!owner) return;
+  await lockPublicProjectAuthority(
+    db,
+    {
+      kind: owner.binding ? "U" : "P",
+      tokenId: owner.token_id,
+      ownerUserId: owner.actor_user_id,
+    },
+    owner.project_id,
+    [
+      "agents:read",
+      "agents:launch",
+      "runs:recover",
+      "runs:read",
+      ...(owner.task_id ? ["runs:launch"] : []),
+    ],
+    ["launchRun", "recoverRun"],
+  );
 }
 
 export async function assertExternalAgentDispatch(

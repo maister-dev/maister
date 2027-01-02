@@ -93,7 +93,10 @@ describe("workbench project actions (integration)", () => {
 
     await expect(
       requireProjectAction("wb-rrf-view", "readRepoFiles"),
-    ).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+    ).rejects.toMatchObject({
+      code: "UNAUTHORIZED",
+      message: expect.not.stringContaining("wb-rrf-view"),
+    });
   });
 
   it("admits a member to the readRepoFiles action", async () => {

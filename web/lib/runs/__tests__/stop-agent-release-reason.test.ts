@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockGetDb = vi.hoisted(() => vi.fn());
 const mockRequireActiveUserById = vi.hoisted(() => vi.fn());
+const mockRevokeAgentRunTokens = vi.hoisted(() => vi.fn().mockResolvedValue(undefined));
 const mockReleaseAssignmentForRun = vi.hoisted(() => vi.fn());
 const mockReleaseSyncClaimOnTerminal = vi.hoisted(() => vi.fn());
 const mockEmitWebhookEvent = vi.hoisted(() => vi.fn());
@@ -25,6 +26,9 @@ vi.mock("@/lib/authz", () => ({
   requireActiveSession: vi.fn(),
   requireProjectAction: vi.fn(),
 }));
+vi.mock("@/lib/agents/tokens", () => ({
+  revokeAgentRunTokensForRun: mockRevokeAgentRunTokens,
+}));
 vi.mock("@/lib/execution-host/assignments", () => ({
   releaseAssignmentForRun: mockReleaseAssignmentForRun,
 }));
@@ -46,6 +50,9 @@ vi.mock("@/lib/execution-host/workspace-stop", () => ({
   retireAddressedRunExecution: mockRetireAddressedRunExecution,
   settleAddressedWorkloadStops: vi.fn().mockResolvedValue(undefined),
   stopAddressedFlowRun: vi.fn(),
+}));
+vi.mock("@/lib/execution-host/stop-protected-create", () => ({
+  recoverProtectedCreateStops: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("@/lib/execution-host", () => ({
   releaseAssignmentForRun: mockReleaseAssignmentForRun,
@@ -76,26 +83,42 @@ vi.mock("@/lib/assignments/service", () => ({
   systemCloseActiveAssignmentsForRun: mockSystemCloseActiveAssignmentsForRun,
   cancelActiveAssignmentsForRun: vi.fn(),
 }));
+vi.mock("@/lib/scheduler/lock", () => ({
+  takeSchedulerLock: vi.fn().mockResolvedValue(undefined),
+}));
+vi.mock("@/lib/scheduler/capacity", () => ({
+  countLiveRuns: vi.fn().mockResolvedValue(0),
+  effectivePoolCap: vi.fn().mockResolvedValue({ cap: 10 }),
+}));
 vi.mock("@/lib/scheduler", () => ({
   promoteNextPending: mockPromoteNextPending,
+}));
+vi.mock("@/lib/services/hitl/assigned-question-state", () => ({
+  settleSourceQuestionContinuations: vi.fn().mockResolvedValue(undefined),
+  supersedeOpenAssignedQuestions: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock("@/lib/agents/finalization", () => ({
   prepareAgentRunFinalization: mockPrepareAgentRunFinalization,
 }));
 
-import { runs } from "@/lib/db/schema";
+import { hitlRequests, runs } from "@/lib/db/schema";
 import {
   abandonRunInTransaction,
   markAbandoned,
 } from "@/lib/runs/state-transitions";
 import { stopRunForUser } from "@/lib/runs/stop";
 
+function emptyQuestionContinuations() {
+  return { innerJoin: () => ({ where: async () => [] }) };
+}
+
 function createAbandonDb(runRow: Record<string, unknown>) {
   const db = {
-    update: vi.fn(() => ({
+    select: vi.fn(() => ({ from: emptyQuestionContinuations })),
+    update: vi.fn((table: unknown) => ({
       set: () => ({
         where: () => ({
-          returning: () => Promise.resolve([runRow]),
+          returning: () => Promise.resolve(table === hitlRequests ? [] : [runRow]),
           then: (onFulfilled?: (v: unknown) => unknown) =>
             Promise.resolve(undefined).then(onFulfilled),
         }),
@@ -112,6 +135,7 @@ function createStopDb(status: "Pending" | "Running") {
   const db = {
     select: vi.fn(() => ({
       from: (table: unknown) => {
+        if (table === hitlRequests) return emptyQuestionContinuations();
         const chain: Record<string, unknown> = {
           leftJoin: () => chain,
           where: () => {
@@ -140,11 +164,11 @@ function createStopDb(status: "Pending" | "Running") {
         return chain;
       },
     })),
-    update: vi.fn(() => ({
+    update: vi.fn((table: unknown) => ({
       set: () => ({
         where: () => ({
           returning: () =>
-            Promise.resolve([
+            Promise.resolve(table === hitlRequests ? [] : [
               {
                 id: "run-1",
                 projectId: "proj-1",
@@ -202,6 +226,8 @@ describe("host-owned code_delivery agent Stop assignment release reason", () => 
     });
 
     await abandonRunInTransaction(db as never, "run-1");
+    expect(mockRevokeAgentRunTokens).toHaveBeenCalledWith("run-1", db);
+    expect(mockRevokeAgentRunTokens).toHaveBeenCalledBefore(mockReleaseAssignmentForRun);
     expect(mockReleaseAssignmentForRun).toHaveBeenLastCalledWith(
       db,
       "run-1",
@@ -212,6 +238,7 @@ describe("host-owned code_delivery agent Stop assignment release reason", () => 
       db: db as never,
       assignmentReleaseReason: "stopped",
     });
+    expect(mockRevokeAgentRunTokens).toHaveBeenCalledTimes(2);
     expect(mockReleaseAssignmentForRun).toHaveBeenLastCalledWith(
       db,
       "run-1",

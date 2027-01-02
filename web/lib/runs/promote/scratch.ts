@@ -26,7 +26,9 @@ import {
   promotePullRequestSideEffect,
 } from "./pull-request";
 import {
+  assertCurrentDeliveryPolicy,
   createMergeConflictAssignment,
+  loadProject,
   loadRun,
   loadRunForUpdate,
   loadWorkspaceForUpdate,
@@ -48,7 +50,11 @@ import { isMaisterError, MaisterError } from "@/lib/errors";
 import { requireLegacyWorkspacePaths } from "@/lib/execution-host/legacy-workspace";
 import { assertEvidenceReady } from "@/lib/flows/graph/evidence-readiness";
 import { gcAgeDays } from "@/lib/instance-config";
-import { deliveryPolicyFromLegacyPromotionMode } from "@/lib/runs/delivery-policy";
+import {
+  assertDeliveryPolicyRestrictions,
+  deliveryPolicyFromLegacyPromotionMode,
+  strategyFromLegacyPromotionMode,
+} from "@/lib/runs/delivery-policy";
 import {
   assertScratchRunVisibleForActor,
   unavailableScratchRun,
@@ -138,6 +144,18 @@ async function claimScratchPromotion(
     }
 
     const targetBranch = scratchPromotionTarget(scratch, input.targetBranch);
+    const project = await loadProject(tx, current.projectId);
+
+    assertDeliveryPolicyRestrictions({
+      policy: {
+        strategy: strategyFromLegacyPromotionMode(mode),
+        push: "never",
+        trigger: "manual",
+        targetBranch,
+      },
+      projectMainBranch: project?.mainBranch ?? targetBranch,
+      projectRestrictions: project?.deliveryPolicyRestrictions ?? null,
+    });
 
     // M15 merge-readiness guard on scratch promote: refuse a not-ready scratch
     // run BEFORE minting the claim — no claim, no git on a not-ready verdict.
@@ -222,6 +240,15 @@ async function executeScratchMergeSideEffect(
         : null;
 
     await assertNativeProjectPublication(() => db, claim.run);
+    if (!recoveredCommit) {
+      await assertCurrentDeliveryPolicy(db, claim.run.projectId, {
+        strategy: strategyFromLegacyPromotionMode(claim.mode),
+        push: "never",
+        trigger: "manual",
+        targetBranch: claim.targetBranch,
+      });
+      await ctx.authorize(claim.run.projectId);
+    }
 
     const commit =
       recoveredCommit ??
@@ -291,7 +318,11 @@ async function executeScratchMergeSideEffect(
       });
     } else if (
       failure?.code === "PRECONDITION" ||
-      failure?.code === "CONFLICT"
+      failure?.code === "CONFLICT" ||
+      failure?.code === "UNAUTHORIZED" ||
+      failure?.code === "UNAUTHENTICATED" ||
+      failure?.code === "ACCOUNT_INACTIVE" ||
+      failure?.code === "PASSWORD_CHANGE_REQUIRED"
     ) {
       await markPromotionFailed(db, claim.workspace.id, claim.attemptId);
       log.debug(

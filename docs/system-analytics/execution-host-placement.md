@@ -31,6 +31,11 @@ For enrolled hosts, require both `checkProjectRunner` and `project.runner.smoke-
 
 A pending source observation can change without mutating the launch request. The receipt stream emits the new safe `readinessDetail` at the same `stateVersion`. The original idempotency reply and cancel or replace precondition remain stable.
 
+Two visible tabs tracking the same launch must be able to read the current
+lifecycle and replace a stale decision while both receipt streams are open.
+The closed Librarian panel yields its background connection during primary
+or helper tracking ([ADR-191](../decisions/adr-191.md)).
+
 A source-pending request reserves the ordinary task, with no host or pool debit. Once source and current authority are verified, acceptance records the immutable intent. A feasible scheduler claim attaches the host and reserved Run ID, then the Run transaction transfers its provisional debit. Positive quiescence releases the debit. Ambiguous delivery retains it.
 
 A trusted direct host needs a configured finite slot limit to receive work
@@ -50,7 +55,7 @@ The launch worker also discovers parked Runs with a durable resume request when 
 
 Interactive Flow recovery, parked Agent answers and Scratch continuation resolve the current Run's last assignment before claiming a new epoch. The claim checks the current owner again inside its transaction. A Run with a recorded owner stays on that supervisor through changes to project defaults, host pressure, and a temporary loss of connectivity. Only a legacy Run with no assignment and no retained workspace owner can adopt the direct default.
 
-For an Agent in `NeedsInputIdle`, `claimAgentIdleSlotInTx` checks the Agent pool cap and the pinned host's capacity under the scheduler lock. It protects the new epoch and host slot reservation with one savepoint. A refused reservation preserves the previous checkpoint and epoch. The [HITL contract](hitl.md) distinguishes interactive delivery failures from capacity deferrals.
+For an Agent in `NeedsInputIdle`, `claimAgentIdleSlotInTx` checks the Agent pool cap, per-attachment `max_concurrent_runs`, task pause, C3 higher-priority waiters (`web/lib/scheduler/agent-resume-gate.ts`), and the pinned host's capacity under the scheduler lock. It protects the new epoch and host slot reservation with one savepoint. A refused reservation preserves the previous checkpoint and epoch. In `promotion-claim.ts`, intent selection probes host capacity without taking a locking host read, and C1/C3 claims lock the Run row before rechecking attachment and host capacity inside a savepoint so a full host leaves zero consumed epochs, partial claims, or blocked peers. Taskless and trigger admission checks pool and attachment capacity before pinning a physical host slot so queued work cannot pin the last slot on a bounded supervisor. The [HITL contract](hitl.md) distinguishes interactive delivery failures from capacity deferrals.
 
 Placement, recovery and inventory count occupied assignment debits and provisional reservations. An untouched predecessor Pending assignment without a debit consumes zero physical slots. An unresolved accepted effect retains its debit until there is positive retirement evidence. The scheduler filters blocked owners before taking its bounded Pending and answered-idle candidate windows. It rechecks the available slot inside the claim. A conversion also checks retained execution evidence from predecessors that predate slot recording.
 

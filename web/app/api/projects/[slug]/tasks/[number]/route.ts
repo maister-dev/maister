@@ -1,14 +1,19 @@
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import pino from "pino";
 import { z } from "zod";
 
+import { taskEditStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { getProjectBySlug } from "@/lib/queries/project";
 import { executionPolicySchema } from "@/lib/runs/execution-policy";
 import { updateTask, type UpdateTaskInput } from "@/lib/services/tasks";
 import { resolveProjectTaskByNumber } from "@/lib/social/task-lookup";
+import { executionTargetSchema } from "@/lib/tasks/execution-target-schema";
 
 const log = pino({
   name: "api-task-patch",
@@ -23,6 +28,7 @@ const patchBodySchema = z
     title: z.string().trim().min(1).optional(),
     prompt: z.string().trim().min(1).optional(),
     flowId: z.string().min(1).nullable().optional(),
+    executionTarget: executionTargetSchema.optional(),
     runnerId: z.string().min(1).nullable().optional(),
     baseBranch: z.string().min(1).max(255).nullable().optional(),
     targetBranch: z.string().min(1).max(255).nullable().optional(),
@@ -37,10 +43,14 @@ const patchBodySchema = z
     triageConfidence: z.number().min(0).max(1).nullable().optional(),
     queuePaused: z.boolean().optional(),
     expectedRevision: z.number().int().nonnegative().optional(),
+    expectedTargetRevision: z.number().int().nonnegative().optional(),
   })
   .strict()
   .refine(
-    (body) => Object.keys(body).some((key) => key !== "expectedRevision"),
+    (body) =>
+      Object.keys(body).some(
+        (key) => key !== "expectedRevision" && key !== "expectedTargetRevision",
+      ),
     {
       message: "at least one field is required",
     },
@@ -52,7 +62,8 @@ const putBodySchema = z
   .object({
     title: z.string().trim().min(1),
     prompt: z.string().trim().min(1),
-    flowId: z.string().min(1).nullable(),
+    flowId: z.string().min(1).nullable().optional(),
+    executionTarget: executionTargetSchema.optional(),
     runnerId: z.string().min(1).nullable(),
     baseBranch: z.string().min(1).max(255).nullable(),
     targetBranch: z.string().min(1).max(255).nullable(),
@@ -64,36 +75,35 @@ const putBodySchema = z
     triageConfidence: z.number().min(0).max(1).nullable().optional(),
     queuePaused: z.boolean().optional(),
     expectedRevision: z.number().int().nonnegative().optional(),
+    expectedTargetRevision: z.number().int().nonnegative().optional(),
   })
   .strict();
 
-function httpStatusForCode(code: string): number {
-  switch (code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-      return 403;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    case "CONFIG":
-      return 422;
-    default:
-      return 500;
-  }
-}
-
 function errorResponse(err: unknown, slug: string): NextResponse {
   if (isMaisterError(err)) {
+    if (err.code === "UNAUTHORIZED") {
+      if (err.details?.reason === "launch_interactive_origin_required") {
+        return NextResponse.json(
+          {
+            code: err.code,
+            message: err.message,
+            details: { reason: "launch_interactive_origin_required" },
+          },
+          { status: 403 },
+        );
+      }
+
+      return NextResponse.json(
+        { code: err.code, message: "Project access denied" },
+        { status: 403 },
+      );
+    }
     return NextResponse.json(
       { code: err.code, message: err.message, details: err.details },
-      { status: httpStatusForCode(err.code) },
+      { status: taskEditStatus(err) },
     );
   }
-  const message = err instanceof Error ? err.message : String(err);
-
-  log.error({ slug, err: message }, "task PATCH unhandled error");
+  log.error({ slug, error: err instanceof Error ? err.name : "unknown" }, "task PATCH unhandled error");
 
   return NextResponse.json(
     { code: "CRASH", message: "internal error" },
@@ -116,11 +126,14 @@ async function handleTaskUpdate<T extends z.ZodType<UpdateTaskInput>>(
   { params }: RouteParams,
   bodySchema: T,
   label: string,
+  options?: Readonly<{ isPut?: boolean }>,
 ): Promise<NextResponse> {
   const { slug, number } = await params;
 
   try {
-    await requireActiveSession();
+    const user = await requireActiveSession();
+
+    assertInteractiveLaunchOrigin(req);
 
     const taskNumber = parseTaskNumber(number);
 
@@ -128,34 +141,45 @@ async function handleTaskUpdate<T extends z.ZodType<UpdateTaskInput>>(
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
 
+    const project = await getProjectBySlug(slug);
+
+    if (!project) return NextResponse.json({ message: "not found" }, { status: 404 });
+
+    await requireProjectAction(project.id, "editTask");
     const resolved = await resolveProjectTaskByNumber(slug, taskNumber);
 
-    if (!resolved) {
+    if (resolved?.project.id !== project.id) {
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
-
-    await requireProjectAction(resolved.project.id, "editTask");
 
     let body: z.infer<T>;
 
     try {
-      body = bodySchema.parse(await req.json());
+      body = bodySchema.parse(await readBoundedJson(req, 1_048_576));
     } catch (err) {
+      if (isMaisterError(err)) throw err;
       return errorResponse(
         new MaisterError("CONFIG", `invalid body: ${(err as Error).message}`),
         slug,
       );
     }
 
-    const updated = await updateTask(
-      resolved.task.id,
-      resolved.project.id,
-      body,
-    );
+    const updated = await updateTask(resolved.task.id, resolved.project.id, {
+      ...body,
+      sessionUserId: user.id,
+      ...(options?.isPut && body.executionTarget === undefined
+        ? { legacyPutPreserveAgent: true }
+        : {}),
+    });
 
     log.info({ slug, taskNumber, fields: Object.keys(body) }, label);
 
-    return NextResponse.json({ ok: true, revision: updated.revision });
+    return NextResponse.json({
+      ok: true,
+      revision: updated.revision,
+      targetRevision: updated.targetRevision,
+      executionTarget: updated.executionTarget,
+    });
   } catch (err) {
     return errorResponse(err, slug);
   }
@@ -172,5 +196,7 @@ export async function PUT(
   req: NextRequest,
   ctx: RouteParams,
 ): Promise<NextResponse> {
-  return handleTaskUpdate(req, ctx, putBodySchema, "task replaced");
+  return handleTaskUpdate(req, ctx, putBodySchema, "task replaced", {
+    isPut: true,
+  });
 }

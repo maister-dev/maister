@@ -25,6 +25,9 @@ import { TaskCard } from "@/components/board/task-card";
 
 const card: BacklogCard = {
   taskId: "task-1",
+  revision: 0,
+  targetRevision: 0,
+  targetOnly: false,
   number: 7,
   keyRef: "MAI-7",
   title: "Incompatible Flow task",
@@ -41,6 +44,7 @@ const card: BacklogCard = {
   triageConfidence: null,
   awaitingClarification: false,
   runCount: 0,
+  relationBlocked: false,
   blockedBy: [],
   clarificationPending: false,
   flowId: "flow-1",

@@ -1,11 +1,17 @@
 import "server-only";
 
 import { NextRequest, NextResponse } from "next/server";
+import { readOptionalBoundedJson } from "@/lib/http/bounded-json";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import pino from "pino";
 import { z } from "zod";
 
+import { taskMutationStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError } from "@/lib/errors";
+import { getProjectBySlug } from "@/lib/queries/project";
+import { nonCodeResultAcceptanceSchema } from "@/lib/run-results/retained-result-digest";
 import { completeTask } from "@/lib/services/task-completion";
 import { resolveProjectTaskByNumber } from "@/lib/social/task-lookup";
 
@@ -17,6 +23,7 @@ const log = pino({
 const bodySchema = z
   .object({
     expectedRevision: z.number().int().nonnegative().optional(),
+    nonCodeAcceptance: nonCodeResultAcceptanceSchema.optional(),
   })
   .strict();
 
@@ -30,17 +37,6 @@ function parseTaskNumber(raw: string): number | null {
     : null;
 }
 
-function httpStatus(code: string): number {
-  if (code === "UNAUTHENTICATED") return 401;
-  if (code === "UNAUTHORIZED" || code === "PASSWORD_CHANGE_REQUIRED") {
-    return 403;
-  }
-  if (code === "CONFIG") return 422;
-  if (code === "PRECONDITION" || code === "CONFLICT") return 409;
-
-  return 500;
-}
-
 export async function POST(
   req: NextRequest,
   { params }: RouteParams,
@@ -49,33 +45,44 @@ export async function POST(
 
   try {
     const user = await requireActiveSession();
+
+    assertInteractiveLaunchOrigin(req);
     const taskNumber = parseTaskNumber(number);
 
     if (taskNumber === null) {
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
 
-    const resolved = await resolveProjectTaskByNumber(slug, taskNumber);
+    const project = await getProjectBySlug(slug);
 
-    if (!resolved) {
+    if (!project) {
       return NextResponse.json({ message: "not found" }, { status: 404 });
     }
 
-    await requireProjectAction(resolved.project.id, "editTask");
+    await requireProjectAction(project.id, "editTask");
+
+    const resolved = await resolveProjectTaskByNumber(slug, taskNumber);
+
+    if (resolved?.project.id !== project.id) {
+      return NextResponse.json({ message: "not found" }, { status: 404 });
+    }
 
     let body: z.infer<typeof bodySchema>;
 
     try {
-      body = bodySchema.parse(await req.json());
+      body = bodySchema.parse(await readOptionalBoundedJson(req, 65_536));
     } catch (err) {
+      if (isMaisterError(err)) throw err;
       return NextResponse.json(
-        { code: "CONFIG", message: `invalid body: ${(err as Error).message}` },
+        { code: "CONFIG", message: "Invalid task completion request" },
         { status: 422 },
       );
     }
 
     const result = await completeTask(resolved.task.id, resolved.project.id, {
       expectedRevision: body.expectedRevision,
+      nonCodeAcceptance: body.nonCodeAcceptance,
+      sessionConfirmed: true,
       actor: { type: "user", id: user.id },
     });
 
@@ -84,12 +91,12 @@ export async function POST(
     if (isMaisterError(err)) {
       return NextResponse.json(
         { code: err.code, message: err.message, details: err.details },
-        { status: httpStatus(err.code) },
+        { status: taskMutationStatus(err) },
       );
     }
 
     log.error(
-      { slug, number, error: err instanceof Error ? err.message : String(err) },
+      { slug, number, ...queryErrorDiagnostics(err) },
       "task completion failed",
     );
 

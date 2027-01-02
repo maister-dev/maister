@@ -8,16 +8,19 @@ import {
 } from "../workbench-lifecycle/route-utils";
 
 import { stopRun } from "@/lib/runs/stop";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 export async function POST(
-  _req: Request,
+  req: Request,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId } = await params;
 
   try {
+    assertInteractiveLaunchOrigin(req);
+
     return NextResponse.json(await stopRun(runId));
   } catch (err) {
-    return errorResponse(err, { runId, route: "POST /api/runs/[runId]/stop" });
+    return errorResponse(err, { route: "POST /api/runs/[runId]/stop" });
   }
 }

@@ -1,5 +1,6 @@
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 import type { Db } from "@/lib/execution-host/db";
+import type { ProjectAction } from "@/lib/authz";
 
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
@@ -21,12 +22,18 @@ import * as packageSkillTree from "../../../../runtime/package-skill-tree";
 
 import {
   flows,
+  agents,
+  agentProjectLinks,
+  agentProjectMcpAdditions,
+  projectPackageAttachments,
   capabilityRecords,
   capabilityImports,
   projectMcpBindings,
   flowRevisions,
   tasks,
+  nodeAttempts,
   taskLaunchIntents,
+  taskLaunchRequests,
   runs,
   workspaces,
   runSessions,
@@ -37,11 +44,30 @@ import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
   acceptInteractiveTaskLaunch,
   acceptConcurrentInteractiveTaskLaunch,
+  acceptServerTaskLaunch,
   commitPreparedTaskLaunch,
   interactiveTaskLaunchAuthority,
   prepareTaskLaunchRequest,
+  serverTaskLaunchRequest,
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
+import {
+  claimScheduledLaunch,
+  createScheduledLaunch,
+} from "@/lib/scheduled-launches/service";
+import { scheduledTaskLaunchSource } from "@/lib/scheduled-launches/launch-authority";
+import { MaisterError } from "@/lib/errors";
+import { getLatestPrimaryRun, getLatestPrimaryRunsByTaskIds } from "@/lib/tasks/primary-execution";
+import { getTaskDetail } from "@/lib/queries/task-detail";
+import { loadRunManifest } from "@/lib/queries/run-manifest";
+import { releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { completeTaskInTransaction } from "@/lib/services/task-completion";
+import { taskLaunchOptionsSnapshot } from "@/lib/tasks/launch-options";
+import { assertFrozenTaskAgentCurrent } from "@/lib/tasks/launch-agent-execution";
+import {
+  loadTaskAgentAttachmentAdditionalMcpRefs,
+  taskAgentAttachmentDigest,
+} from "@/lib/tasks/agent-attachment-digest";
 import {
   claimTaskLaunchIntent,
   renewTaskLaunchClaim,
@@ -70,13 +96,18 @@ import {
 import { buildAutoLaunchRunPlanConsumer } from "@/lib/domain-events/auto-launch";
 import { addTaskRelation } from "@/lib/social/relations";
 import { prepareTaskQualification } from "@/lib/tasks/qualification";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import { qualificationFixture } from "@/test-support/task-qualification";
-import { countLiveAutoFlowRuns } from "@/lib/scheduler/c2-eligibility";
+import {
+  countLiveAutoFlowRuns,
+  loadC2CandidateRows,
+} from "@/lib/scheduler/c2-eligibility";
 import {
   acceptedTaskLaunchExecution,
   assertFrozenTaskLaunchCurrent,
 } from "@/lib/tasks/launch-execution";
 import { preparePackageDeliveryCapture } from "@/lib/capabilities/capture-package-delivery";
+import * as runsService from "@/lib/services/runs";
 import {
   launchRun,
   launchRunStaged,
@@ -84,6 +115,7 @@ import {
 } from "@/lib/services/runs";
 import {
   attachPackage,
+  detachPackage,
   installPackageRevision,
   upgradeAttachment,
 } from "@/lib/packages/attach";
@@ -95,7 +127,11 @@ import {
 } from "@/test-support/durable-workers-seed";
 import { fakeExecutionHosts } from "@/test-support/fake-execution-host";
 import { taskLaunchInputForRun } from "@/lib/tasks/launch-execution-input";
-import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
+import { abandonRunInTransaction, crashRunningRun } from "@/lib/runs/state-transitions";
+import { interactiveTaskLaunchRecoveryAuthority } from "@/lib/tasks/launch-continuation";
+import { resumeCrashedRun } from "@/lib/runs/recover";
+import { archiveWorkbench } from "@/lib/workbench-lifecycle/removal";
+import { reattachWorkbench } from "@/lib/workbench-git/service";
 import {
   seedTaskLaunchFixture,
   type TaskLaunchFixture,
@@ -112,6 +148,7 @@ import {
 let database: StartedPostgresTestDb;
 let root: string;
 let fixture: TaskLaunchFixture;
+let hostFixture: Awaited<ReturnType<typeof fakeExecutionHosts>>;
 let sequence = 0;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => database.db }));
@@ -121,10 +158,16 @@ vi.mock("@/lib/supervisor-client", async (original) => ({
   listSessions: async () => [],
 }));
 
-vi.mock("@/lib/authz", async (original) => ({
-  ...(await original<typeof import("@/lib/authz")>()),
-  requireActiveSession: async () => ({ id: fixture.userId }),
-}));
+vi.mock("@/lib/authz", async (original) => {
+  const authz = await original<typeof import("@/lib/authz")>();
+
+  return {
+    ...authz,
+    requireActiveSession: async () => ({ id: fixture.userId, role: "admin" }),
+    requireProjectAction: (projectId: string, action: ProjectAction) =>
+      authz.requireProjectActionForUser(fixture.userId, projectId, action),
+  };
+});
 
 beforeAll(async () => {
   database = await startMainPostgresTestDb({
@@ -132,7 +175,7 @@ beforeAll(async () => {
   });
   root = await mkdtempReal("task-launch-selection-");
   fixture = await seedTaskLaunchFixture(database, root);
-  await fakeExecutionHosts(database.db);
+  hostFixture = await fakeExecutionHosts(database.db);
 }, 180_000);
 
 afterAll(async () => {
@@ -161,7 +204,7 @@ afterEach(async () => {
   }
 });
 
-async function task(): Promise<typeof tasks.$inferSelect> {
+async function task(flowId = fixture.flowId): Promise<typeof tasks.$inferSelect> {
   const [row] = await database.db
     .insert(tasks)
     .values({
@@ -170,7 +213,7 @@ async function task(): Promise<typeof tasks.$inferSelect> {
       number: ++sequence,
       title: "Displayed launch",
       prompt: "Execute the displayed request",
-      flowId: fixture.flowId,
+      flowId,
       runnerId: fixture.runnerId,
     })
     .returning();
@@ -1232,6 +1275,54 @@ it("LA06 explicit concurrent admission has a separate replay lane and never over
   await expect(
     acceptInteractiveTaskLaunch(database.db, principal, request, randomUUID()),
   ).rejects.toMatchObject({ details: { reason: "launch_already_reserved" } });
+
+  const first = await prepareTaskLaunchIntent(database.db, ordinary.intentId);
+  const next = await prepareTaskLaunchIntent(database.db, concurrent.intentId);
+
+  expect(first.state).toBe("run_bound");
+  expect(next.state).toBe("run_bound");
+  const [previous] = await database.db.select().from(runs).where(eq(runs.id, first.runId!));
+  const current = await getLatestPrimaryRun(row.id, database.db);
+  const byTask = await getLatestPrimaryRunsByTaskIds([row.id], database.db);
+
+  expect(previous).toMatchObject({ executionRole: "primary", status: "Pending" });
+  expect(current).toMatchObject({
+    id: next.runId,
+    executionRole: "primary",
+    primaryAttemptNumber: previous.primaryAttemptNumber! + 1,
+  });
+  expect(byTask.get(row.id)?.id).toBe(next.runId);
+  const detail = await getTaskDetail(fixture.projectId, row.number, fixture.userId);
+
+  expect(detail?.latestFlowRun?.id).toBe(next.runId);
+
+  // Replay both finish orders from the same pair of bound launches. Until
+  // both settle, neither stale evidence nor an ordinary reservation can win.
+  const db: Db = database.db;
+  for (const [early, late] of [[first.runId!, next.runId!], [next.runId!, first.runId!]]) {
+    const restore = new Error("restore the bound launches");
+
+    await expect(db.transaction(async (tx) => {
+      // Terminal launch settlement normally runs when the finish transaction commits.
+      await tx.execute(sql`SET CONSTRAINTS runs_settle_task_launch IMMEDIATE`);
+      const finish = async (runId: string): Promise<void> => {
+        await tx.update(workspaces).set({ promotionState: "done" }).where(eq(workspaces.runId, runId));
+        await tx.update(runs).set({ status: "Done" }).where(eq(runs.id, runId));
+      };
+      const complete = () => completeTaskInTransaction(row.id, fixture.projectId,
+        { actor: { type: "user", id: fixture.userId } }, tx);
+
+      await finish(early);
+      await expect(complete()).rejects.toMatchObject({
+        details: early === first.runId
+          ? { reason: "run_not_done", runId: next.runId }
+          : { reason: "competing_reservation" },
+      });
+      await finish(late);
+      await expect(complete()).resolves.toMatchObject({ status: "Done", runId: next.runId });
+      throw restore;
+    })).rejects.toBe(restore);
+  }
 });
 
 it("LA13 resolves a project Flow ref centrally while preserving the original request for replay", async () => {
@@ -1450,6 +1541,80 @@ it("LA07 releases a pre-dispatch capacity reservation and later reuses the same 
   }
 });
 
+it("does not rearm a cancelled automatic launch through inline Flow changes", async () => {
+  const db = database.db;
+  const row = await task();
+  const otherFlow = await reviewFlow();
+  const principal = await interactiveTaskLaunchPrincipal();
+  const qualification = await prepareTaskQualification(db, {
+    projectId: fixture.projectId,
+    taskId: row.id,
+    author: { kind: "user", identity: fixture.userId, userId: fixture.userId },
+    request: {
+      requestKey: randomUUID(),
+      expectedInputRevision: 1,
+      expectedQualificationRevision: null,
+      qualification: qualificationFixture(),
+      routing: { targetKind: "flow", flowId: fixture.flowId, enqueue: true },
+    },
+  });
+  const published = await db.transaction(qualification.apply);
+  const candidates = async () =>
+    (await loadC2CandidateRows(db, "flow")).map(({ taskId }) => taskId);
+  const cancel = async (intentId: string) => {
+    const [intent] = await db
+      .select()
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, intentId));
+
+    await cancelInteractiveTaskLaunch(
+      db,
+      principal,
+      intentId,
+      { expectedStateVersion: intent.stateVersion },
+      randomUUID(),
+    );
+  };
+
+  expect(await candidates()).toContain(row.id);
+  const automatic = await enqueueQualifiedAutomaticTaskLaunch(db, row.id);
+
+  expect(automatic).toMatchObject({ state: "queued", runId: null });
+  await cancel(automatic!.intentId);
+  expect(await candidates()).not.toContain(row.id);
+  for (const flowId of [otherFlow, fixture.flowId]) {
+    const [current] = await db.select().from(tasks).where(eq(tasks.id, row.id));
+    const manual = await acceptInteractiveTaskLaunch(
+      db,
+      principal,
+      {
+        taskId: row.id,
+        expectedTaskRevision: current.revision,
+        flowId,
+        expectedSettingsToken: await taskLaunchSettingsToken(db, row.id, {
+          flowId,
+        }),
+      },
+      randomUUID(),
+    );
+
+    await cancel(manual.intentId);
+  }
+  expect(await candidates()).not.toContain(row.id);
+  expect(await enqueueQualifiedAutomaticTaskLaunch(db, row.id)).toBeNull();
+  const [current] = await db.select().from(tasks).where(eq(tasks.id, row.id));
+
+  expect(current).toMatchObject({
+    flowId: fixture.flowId,
+    targetRevision: row.targetRevision + 2,
+    currentQualificationId: published.qualificationId,
+    launchMode: null,
+    launchArmedAt: null,
+    queueClaimedAt: null,
+    triageStatus: null,
+  });
+});
+
 it("LA03/09 preserves automatic origin limits in C1 while manual work uses reserved headroom", async () => {
   vi.stubEnv("MAISTER_WORKTREES_ROOT", `${root}/worktrees`);
   vi.stubEnv("MAISTER_RUNTIME_ROOT", `${root}/runtime`);
@@ -1636,9 +1801,15 @@ it("LA03 keeps concurrent manual selection when later qualification publishes an
         routingApplication: {
           outcome: "not_applied_active_launch",
           intentId: accepted.intentId,
+          consumedConsent: false,
           proposal: {
+            targetKind: "flow",
             flowId: proposedFlowId,
             runnerId: fixture.runnerId,
+            attachmentId: null,
+            expectedLinkRevision: null,
+            baseBranch: null,
+            routeDigest: null,
             enqueue: true,
           },
         },
@@ -2170,6 +2341,110 @@ it("LA04 freezes the actual revision manifest between preview, acceptance and ru
   ).toBe("queued");
 });
 
+it.each([
+  ["detach", "Done"], ["upgrade", "Done"],
+  ["detach", "Crashed"], ["upgrade", "Crashed"],
+] as const)(
+  "package %s protects a live primary launch and preserves its %s Flow witness and manifest",
+  async (operation, status) => {
+    const db: Db = database.db;
+    const name = `history-${operation}-${status.toLowerCase()}`;
+    const home = vi.spyOn(os, "homedir").mockReturnValue(root);
+
+    onTestFinished(() => { home.mockRestore(); });
+    const install = async (version: string, member: string) => {
+      const source = path.join(root, name, version);
+
+      await mkdir(path.join(source, member), { recursive: true });
+      await writeFile(path.join(source, member, "flow.yaml"),
+        `schemaVersion: 1\nname: ${member}\ncompat: {engine_min: 3.0.0}\nnodes:\n  - id: check\n    type: cli\n    retry_safe: true\n    action: {command: echo ok}\n    transitions: {success: done}\n`);
+      await writeFile(path.join(source, "maister-package.yaml"),
+        `schemaVersion: 1\nname: ${name}\nflows: [{id: ${member}, path: ${member}}]\n`);
+
+      return installPackageRevision({ source, version, trustStatus: "trusted", db });
+    };
+    const project = { db, projectId: fixture.projectId, projectSlug: fixture.projectId, workspaceRoot: fixture.repo };
+    const original = await install("v1", "original");
+    const attachment = await attachPackage({ ...project, packageInstallId: original.id });
+
+    if (!attachment) throw new Error("Missing package attachment");
+    const { attachmentId, memberFlows: [{ flowRowId }] } = attachment;
+    const replacement = operation === "upgrade" ? await install("v2", "replacement") : null;
+    const removeMember = () => replacement
+      ? upgradeAttachment({ ...project, attachmentId, packageInstallId: replacement.id })
+      : detachPackage({ ...project, attachmentId });
+    const row = await task(flowRowId);
+    const accepted = await acceptInteractiveTaskLaunch(db, await interactiveTaskLaunchPrincipal(), {
+      taskId: row.id,
+      expectedTaskRevision: row.revision,
+      expectedSettingsToken: await taskLaunchSettingsToken(db, row.id),
+    }, randomUUID());
+    const bound = await prepareTaskLaunchIntent(db, accepted.intentId);
+
+    expect(bound.state).toBe("run_bound");
+    const runId = bound.runId!;
+    const before = await getLatestPrimaryRun(row.id, db);
+    const manifest = await loadRunManifest(runId, db);
+
+    expect(before).toMatchObject({
+      id: runId, status: "Pending", flowId: flowRowId, flowRevisionId: expect.any(String),
+      executionRole: "primary", executionWitness: { targetKind: "flow", flowId: flowRowId },
+    });
+    expect(manifest).toMatchObject({ compatible: true, flowId: flowRowId });
+    await expect(db.update(runs).set({ flowId: null }).where(eq(runs.id, runId)))
+      .rejects.toMatchObject({ cause: { code: "23514", constraint: "runs_primary_execution_immutable" } });
+    await expect(removeMember()).rejects.toMatchObject({
+      code: "PRECONDITION", details: { reason: "package_run_pinned" },
+    });
+    if (status === "Done") {
+      await db.transaction(async (tx) => {
+        await tx.update(runs).set({ status, endedAt: new Date() }).where(eq(runs.id, runId));
+        await releaseAssignmentForRun(tx, runId, "done");
+      });
+    } else {
+      const dispatch = await firstDispatch.prepareTaskLaunchFirstDispatch(db, runId);
+
+      if (!dispatch) throw new Error("Missing primary launch dispatch");
+      await db.transaction(async (tx) => {
+        await takeSchedulerLock(tx);
+        await dispatch.apply(tx);
+        await tx.update(runs).set({ status: "Running", currentStepId: "check" }).where(eq(runs.id, runId));
+      });
+      await crashRunningRun(runId, "agent-session-gone", { db });
+      await archiveWorkbench(runId);
+    }
+    await expect(removeMember()).resolves.toEqual(replacement ? { upgraded: true } : { detached: true });
+    expect(await db.select().from(flows).where(eq(flows.id, flowRowId))).toEqual([]);
+    const [unassigned] = await db.select().from(tasks).where(eq(tasks.id, row.id));
+
+    expect(unassigned).toMatchObject({ flowId: null, targetRevision: row.targetRevision + 1 });
+    await expect(db.update(runs).set({ flowRevisionId: null }).where(eq(runs.id, runId)))
+      .rejects.toMatchObject({ cause: { code: "23514", constraint: "runs_primary_execution_immutable" } });
+    expect(await getLatestPrimaryRun(row.id, db)).toMatchObject({
+      id: runId, status, flowId: null, flowRevisionId: before!.flowRevisionId,
+      primaryAttemptNumber: before!.primaryAttemptNumber, executionWitness: before!.executionWitness,
+    });
+    expect(await loadRunManifest(runId, db)).toEqual(manifest);
+    if (status === "Crashed") {
+      await reattachWorkbench(runId);
+      const principal = await interactiveTaskLaunchPrincipal();
+
+      await expect(resumeCrashedRun(runId, {
+        db, executionHosts: hostFixture.hosts,
+        recoveryAuthority: interactiveTaskLaunchRecoveryAuthority(principal),
+      })).resolves.toEqual({ state: "redispatched" });
+      expect(await getLatestPrimaryRun(row.id, db)).toMatchObject({
+        id: runId, status: "Review", flowId: null, flowRevisionId: before!.flowRevisionId,
+        primaryAttemptNumber: before!.primaryAttemptNumber, executionWitness: before!.executionWitness,
+      });
+      expect(await db.select({ nodeId: nodeAttempts.nodeId, status: nodeAttempts.status })
+        .from(nodeAttempts).where(eq(nodeAttempts.runId, runId)))
+        .toEqual([{ nodeId: "check", status: "Succeeded" }]);
+      expect(await loadRunManifest(runId, db)).toEqual(manifest);
+    }
+  },
+);
+
 it("CAP-03 dispatches the same materialized Run after an attachment and an adoption while preserving independent authority", async () => {
   vi.stubEnv("MAISTER_WORKTREES_ROOT", `${root}/worktrees`);
   vi.stubEnv("MAISTER_RUNTIME_ROOT", `${root}/runtime`);
@@ -2379,4 +2654,607 @@ it("CAP-03 dispatches the same materialized Run after an attachment and an adopt
     )
     .toEqual({ status: "Review", driverToken: null });
   expect((await read()).resolvedCapabilitySet).toEqual(frozen);
+});
+
+it("IT-DTA-05 freezes assigned primary agent launches, versions attachment digest across preview/accept/dispatch, and refuses mismatched or concurrent primary targets", async () => {
+  const db = database.db;
+  const principal = await interactiveTaskLaunchPrincipal();
+
+  const seedWorktreeAgent = async (stem: string) => {
+    const pkgId = randomUUID();
+    const packageName = `dta05-${stem}-${pkgId.slice(0, 6)}`;
+    const agentId = `${packageName}:${stem}`;
+    const pkgDir = path.join(root, packageName);
+    const sourcePath = path.join(pkgDir, "maister-agents", `${stem}.md`);
+
+    await mkdir(path.dirname(sourcePath), { recursive: true });
+    await writeFile(
+      sourcePath,
+      [
+        "---",
+        `name: ${stem}`,
+        "description: Assigned worktree developer",
+        "kind: code_delivery",
+        "workspace: worktree",
+        "mode: session",
+        "platform_mcp: false",
+        "triggers:",
+        "  - manual",
+        "risk_tier: standard",
+        "---",
+        "Implement the assigned task carefully.",
+        "",
+      ].join("\n"),
+    );
+    await db.insert(packageInstalls).values({
+      id: pkgId,
+      sourceUrl: `github.com/fixture/${packageName}`,
+      name: packageName,
+      versionLabel: "v1.0.0",
+      resolvedRevision: "rev-1",
+      manifest: {
+        schema_version: 1,
+        name: packageName,
+        version: "1.0.0",
+        compat: { engine_min: "3.18.0" },
+      },
+      manifestDigest: `digest-${packageName}`,
+      installedPath: pkgDir,
+      packageStatus: "Installed",
+      trustStatus: "trusted",
+    });
+    await db.insert(projectPackageAttachments).values({
+      id: randomUUID(),
+      projectId: fixture.projectId,
+      packageInstallId: pkgId,
+      packageName,
+    });
+    await db.insert(agents).values({
+      id: agentId,
+      packageName,
+      versionLabel: "v1.0.0",
+      origin: "git",
+      name: stem,
+      description: "Assigned worktree developer",
+      kind: "code_delivery",
+      workspace: "worktree",
+      mode: "session",
+      triggers: ["manual"],
+      riskTier: "standard",
+      sourcePath,
+      enabled: true,
+    });
+    const linkId = randomUUID();
+
+    await db.insert(agentProjectLinks).values({
+      id: linkId,
+      projectId: fixture.projectId,
+      agentId,
+      enabled: true,
+      taskParticipation: "manual",
+      memoryWritePolicy: "auto",
+    });
+
+    return { agentId, linkId, packageName };
+  };
+
+  const dev = await seedWorktreeAgent("developer");
+  const peer = await seedWorktreeAgent("peer");
+
+  const assignedTask = await insertAssignedTask(db, {
+    id: randomUUID(),
+    projectId: fixture.projectId,
+    number: ++sequence,
+    title: "Direct assigned task",
+    prompt: "Deliver code directly via assigned agent",
+    flowId: null,
+    assignedAgentLinkId: dev.linkId,
+    targetRevision: 1,
+    targetSource: "explicit",
+  });
+
+  // 1. Options preview without explicit agentId auto-resolves the assigned agent attachment.
+  const options = await taskLaunchOptionsSnapshot(db, fixture.projectId, {
+    taskId: assignedTask.id,
+  });
+
+  expect(options.target).toMatchObject({
+    kind: "agent",
+    agentId: dev.agentId,
+    workspace: "worktree",
+  });
+
+  // 2. Mismatched targets, stale targetRevision, caller-supplied role, unsafe delivery policy, and concurrent lane are refused.
+  await expect(
+    taskLaunchOptionsSnapshot(db, fixture.projectId, {
+      taskId: assignedTask.id,
+      flowId: fixture.flowId,
+    }),
+  ).rejects.toMatchObject({ details: { reason: "assignment_changed" } });
+
+  await expect(
+    taskLaunchOptionsSnapshot(db, fixture.projectId, {
+      taskId: assignedTask.id,
+      agentId: peer.agentId,
+    }),
+  ).rejects.toMatchObject({ details: { reason: "assignment_changed" } });
+
+  await expect(
+    taskLaunchOptionsSnapshot(db, fixture.projectId, {
+      taskId: assignedTask.id,
+      agentId: dev.agentId,
+      workspace: "none",
+    }),
+  ).rejects.toMatchObject({
+    code: "PRECONDITION",
+    details: { reason: "cannot_downgrade_delivery_obligation" },
+  });
+  expect(await db.select().from(tasks).where(eq(tasks.id, assignedTask.id)))
+    .toEqual([assignedTask]);
+  expect(
+    await db
+      .select({ id: taskLaunchIntents.id })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.taskId, assignedTask.id)),
+  ).toHaveLength(0);
+
+  await expect(
+    acceptInteractiveTaskLaunch(
+      db,
+      principal,
+      {
+        taskId: assignedTask.id,
+        expectedTaskRevision: assignedTask.revision,
+        expectedTargetRevision: 0,
+        expectedSettingsToken: options.settingsToken,
+      },
+      randomUUID(),
+    ),
+  ).rejects.toMatchObject({ details: { reason: "assignment_changed" } });
+
+  await expect(
+    acceptInteractiveTaskLaunch(
+      db,
+      principal,
+      {
+        taskId: assignedTask.id,
+        expectedTaskRevision: assignedTask.revision,
+        expectedTargetRevision: assignedTask.targetRevision,
+        expectedSettingsToken: options.settingsToken,
+        executionRole: "primary",
+      } as never,
+      randomUUID(),
+    ),
+  ).rejects.toMatchObject({ details: { reason: "launch_request_invalid" } });
+
+  await expect(
+    acceptInteractiveTaskLaunch(
+      db,
+      principal,
+      {
+        taskId: assignedTask.id,
+        expectedTaskRevision: assignedTask.revision,
+        expectedTargetRevision: assignedTask.targetRevision,
+        expectedSettingsToken: options.settingsToken,
+        deliveryPolicy: {
+          strategy: "merge",
+          push: "on_success",
+          trigger: "auto_on_ready",
+          targetBranch: null,
+        },
+      },
+      randomUUID(),
+    ),
+  ).rejects.toMatchObject({
+    details: { reason: "delivery_policy_inconsistent" },
+  });
+
+  await expect(
+    acceptConcurrentInteractiveTaskLaunch(
+      db,
+      principal,
+      {
+        taskId: assignedTask.id,
+        expectedTaskRevision: assignedTask.revision,
+        expectedTargetRevision: assignedTask.targetRevision,
+        expectedSettingsToken: options.settingsToken,
+      },
+      randomUUID(),
+    ),
+  ).rejects.toMatchObject({
+    details: { reason: "concurrent_primary_agent_forbidden" },
+  });
+
+  // 3. Versioned attachment digest covers taskParticipation, promptOverride origin/hash, additionalMcpRefs, and memoryWritePolicy.
+  const readLink = async () =>
+    (
+      await db
+        .select()
+        .from(agentProjectLinks)
+        .where(eq(agentProjectLinks.id, dev.linkId))
+    )[0];
+
+  const baseLink = await readLink();
+  const baseDigest = taskAgentAttachmentDigest(baseLink, {
+    additionalMcpRefs: await loadTaskAgentAttachmentAdditionalMcpRefs(
+      db,
+      dev.linkId,
+    ),
+  });
+
+  const driftCases: Array<{
+    name: string;
+    mutate: () => Promise<void>;
+    restore: () => Promise<void>;
+    expectedReason: string;
+  }> = [
+    {
+      name: "taskParticipation off",
+      mutate: async () => {
+        await db
+          .update(agentProjectLinks)
+          .set({ taskParticipation: "off" })
+          .where(eq(agentProjectLinks.id, dev.linkId));
+      },
+      restore: async () => {
+        await db
+          .update(agentProjectLinks)
+          .set({ taskParticipation: "manual" })
+          .where(eq(agentProjectLinks.id, dev.linkId));
+      },
+      expectedReason: "target_ineligible",
+    },
+    {
+      name: "promptOverride",
+      mutate: async () => {
+        await db
+          .update(agentProjectLinks)
+          .set({ promptOverride: "Override persona instructions" })
+          .where(eq(agentProjectLinks.id, dev.linkId));
+      },
+      restore: async () => {
+        await db
+          .update(agentProjectLinks)
+          .set({ promptOverride: null })
+          .where(eq(agentProjectLinks.id, dev.linkId));
+      },
+      expectedReason: "launch_settings_changed",
+    },
+    {
+      name: "additionalMcpRefs",
+      mutate: async () => {
+        await db.insert(agentProjectMcpAdditions).values({
+          linkId: dev.linkId,
+          refId: "github-mcp",
+        });
+      },
+      restore: async () => {
+        await db
+          .delete(agentProjectMcpAdditions)
+          .where(eq(agentProjectMcpAdditions.linkId, dev.linkId));
+      },
+      expectedReason: "launch_settings_changed",
+    },
+    {
+      name: "memoryWritePolicy",
+      mutate: async () => {
+        await db
+          .update(agentProjectLinks)
+          .set({ memoryWritePolicy: "review" })
+          .where(eq(agentProjectLinks.id, dev.linkId));
+      },
+      restore: async () => {
+        await db
+          .update(agentProjectLinks)
+          .set({ memoryWritePolicy: "auto" })
+          .where(eq(agentProjectLinks.id, dev.linkId));
+      },
+      expectedReason: "launch_settings_changed",
+    },
+  ];
+
+  for (const drift of driftCases) {
+    await drift.mutate();
+    try {
+      const mutatedDigest = taskAgentAttachmentDigest(await readLink(), {
+        additionalMcpRefs: await loadTaskAgentAttachmentAdditionalMcpRefs(
+          db,
+          dev.linkId,
+        ),
+      });
+
+      expect(mutatedDigest, drift.name).not.toBe(baseDigest);
+      await expect(
+        acceptInteractiveTaskLaunch(
+          db,
+          principal,
+          {
+            taskId: assignedTask.id,
+            expectedTaskRevision: assignedTask.revision,
+            expectedTargetRevision: assignedTask.targetRevision,
+            expectedSettingsToken: options.settingsToken,
+          },
+          randomUUID(),
+        ),
+      ).rejects.toMatchObject({ details: { reason: drift.expectedReason } });
+    } finally {
+      await drift.restore();
+    }
+  }
+
+  // 4. Valid acceptance freezes primary executionWitness on intent + request, and replays idempotently.
+  const requestKey = randomUUID();
+  const receipt1 = await acceptInteractiveTaskLaunch(
+    db,
+    principal,
+    {
+      taskId: assignedTask.id,
+      expectedTaskRevision: assignedTask.revision,
+      expectedTargetRevision: assignedTask.targetRevision,
+      expectedSettingsToken: options.settingsToken,
+    },
+    requestKey,
+  );
+  const receipt2 = await acceptInteractiveTaskLaunch(
+    db,
+    principal,
+    {
+      taskId: assignedTask.id,
+      expectedTaskRevision: assignedTask.revision,
+      expectedTargetRevision: assignedTask.targetRevision,
+      expectedSettingsToken: options.settingsToken,
+    },
+    requestKey,
+  );
+
+  expect(receipt2).toEqual(receipt1);
+
+  const [storedIntent] = await db
+    .select()
+    .from(taskLaunchIntents)
+    .where(eq(taskLaunchIntents.id, receipt1.intentId));
+  const [storedRequest] = await db
+    .select()
+    .from(taskLaunchRequests)
+    .where(eq(taskLaunchRequests.id, receipt1.intentId));
+
+  const { AGENT_TASK_CONTRACT_SHA256 } = await import(
+    "@/lib/run-results/agent-task-schema"
+  );
+
+  expect(storedIntent.executionWitness).toEqual({
+    version: 1,
+    role: "primary",
+    targetKind: "agent",
+    flowId: null,
+    attachmentId: dev.linkId,
+    targetRevision: 1,
+    inputRevision: assignedTask.qualificationInputRevision,
+    attachmentDigest: baseDigest,
+    resultContractSha256: AGENT_TASK_CONTRACT_SHA256,
+    predecessorRunId: null,
+  });
+  expect(storedRequest.executionWitness).toEqual(storedIntent.executionWitness);
+
+  // 5. Post-acceptance drift in each versioned field fails first-dispatch verification without rebuilding.
+  for (const drift of driftCases) {
+    await drift.mutate();
+    try {
+      await expect(
+        assertFrozenTaskAgentCurrent(db, storedIntent),
+      ).rejects.toMatchObject({ details: { reason: drift.expectedReason } });
+    } finally {
+      await drift.restore();
+    }
+  }
+  await expect(assertFrozenTaskAgentCurrent(db, storedIntent)).resolves.toBeUndefined();
+});
+
+it("caps transient EXECUTOR_UNAVAILABLE preparation retries at 3 and moves cleanly to held without hitting task_launch_intents_shape_check (23514)", async () => {
+  const db = database.db;
+  const principal = await interactiveTaskLaunchPrincipal();
+  const targetTask = await task();
+  const accepted = await acceptInteractiveTaskLaunch(
+    db,
+    principal,
+    {
+      taskId: targetTask.id,
+      expectedTaskRevision: targetTask.revision,
+      expectedSettingsToken: await taskLaunchSettingsToken(db, targetTask.id),
+    },
+    randomUUID(),
+  );
+
+  const spy = vi
+    .spyOn(runsService, "launchAcceptedTaskRun")
+    .mockRejectedValue(
+      new MaisterError("EXECUTOR_UNAVAILABLE", "transient supervisor timeout", {
+        details: { reason: "timeout" },
+      }),
+    );
+
+  try {
+    // Attempt 1 -> queued, attempts = 1
+    const r1 = await prepareTaskLaunchIntent(db, accepted.intentId);
+
+    expect(r1.state).toBe("queued");
+    const [row1] = await db
+      .select({
+        state: taskLaunchIntents.state,
+        attempts: taskLaunchIntents.attempts,
+        reason: taskLaunchIntents.reason,
+        stateVersion: taskLaunchIntents.stateVersion,
+      })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+
+    expect(row1).toMatchObject({
+      state: "queued",
+      attempts: 1,
+      reason: "timeout",
+    });
+
+    // Attempt 2 -> queued, attempts = 2
+    await db
+      .update(taskLaunchIntents)
+      .set({ dueAt: new Date(Date.now() - 1_000) })
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+    const r2 = await prepareTaskLaunchIntent(db, accepted.intentId);
+
+    expect(r2.state).toBe("queued");
+    const [row2] = await db
+      .select({
+        state: taskLaunchIntents.state,
+        attempts: taskLaunchIntents.attempts,
+      })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+
+    expect(row2).toEqual({ state: "queued", attempts: 2 });
+
+    // Attempt 3 -> held, attempts = 3 (exhausted within CHECK attempts BETWEEN 0 AND 3)
+    await db
+      .update(taskLaunchIntents)
+      .set({ dueAt: new Date(Date.now() - 1_000) })
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+    const r3 = await prepareTaskLaunchIntent(db, accepted.intentId);
+
+    expect(r3.state).toBe("held");
+    const [row3] = await db
+      .select({
+        state: taskLaunchIntents.state,
+        attempts: taskLaunchIntents.attempts,
+        reason: taskLaunchIntents.reason,
+        stateVersion: taskLaunchIntents.stateVersion,
+      })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+
+    expect(row3).toMatchObject({
+      state: "held",
+      attempts: 3,
+      reason: "timeout",
+    });
+
+    // Subsequent preparation poll on the held intent at attempts = 3 remains cleanly held at 3, no 23514 crash.
+    const r4 = await prepareTaskLaunchIntent(db, accepted.intentId);
+
+    expect(r4.state).toBe("held");
+    const [row4] = await db
+      .select({
+        state: taskLaunchIntents.state,
+        attempts: taskLaunchIntents.attempts,
+        reason: taskLaunchIntents.reason,
+      })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+
+    expect(row4).toEqual({
+      state: "held",
+      attempts: 3,
+      reason: "timeout",
+    });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("PRIMARY_FLOW_SERVER_SOURCE_KINDS integration witness: scheduled_task server source stamps execution_role='primary' and primary_attempt_number on the bound Run", async () => {
+  vi.stubEnv("MAISTER_WORKTREES_ROOT", `${root}/worktrees`);
+  vi.stubEnv("MAISTER_RUNTIME_ROOT", `${root}/runtime`);
+  try {
+    const db = database.db;
+    const targetTask = await task();
+    const qualification = await prepareTaskQualification(db, {
+      projectId: fixture.projectId,
+      taskId: targetTask.id,
+      author: { kind: "user", identity: fixture.userId, userId: fixture.userId },
+      request: {
+        requestKey: randomUUID(),
+        expectedInputRevision: 1,
+        expectedQualificationRevision: null,
+        qualification: qualificationFixture(),
+        enqueue: false,
+      },
+    });
+
+    await db.transaction(qualification.apply);
+    const now = new Date();
+    const fireAt = new Date(
+      Math.floor((now.getTime() - 60_000) / 60_000) * 60_000,
+    );
+    const createdAt = new Date(fireAt.getTime() - 120_000);
+    const created = await createScheduledLaunch({
+      projectId: fixture.projectId,
+      taskId: targetTask.id,
+      actorUserId: fixture.userId,
+      idempotencyKey: `primary-witness-${randomUUID()}`,
+      scheduledLocalTime: fireAt.toISOString().slice(0, 16),
+      timezone: "UTC",
+      launchRequest: { flowId: fixture.flowId },
+      now: createdAt,
+      db,
+    });
+    const claim = await claimScheduledLaunch({
+      scheduledLaunchId: created.intent.id,
+      projectId: fixture.projectId,
+      source: "tick",
+      now,
+      db,
+    });
+    const source = await scheduledTaskLaunchSource(db, {
+      scheduledLaunchId: created.intent.id,
+      reservationId: claim.reservation.id,
+      claimId: claim.claimId,
+      claimFence: claim.claimFence,
+    });
+    const req = await serverTaskLaunchRequest(db, source, {
+      taskId: targetTask.id,
+      flowId: fixture.flowId,
+    });
+    const accepted = await acceptServerTaskLaunch(
+      db,
+      source,
+      req,
+      claim.reservation.id,
+    );
+
+    const [storedIntent] = await db
+      .select({ executionWitness: taskLaunchIntents.executionWitness })
+      .from(taskLaunchIntents)
+      .where(eq(taskLaunchIntents.id, accepted.intentId));
+
+    expect(storedIntent.executionWitness).toMatchObject({
+      version: 1,
+      role: "primary",
+      targetKind: "flow",
+      flowId: fixture.flowId,
+    });
+
+    const bound = await prepareTaskLaunchIntent(db, accepted.intentId);
+
+    expect(bound.state).toBe("run_bound");
+    expect(bound.runId).toBe(claim.reservation.runId);
+    const [boundRun] = await db
+      .select({
+        id: runs.id,
+        executionRole: runs.executionRole,
+        primaryAttemptNumber: runs.primaryAttemptNumber,
+      })
+      .from(runs)
+      .where(eq(runs.id, bound.runId!));
+
+    expect(boundRun).toEqual({
+      id: claim.reservation.runId,
+      executionRole: "primary",
+      primaryAttemptNumber: claim.reservation.taskAttemptNumber,
+    });
+
+    const latest = await getLatestPrimaryRun(targetTask.id, db);
+
+    expect(latest?.id).toBe(claim.reservation.runId);
+    expect(latest?.executionRole).toBe("primary");
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });

@@ -13,6 +13,11 @@ import { and, eq } from "drizzle-orm";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { executionAssignments, executionHosts, runs } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { deliveryPolicyForRequest } from "@/lib/runs/delivery-policy";
+import {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  checkAttachmentCapacityForIntent,
+} from "@/lib/scheduler/attachment-capacity";
 
 export function taskLaunchHostSelection(
   row: Pick<
@@ -84,7 +89,7 @@ export function taskLaunchReceipt(
         model: slot.runnerSnapshot.model,
       })),
       flowRefId: settings.flowRefId,
-      deliveryPolicy: settings.deliveryPolicy,
+      deliveryPolicy: deliveryPolicyForRequest(settings.deliveryPolicy),
       baseCommit: settings.baseCommit,
       targetBranch: settings.targetBranch,
       promotionMode: settings.promotionMode,
@@ -125,8 +130,26 @@ export async function readTaskLaunchReceipt(
       : [],
   ]);
 
+  const shouldCheckAttachmentCap =
+    row.settingsSnapshot.kind === "agent" &&
+    (row.state === "queued" ||
+      (row.state === "run_bound" &&
+        !row.dispatchCommittedAt &&
+        run?.status === "Pending"));
+  const attachmentWait =
+    shouldCheckAttachmentCap &&
+    (row.reason === ATTACHMENT_CAPACITY_WAIT_REASON ||
+      (row.reason === null &&
+        !(await checkAttachmentCapacityForIntent(db, row))?.available));
+
   return {
     ...receipt,
+    ...(attachmentWait
+      ? {
+          reason: row.reason ?? ATTACHMENT_CAPACITY_WAIT_REASON,
+          queueReason: ATTACHMENT_CAPACITY_WAIT_REASON,
+        }
+      : {}),
     ...(run ? { runStatus: run.status } : {}),
     ...(selection
       ? {

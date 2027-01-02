@@ -61,6 +61,7 @@ import {
   assertRetryAuthority,
 } from "@/lib/agents/retry-preparation";
 import { assertQualificationRetryAuthority } from "@/lib/agents/retry-guards";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { retryRecipeStrategy } from "@/lib/agents/retry-types";
 import { assertAgentRetryClaim } from "@/lib/agents/retry-ownership";
 import { launchAgentRun } from "@/lib/agents/launch";
@@ -147,7 +148,7 @@ export async function getAgentRetryOptions(
   };
 
   try {
-    const [source] = await db.select().from(runs).where(eq(runs.id, runId));
+    const [source] = await db.select().from(runs).where(sharedRunById(runId));
 
     if (source?.companyId)
       return await companyAgentRetryOptions(db, source, userId);
@@ -377,7 +378,7 @@ export async function acceptAgentRetry(
 
     return receiptFor(db, replayed);
   }
-  const [source] = await db.select().from(runs).where(eq(runs.id, runId));
+  const [source] = await db.select().from(runs).where(sharedRunById(runId));
 
   if (source?.companyId) {
     if (request.launchRequest || request.strategy === "fresh_qualification")
@@ -481,7 +482,7 @@ export async function acceptAgentRetry(
       await tx
         .select({ id: runs.id })
         .from(runs)
-        .where(eq(runs.id, runId))
+        .where(sharedRunById(runId))
         .for("no key update");
       await assertRetryAuthority(tx, prepared.source.projectId, userId);
       if (recipe.version === 2 && recipe.strategy === "fresh_qualification") {

@@ -28,7 +28,7 @@ import {
   readNewDeliveryAdmission,
 } from "./qualification-snapshot";
 import { prepareTaskLaunchFirstDispatch } from "./launch-first-dispatch";
-import { agentTargetMetadataToken } from "./launch-agent-resolution";
+import { agentTargetMetadataTokens } from "./launch-agent-resolution";
 import { loadTaskSemanticInput } from "./launch-input";
 import { qualificationSource } from "./qualification-source";
 
@@ -205,11 +205,13 @@ async function assertTasklessCarrierFirstDispatch(
     task.revision !== 0 ||
     snapshot.version !== 2 ||
     retryDigest(snapshot) !== witness.inputDigest ||
-    retryDigest(witness.inputSnapshot) !== witness.inputDigest ||
-    (await agentTargetMetadataToken(db, project, {
-      agentId: witness.agentId,
-    })) !== witness.metadataDigest
+    retryDigest(witness.inputSnapshot) !== witness.inputDigest
   )
+    throw qualificationRefusal("agent_carrier_scope_changed");
+  const metadata = await agentTargetMetadataTokens(db, project, { agentId: witness.agentId });
+
+  if (metadata.current !== witness.metadataDigest &&
+      (metadata.legacy === null || metadata.legacy !== witness.metadataDigest))
     throw qualificationRefusal("agent_carrier_scope_changed");
   await db.transaction(async (tx) => {
     const [current] = await tx

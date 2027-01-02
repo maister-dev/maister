@@ -1,11 +1,11 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
 import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireProjectAction } from "@/lib/authz";
 import { authorizeCompanyRunUserAction } from "@/lib/agents/company-run-read-access";
 import {
@@ -62,7 +62,7 @@ function errorResponse(err: unknown, ctx: { runId: string }): NextResponse {
 
   if (unavailable) {
     log.warn(
-      { ...ctx, code: "PRECONDITION", reason: "run_unavailable", status: 404 },
+      { code: "PRECONDITION", reason: "run_unavailable", status: 404 },
       "recover error",
     );
 
@@ -128,7 +128,7 @@ export async function GET(
     const [run] = await db
       .select({ projectId: runs.projectId, runKind: runs.runKind })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
 
     if (!run?.projectId || run.runKind !== "flow")
       throw new MaisterError("PRECONDITION", "Project Flow not found", {
@@ -185,7 +185,7 @@ export async function POST(
         runKind: runs.runKind,
       })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
     const run = rows[0];
 
     if (!run) {

@@ -2,6 +2,7 @@ import type { ReactElement, ReactNode } from "react";
 
 import { notFound, redirect } from "next/navigation";
 
+import { runDiscussionKind } from "@/components/agents/conversation-request";
 import { AttentionPageScope } from "@/components/attention/attention-page-scope";
 import { shouldRenderAgentRunCenter } from "@/components/runs/agent-run-center";
 import {
@@ -80,6 +81,7 @@ export default async function RunDetailLayout({
     changeSummaryUnavailable,
     isCutoverHistory,
     attentionProjects,
+    canDiscussRunAgent,
   } = loaded;
   const { t, productText, tActivity, shellLabels } = translations;
 
@@ -182,9 +184,30 @@ export default async function RunDetailLayout({
           detail.runKind === "agent" && detail.sourceAgentId
             ? {
                 href: `/projects/${encodeURIComponent(detail.projectSlug)}/agents/${encodeURIComponent(detail.sourceAgentId)}?tab=history`,
+                discussion:
+                  canDiscussRunAgent && detail.taskId
+                    ? {
+                        slug: detail.projectSlug,
+                        agentId: detail.sourceAgentId,
+                        taskId: detail.taskId,
+                        kind: runDiscussionKind(detail),
+                      }
+                    : undefined,
                 label: tActivity("allRuns", {
                   agent: detail.sourceAgentDisplayName ?? detail.sourceAgentId,
                 }),
+                taskWork:
+                  detail.taskNumber !== null && detail.taskRef
+                    ? {
+                        href: `/projects/${encodeURIComponent(detail.projectSlug)}/agents/${encodeURIComponent(detail.sourceAgentId)}?tab=work&taskNumber=${detail.taskNumber}`,
+                        label: tActivity("workOnTask", {
+                          agent:
+                            detail.sourceAgentDisplayName ??
+                            detail.sourceAgentId,
+                          task: detail.taskRef,
+                        }),
+                      }
+                    : undefined,
               }
             : undefined
         }

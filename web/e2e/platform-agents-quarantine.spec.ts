@@ -22,7 +22,7 @@ test("repo_read dirt quarantines the agent, comments the task, and refuses relau
   const q = fx.quarantine;
 
   await page.goto(`/projects/${q.projectSlug}/tasks/${q.taskNumber}`);
-  const session = await launchTaskAgent(page, fx.auditorAgentId);
+  const session = await launchTaskAgent(page, fx.auditorAgentId, q.projectSlug);
 
   // The held stream is the injection window: dirty the parent checkout the
   // repo_read run is pointed at, then let the session exit.

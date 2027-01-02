@@ -7,13 +7,14 @@ BEGIN
     SELECT FROM execution_assignments a
     JOIN runs r ON r.id = a.run_id
     WHERE a.id = NEW.assignment_id AND a.run_id = NEW.run_id
-      AND a.epoch = NEW.assignment_epoch AND r.agent_kind = 'operational'
+      AND a.epoch = NEW.assignment_epoch
+      AND (r.agent_kind = 'operational' OR (r.run_kind = 'agent' AND r.execution_role = 'primary'))
   ) OR (NEW.preparation_id IS NOT NULL AND NOT EXISTS (
     SELECT FROM agent_preparation_operations p
     WHERE p.id = NEW.preparation_id AND p.run_id = NEW.run_id
       AND p.assignment_id = NEW.assignment_id AND p.assignment_epoch = NEW.assignment_epoch
   )) THEN
-    RAISE EXCEPTION 'Continuation episode requires the exact operational assignment and preparation'
+    RAISE EXCEPTION 'Continuation episode requires the exact operational or primary assignment and preparation'
       USING ERRCODE='23514', CONSTRAINT='agent_continuation_owner';
   END IF;
   IF TG_OP = 'UPDATE' AND (

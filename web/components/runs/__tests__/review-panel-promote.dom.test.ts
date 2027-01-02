@@ -336,6 +336,81 @@ describe("Supervisor delivery from a local-only run", () => {
     fingerprint: "sha256:" + "b".repeat(64),
   };
 
+  it.each(["publish_branch", "pull_request"] as const)(
+    "requires a newly confirmed public name after a refused addressed %s creation",
+    async (mode) => {
+      refuseWith({ code: "CONFLICT", details: { reason: "fresh_branch_required" } });
+      render(mode, { reviewedSource });
+      await promote();
+      const branch = byTestId("review-fresh-branch");
+      const consent = byTestId("review-push-consent")?.querySelector("input");
+
+      expect(document.body.textContent).toContain("workbenchGit.errors.fresh_branch_required");
+      if (!(branch instanceof HTMLInputElement) || !consent) throw new Error("Missing branch review");
+      const edit = async (value: string) => act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(branch, value);
+        branch.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+
+      await edit("main");
+      await promote();
+      await edit("review/alternate");
+      await act(async () => consent.click());
+      await edit("review/final");
+      expect(consent.checked).toBe(false);
+      await promote();
+      expect(fetch).toHaveBeenCalledOnce();
+      await act(async () => consent.click());
+      await promote();
+      expect(fetch).toHaveBeenCalledTimes(2);
+      expect(JSON.parse(String(vi.mocked(fetch).mock.calls[1]?.[1]?.body))).toMatchObject({
+        freshBranchName: "review/final", reviewedSource,
+        ...(mode === "pull_request" ? { reviewedTargetCommit: "deadbeefcafe0123" } : {}),
+      });
+      expect(consent.checked).toBe(false);
+    },
+  );
+
+  it.each(["publish_branch", "pull_request"] as const)(
+    "binds addressed %s to fresh source and explicit existing-branch consent",
+    async (mode) => {
+      const continuation = {
+        predecessorRunId: "previous",
+        remote: "origin",
+        remoteBranch: "feature/cart",
+        expectedPriorHead: "c".repeat(40),
+        expectedPrNumber: mode === "pull_request" ? 42 : null,
+      };
+
+      refuseWith({ code: "PRECONDITION" });
+      render(mode, { reviewedSource, continuation });
+      if (mode === "pull_request") {
+        expect(byTestId("review-promote")?.textContent).toContain(
+          "workbenchGit.continuation.confirmPrAction",
+        );
+      }
+      await promote();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(document.querySelector('button[aria-haspopup="listbox"]')).toBeNull();
+      const consent = byTestId("review-push-consent")?.querySelector("input");
+
+      if (!consent) throw new Error("Missing existing-branch consent");
+      await act(async () => consent.click());
+      await promote();
+      expect(fetch).toHaveBeenCalledTimes(1);
+      const request = vi.mocked(fetch).mock.calls[0]![1];
+      const body = JSON.parse(String(request?.body));
+
+      expect(body).toMatchObject({
+        deliveryPolicyOverride: { strategy: mode, trigger: "manual" },
+        confirmExistingBranchUpdate: continuation,
+        reviewedSource,
+      });
+      expect(body.reviewedTargetCommit).toBe("deadbeefcafe0123");
+      expect(body.allowTargetDrift).toBeUndefined();
+    },
+  );
+
   it.each(["merge", "pull_request"] as const)(
     "requires explicit push consent and sends both review guards for %s",
     async (mode) => {

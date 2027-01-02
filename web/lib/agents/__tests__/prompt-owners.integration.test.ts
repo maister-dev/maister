@@ -46,6 +46,19 @@ import {
   assertAgentPermissionResumeSource,
 } from "@/lib/execution-host/agent-permission-handoff";
 import { readPromptRequest } from "@/lib/execution-host/command-request";
+import { activateControlledConversation, driveRealSupervisorTurn } from "@/test-support/controlled-conversation-transport";
+import { seedOfflineAgentProject } from "@/test-support/offline-agent-admission";
+import { declareCurrentTestDatabaseWriter } from "@/test-support/pg-container";
+import { defaultTransport } from "@/lib/execution-host/default-transport";
+import { previewConversation, sendConversation } from "@/lib/agent-conversations/intake";
+import { admitInitialAgentPrompt, admitAgentTurnPrompt, admitAgentMessagePrompt } from "@/lib/agents/prompt-owner";
+import { issueOwnedPrompt } from "@/lib/execution-host/ledger";
+import { insertCommand, insertPrivateCommand } from "@/lib/execution-host/commands";
+import {
+  commitConversationWrite,
+  conversationFixture,
+  writePair,
+} from "@/test-support/project-agent-conversation";
 import { agentPromptOwner, agentPromptOwners } from "@/lib/agents/prompt-owner";
 import {
   applyPromptOwner,
@@ -91,10 +104,12 @@ import { appendRunMessage, lockTranscriptState } from "@/lib/execution-host/even
 import { interruptPermissionInputAcknowledgement } from "@/test-support/permission-ack-fault";
 import { countLiveRuns, promoteNextPending } from "@/lib/scheduler";
 import {
-  startMainPostgresTestDb,
+  startMainPostgresTestDbTemplate,
+  type PostgresTestDbTemplate,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { seedAgentRun } from "@/test-support/agent-run-seed";
+import { seedLocalHost } from "@/test-support/execution-host-seed";
 import { readAdapterInvocations } from "@/test-support/adapter-invocations";
 import { captureOwnedAdapterProcess } from "@/test-support/capture-supervisor-process-groups";
 import {
@@ -103,6 +118,7 @@ import {
 } from "@/test-support/process-invocation";
 import { startRealSupervisor } from "@/test-support/real-supervisor";
 
+let template: PostgresTestDbTemplate;
 let database: StartedPostgresTestDb;
 let db: Db;
 let supervisor: RealSupervisor;
@@ -189,9 +205,11 @@ beforeAll(async () => {
     invocation.directory,
     "agent-prompt-owner-adapter.jsonl",
   );
-  database = await startMainPostgresTestDb({
+  template = await startMainPostgresTestDbTemplate({
     databaseName: "agent_prompt_owners",
   });
+  resources.defer(() => template.stop());
+  database = await template.createDatabase();
   resources.defer(() => database.stop());
   db = database.db as unknown as Db;
   await db.insert(users).values({
@@ -4553,3 +4571,254 @@ describe("Agent owned prompts through the production launcher", () => {
     45_000,
   );
 });
+
+it("IT-PAC-04 rejects generic session controls before persisting a private command", async () => {
+  const database = await template.createDatabase();
+  const { db } = database;
+
+  onTestFinished(() => database.stop());
+  const pair = await conversationFixture(database, supervisor.runtimeRoot);
+
+  await commitConversationWrite(database, async (client) => {
+    await writePair(client, pair);
+    await client.query(
+      "UPDATE runs SET status='Running',started_at=now() WHERE id=$1",
+      [pair.runId],
+    );
+    await client.query(
+      `UPDATE project_agent_conversation_turns
+      SET disposition='running',exec_deadline_at=now()+interval '5 minutes' WHERE run_id=$1`,
+      [pair.runId],
+    );
+  });
+  // The process-wide resolver memo belongs to the launcher database. Seed
+  // the command target in this clone without starting a second consumer.
+  const host = await seedLocalHost(db);
+  const assignment = await db.transaction((tx) =>
+    mintAssignment(tx, {
+      runId: pair.runId,
+      hostId: host.id,
+      reason: "launch",
+    }),
+  );
+
+  const target = {
+    runId: pair.runId,
+    assignmentId: assignment.id,
+    assignmentEpoch: assignment.epoch,
+    hostId: host.id,
+    targetSessionId: "private-session",
+    maxAttempts: 1,
+  };
+  const refused = { details: { reason: "conversation_command_forbidden" } };
+
+  for (const kind of ["session.checkpoint", "session.input"] as const)
+    await expect(
+      insertCommand(db, { ...target, kind, payload: {} }),
+    ).rejects.toMatchObject(refused);
+  await expect(
+    insertPrivateCommand(db, {
+      ...target,
+      kind: "session.steer",
+      payload: {
+        parentCommandId: randomUUID(),
+        contentBlocks: [{ type: "text", text: "issue a command" }],
+      },
+    }),
+  ).rejects.toMatchObject(refused);
+  expect(
+    await db
+      .select({ id: executionCommands.id })
+      .from(executionCommands)
+      .where(eq(executionCommands.runId, pair.runId)),
+  ).toEqual([]);
+});
+
+it("IT-PAC-04 sends only the initial private prompt through the production client and reattaches the exact replay", async () => {
+  const database = await template.createDatabase();
+  const db: Db = database.db;
+
+  onTestFinished(() => database.stop());
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const cleanup = new AsyncDisposableStack();
+
+  onTestFinished(() => cleanup.disposeAsync());
+  await declareCurrentTestDatabaseWriter(database);
+  const fixture = await seedOfflineAgentProject(database, path.join(supervisor.runtimeRoot, "private"));
+  const { actor, controlled, hostRow: host } = await activateControlledConversation(database, fixture, cleanup);
+  const transport = defaultTransport();
+  const hosts = createExecutionHosts({ db, transport });
+  const invocations = path.join(supervisor.runtimeRoot, "private-invocations.jsonl");
+
+  controlled.setAdapterFixture("mock-acp-lifecycle.mjs", ["--invocation-log", invocations]);
+  const keys = new Set<string>();
+
+  for (const question of ["Why this approach?", "Was this an exception?"]) {
+    const intent = {
+      kind: "new" as const,
+      scope: { kind: "general" as const },
+      question,
+      references: [],
+    };
+    const preview = await previewConversation(db, actor, intent);
+    const { receipt } = await sendConversation(db, actor, randomUUID(), {
+      intent,
+      proof: preview.proof,
+    });
+    const runId = receipt.turnId;
+    await driveRealSupervisorTurn({
+      db, runId,
+      hostId: host.id,
+      hostState: controlled.host.hostState,
+      expectedPromptState: "succeeded",
+      onAccepted: async () => {
+        const commands = await db
+          .select()
+          .from(executionCommands)
+          .where(eq(executionCommands.runId, runId));
+        const [created] = commands.filter((c) => c.kind === "session.create");
+        const [prompt] = commands.filter((c) => c.kind === "session.prompt");
+
+        expect(commands.map((c) => c.kind).sort()).toEqual([
+          "runtime_object.reserve",
+          "runtime_object.upload",
+          "session.create",
+          "session.prompt",
+          "workspace.materialize",
+          "workspace.prepare",
+        ]);
+        expect(created.createIntent?.owner).toEqual({
+          variant: "project_agent_conversation",
+          conversationId: receipt.conversationId,
+          turnRunId: runId,
+          promptOrdinal: 0,
+        });
+        const { client } = await hosts.executionFor(runId, {
+          assignmentId: prompt.executionAssignmentId,
+        });
+        const key = `agent_turn:initial:${client.assignment.id}:0`;
+        keys.add(key);
+        expect(prompt).toMatchObject({
+          state: "accepted",
+          logicalOperationKey: key,
+          ownerKind: "agent_turn",
+          ownerRef: {
+            variant: "initial",
+            turnId: client.assignment.id,
+            promptOrdinal: 0,
+            assignmentEpoch: 1,
+            runId,
+          },
+        });
+        expect(
+          await db.select().from(agentTurns).where(eq(agentTurns.runId, runId)),
+        ).toEqual([]);
+        const sessionId = prompt.targetSessionId!;
+        const original = readPromptRequest(prompt, host.hostKey).payload;
+
+        expect(original.prompt).toContain(question);
+        const commandReceipt = await transport.getCommandReceipt(prompt.id);
+
+        expect(commandReceipt?.evidenceV2).toMatchObject({
+          receiptVersion: 2,
+          requestSchema: "maister.command.request.v2",
+          requestSha256: prompt.requestSha256,
+          kind: "session.prompt",
+          commandId: prompt.id,
+          hostSessionId: sessionId,
+          assignmentId: prompt.executionAssignmentId,
+          runId,
+        });
+        const replay = await fetch(controlled.url + "/sessions/" + sessionId + "/prompts", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-maister-execution-host-key": host.hostKey,
+          },
+          body: prompt.requestCanonicalJson,
+        });
+
+        expect(replay.status).toBe(202);
+        expect(replay.headers.get("x-maister-command-replayed")).toBe("true");
+        expect(await replay.json()).toEqual({ commandId: prompt.id, state: "accepted" });
+
+        const request = {
+          assignment: client.assignment,
+          host,
+          targetSessionId: sessionId,
+          payload: { stepId: "agent", prompt: original.prompt },
+          maxAttempts: 3,
+          admitOwner: (tx: Db) => admitInitialAgentPrompt(tx, client, sessionId),
+        };
+        expect((await issueOwnedPrompt(db, request)).row.id).toBe(prompt.id);
+        const owner = await db.transaction(request.admitOwner);
+
+        if (
+          owner.owner.kind !== "agent_turn" ||
+          owner.owner.ref.variant !== "initial"
+        )
+          throw new Error("Expected initial owner");
+        const ref = owner.owner.ref;
+        for (const forged of [
+          { ...ref, promptOrdinal: 1 },
+          { ...ref, assignmentEpoch: 2 },
+          { ...ref, turnId: randomUUID() },
+          { ...ref, variant: "resume" as const },
+          { ...ref, variant: "rework" as const },
+          { ...ref, variant: "live_message" as const, messageId: randomUUID() },
+          {
+            ...ref,
+            variant: "persistent_message" as const,
+            messageId: randomUUID(),
+          },
+        ]) {
+          await expect(
+            issueOwnedPrompt(db, {
+              ...request,
+              admitOwner: async () => ({
+                owner: { kind: "agent_turn", ref: forged },
+                logicalOperationKey: `agent_turn:${forged.variant}:${client.assignment.id}:${forged.promptOrdinal}`,
+              }),
+            }),
+          ).rejects.toBeInstanceOf(MaisterError);
+        }
+        for (const admit of [admitAgentMessagePrompt, admitAgentTurnPrompt])
+          await expect(
+            db.transaction((tx) => admit(tx, client, sessionId, randomUUID())),
+          ).rejects.toMatchObject({
+            details: { reason: "prompt_owner_invariant" },
+          });
+        await expect(
+          issueOwnedPrompt(db, {
+            ...request,
+            payload: { ...request.payload, prompt: "alternate prompt" },
+          }),
+        ).rejects.toMatchObject({ details: { reason: "preview_mismatch" } });
+        await expect(
+          issueOwnedPrompt(db, {
+            ...request,
+            payload: { ...request.payload, contentBlocks: [] },
+          }),
+        ).rejects.toMatchObject({
+          details: { causeCode: "conversation_prompt_owner" },
+        });
+        await expect(
+          client.createOwnedSession(
+            { variant: "agent", turnId: client.assignment.id, promptOrdinal: 0 },
+            async () => {
+              throw new Error("An ordinary payload should not be requested");
+            },
+          ),
+        ).rejects.toBeInstanceOf(MaisterError);
+      },
+    });
+    const journal = (await readFile(invocations, "utf8")).trim().split("\n");
+    const methods = journal.map((line) => (JSON.parse(line) as { method: string }).method);
+
+    expect(methods.filter((method) => method === "session/new")).toHaveLength(keys.size);
+    expect(methods.filter((method) => method === "session/prompt")).toHaveLength(keys.size);
+  }
+  expect(keys.size).toBe(2);
+}, 60_000);

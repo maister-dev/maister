@@ -239,12 +239,14 @@ async function assertCanDisable(
 ): Promise<void> {
   if (enabled !== false) return;
 
-  const refs = await loadRunnerUsageReferences(db, runnerId);
+  const { inUse, visible } = await loadRunnerUsageReferences(db, runnerId);
 
-  if (refs.length > 0) {
+  if (inUse) {
     throw new MaisterError(
       "CONFLICT",
-      `cannot disable ACP runner ${runnerId}; referenced by ${refs.length} usage references`,
+      visible.length
+        ? `cannot disable ACP runner ${runnerId}; referenced by ${visible.length} usage references`
+        : `cannot disable ACP runner ${runnerId} while in use`,
     );
   }
 }
@@ -265,10 +267,14 @@ function summarizeRefs(refs: RunnerUsageReference[]): string {
           return `flowStepRemap:${ref.slotKey}`;
         case "activeRun":
           return `activeRun:${ref.runId}`;
+        case "activeRunSession":
+          return `activeRunSession:${ref.runId}:${ref.sessionName}`;
         case "historicalRunSnapshot":
           return `historicalRunSnapshot:${ref.runId}`;
         case "scratchRun":
           return `scratchRun:${ref.runId}`;
+        default:
+          return ref satisfies never;
       }
     })
     .join(", ");
@@ -282,21 +288,24 @@ export async function DELETE(
 
   try {
     await requireGlobalRole("admin");
+    assertIsolationMutationOrigin(req);
 
-    const db = getDb() as any;
+    const db = getDb();
 
     await loadRunner(db, runnerId);
 
-    const refs = await loadRunnerUsageReferences(db, runnerId);
+    const { inUse, visible } = await loadRunnerUsageReferences(db, runnerId);
 
-    if (refs.length > 0) {
+    if (inUse) {
       log.info(
-        { runnerId, refs: refs.length },
+        { runnerId, refs: visible.length },
         "platform ACP runner delete blocked",
       );
       throw new MaisterError(
         "CONFLICT",
-        `cannot delete ACP runner ${runnerId}; referenced by: ${summarizeRefs(refs)}`,
+        visible.length
+          ? `cannot delete ACP runner ${runnerId}; referenced by: ${summarizeRefs(visible)}`
+          : `cannot delete ACP runner ${runnerId} while in use`,
       );
     }
 
@@ -322,14 +331,11 @@ export async function PATCH(
 
   try {
     const actor = await requireGlobalRole("admin");
-    const body = await readSettingsBody(req, patchBodySchema, {
-      requireOrigin: false,
-    });
+    const body = await readSettingsBody(req, patchBodySchema);
 
     submitted = body;
     const { isolation, ...changes } = body;
 
-    if (isolation !== undefined) assertIsolationMutationOrigin(req);
     const patch =
       isolation === undefined ? undefined : parseIsolationPatch(isolation);
     const diagnostics = await loadDiagnosticsForReadiness();

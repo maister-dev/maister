@@ -31,6 +31,10 @@ import {
   computeDiagnosticEvidenceDigest,
   packOperationalDiagnosticEvidence,
 } from "./operational-evidence-pack";
+import {
+  isPrivateWorkspace,
+  workspaceSafeLogFields,
+} from "./private-log-fields";
 import { withOperationalResourceLocks } from "./prepare-owned-workspace";
 import { withSqliteFileLock } from "./sqlite-file-lock";
 import { SupervisorError } from "./types";
@@ -1067,15 +1071,21 @@ export async function releaseArchivedWorkspace(
     input.assertOwner();
     if (await present(workspace.realPath) || (workspace.repoPath && await registered(workspace)))
       throw new WorkspaceGitEffectUnconfirmed("The host could not prove removal of the retained workspace");
+    const privateWorkspace = isPrivateWorkspace({
+      kind: workspace.kind,
+      preparationMode,
+      disposition,
+    });
+
     input.logger?.info(
-      {
+      workspaceSafeLogFields(privateWorkspace, {
         dispositionId,
         runId: workspace.runId,
         workspaceHandle: handle,
         generation,
         disposition,
         gitRegistration: workspace.repoPath ? "removed" : "never_registered",
-      },
+      }),
       "retained workspace release complete",
     );
     return {

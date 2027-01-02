@@ -3,6 +3,7 @@ import "server-only";
 import type { Project, Run, Workspace } from "@/lib/db/schema";
 import type { ExecutionHosts } from "@/lib/execution-host/client";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+import type { BranchDeliveryContinuationReceiptV1 } from "@/lib/workbench-git/branch-continuation";
 import type {
   DiffStat,
   FlowClaim,
@@ -22,6 +23,7 @@ import {
   publishAddressedDelivery,
   reserveAddressedPromotion,
   type AddressedInspection,
+  verifiedAddressedContinuation,
 } from "./addressed";
 import {
   captureFinalDeliveryStat,
@@ -39,6 +41,13 @@ import {
   promotePullRequestSideEffect,
 } from "./pull-request";
 import {
+  executeLocalBranchContinuationUpdate,
+  preserveBranchDeliveryWithWitness,
+  resolveConfirmedBranchContinuation,
+} from "./branch-continuation-claim";
+import {
+  assertAgentTaskPromotionResultReady,
+  authorizePromotionEffect,
   createMergeConflictAssignment,
   loadProject,
   loadPromotionWorkspaceForUpdate,
@@ -113,8 +122,12 @@ async function observeAutonomousCandidate(
   }
 }
 
+type LocalFlowClaim = FlowClaim & {
+  reviewedContinuationReceipt?: BranchDeliveryContinuationReceiptV1 | null;
+};
+
 type ClaimTxDecision =
-  FlowClaim | AddressedInspection | { replay: FlowClaim } | null;
+  LocalFlowClaim | AddressedInspection | { replay: FlowClaim } | null;
 
 async function claimWorkspacePromotion(args: {
   runId: string;
@@ -140,26 +153,42 @@ async function claimWorkspacePromotion(args: {
   } = args;
 
   return db.transaction(async (tx): Promise<ClaimTxDecision> => {
-    // M37 (ADR-102): load the run FIRST so a shared writable child resolves + locks
-    // the shared TREE workspace by `(root_run_id, workspace_mode='shared')`, not its
-    // own (absent) row. `own` / scratch keep the run-id lookup.
-    const run = await loadRun(tx, runId);
-    const retainedWorkspace = await loadPromotionWorkspaceForUpdate(tx, run);
+    // Canonical lock order (workspaces -> runs): matches finalizeWorkspaceDelivery,
+    // finalizePullRequest, workbench-lifecycle/claims, sync-target, and
+    // cancellation/hold routes so concurrent cancel/hold + promote/finalize never
+    // trigger a PostgreSQL 40P01 AB-BA deadlock (R02 / EDGE-DAD-02).
+    const observedRun = await loadRun(tx, runId);
+    const retainedWorkspace = await loadPromotionWorkspaceForUpdate(
+      tx,
+      observedRun,
+    );
 
     if (retainedWorkspace.ownershipKind === "host_owned")
-      return inspectAddressedPromotion(tx, run, retainedWorkspace, input, ctx);
+      return inspectAddressedPromotion(
+        tx,
+        observedRun,
+        retainedWorkspace,
+        input,
+        ctx,
+      );
 
+    // Lock the run row after its workspace (including shared-worktree children)
+    // so cancellation/hold routes and promotion claim serialize cleanly.
+    const liveRun = await loadRunForUpdate(tx, runId);
     const workspace = requireLegacyWorkspacePaths(retainedWorkspace);
 
-    if (run.status !== "Review") {
+    if (liveRun.status !== "Review") {
+      // A competing promotion can settle between observation and row lock.
       throw new MaisterError(
-        "PRECONDITION",
-        `${run.runKind} run must be Review before promotion: ${run.status}`,
+        observedRun.status === "Review" ? "CONFLICT" : "PRECONDITION",
+        `${liveRun.runKind} run must be Review before promotion: ${liveRun.status}`,
       );
     }
 
-    await ctx.authorize(run.projectId);
-    await assertNativeProjectPublication(() => tx, run);
+    await ctx.authorize(liveRun.projectId, tx);
+    if (input.freshBranchName !== undefined)
+      throw new MaisterError("PRECONDITION", "Choose a local public branch in the Git panel");
+    await assertNativeProjectPublication(() => tx, liveRun);
     assertNoLiveWorkbenchClaim(workspace);
 
     if (!canReclaim(workspace)) {
@@ -169,19 +198,7 @@ async function claimWorkspacePromotion(args: {
       );
     }
 
-    const isSharedTreeClaim = isSharedWorktreeRun(run);
-    const liveRun = isSharedTreeClaim
-      ? run
-      : request
-        ? await loadRunForUpdate(tx, runId)
-        : await loadRun(tx, runId);
-
-    if (liveRun.status !== "Review") {
-      throw new MaisterError(
-        "PRECONDITION",
-        `${run.runKind} run must be Review before promotion: ${liveRun.status}`,
-      );
-    }
+    const run = liveRun;
 
     const recovery =
       witnessedMerge &&
@@ -202,16 +219,24 @@ async function claimWorkspacePromotion(args: {
 
     if (request && !authorization) return null;
 
+    // ADR-126 & ADR-255 (P7/DAD-08): enforce promotionHold on EVERY unattended lane.
+    if (isUnattendedPromotion(input) && liveRun.promotionHold) {
+      throw new MaisterError(
+        "CONFLICT",
+        input.attribution?.source === "auto_promotion"
+          ? "auto-promotion superseded — a promotion hold was set"
+          : "automatic delivery blocked — a promotion hold is active",
+        {
+          details:
+            input.attribution?.source === "auto_promotion"
+              ? { autoPromotionSuperseded: "held" }
+              : { reason: "promotion_hold_active" },
+        },
+      );
+    }
+
     // ADR-126: auto-promotion-only supersede gate.
     if (input.attribution?.source === "auto_promotion") {
-      if (liveRun.promotionHold) {
-        throw new MaisterError(
-          "CONFLICT",
-          "auto-promotion superseded — a promotion hold was set",
-          { details: { autoPromotionSuperseded: "held" } },
-        );
-      }
-
       const resolved = resolveAutoPromotionConfig(
         (await loadProject(tx, run.projectId)) ?? { id: run.projectId },
       );
@@ -227,14 +252,9 @@ async function claimWorkspacePromotion(args: {
 
     await assertSharedTreeClaimEligible(tx, run, ctx);
 
-    let project: Project | null = null;
-    const needsProjectFallback =
-      (!run.deliveryPolicySnapshot && !workspace.promotionMode) ||
-      (!input.targetBranch && !workspace.targetBranch);
-
-    if (needsProjectFallback) {
-      project = await loadProject(tx, run.projectId);
-    }
+    // Always load project so mandatory deliveryPolicyRestrictions are enforced
+    // even when snapshot or target overrides are already populated (ADR-255 DAD-07).
+    const project = await loadProject(tx, run.projectId);
 
     const policy = resolvePromotionPolicy({
       input,
@@ -252,9 +272,18 @@ async function claimWorkspacePromotion(args: {
     }
 
     const resolvedMode = effectivePromotionModeFromPolicy(policy);
+    const branchContinuationResolved = resolveConfirmedBranchContinuation({
+      workspace,
+      project,
+      policy,
+      input,
+      ctx,
+    });
+    const branchContinuation = branchContinuationResolved?.witness ?? null;
 
     if (
       resolvedMode === "publish_branch" &&
+      !branchContinuation &&
       (run.deliveryPolicySnapshot?.strategy !== "publish_branch" || !run.taskId)
     ) {
       throw new MaisterError(
@@ -280,9 +309,47 @@ async function claimWorkspacePromotion(args: {
       );
     }
 
+    const directAgentAutoPublicationAllowed =
+      input.autoOnReady === true &&
+      input.attribution?.source !== "auto_promotion" &&
+      (resolvedMode === "publish_branch" || resolvedMode === "pull_request") &&
+      liveRun.deliveryPolicySnapshot?.strategy === resolvedMode &&
+      liveRun.deliveryPolicySnapshot?.trigger === "auto_on_ready" &&
+      policy.trigger === "auto_on_ready";
+
+    // ADR-100/102: the orchestrator and as-plan consumer settle delegated
+    // children locally. This authority never covers primary task delivery.
+    const delegatedLocalMerge =
+      liveRun.parentRunId !== null &&
+      liveRun.executionRole !== "primary" &&
+      liveRun.resultContract?.kind !== "agent_task" &&
+      !isHumanPromotion(ctx) &&
+      input.mode === "local_merge" &&
+      resolvedMode === "merge" &&
+      policy.push === "never";
+
+    if (
+      (liveRun.resultContract?.kind === "agent_task" ||
+        liveRun.runKind === "agent") &&
+      (input.attribution?.source === "auto_promotion" ||
+        (isUnattendedPromotion(input) &&
+          !directAgentAutoPublicationAllowed &&
+          !delegatedLocalMerge))
+    ) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "assigned agent runs require manual promotion for merge strategies",
+        { details: { reason: "delivery_policy_inconsistent" } },
+      );
+    }
+
+    await assertAgentTaskPromotionResultReady(tx, liveRun);
+
     if (
       !recovery &&
-      (run.runKind === "flow" || resolvedMode === "publish_branch")
+      (run.runKind === "flow" ||
+        run.executionRole === "primary" ||
+        resolvedMode === "publish_branch")
     ) {
       const readiness = await assertEvidenceReady(runId, "review", tx);
 
@@ -303,7 +370,7 @@ async function claimWorkspacePromotion(args: {
       }
     }
 
-    if (resolvedMode !== "publish_branch") {
+    if (!branchContinuation && resolvedMode !== "publish_branch") {
       if (!input.autoOnReady && !input.reviewedTargetCommit) {
         throw new MaisterError(
           "PRECONDITION",
@@ -338,18 +405,77 @@ async function claimWorkspacePromotion(args: {
       }
     }
 
-    const attemptId = randomUUID();
+    const previousReceipt = workspace.branchDelivery?.continuationReceipt;
+    // Only reuse a completed worker's token. A stale in-flight writer must
+    // remain fenced out by a new attempt, even when we can verify its push.
+    const retryAttempt =
+      branchContinuation &&
+      workspace.promotionState === "failed" &&
+      previousReceipt?.commandId === null &&
+      previousReceipt.promotionAttemptId === workspace.promotionAttemptId &&
+      (previousReceipt.state === "pushed_unverified_pr" ||
+        previousReceipt.state === "indeterminate")
+        ? previousReceipt.promotionAttemptId
+        : null;
+    const attemptId = retryAttempt ?? randomUUID();
     const claimedAt = new Date();
+    const reclaimedStale = workspace.promotionState === "claiming";
+
+    if (reclaimedStale && branchContinuation) {
+      log.warn(
+        {
+          runId,
+          workspaceId: workspace.id,
+          priorAttemptId: workspace.promotionAttemptId,
+          attemptId,
+        },
+        "reclaiming stale existing-branch continuation lease",
+      );
+    }
+
+    const initialBranchDelivery = branchContinuation
+      ? preserveBranchDeliveryWithWitness(workspace.branchDelivery, {
+          target: {
+            remote: branchContinuation.published.remote,
+            remoteBranch: branchContinuation.published.branch,
+          },
+          error: null,
+          continuationWitness: branchContinuation,
+          // Fence the old worker and transfer its recoverable local receipt
+          // in the same write. A failed fetch must not orphan a landed push.
+          ...(previousReceipt?.commandId === null &&
+            previousReceipt.promotionAttemptId === workspace.promotionAttemptId
+            ? { continuationReceipt: { ...previousReceipt, promotionAttemptId: attemptId } }
+            : {}),
+        })
+      : undefined;
+
+    const promotionOwnerUserId = resolvePromotionOwnerUserId(ctx);
+    const updatedWorkspace: typeof workspace = {
+      ...workspace,
+      promotionState: "claiming",
+      promotionAttemptId: attemptId,
+      promotionClaimedAt: claimedAt,
+      promotionOwnerUserId,
+      promotionMode,
+      targetBranch: resolvedTarget,
+      ...(initialBranchDelivery
+        ? { branchDelivery: initialBranchDelivery }
+        : {}),
+    };
 
     await tx
       .update(workspaces)
       .set({
-        promotionState: "claiming",
-        promotionAttemptId: attemptId,
-        promotionClaimedAt: claimedAt,
-        promotionOwnerUserId: resolvePromotionOwnerUserId(ctx),
-        promotionMode,
-        targetBranch: resolvedTarget,
+        promotionState: updatedWorkspace.promotionState,
+        promotionAttemptId: updatedWorkspace.promotionAttemptId,
+        promotionClaimedAt: updatedWorkspace.promotionClaimedAt,
+        promotionOwnerUserId: updatedWorkspace.promotionOwnerUserId,
+        promotionMode: updatedWorkspace.promotionMode,
+        targetBranch: updatedWorkspace.targetBranch,
+        ...(initialBranchDelivery
+          ? { branchDelivery: initialBranchDelivery }
+          : {}),
       })
       .where(eq(workspaces.id, workspace.id));
 
@@ -377,7 +503,7 @@ async function claimWorkspacePromotion(args: {
     return {
       attemptId,
       run,
-      workspace,
+      workspace: updatedWorkspace,
       resolvedMode,
       responseMode:
         resolvedMode === "publish_branch"
@@ -386,9 +512,16 @@ async function claimWorkspacePromotion(args: {
       promotionMode,
       resolvedTarget,
       policy,
+      effectiveTrigger: input.autoOnReady ? "auto_on_ready" : policy.trigger,
       baseCommit: workspace.baseCommit ?? null,
       autonomous: authorization,
       recovery,
+      ...(branchContinuation
+        ? {
+            branchContinuation,
+            reviewedContinuationReceipt: previousReceipt ?? null,
+          }
+        : {}),
     };
   });
 }
@@ -464,8 +597,9 @@ async function executeWorkspaceMergeSideEffect(args: {
         },
       );
 
-    if (!claim.recovery)
+    if (!claim.recovery) {
       await assertNativeProjectPublication(() => db, claim.run);
+    }
 
     if (claim.autonomous && !recoveredCommit) {
       const currentCandidate = await observeAutonomousCandidate(
@@ -502,6 +636,15 @@ async function executeWorkspaceMergeSideEffect(args: {
             details: { reason: "autonomy_evidence_refused" },
           },
         );
+      }
+    }
+
+    if (!recoveredCommit) {
+      try {
+        await authorizePromotionEffect(db, claim, ctx);
+      } catch (err) {
+        await markPromotionFailed(db, workspace.id, claim.attemptId);
+        throw err;
       }
     }
 
@@ -589,7 +732,12 @@ async function executeWorkspaceMergeSideEffect(args: {
 
   // Pushing the target is a FOLLOW-UP to an already-landed merge and owns its
   // degrade-to-manual handling, so it stays OUTSIDE the catch above.
-  await maybePushTargetBranch({ db, claim, commit });
+  await maybePushTargetBranch({
+    db,
+    claim,
+    commit,
+    ctx,
+  });
 
   return { kind: "merged", commit, diffStat };
 }
@@ -607,12 +755,10 @@ export async function finalizeWorkspaceDelivery(args: {
 
   // ---- Finalize tx: assert the attempt token still matches (§3.2 step 3).
   const result = await db.transaction(async (tx) => {
-    // Reversed lock order when addressedCommand is set: runs FOR UPDATE before
-    // workspaces FOR UPDATE.
+    const ws = await loadPromotionWorkspaceForUpdate(tx, claim.run);
     const current: Run | null = claim.addressedCommand
       ? await loadRunForUpdate(tx, runId)
       : null;
-    const ws = await loadPromotionWorkspaceForUpdate(tx, claim.run);
 
     if (
       current &&
@@ -699,6 +845,7 @@ export async function finalizeWorkspaceDelivery(args: {
         workspaceId: claim.workspace.id,
         remote: publication.remote,
         branch: publication.remoteBranch,
+        source: publication.source,
         at: now,
         fence: { kind: "promotion", attemptId: claim.attemptId },
       });
@@ -708,6 +855,7 @@ export async function finalizeWorkspaceDelivery(args: {
       .update(workspaces)
       .set({
         promotionState: "done",
+        branchDelivery: verifiedAddressedContinuation(claim, commit),
         promotedAt: now,
         scheduledRemovalAt,
         // ADR-126 T11: the "auto" glyph datum (null for human/scratch callers).
@@ -893,6 +1041,34 @@ export async function promoteWorkspaceRun(
     );
   }
 
+  const reviewedContinuationReceipt: BranchDeliveryContinuationReceiptV1 | null | undefined =
+    decision !== null && "reviewedContinuationReceipt" in decision
+      ? decision.reviewedContinuationReceipt
+      : undefined;
+
+  if (claim.branchContinuation && !claim.addressedCommand) {
+    return executeLocalBranchContinuationUpdate({
+      reviewedTargetCommit: input.reviewedTargetCommit,
+      reviewedSource: input.reviewedSource,
+      reviewedContinuationReceipt,
+      runId,
+      db,
+      claim,
+      ctx,
+      attribution: input.attribution ?? null,
+      finalizePr: (prArgs) => finalizePullRequest(prArgs),
+      finalizeBranch: (delivery) =>
+        finalizeWorkspaceDelivery({
+          runId,
+          input,
+          ctx,
+          db,
+          claim,
+          delivery,
+        }),
+    });
+  }
+
   if (claim.addressedCommand && claim.resolvedMode === "pull_request") {
     const delivery = await publishAddressedDelivery(
       db,
@@ -914,7 +1090,7 @@ export async function promoteWorkspaceRun(
       pr: delivery.pullRequest,
       sourceHead: delivery.commit,
       attribution: input.attribution ?? null,
-      addressedPublication: delivery.publication,
+      publication: delivery.publication,
     });
   }
 
@@ -933,7 +1109,7 @@ export async function promoteWorkspaceRun(
         ctx,
         db,
         claim,
-        pr: { url: merged.url, number: merged.number },
+        pr: { url: merged.url, number: merged.number, state: "merged" },
         attribution: null,
         sourceHead: claim.autonomous.head,
         autonomousObservation: await observeAutonomousCandidate(
@@ -970,7 +1146,12 @@ export async function promoteWorkspaceRun(
     try {
       delivery = claim.addressedCommand
         ? await publishAddressedDelivery(db, claim, claim.addressedCommand)
-        : await publishWorkspaceDelivery({ runId, db, claim });
+        : await publishWorkspaceDelivery({
+            runId,
+            db,
+            claim,
+            ctx,
+          });
     } catch (error) {
       if (
         !claim.addressedCommand ||

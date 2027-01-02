@@ -24,6 +24,7 @@ import {
   describe,
   expect,
   it,
+  onTestFinished,
   vi,
 } from "vitest";
 import { eq } from "drizzle-orm";
@@ -32,13 +33,21 @@ import { Pool } from "pg";
 
 import {
   parseAgentDefinition,
+  qualifyAgentId,
   renderAgentDefinition,
 } from "@/lib/agents/definition";
+import {
+  assertOperationalAgentCompatibility,
+  assertPackageOperationalContracts,
+} from "@/lib/agents/package-contract";
 import {
   applyAgentMemoryForLaunch,
   buildAgentPrompt,
   resolveAgentMemoryForLaunch,
 } from "@/lib/agents/launch";
+import { loadMaisterPackageManifest } from "@/lib/packages/manifest";
+import { decideVaultProposal } from "@/lib/agent-memory-vault/review";
+import { searchMemory } from "@/lib/agent-memory-vault/search";
 import { runDirPath } from "@/lib/flows/graph/mutation-check";
 import { agentMemoryPath, hashAgentMemory } from "@/lib/agents/memory-store";
 import { issueAgentRunToken } from "@/lib/agents/tokens";
@@ -63,6 +72,16 @@ import {
 } from "@/lib/agent-memory-vault/project-access";
 import { applyVaultMutation } from "@/lib/agent-memory-vault/store";
 import { viewAgentMemory } from "@/lib/agent-memory-vault/view";
+import {
+  seedMemoryPrompt,
+  readDeploymentSearch,
+} from "@/test-support/agent-memory-consultation";
+import { recordMemoryConsultation } from "@/lib/agent-memory-vault/consultation";
+import { executionMemoryRead } from "@/lib/agent-memory-vault/http";
+import {
+  projectTranscriptEvent,
+  canonicalTranscriptProjector,
+} from "@/lib/execution-host/events/transcript-projector";
 import { mintAssignment } from "@/lib/execution-host/assignments";
 import * as schemaModule from "@/lib/db/schema";
 import { verifyToken } from "@/lib/tokens/verify";
@@ -140,6 +159,159 @@ beforeEach(async () => {
     riskTier: "read_only",
     sourcePath: "/tmp/keeper.md",
   });
+});
+
+it("IT-EDGE-PAI-01 records only exact delivered note and snippet replies, atomically by invocation", async () => {
+  vi.stubEnv("AUTH_SECRET", randomUUID());
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const { pool } = testDatabase;
+  const db = drizzle(pool, { schema: schemaModule });
+  const runId = String((await seedRun({ memoryEnabled: true })).runId);
+  const { sessionKey: id } = await stageableProjectRun(
+    runId,
+    await seedMemoryPackage(),
+  );
+  const prepare = await vaultFixture();
+
+  await putVaultNote(prepare, "/memories/index.md", "Operator notes");
+  await putVaultNote(
+    prepare,
+    "/memories/notes/releases.md",
+    "Staging deployment requires a review.",
+  );
+  await putVaultNote(
+    prepare,
+    "/memories/notes/infrastructure.md",
+    "Staging deployment uses a reserved port.",
+  );
+  await pool.query("UPDATE runs SET knowledge_access=$2::jsonb WHERE id=$1", [
+    runId,
+    {
+      schemaVersion: 1,
+      state: "complete",
+      generation: 1,
+      restrictions: [{ kind: "project_context", projectId }],
+    },
+  ]);
+  await stageProjectAgentMemory(
+    db,
+    { runId, projectId, agentId: AGENT_ID, sessionKey: id },
+    false,
+  );
+  expect(
+    (await pool.query("SELECT knowledge_access FROM runs WHERE id=$1", [runId]))
+      .rows[0].knowledge_access.restrictions.length,
+  ).toBeGreaterThan(1);
+  const credential = await issueAgentRunToken({
+    db: testDatabase.db,
+    runId,
+    projectId,
+    agentId: AGENT_ID,
+  });
+  const actor = await verifyToken(credential.secret, testDatabase.db);
+  const execution = prepareProjectExecutionVault(
+    actor,
+    projectId,
+    "agent_memory:read",
+  );
+  const header = "X-Maister-Memory-Receipt";
+  const request = new Request("http://localhost/", {
+    headers: { [header]: "v1" },
+  });
+  const command = parseAgentMemoryView({
+    command: "view",
+    path: "/memories/notes/releases.md",
+  });
+  const readPage = () =>
+    executionMemoryRead(db, request, actor, command, () =>
+      viewAgentMemory(db, command, execution),
+    );
+
+  expect((await readPage()).headers.has(header)).toBe(false);
+  const { event } = await seedMemoryPrompt(testDatabase, runId, hostId, id);
+  const { search, searchProof } = await readDeploymentSearch(
+    db,
+    request,
+    actor,
+    execution,
+  );
+  const read = await readPage();
+  const page: unknown = await read.json();
+
+  expect(search.hits).toHaveLength(2);
+  const viewProof = read.headers.get(header);
+
+  expect(searchProof).toBeTypeOf("string");
+  expect(viewProof).toBeTypeOf("string");
+  const consult = (row: schemaModule.ExecutionEvent) =>
+    db.transaction((tx) => recordMemoryConsultation(tx, row));
+  const receipts = async () =>
+    (
+      await pool.query(
+        "SELECT * FROM agent_memory_consultations WHERE run_id=$1 ORDER BY operation_kind,item_ordinal",
+        [runId],
+      )
+    ).rows;
+
+  expect(await receipts()).toEqual([]);
+  const valid = await event(1, "search-call", searchProof, search);
+
+  for (const row of [
+    { ...valid, runSessionIncarnationId: randomUUID() },
+    { ...valid, assignmentEpoch: 2 },
+    { ...valid, payload: { ...valid.payload, nodeAttemptId: randomUUID() } },
+    { ...valid, payload: { ...valid.payload, sourceCommandId: randomUUID() } },
+    await event(2, "failed", searchProof, search, "failed"),
+    await event(3, "truncated", searchProof, {
+      ...search,
+      hits: search.hits.slice(0, 1),
+    }),
+    await event(4, "missing", null, page),
+  ])
+    expect(await consult(row)).toBe(0);
+  expect(await receipts()).toEqual([]);
+  await db.transaction((tx) => projectTranscriptEvent(tx, valid));
+  expect(await receipts()).toMatchObject(
+    search.hits.map((hit, n) => ({
+      item_ordinal: n,
+      revision_id: hit.revisionId,
+      returned_scope: "snippet",
+    })),
+  );
+  await consult(valid);
+  const view = await event(5, "view-call", viewProof, page);
+
+  await db.transaction((tx) =>
+    canonicalTranscriptProjector.projectBatch!(tx, [view], () => {}, Infinity),
+  );
+  expect((await receipts()).map((row) => row.returned_scope)).toEqual([
+    "snippet",
+    "snippet",
+    "note",
+  ]);
+  expect(JSON.stringify(await receipts())).not.toContain("deployment");
+  const changed = await event(6, "search-call", viewProof, page);
+
+  await expect(consult(changed)).rejects.toMatchObject({ code: "CONFLICT" });
+  expect(await receipts()).toHaveLength(3);
+  await expect(
+    pool.query(
+      "UPDATE agent_memory_consultations SET item_count=2 WHERE run_id=$1",
+      [runId],
+    ),
+  ).rejects.toMatchObject({
+    code: "23514",
+    constraint: "agent_memory_consultation_immutable",
+  });
+  await pool.query(
+    `UPDATE execution_commands SET state='succeeded',completed_at=now(),application_state='applied',
+       completion_applied_at=now(),retired_at=now()+interval '8 days' WHERE run_id=$1`,
+    [runId],
+  );
+  await pool.query("DELETE FROM runs WHERE id=$1", [runId]);
+  expect(await receipts()).toEqual([]);
 });
 
 it("AV-02 stages one exact initial manifest and settles it once with the prompt application receipt", async () => {
@@ -1082,5 +1254,387 @@ describe("T-C5 / REQ-C5 — degradation never blocks a launch", () => {
     await expect(
       resolveAgentMemoryForLaunch(testDatabase.db, run, SLUG),
     ).resolves.toBeNull();
+  });
+});
+
+describe("T48 / DAC-11 — reference project-team developer & developer-complex verified corrections and vault isolation", () => {
+  it("IT-DAC-11 validates engine floor, route_when, CAS review-to-retrieval lifecycle, stale-CAS refusal, and per-attachment vault isolation", async () => {
+    const fixtureRoot = path.resolve("test-support/fixtures/project-team");
+    const manifest = await loadMaisterPackageManifest(fixtureRoot);
+
+    expect(manifest.name).toBe("project-team");
+    expect(manifest.compat?.engine_min).toBe("3.19.0");
+    expect(manifest.flows).toEqual([]);
+    expect(manifest.mcps).toEqual([]);
+    expect(manifest.capabilities).toEqual([
+      { id: "team-procedures", path: "capability" },
+    ]);
+    await assertPackageOperationalContracts(fixtureRoot, manifest);
+
+    const [devContent, complexContent, skillContent] = await Promise.all([
+      readFile(
+        path.join(fixtureRoot, "maister-agents", "developer.md"),
+        "utf8",
+      ),
+      readFile(
+        path.join(fixtureRoot, "maister-agents", "developer-complex.md"),
+        "utf8",
+      ),
+      readFile(
+        path.join(
+          fixtureRoot,
+          "capability",
+          "skills",
+          "verified-corrections",
+          "SKILL.md",
+        ),
+        "utf8",
+      ),
+    ]);
+
+    const devDef = parseAgentDefinition(
+      qualifyAgentId("project-team", "developer"),
+      devContent,
+    );
+    const complexDef = parseAgentDefinition(
+      qualifyAgentId("project-team", "developer-complex"),
+      complexContent,
+    );
+
+    assertOperationalAgentCompatibility(devDef, manifest.compat);
+    assertOperationalAgentCompatibility(complexDef, manifest.compat);
+
+    for (const def of [devDef, complexDef]) {
+      expect(def.kind).toBe("code_delivery");
+      expect(def.workspace).toBe("worktree");
+      expect(def.memory).toBe("enabled");
+      expect(def.platformMcp).toBe(true);
+      // Runner/model choices stay in project settings, never in package manifests.
+      expect(def.runner).toBeNull();
+      expect(def.routeWhen).toBeTruthy();
+      expect(def.capabilityProfile?.skills).toEqual(["verified-corrections"]);
+      expect(def.prompt).toContain("memory_search");
+      expect(def.prompt).toContain("memory");
+      expect(def.prompt).toContain("untrusted");
+      expect(def.prompt).toContain("ifRevisionId");
+      expect(def.prompt).toContain("ifHash");
+      expect(def.prompt).toContain("agent_task");
+    }
+    expect(devDef.routeWhen).not.toBe(complexDef.routeWhen);
+    expect(skillContent).toContain("memory_search");
+    expect(skillContent).toContain("ifRevisionId");
+
+    // Register both stems and attach them to the same project with review-gated vaults.
+    const reviewerId = await seedActiveUser(testDatabase.db, {
+      role: "admin",
+    });
+
+    await testDatabase.pool.query(
+      `INSERT INTO project_members (id, project_id, user_id, role)
+       VALUES ($1, $2, $3, 'owner')`,
+      [randomUUID(), projectId, reviewerId],
+    );
+    await testDatabase.pool.query(
+      "INSERT INTO agent_memory_cutover(generation) VALUES (1)",
+    );
+
+    const devId = devDef.id;
+    const complexId = complexDef.id;
+
+    for (const [id, name, sourceFile] of [
+      [devId, devDef.name, "developer.md"],
+      [complexId, complexDef.name, "developer-complex.md"],
+    ] as const) {
+      await testDatabase.db.insert(schema.agents).values({
+        id,
+        packageName: "project-team",
+        versionLabel: "v1.0.0",
+        origin: "git",
+        name,
+        description: "team agent",
+        workspace: "worktree",
+        mode: "session",
+        triggers: ["manual"],
+        riskTier: "standard",
+        sourcePath: path.join(fixtureRoot, "maister-agents", sourceFile),
+      });
+      await testDatabase.db.insert(schema.agentProjectLinks).values({
+        id: randomUUID(),
+        projectId,
+        agentId: id,
+        enabled: true,
+        memoryEnabled: true,
+        memoryWritePolicy: "review",
+      });
+    }
+
+    const devVaultId = await ensureProjectVault(
+      testDatabase.db,
+      projectId,
+      devId,
+    );
+    const complexVaultId = await ensureProjectVault(
+      testDatabase.db,
+      projectId,
+      complexId,
+    );
+
+    expect(devVaultId).not.toBe(complexVaultId);
+
+    // 1. Verified correction proposed under review policy with CAS create (null revision/hash).
+    const run1Id = randomUUID();
+    const session1Key = randomUUID();
+
+    await testDatabase.db.insert(schema.runs).values({
+      id: run1Id,
+      projectId,
+      runKind: "agent",
+      agentId: devId,
+      status: "Running",
+      flowVersion: "agent",
+    });
+
+    const devReviewPrepare: PrepareVaultAccess = async () => ({
+      vaultId: devVaultId,
+      principalKey: `agent:${devId}`,
+      actor: {
+        kind: "agent_session",
+        agentId: devId,
+        runId: run1Id,
+        sessionKey: session1Key,
+        nodeAttemptId: null,
+      },
+      sourceProjectIds: [projectId],
+      sourceRestrictions: [],
+      writeAdmission: "review_required",
+      canRead: async () => true,
+      capture: async () => {},
+    });
+
+    const lessonBody = [
+      "# Empty cart discount guard",
+      "",
+      "- Condition: cart total calculation when items array is empty.",
+      "- Root cause: missed empty-guard before percentage coupon evaluation.",
+      "- Verified remedy: short-circuit discount to 0 for empty carts.",
+      "- Regression check: unit test covering empty cart and eligible cart.",
+      "- Provenance: PR #42 / thread T17.",
+    ].join("\n");
+
+    const proposed = await applyVaultMutation(
+      testDatabase.db,
+      parseAgentMemoryMutation({
+        command: "create",
+        path: "/memories/notes/empty-cart-discount.md",
+        file_text: lessonBody,
+        ifRevisionId: null,
+        ifHash: null,
+        requestKey: "dac11-create-1",
+      }),
+      devReviewPrepare,
+      agentMemoryVaultLimits(),
+    );
+
+    expect(proposed.status).toBe("pending");
+    if (proposed.status !== "pending") {
+      throw new Error("Expected pending under review_required write policy");
+    }
+
+    // While pending review, the approved head stays empty (not yet retrievable).
+    const preSearch = await searchMemory(
+      testDatabase.db,
+      { q: "empty cart discount", mode: "lexical", limit: 5 },
+      devReviewPrepare,
+    );
+
+    expect(preSearch.hits).toEqual([]);
+
+    // 2. Human reviewer approves the proposal.
+    const approved = await decideVaultProposal(testDatabase.db, {
+      proposalId: proposed.proposalId,
+      userId: reviewerId,
+      expectedVersion: 1,
+      decision: "accept",
+      requestKey: "dac11-approve-1",
+    });
+
+    expect(approved.state).toBe("accepted");
+    expect(approved.operationId).toBeTruthy();
+
+    // 3. Subsequent developer session searches and views the exact approved revision.
+    const postSearch = await searchMemory(
+      testDatabase.db,
+      { q: "empty cart discount", mode: "lexical", limit: 5 },
+      devReviewPrepare,
+    );
+
+    expect(postSearch.hits).toHaveLength(1);
+    expect(postSearch.hits[0]?.path).toBe(
+      "/memories/notes/empty-cart-discount.md",
+    );
+
+    const viewed = await viewAgentMemory(
+      testDatabase.db,
+      parseAgentMemoryView({
+        command: "view",
+        path: "/memories/notes/empty-cart-discount.md",
+      }),
+      devReviewPrepare,
+    );
+
+    expect(viewed.kind).toBe("note");
+    if (viewed.kind !== "note") throw new Error("Expected note view");
+    expect(viewed.content).toContain("short-circuit discount to 0");
+    expect(viewed.revisionId).toBeTruthy();
+    expect(viewed.hash).toBeTruthy();
+
+    // 4. Stale CAS edit (mismatched ifRevisionId/ifHash) is refused with CONFLICT,
+    // while an edit with the observed revisionId + hash succeeds cleanly.
+    const devDirectPrepare: PrepareVaultAccess = async () => ({
+      vaultId: devVaultId,
+      principalKey: `agent:${devId}`,
+      actor: {
+        kind: "agent_session",
+        agentId: devId,
+        runId: run1Id,
+        sessionKey: session1Key,
+        nodeAttemptId: null,
+      },
+      sourceProjectIds: [projectId],
+      sourceRestrictions: [],
+      writeAdmission: "apply",
+      canRead: async () => true,
+      capture: async () => {},
+    });
+
+    const staleResult = await applyVaultMutation(
+      testDatabase.db,
+      parseAgentMemoryMutation({
+        command: "str_replace",
+        path: "/memories/notes/empty-cart-discount.md",
+        old_str: "short-circuit discount to 0",
+        new_str: "stale overwrite attempt",
+        ifRevisionId: randomUUID(),
+        ifHash: "0".repeat(64),
+        requestKey: "dac11-stale-cas",
+      }),
+      devDirectPrepare,
+      agentMemoryVaultLimits(),
+    );
+
+    expect(staleResult.status).toBe("conflict");
+    if (staleResult.status !== "conflict") {
+      throw new Error("Expected conflict on stale CAS revision/hash");
+    }
+    expect(staleResult.current?.revisionId).toBe(viewed.revisionId);
+    expect(staleResult.current?.hash).toBe(viewed.hash);
+
+    const updated = await applyVaultMutation(
+      testDatabase.db,
+      parseAgentMemoryMutation({
+        command: "str_replace",
+        path: "/memories/notes/empty-cart-discount.md",
+        old_str: "Provenance: PR #42 / thread T17.",
+        new_str: "Provenance: PR #42 / thread T17 (re-verified).",
+        ifRevisionId: viewed.revisionId,
+        ifHash: viewed.hash,
+        requestKey: "dac11-valid-cas-2",
+      }),
+      devDirectPrepare,
+      agentMemoryVaultLimits(),
+    );
+
+    expect(updated.status).toBe("applied");
+
+    // 5. Real launch staging & receipt settlement on the second developer run.
+    const db = drizzle(testDatabase.pool, { schema: schemaModule });
+    const run2Id = randomUUID();
+
+    await testDatabase.db.insert(schema.runs).values({
+      id: run2Id,
+      projectId,
+      runKind: "agent",
+      agentId: devId,
+      status: "Running",
+      flowVersion: "agent",
+    });
+    const assignment2 = await db.transaction((tx) =>
+      mintAssignment(tx, { runId: run2Id, hostId, reason: "launch" }),
+    );
+    const stagedDev = await stageProjectAgentMemory(
+      testDatabase.db,
+      { runId: run2Id, projectId, agentId: devId, sessionKey: assignment2.id },
+      false,
+    );
+
+    expect(stagedDev.mode).toBe("vault");
+    if (stagedDev.mode !== "vault") throw new Error("Expected vault staging");
+    expect(stagedDev.text).toContain("/memories/notes/empty-cart-discount.md");
+    await db.transaction((tx) =>
+      settleMemoryInjection(tx, run2Id, assignment2.id, "dac11-receipt-1"),
+    );
+
+    // 6. Strict per-attachment vault isolation: developer-complex in the SAME
+    // project cannot see developer's private vault note, and Project Brain stays untouched.
+    const complexRunId = randomUUID();
+
+    await testDatabase.db.insert(schema.runs).values({
+      id: complexRunId,
+      projectId,
+      runKind: "agent",
+      agentId: complexId,
+      status: "Running",
+      flowVersion: "agent",
+    });
+    const complexAssignment = await db.transaction((tx) =>
+      mintAssignment(tx, { runId: complexRunId, hostId, reason: "launch" }),
+    );
+    const complexPrepare: PrepareVaultAccess = async () => ({
+      vaultId: complexVaultId,
+      principalKey: `agent:${complexId}`,
+      actor: {
+        kind: "agent_session",
+        agentId: complexId,
+        runId: complexRunId,
+        sessionKey: complexAssignment.id,
+        nodeAttemptId: null,
+      },
+      sourceProjectIds: [projectId],
+      sourceRestrictions: [],
+      writeAdmission: "review_required",
+      canRead: async () => true,
+      capture: async () => {},
+    });
+    const complexSearch = await searchMemory(
+      testDatabase.db,
+      { q: "empty cart discount", mode: "lexical", limit: 5 },
+      complexPrepare,
+    );
+
+    expect(complexSearch.hits).toEqual([]);
+
+    const stagedComplex = await stageProjectAgentMemory(
+      testDatabase.db,
+      {
+        runId: complexRunId,
+        projectId,
+        agentId: complexId,
+        sessionKey: complexAssignment.id,
+      },
+      false,
+    );
+
+    expect(stagedComplex.mode).toBe("vault");
+    if (stagedComplex.mode !== "vault") throw new Error("Expected vault mode");
+    expect(stagedComplex.text).toContain("(empty)");
+    expect(stagedComplex.text).not.toContain("empty-cart-discount");
+    expect(stagedComplex.text).not.toContain("short-circuit discount");
+
+    const promotions = await testDatabase.pool.query(
+      "SELECT count(*)::int AS n FROM agent_memory_promotions WHERE vault_id = $1",
+      [devVaultId],
+    );
+
+    expect(promotions.rows[0]?.n).toBe(0);
   });
 });

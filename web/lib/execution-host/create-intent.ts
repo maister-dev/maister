@@ -28,6 +28,8 @@ import {
   librarianConversations,
   librarianTurns,
   nodeAttempts,
+  projectAgentConversations,
+  projectAgentConversationTurns,
   runs,
   spaceDiscussionTurns,
   agentTurns,
@@ -44,6 +46,7 @@ export {
 export type {
   FlowCreateOwner,
   SessionCreateOwner,
+  ProjectAgentConversationCreateOwner,
   SpaceDiscussionCreateOwner,
   ConsensusCreateOwner,
   ScratchCreateOwner,
@@ -118,6 +121,40 @@ export async function lockCreateOwner(
   if (!assignment) return false;
   const [run] = await tx.select().from(runs).where(eq(runs.id, input.runId));
 
+  // A private turn cannot inherit a generic agent, node or resume owner.
+  if (input.owner.variant === "project_agent_conversation") {
+    const { owner } = input;
+    if (
+      run?.status !== "Running" ||
+      run.agentConversationId !== owner.conversationId ||
+      owner.turnRunId !== input.runId ||
+      owner.promptOrdinal !== 0
+    )
+      return false;
+    const turns = projectAgentConversationTurns;
+    const [turn] = await tx
+      .select({ runId: turns.runId })
+      .from(turns)
+      .innerJoin(
+        projectAgentConversations,
+        eq(projectAgentConversations.id, turns.conversationId),
+      )
+      .where(
+        and(
+          eq(turns.runId, owner.turnRunId),
+          eq(turns.conversationId, owner.conversationId),
+          eq(turns.disposition, "running"),
+          isNull(turns.stopRequestedAt),
+          isNull(turns.settledAt),
+          isNull(turns.releasedAt),
+          isNull(projectAgentConversations.archivedAt),
+          sql`${turns.execDeadlineAt}>clock_timestamp()`,
+        ),
+      )
+      .for("no key update");
+    return Boolean(turn);
+  }
+  if (run?.agentConversationId != null) return false;
   if (
     input.owner.variant === "scratch" ||
     input.owner.variant === "package_scratch"
@@ -299,8 +336,10 @@ async function newestUnownedCreate(
   const [newest] = await tx
     .select({ id: executionCommands.id })
     .from(executionCommands)
+    .innerJoin(runs, eq(runs.id, executionCommands.runId))
     .where(
       and(
+        isNull(runs.agentConversationId),
         eq(executionCommands.runId, row.runId),
         eq(executionCommands.executionAssignmentId, row.executionAssignmentId),
         eq(executionCommands.kind, "session.create"),

@@ -1,15 +1,58 @@
 import "server-only";
 
 import type { NextResponse } from "next/server";
+import type { AgentMemoryView } from "./commands";
 import type { VaultMutationResult } from "./store";
-
-import { MAX_VAULT_COMMAND_BYTES } from "./limits";
+import type { Db } from "@/lib/execution-host/db";
+import type { TokenActor } from "@/lib/tokens/verify";
 
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import { httpStatusForAuthz } from "@/lib/authz";
 import { redactQueryError } from "@/lib/db/pg-error";
 import { isMaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
+
+import { MAX_VAULT_COMMAND_BYTES } from "./limits";
+import { memoryReplySigner } from "./consultation";
+
+/** Negotiate a proof only for a Run-scoped agent read, without changing the tool payload. */
+export async function executionMemoryRead(
+  db: Db,
+  request: Request,
+  actor: TokenActor,
+  command: AgentMemoryView | "search",
+  read: () => Promise<unknown>,
+): Promise<NextResponse> {
+  const header = "X-Maister-Memory-Receipt";
+  const sign =
+    request.headers.get(header) === "v1" &&
+    actor.tokenKind === "agent" &&
+    actor.boundRunId &&
+    !actor.installationScope
+      ? await memoryReplySigner(db, actor.boundRunId)
+      : null;
+  const result = await read();
+  const response = privateJson(result);
+
+  if (sign) {
+    const partial =
+      command !== "search" &&
+      (command.cursor ||
+        command.view_range ||
+        (result &&
+          typeof result === "object" &&
+          "nextCursor" in result &&
+          result.nextCursor));
+    const proof = sign(
+      command === "search" ? "snippet" : partial ? "excerpt" : "note",
+      result,
+    );
+
+    if (proof) response.headers.set(header, proof);
+  }
+
+  return response;
+}
 
 export function readVaultJson(request: Request): Promise<unknown> {
   return readBoundedJson(request, MAX_VAULT_COMMAND_BYTES, {

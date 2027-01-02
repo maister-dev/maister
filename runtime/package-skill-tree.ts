@@ -12,8 +12,7 @@ import { basename, isAbsolute, join, relative, sep } from "node:path";
 import { MaisterError } from "./maister-error";
 import { rewritePackageSkillFile } from "./package-skill-rewrite";
 
-export const ADDRESSED_PACKAGE_SKILL_SLUG =
-  /^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$/;
+export { ADDRESSED_PACKAGE_SKILL_SLUG } from "./package-skill-slug";
 
 export type PackageSkillTreeWitness = Readonly<{
   slug: string;

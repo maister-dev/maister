@@ -64,6 +64,14 @@ export function resolveMemoryEvalOpsRoute(
         body,
       };
     }
+    case "task_target_list": {
+      const { slug } = args as { slug: string };
+
+      return {
+        method: "GET",
+        path: `/api/v1/ext/projects/${encodePathSegment(slug, "slug")}/task-targets`,
+      };
+    }
     case "flow_list": {
       const { slug } = args as { slug: string };
 

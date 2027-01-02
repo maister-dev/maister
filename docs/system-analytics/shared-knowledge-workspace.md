@@ -33,6 +33,11 @@ The [Brain ERD](../db/brain-domain.md), [Company Brain ERD](../db/company-brain-
 
 ## Process flows
 
+[Private agent conversations](project-agent-conversations.md) are excluded
+from task evidence extraction (KW-05). Keep recorded feedback distinct from
+a subsequent explanation. KW-06 remains scoped to its original Scratch
+owner. Publication requires a separately reviewed, authorized proposal.
+
 1. A member opens **Unorganized**, selects the existing lessons, previews source evidence and creates a topic with the evidence picker.
 2. A human or agent opens a current or historical revision, follows a connection and discovers another item with a tag. An authorized editor can attach evidence to an existing page in the same save as a content or metadata edit. Each disclosure checks the consuming principal and the underlying source.
 3. Run A proposes a diff against the page it read. A reviewer opens each evidence item and publishes a revision. A fresh Run B finds that revision independently and applies it to its task.
@@ -68,6 +73,14 @@ Project Knowledge search returns the winning vector segment as `semanticPassage`
 
 ### Evidence and review
 
+An explicit [promotion from a project agent](project-brain.md#human-review-and-disposition)
+can submit one approved vault revision for `knowledge_add` review. The
+authorized reviewer sees standalone wording with a source witness. Native
+review publishes at most once. Only retrieval of the accepted record ID
+and revision through the current Knowledge reader demonstrates publication
+to that reader. Preserve all inherited access restrictions. Redaction of
+the source blocks reads of the derived record.
+
 Use the same ordered decision packet for manual and automatic extraction. Carry actual offered options, recorded answers, conditions, actors and rationale. Human feedback preserves its available file, review, artifact or diff anchor and revision. A rework episode groups duplicate records of its affected attempt, requester, reason, next attempt, change and observed check result. Mark missing rationale or outcome unknown. An unselected option does not establish a failure. Use current source closure before provider disclosure, submit, accept and replay.
 
 The bounded packet gives substantive decisions and verified corrections priority over routine messages. For both manual and automatic extraction, it groups retained human gate-chat comments with their gate visit and distinguishes the recorded turn state from unknown legacy state. Evidence links resolve the exact retained item and anchor independently of its place in that packet. Task and project-visible Scratch proposals and witnesses retain the resolved Run source restrictions, including legacy Agent Memory Vault dependencies, for subsequent inspection and publication checks. Private extraction checks the resolved restrictions before sending derived passages to the provider.
@@ -85,6 +98,8 @@ An indexed section selection carries a digest of the inspected bytes, path, line
 Only active project or company pages reserve a normalized path. Expiry releases the reservation when the decay worker records the status. Historical paths and exact revisions stay readable under their source grants. A main-only installation can search My Memory lexically while the separate Brain vector migration is pending.
 
 The portable ZIP exposes authorized source permalinks in the reserved `maister_sources` property. The import uses the original MAIster source identities already attached to the page. Importing an arbitrary URL does not create an evidence witness.
+
+The [retrospective reader](project-agent-retrospectives.md) treats reviews as evidence with current source permissions. Private turns are ineligible for automatic extraction. Only a [reviewed export](project-agent-improvement.md) may cross audiences.
 
 ## Expectations
 

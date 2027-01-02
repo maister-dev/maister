@@ -150,6 +150,17 @@ export function toolNamesForToolset(
   return Object.keys(TOOL_SPECS).filter((name) => allowed.has(name));
 }
 
+const publicOperationKeyTools = new Set([
+  "task_create", "task_update", "triage_set", "comment_create",
+  "relation_add", "relation_remove", "run_operator_message", "gate_report",
+]);
+export const PUBLIC_OPERATION_KEY = /^[A-Za-z0-9._:-]{8,128}$/;
+
+export function usesPublicOperationKey(name: string, toolset?: string): boolean {
+  return (toolset === "personal-assistant" || toolset === "project-integration") &&
+    publicOperationKeyTools.has(name);
+}
+
 export function toolSpecForToolset(
   name: string,
   toolset: string | undefined,
@@ -161,6 +172,21 @@ export function toolSpecForToolset(
   const internalList = internalListForToolset(name, toolset);
 
   if (internalList) return internalList.spec;
+  if (usesPublicOperationKey(name, toolset)) {
+    return {
+      ...standard,
+      inputSchema: {
+        ...standard.inputSchema,
+        properties: {
+          ...standard.inputSchema.properties,
+          operationKey: {
+            type: "string", minLength: 8, maxLength: 128, pattern: PUBLIC_OPERATION_KEY.source,
+            description: "Reuse this idempotency key when retrying the same effect.",
+          },
+        },
+      },
+    };
+  }
   const origin = questionOrigin(toolset, askHumanOrigin);
 
   if (name === "assignment_question_ask" && nativeAskOwner === "specialist")
@@ -169,7 +195,7 @@ export function toolSpecForToolset(
     return {
       ...standard,
       description:
-        "Ask an independent task clarification from this Run. Structured Ask v2 supports per-question sources, published attachments and file or image answers. Preserve the current task and end the turn after opening the question.",
+        "Ask an independent task clarification from this Run. Assigned primary task runs use continuationVersion=1 with a per-turn requestKey, optional continuationDisposition (resume|new_attempt|record_only|human_choice, default resume), and optional bounded continuationInstruction (1..2000 chars). Structured Ask v2 supports per-question sources, published attachments and file or image answers. Preserve the current task and end the turn after opening the question.",
       inputSchema: { ...versionedTaskAskHumanInputSchema, type: "object" },
     };
   if (name === "ask_human" && origin && origin !== "task") {
@@ -220,25 +246,34 @@ export function toolSpecForToolset(
     };
     const required = standard.inputSchema.required ?? [];
 
+    const {
+      executionTarget: _executionTarget,
+      expectedTargetRevision: _targetRevision,
+      source: _source,
+      ...fields
+    } = standard.inputSchema.properties ?? {};
+
     if (name === "task_update")
       return {
         ...standard,
+        description: "Update the task title or prompt with the reviewed selection and revision.",
         inputSchema: {
-          ...standard.inputSchema,
+          type: "object",
+          additionalProperties: false,
           required: [...required, "operationKey"],
-          properties: { ...standard.inputSchema.properties, selection },
+          properties: { ...fields, selection },
+          anyOf: [{ required: ["title"] }, { required: ["prompt"] }, { required: ["selection"] }],
         },
       };
-
-    const { source: _source, ...fields } = standard.inputSchema.properties ?? {};
 
     return {
       ...standard,
       description:
         "Create a Backlog task with a typed statement and stable operationKey. Use empty arrays for unused statement lists. Choose an optional launchable flowId from flow_list.",
       inputSchema: {
-        ...standard.inputSchema,
-        required: [...required, "statement", "operationKey"],
+        type: "object",
+        additionalProperties: false,
+        required: ["slug", "title", "statement", "operationKey"],
         properties: { ...fields, statement: librarianStatement, selection },
       },
     };

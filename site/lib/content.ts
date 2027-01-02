@@ -36,6 +36,7 @@ type LandingContent = {
     description: string;
   };
   nav: {
+    primaryLabel: string;
     why: string;
     product: string;
     workflow: string;
@@ -215,6 +216,7 @@ type LandingContent = {
     };
     platform: {
       title: string;
+      conversations: string;
       agents: string;
       evidence: string;
       flows: string;
@@ -248,6 +250,7 @@ const CONTENT = {
         "Self-hosted workspace for team delivery flows, platform and project AI agents with persistent memory, multi-project Spaces, and distributed multi-host supervisors.",
     },
     nav: {
+      primaryLabel: "Primary",
       why: "Why MAIster",
       product: "Product",
       workflow: "How it works",
@@ -279,8 +282,8 @@ const CONTENT = {
           body: "Track progress, acceptance checks, and feature readiness on one board, including across multiple repositories via initiatives.",
         },
         {
-          title: "Agents with memory and triggers",
-          body: "Assign agents to Flow steps, call them with @mentions in tasks, or trigger them on schedules, events, and webhooks.",
+          title: "Agents with a work history",
+          body: "Assign a task to a project agent, discuss a past run in private, and review what the agent should remember next time.",
         },
       ],
       primary: "Get started",
@@ -333,9 +336,9 @@ const CONTENT = {
         },
         {
           role: "03 · Platform & project agents",
-          title: "Named agents with memory and triggers",
-          body: "Assign agents to Flow steps, give them standalone assignments, or summon them with @mentions inside task comments. They accumulate memory across runs and fire on schedules, platform events, or webhooks to triage work, inspect logs, and diagnose stands.",
-          meta: "Flow steps · @mentions · cron & events",
+          title: "Ask an agent about its work",
+          body: "Why did the agent skip a release check? Open the exact run from its work history, ask in private, and follow the sources in the reply. Compare other tasks to see whether the same issue came up in review.",
+          meta: "Task history · Private conversations · Sources",
         },
         {
           role: "04 · Solo engineers",
@@ -389,14 +392,14 @@ const CONTENT = {
           id: "portfolio",
           label: "Portfolio",
           title: "All projects and active workspaces at a glance.",
-          body: "See connected repositories, active branches, readiness across all five ACP harnesses, and pending decisions on one screen without opening a terminal.",
+          body: "See connected repositories, active branches, readiness across all six ACP harnesses, and pending decisions on one screen without opening a terminal.",
           alt: "MAIster portfolio showing project cards with active workspaces, runner readiness, and the launch button",
         },
         {
           id: "board",
           label: "Board",
           title: "Coordinate tasks for teammates and agents on one board.",
-          body: "Launch a workflow on any supervisor configured for the repository, summon a project agent with @mention in task comments, follow acceptance checks, and watch pull-request CI status.",
+          body: "Assign the task to a project agent or launch a Flow. Bring in a helper with an @mention in the comments, follow acceptance checks, and watch pull-request CI status.",
           alt: "MAIster project board with Backlog, Prepare, In production, and On review columns",
         },
         {
@@ -469,8 +472,8 @@ const CONTENT = {
         {
           number: "01",
           title: "Platform and project agents with memory",
-          body: "Define named agents in packages and attach them to a project or at the platform level without a repo. Assign them to Flow steps, hand them tasks, call them with @mentions in comments, or trigger them on cron schedules, platform events, and webhooks to triage requests, inspect logs, and diagnose stands. Each agent keeps persistent Markdown memory across runs.",
-          meta: "Flow steps · @mentions · cron, events & stands",
+          body: "Attach an agent from a package to a project or run it at the platform level. Give it a Flow step or schedule a recurring check. Compare revisions of a project agent’s Markdown notes and decide which lessons to keep for future tasks or share through Project Brain.",
+          meta: "Flow steps · Triggers · Memory revisions",
         },
         {
           number: "02",
@@ -731,7 +734,12 @@ const CONTENT = {
         {
           question: "How do platform and project agents work?",
           answer:
-            "Agents live inside versioned packages and attach either to a specific project (with access to its repository and Project Brain) or at the platform level without a repository. You can assign an agent to a Flow step, summon it with @mention inside a task comment, give it a standalone assignment, or trigger it on a cron schedule, platform event, or webhook. Each agent keeps persistent Markdown memory, explicit permissions, budgets, and audit history—handling anything from incoming request triage to log inspection and stand diagnostics.",
+            "Agents come from versioned packages. Attach one to a project and choose its permissions and budget, or run a platform agent without a repository. Assign work directly, call an agent with an @mention, or use schedules, events, and webhooks to triage requests, inspect logs, and diagnose stands.",
+        },
+        {
+          question: "What does a project agent remember from a private conversation?",
+          answer:
+            "You can return to the conversation in MAIster. Messages leave the agent’s notes and instructions unchanged. Mark a one-time exception for the current task, or propose a lasting rule and review the exact change before it takes effect. Private conversations require an eligible agent and a local Linux supervisor with verified Claude isolation. You can browse work history without that setup.",
         },
         {
           question: "Can I use MAIster as a solo engineer?",
@@ -805,6 +813,7 @@ const CONTENT = {
       },
       platform: {
         title: "Platform",
+        conversations: "Talk to a project agent",
         agents: "Project Brain and agents",
         evidence: "Evidence and review",
         flows: "Flow manifest",
@@ -836,6 +845,7 @@ const CONTENT = {
         "Платформа на ваших серверах для процессов разработки (Flow), платформенных и проектных ИИ-агентов с накопительной памятью, мультипроектных Пространств и распределённого запуска на нескольких супервизорах.",
     },
     nav: {
+      primaryLabel: "Основная навигация",
       why: "Зачем MAIster",
       product: "Обзор",
       workflow: "Как работает",
@@ -867,8 +877,8 @@ const CONTENT = {
           body: "Прогресс, критерии приёмки и готовность фичи видны на одной доске, в том числе поверх нескольких репозиториев через инициативы.",
         },
         {
-          title: "Агенты с памятью и триггерами",
-          body: "Назначайте агентов на шаги Flow, зовите по @упоминанию из задач или запускайте по расписанию, событиям и вебхукам.",
+          title: "Агенты с историей работы",
+          body: "Поручите задачу агенту проекта, обсудите с ним прошлый запуск в личном диалоге и решите, что стоит запомнить на будущее.",
         },
       ],
       primary: "Начать",
@@ -921,9 +931,9 @@ const CONTENT = {
         },
         {
           role: "03 · Платформенные и проектные агенты",
-          title: "Постоянные агенты с памятью и триггерами",
-          body: "Назначайте агентов на шаги Flow, поручайте им отдельные задачи или зовите по @упоминанию прямо из комментариев. Они копят память между запусками и срабатывают по расписанию, событиям платформы или вебхукам: разбирают входящие, читают логи и диагностируют стенды.",
-          meta: "шаги Flow · @упоминания · расписание и события",
+          title: "Обсудите с агентом его работу",
+          body: "Почему агент пропустил проверку перед релизом? Откройте нужный запуск в истории работы агента, спросите его об этом в личном диалоге и проверьте источники в ответе. Сравните несколько задач, чтобы узнать, повторялось ли замечание на ревью.",
+          meta: "История задач · Личные диалоги · Источники",
         },
         {
           role: "04 · Solo-инженер",
@@ -977,14 +987,14 @@ const CONTENT = {
           id: "portfolio",
           label: "Портфель",
           title: "Все проекты и активные рабочие копии сразу на виду.",
-          body: "Подключённые репозитории, активные ветки, готовность всех пяти харнессов ACP и счётчик решений, ждущих вашего ответа, собраны на одном экране без терминала.",
+          body: "Подключённые репозитории, активные ветки, готовность всех шести харнессов ACP и счётчик решений, ждущих вашего ответа, собраны на одном экране без терминала.",
           alt: "Портфель MAIster: карточки проектов с активными рабочими копиями, готовностью агентов и кнопкой запуска",
         },
         {
           id: "board",
           label: "Доска",
           title: "Задачи людей и агентов на одной доске.",
-          body: "Запускайте сценарий на любом супервизоре, подключённом к репозиторию, зовите проектного агента по @упоминанию в комментариях к задаче, следите за критериями приёмки и статусом CI.",
+          body: "Назначьте задачу агенту проекта или запустите Flow. Позовите помощника по @упоминанию в комментариях, следите за критериями приёмки и статусом CI.",
           alt: "Доска проекта MAIster с колонками очереди, подготовки, разработки и проверки",
         },
         {
@@ -1057,8 +1067,8 @@ const CONTENT = {
         {
           number: "01",
           title: "Платформенные и проектные агенты с памятью",
-          body: "Описывайте постоянных агентов в пакетах и подключайте их к проекту или на уровне всей платформы без репозитория. Назначайте агентов на шаги Flow, поручайте им отдельные задачи, зовите по @упоминанию в комментариях или запускайте по расписанию, событиям и вебхукам: для разбора входящих, анализа логов и диагностики стендов. Агент копит память в Markdown между запусками.",
-          meta: "шаги Flow · @упоминания · расписание, события и стенды",
+          body: "Подключите агента из пакета к проекту или на уровне платформы. Поручите ему шаг Flow или настройте проверку по расписанию. Откройте заметки агента в Markdown, сравните версии и решите, какие уроки сохранить для следующих задач, а какими поделиться через Мозг проекта.",
+          meta: "Шаги Flow · Триггеры · Версии заметок",
         },
         {
           number: "02",
@@ -1130,7 +1140,7 @@ const CONTENT = {
     },
     packages: {
       eyebrow: "Пакеты процессов",
-      title: "Берите готовые пакеты, собирайте свои и переиспользуйте между проектами.",
+      title: "Берите готовые пакеты, собирайте свои и делитесь ими между проектами.",
       body: "Flow, платформенные агенты, скиллы и шаблоны MCP живут в Git-репозиториях с закреплением по тегу. Подключайте готовые методики из каталога, делитесь рабочим пакетом между проектами и командами или собирайте свой во Флоу-студии с импортом из skills.sh и реестра MCP.",
       items: [
         {
@@ -1316,7 +1326,12 @@ const CONTENT = {
         {
           question: "Как устроены платформенные и проектные агенты?",
           answer:
-            "Агенты описываются в версионированных пакетах и подключаются либо к конкретному проекту (с доступом к репозиторию и Мозгу проекта), либо на уровне всей платформы без привязки к коду. Агента можно назначить на шаг Flow, позвать по @упоминанию из комментария к задаче, выдать ему отдельное поручение или повесить на расписание, события платформы и вебхук. У каждого агента есть накопительная память в Markdown, свои права, бюджет и история запусков: так агенты разбирают входящие запросы, читают логи и диагностируют стенды.",
+            "Агенты входят в версионированные пакеты. Подключите агента к проекту, задайте права и бюджет или запустите агента на уровне платформы без привязки к репозиторию. Поручайте задачи напрямую, зовите агента по @упоминанию или настройте расписание, события и вебхуки для разбора входящих запросов, анализа логов и диагностики стендов.",
+        },
+        {
+          question: "Что агент проекта запомнит из личного диалога?",
+          answer:
+            "К разговору можно вернуться в MAIster. Сами сообщения не меняют заметки и инструкции агента. Разовое исключение можно оставить в диалоге только для этой задачи, а постоянное правило — предложить и проверить перед сохранением. Для личных диалогов нужен подходящий агент и локальный супервизор на Linux с проверенной изоляцией Claude. История работы доступна и без этой настройки.",
         },
         {
           question: "Подходит ли MAIster для работы в одиночку?",
@@ -1390,6 +1405,7 @@ const CONTENT = {
       },
       platform: {
         title: "Платформа",
+        conversations: "Диалоги с агентом проекта",
         agents: "База знаний и агенты",
         evidence: "Проверки и приёмка",
         flows: "Описание процесса (flow.yaml)",

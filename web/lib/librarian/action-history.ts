@@ -5,6 +5,7 @@ import type { LibrarianCardView } from "./read-models";
 import type { LibrarianMessageDto } from "./view";
 
 import { and, eq, inArray, sql } from "drizzle-orm";
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 import { z } from "zod";
 
 import { librarianCardProposalSchema } from "./cards";
@@ -253,6 +254,7 @@ function record(value: unknown): Record<string, unknown> | null {
 
 async function presentRows(
   db: Db,
+  ownerId: string,
   rows: HistoryRow[],
   access: Awaited<ReturnType<typeof readLibrarianProjectAccess>>,
   filePreviews?: Awaited<
@@ -358,7 +360,10 @@ async function presentRows(
             kind: runs.runKind,
           })
           .from(runs)
-          .where(inArray(runs.id, runIds))
+          .where(and(
+            inArray(runs.id, runIds),
+            runIdVisibleToViewerSql(runs.id, ownerId),
+          ))
       : [],
     hitlIds.length
       ? db
@@ -368,7 +373,10 @@ async function presentRows(
             prompt: hitlRequests.prompt,
           })
           .from(hitlRequests)
-          .where(inArray(hitlRequests.id, hitlIds))
+          .where(and(
+            inArray(hitlRequests.id, hitlIds),
+            runIdVisibleToViewerSql(hitlRequests.runId, ownerId),
+          ))
       : [],
   ]);
   const questionById = new Map(
@@ -558,7 +566,7 @@ export async function readActionHistory(
 
       return {
         historyGeneration: conversation.historyGeneration,
-        items: await presentRows(tx, selected, access, filePreviews),
+        items: await presentRows(tx, ownerId, selected, access, filePreviews),
         nextCursor: next
           ? Buffer.from(JSON.stringify(next)).toString("base64url")
           : null,
@@ -599,11 +607,11 @@ export async function readCurrentWork(
   ]);
 
   return {
-    currentWork: await presentRows(db, tasks, access),
+    currentWork: await presentRows(db, ownerId, tasks, access),
     hasConfirmation: eligibleCardIds.length > 0,
     attention: {
       count: attention[0]?.total ?? 0,
-      items: await presentRows(db, attention, access, filePreviews),
+      items: await presentRows(db, ownerId, attention, access, filePreviews),
     },
   };
 }
@@ -639,7 +647,7 @@ export async function readReceiptAttachments(
       confirmation, target_revision, ${utc("expires_at")} AS expires_at, 0 AS total
       FROM ranked WHERE rank <= 10 ORDER BY attachment, rank
   `);
-  const projected = await presentRows(db, rows, access);
+  const projected = await presentRows(db, ownerId, rows, access);
   const attached: ReceiptAttachments = {};
 
   for (const [index, row] of rows.entries()) {

@@ -144,6 +144,7 @@ async function upsertAgentRow(
     origin: install.sourceUrl.startsWith("/") ? "authored" : "git",
     name: parsed.name,
     description: parsed.description,
+    routeWhen: parsed.routeWhen,
     kind: parsed.kind,
     completionContract: parsed.completion,
     taskQualification: parsed.taskQualification,

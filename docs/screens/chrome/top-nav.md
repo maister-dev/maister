@@ -108,7 +108,9 @@ the session resolved in the layout.
 `librarian.indicator` frames of `GET /api/librarian/stream`
 ([`../../api/async/librarian-stream.asyncapi.yaml`](../../api/async/librarian-stream.asyncapi.yaml)):
 `unread` from the conversation's `read_through_seq`, `action_required` from a
-pending owner card, `running` from the active turn.
+pending owner card, `running` from the active turn. When a versioned task
+launch is being tracked and Librarian is closed, the indicator can lag
+until the panel opens or tracking ends ([ADR-191](../../decisions/adr-191.md)).
 
 ## i18n
 

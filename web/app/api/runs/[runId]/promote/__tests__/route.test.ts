@@ -11,20 +11,27 @@ import {
 } from "@/lib/assignments/service";
 import { requireProjectAction } from "@/lib/authz";
 import {
+  projects as projectsTable,
   runs as runsTable,
   scratchRuns as scratchRunsTable,
   workspaces as workspacesTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertEvidenceReady } from "@/lib/flows/graph/evidence-readiness";
-import { branchExists, promoteLocalMerge } from "@/lib/worktree";
+import {
+  branchExists,
+  findTargetMergeByRunId,
+  promoteLocalMerge,
+} from "@/lib/worktree";
 import {
   executeScratchPublicationQuery,
   type ScratchPublicationFixtureRow,
 } from "@/test-support/scratch-publication-query";
+import { POST } from "../route";
 
 type Row = Record<string, unknown>;
 type Tables = {
+  projects: Row[];
   runs: Row[];
   scratch_runs: ScratchPublicationFixtureRow[];
   workspaces: Row[];
@@ -38,10 +45,16 @@ type FakeDb = {
 };
 
 const dbState: { tables: Tables } = {
-  tables: { runs: [], scratch_runs: [], workspaces: [] },
+  tables: {
+    projects: [],
+    runs: [],
+    scratch_runs: [],
+    workspaces: [],
+  },
 };
 
 function tableOf(t: unknown): keyof Tables {
+  if (t === projectsTable) return "projects";
   if (t === runsTable) return "runs";
   if (t === scratchRunsTable) return "scratch_runs";
   if (t === workspacesTable) return "workspaces";
@@ -143,10 +156,6 @@ vi.mock("@/lib/assignments/service", () => ({
   systemCloseActiveAssignmentsForRun: vi.fn(async () => []),
 }));
 
-vi.mock("@/lib/flows/graph/evidence-readiness", () => ({
-  assertEvidenceReady: vi.fn(async () => ({ ready: true, reasons: [] })),
-}));
-
 function seedScratchRun(
   overrides: Partial<{
     runKind: "flow" | "scratch";
@@ -206,11 +215,10 @@ function seedScratchRun(
 }
 
 async function invokePost(runId: string, body: unknown) {
-  const { POST } = await import("../route");
   const req = new NextRequest(
     new Request(`http://localhost/api/runs/${runId}/promote`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin, "content-type": "application/json" },
       body: JSON.stringify(body),
     }),
   );
@@ -219,9 +227,21 @@ async function invokePost(runId: string, body: unknown) {
 }
 
 beforeEach(() => {
-  dbState.tables = { runs: [], scratch_runs: [], workspaces: [] };
+  dbState.tables = {
+    projects: [{
+      id: "project-1",
+      repoPath: "/repos/demo",
+      mainBranch: "main",
+      deliveryPolicyRestrictions: null,
+    }],
+    runs: [],
+    scratch_runs: [],
+    workspaces: [],
+  };
   vi.mocked(branchExists).mockReset();
   vi.mocked(branchExists).mockResolvedValue(true);
+  vi.mocked(requireProjectAction).mockReset();
+  vi.mocked(findTargetMergeByRunId).mockReset();
   vi.mocked(promoteLocalMerge).mockReset();
   vi.mocked(promoteLocalMerge).mockResolvedValue("def5678");
   vi.mocked(createAssignment).mockReset();
@@ -240,6 +260,48 @@ beforeEach(() => {
 });
 
 describe("POST /api/runs/[runId]/promote", () => {
+  it("enforces same-origin CSRF check before run lookup (403 even on unknown run)", async () => {
+    for (const badOrigin of [null, "https://evil.example"]) {
+      const req = new NextRequest(
+        new Request("http://localhost/api/runs/missing-run/promote", {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            ...(badOrigin === null ? {} : { origin: badOrigin }),
+          },
+          body: JSON.stringify({ mode: "local_merge" }),
+        }),
+      );
+      const res = await POST(req, {
+        params: Promise.resolve({ runId: "missing-run" }),
+      });
+
+      expect(res.status).toBe(403);
+      expect(requireProjectAction).not.toHaveBeenCalled();
+    }
+  });
+
+  it("rechecks promoteRun when access changes after claim, before the merge", async () => {
+    const runId = seedScratchRun({ runKind: "flow" });
+    vi.mocked(findTargetMergeByRunId).mockImplementationOnce(async () => {
+      vi.mocked(requireProjectAction).mockRejectedValueOnce(
+        new MaisterError("UNAUTHORIZED", "Promotion grant revoked"),
+      );
+      return null;
+    });
+
+    const response = await invokePost(runId, {
+      mode: "local_merge",
+      targetBranch: "main",
+      reviewedTargetCommit: "tip00000",
+    });
+
+    expect(response.status).toBe(403);
+    expect(requireProjectAction).toHaveBeenLastCalledWith("project-1", "promoteRun");
+    expect(promoteLocalMerge).not.toHaveBeenCalled();
+    expect(dbState.tables.workspaces[0]?.promotionState).toBe("failed");
+  });
+
   it("local-merges the scratch branch and marks the scratch run Done", async () => {
     const runId = seedScratchRun();
 

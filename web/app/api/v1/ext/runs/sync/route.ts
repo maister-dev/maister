@@ -4,6 +4,7 @@ import { and, eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { loadRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { getDb } from "@/lib/db/client";
 import {
@@ -114,7 +115,7 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
           workspaceMode: runs.workspaceMode,
         })
         .from(runs)
-        .where(and(eq(runs.id, body.runId), eq(runs.projectId, ctx.projectId)));
+        .where(and(sharedRunById(body.runId), eq(runs.projectId, ctx.projectId)));
 
       if (rows.length === 0) {
         return NextResponse.json(

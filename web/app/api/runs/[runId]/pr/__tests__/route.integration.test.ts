@@ -137,7 +137,7 @@ function post(runId: string, body: unknown = {}) {
   return POST(
     new Request(`http://localhost/api/runs/${runId}/pr`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
       body: JSON.stringify(body),
     }),
     { params: Promise.resolve({ runId }) },
@@ -225,6 +225,26 @@ async function publishedRun(
 }
 
 describe("POST /api/runs/{runId}/pr", () => {
+  it("does not let Workbench replace a completed promotion with another PR", async () => {
+    const run = await publishedRun({ prUrl: PR_URL });
+
+    await gitIn(repo.parent, ["branch", "release", "main"]);
+    await db.update(fullSchema.runs).set({ status: "Done" }).where(eq(fullSchema.runs.id, run.runId));
+    await db.update(fullSchema.workspaces).set({
+      promotionState: "done", promotionMode: "pull_request", promotedAt: new Date(),
+      targetBranch: "main",
+    }).where(eq(fullSchema.workspaces.id, run.workspaceId));
+
+    const response = await post(run.runId, { targetBranch: "release" });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ details: { reason: "promoted" } });
+    expect(createOrUpdatePr).not.toHaveBeenCalled();
+    expect(await workspaceRow(db, run.workspaceId)).toMatchObject({
+      prUrl: PR_URL, prNumber: 1, targetBranch: "main",
+    });
+  });
+
   it("opens the PR from the public name to the target, records it, and leaves the run status alone", async () => {
     const run = await publishedRun();
 
@@ -268,6 +288,24 @@ describe("POST /api/runs/{runId}/pr", () => {
       lifecycleOperationName: null,
     });
     expect((await runRow(db, run.runId)).status).toBe("Failed");
+  });
+
+  it("rechecks the generated closure before sending an authored body to the provider", async () => {
+    const run = await publishedRun();
+
+    const stale = await post(run.runId, {
+      body: "My notes",
+      closingReference: "Closes acme/app#7",
+    });
+
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ details: { reason: "closing_reference_changed" } });
+    expect(createOrUpdatePr).not.toHaveBeenCalled();
+
+    const partial = await post(run.runId, { body: "My notes" });
+
+    expect(partial.status).toBe(200);
+    expect(createOrUpdatePr).toHaveBeenCalledWith(expect.objectContaining({ body: "My notes" }));
   });
 
   it("returns an existing open PR untouched, reporting reused and no draft", async () => {

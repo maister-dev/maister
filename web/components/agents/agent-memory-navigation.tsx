@@ -11,16 +11,18 @@ import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
-import {
-  displayIssue,
-  vaultRequest,
-  type Issue,
-} from "./agent-memory-requests";
-
 import { useUrlFilters } from "@/components/filters/use-url-filters";
 import { CursorPager } from "@/components/navigation/cursor-pager";
 import { SearchField } from "@/components/ui/text-field";
 import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
+
+import {
+  displayIssue,
+  memoryAccessDenied,
+  vaultRequest,
+  type Issue,
+} from "./agent-memory-requests";
+import { ConversationEntry } from "./conversation-entry";
 
 type Tags = Awaited<ReturnType<typeof listMemoryTags>>;
 type Results = Awaited<ReturnType<typeof searchMemory>>;
@@ -59,6 +61,7 @@ const preserveSearchParams = [
 function useIndexRead<T>(
   url: string | null,
   version: number,
+  onUnavailable: () => void,
 ): Read<T> | undefined {
   const [loaded, setLoaded] = useState<{
     url: string;
@@ -70,7 +73,10 @@ function useIndexRead<T>(
     if (!url) return;
     const controller = new AbortController();
     const store = (result: Read<T>) => {
-      if (!controller.signal.aborted) setLoaded({ url, version, result });
+      if (controller.signal.aborted) return;
+      if (result.issue && memoryAccessDenied(result.issue))
+        return onUnavailable();
+      setLoaded({ url, version, result });
     };
 
     void vaultRequest<T>(url, { signal: controller.signal })
@@ -78,7 +84,7 @@ function useIndexRead<T>(
       .catch((error: unknown) => store({ issue: displayIssue(error) }));
 
     return () => controller.abort();
-  }, [url, version]);
+  }, [url, version, onUnavailable]);
 
   return loaded?.url === url && loaded.version === version
     ? loaded.result
@@ -93,16 +99,20 @@ function cursorExpired(cursor: string | undefined, issue?: Issue): boolean {
 
 export function AgentMemoryNavigation({
   api,
+  conversationBase,
   href,
   path,
   note,
   version,
+  onUnavailable,
 }: {
   api: string;
+  conversationBase?: string;
   href: MemoryHref;
   path: string;
   note: boolean;
   version: number;
+  onUnavailable: () => void;
 }) {
   const t = useTranslations("agentVault");
   const search = useSearchParams();
@@ -146,6 +156,7 @@ export function AgentMemoryNavigation({
         ? `${api}/tags?${new URLSearchParams({ cursor: tagCursor.value })}`
         : `${api}/tags`,
     version,
+    onUnavailable,
   );
   const results = useIndexRead<Results>(
     (q || tag) && !searchCursor.malformed
@@ -156,6 +167,7 @@ export function AgentMemoryNavigation({
         })}`
       : null,
     version,
+    onUnavailable,
   );
   const backlinks = useIndexRead<Backlinks>(
     note && !backlinkCursor.malformed
@@ -165,6 +177,7 @@ export function AgentMemoryNavigation({
         })}`
       : null,
     version,
+    onUnavailable,
   );
   const withCursor = (key: string, value?: string) => {
     const selection: MemoryQuery = { ...filter };
@@ -270,6 +283,17 @@ export function AgentMemoryNavigation({
                   <p className="m-0 break-words text-sm text-mute">
                     {hit.snippet}
                   </p>
+                  {conversationBase ? (
+                    <ConversationEntry
+                      base={conversationBase}
+                      onUnavailable={onUnavailable}
+                      scope={{
+                        kind: "memory",
+                        noteId: hit.noteId,
+                        revisionId: hit.revisionId,
+                      }}
+                    />
+                  ) : null}
                 </li>
               ))}
             </ul>

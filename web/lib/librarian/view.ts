@@ -10,6 +10,7 @@ import { randomUUID } from "node:crypto";
 
 import { and, asc, desc, eq, gt, inArray, or, sql } from "drizzle-orm";
 
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 import { privateQuestionView, resolvedPrivateQuestionView } from "./questions";
 import { librarianTurnRef } from "./turn-ref";
 import {
@@ -60,7 +61,9 @@ import {
   workspaces,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { isNonCodeWorkRun, workRunEvidenceColumns } from "@/lib/queries/latest-work-run-order";
 import { getVisibleProjects } from "@/lib/queries/visible-projects";
+import { primaryAttemptOrder } from "@/lib/tasks/primary-execution";
 import {
   deriveWorkStage,
   type WorkStage,
@@ -148,7 +151,7 @@ export function librarianMessageDto(
         : row.body,
     masked: options.masked ?? false,
     deliveryState: row.deliveryState,
-    subject: (row.subject ?? null) as LibrarianSubject | null,
+    subject: options.masked ? null : (row.subject ?? null),
     turnId: row.turnId ?? null,
     ...(row.authorKind === "owner" && options.turnVariant === "explain"
       ? { turnVariant: "explain" as const }
@@ -261,9 +264,10 @@ export async function librarianMessageDtos(
   const taskIds = updates
     .map((update) => update.taskId)
     .filter((id): id is string => !!id);
-  const runIds = updates
-    .map((update) => update.runId)
-    .filter((id): id is string => !!id);
+  const runIds = [
+    ...updates.map((update) => update.runId),
+    ...rows.map((row) => row.subject?.runId),
+  ].filter((id): id is string => !!id);
   const [taskRows, runRows, projectRows, eventRows] = await Promise.all([
     taskIds.length > 0
       ? db
@@ -286,11 +290,18 @@ export async function librarianMessageDtos(
             taskId: runs.taskId,
             status: runs.status,
             runKind: runs.runKind,
+            ...workRunEvidenceColumns,
+            executionRole: runs.executionRole,
+            primaryAttemptNumber: runs.primaryAttemptNumber,
             startedAt: runs.startedAt,
           })
           .from(runs)
-          .where(or(inArray(runs.taskId, taskIds), inArray(runs.id, runIds)))
-          .orderBy(desc(runs.startedAt))
+          .where(and(
+            or(inArray(runs.taskId, taskIds), inArray(runs.id, runIds)),
+            inArray(runs.projectId, [...visibleIds]),
+            runIdVisibleToViewerSql(runs.id, ownerId),
+          ))
+          .orderBy(...primaryAttemptOrder)
       : Promise.resolve([]),
     visible.length > 0
       ? db
@@ -319,9 +330,18 @@ export async function librarianMessageDtos(
   const runById = new Map(runRows.map((run) => [run.id, run]));
   const latestRunByTaskId = new Map<string, (typeof runRows)[number]>();
 
+  // Task fallback selects the latest primary execution attempt; a newer
+  // auxiliary helper never replaces primary evidence while explicit `runById`
+  // references stay intact.
   for (const run of runRows) {
-    if (run.taskId && !latestRunByTaskId.has(run.taskId))
+    if (!run.taskId || latestRunByTaskId.has(run.taskId)) continue;
+    const isPrimary =
+      run.executionRole === "primary" ||
+      (run.executionRole === null && run.runKind === "flow");
+
+    if (isPrimary) {
       latestRunByTaskId.set(run.taskId, run);
+    }
   }
   const runIdsForWorkspace = runRows.map((run) => run.id);
   const workspaceRows =
@@ -374,10 +394,13 @@ export async function librarianMessageDtos(
   const unmaskedLibrarianTurnIds = new Set<string>();
 
   for (const row of rows) {
+    const updateRunId = row.updateId ? updateById.get(row.updateId)?.runId : null;
     const masked =
-      row.authorKind !== "owner" &&
-      (row.sourceProjectIds.some((projectId) => !visibleIds.has(projectId)) ||
-        Boolean(row.turnId && disclosures.get(row.turnId) === null));
+      Boolean(updateRunId && !runById.has(updateRunId)) ||
+      Boolean(row.subject?.runId && !runById.has(row.subject.runId)) ||
+      (row.authorKind !== "owner" &&
+        (row.sourceProjectIds.some((projectId) => !visibleIds.has(projectId)) ||
+          Boolean(row.turnId && disclosures.get(row.turnId) === null)));
 
     rowMasked.set(row.id, masked);
     if (!masked && row.authorKind === "librarian" && row.turnId) {
@@ -440,19 +463,19 @@ export async function librarianMessageDtos(
       const update = row.updateId ? updateById.get(row.updateId) : null;
       const task = update?.taskId ? taskById.get(update.taskId) : null;
       const slug = task ? visibleSlugs.get(task.projectId) : null;
-      const run = update?.runId
-        ? runById.get(update.runId)
-        : task
-          ? latestRunByTaskId.get(task.id)
-          : null;
-      const workspace = run ? workspaceByRunId.get(run.id) : null;
+      const latest = task ? latestRunByTaskId.get(task.id) : null;
+      const active = latest?.supersededByCorrection ? null : latest;
+      const run = update?.runId ? runById.get(update.runId) : active;
+      const stageRun = run?.supersededByCorrection ? active : run;
+      const workspace = stageRun ? workspaceByRunId.get(stageRun.id) : null;
       const stage = task
         ? deriveWorkStage({
             taskStatus: task.status,
             taskStage: task.stage,
             triageStatus: task.triageStatus,
-            runStatus: run?.status ?? null,
-            runKind: run?.runKind ?? null,
+            runStatus: stageRun?.status ?? null,
+            runKind: stageRun?.runKind ?? null,
+            nonCodeReport: isNonCodeWorkRun(stageRun),
             promotionState: workspace?.promotionState ?? null,
             workspaceRemoved: !!workspace?.removedAt,
             blockingRelationCount: 0,
@@ -937,7 +960,10 @@ export async function assertSubjectVisible(
     const [run] = await db
       .select({ projectId: runs.projectId })
       .from(runs)
-      .where(eq(runs.id, subject.runId));
+      .where(and(
+        eq(runs.id, subject.runId),
+        runIdVisibleToViewerSql(runs.id, ownerId),
+      ));
 
     if (!run?.projectId || !visibleIds.has(run.projectId)) throw notFound();
   }

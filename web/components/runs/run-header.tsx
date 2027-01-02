@@ -10,6 +10,8 @@ import {
 } from "@heroicons/react/24/outline";
 
 import { Button } from "@/components/ui/button";
+import { ConversationEntry } from "@/components/agents/conversation-entry";
+import { conversationBase } from "@/components/agents/conversation-request";
 import {
   PrStateChip,
   type PrState,
@@ -63,7 +65,12 @@ export interface RunHeaderProps {
   keyRef?: string | null;
   // Task detail href; turns the KEY-N chip into a link to the task page.
   taskHref?: string | null;
-  agentHistory?: { href: string; label: string };
+  agentHistory?: {
+    href: string;
+    label: string;
+    taskWork?: { href: string; label: string };
+    discussion?: { slug: string; agentId: string; taskId: string; kind: "completed_attempt" | "settled_run" };
+  };
   projectHref?: string | null;
   projectLabel?: string | null;
   // The launching task's prompt, rendered as a collapsible Markdown block.
@@ -321,12 +328,31 @@ export function RunHeader({
           {liveness}
         </div>
         {agentHistory ? (
-          <Link
-            className="mt-1 inline-block w-fit text-sm text-mute underline"
-            href={agentHistory.href}
-          >
-            {agentHistory.label}
-          </Link>
+          <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-sm text-mute">
+            {agentHistory.taskWork ? (
+              <Link className="underline" href={agentHistory.taskWork.href}>
+                {agentHistory.taskWork.label}
+              </Link>
+            ) : null}
+            <Link className="underline" href={agentHistory.href}>
+              {agentHistory.label}
+            </Link>
+            {agentHistory.discussion && runId ? (
+              <ConversationEntry
+                base={conversationBase(
+                  agentHistory.discussion.slug,
+                  agentHistory.discussion.agentId,
+                )}
+                id={`run-discuss-${runId}`}
+                scope={{
+                  kind: agentHistory.discussion.kind,
+                  taskId: agentHistory.discussion.taskId,
+                  runId,
+                }}
+                scopeLabels={{ runLabel: title }}
+              />
+            ) : null}
+          </div>
         ) : null}
         {taskPrompt ? (
           <details

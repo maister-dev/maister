@@ -4,6 +4,7 @@ import type { Logger } from "pino";
 import type { DarwinOwnedSessionTransport } from "./session-process-transport";
 import type { SessionRecord } from "./types";
 
+import { conversationSafeLogFields, PRIVATE_CONVERSATION_PURPOSE } from "./private-log-fields";
 import { EventEmitter } from "node:events";
 import { Writable } from "node:stream";
 
@@ -75,18 +76,20 @@ export function ownsDarwinSession(
   );
 }
 
-/** A launchd session's stdio is live before its only authoritative exit witness. */
+/** An isolated session's stdio is live before its only authoritative exit witness. */
 export function createOwnedDarwinSessionProcess(
   transport: DarwinOwnedSessionTransport,
   hostSessionId: string,
   logger: Logger,
+  driver: "darwin_seatbelt" | "linux_bwrap" = "darwin_seatbelt",
 ): OwnedDarwinSessionProcess {
   const { reservation, registration, workerPid } = transport.registration;
   const { owner: accepted, workspace, physical } = reservation;
 
   if (
     accepted.kind !== "acp_session" ||
-    reservation.driver !== "darwin_seatbelt" ||
+    reservation.driver !== driver ||
+    registration.witness.driver !== driver ||
     !workspace ||
     !physical ||
     reservation.executionId !== registration.executionId ||
@@ -130,11 +133,11 @@ export function createOwnedDarwinSessionProcess(
       },
       (error: unknown) => {
         logger.warn(
-          {
+          conversationSafeLogFields(driver === "linux_bwrap" ? PRIVATE_CONVERSATION_PURPOSE : undefined, {
             commandId: owner.commandId,
             sessionId: hostSessionId,
             causeChain: safeErrorCauseChain(error),
-          },
+          }),
           "owned-darwin-session-retirement-unconfirmed",
         );
         events.emit("exit", null, null);
@@ -143,11 +146,11 @@ export function createOwnedDarwinSessionProcess(
     .finally(() => transport.dispose())
     .catch((error: unknown) => {
       logger.error(
-        {
+        conversationSafeLogFields(driver === "linux_bwrap" ? PRIVATE_CONVERSATION_PURPOSE : undefined, {
           commandId: owner.commandId,
           sessionId: hostSessionId,
           causeChain: safeErrorCauseChain(error),
-        },
+        }),
         "owned-darwin-session-cleanup-failed",
       );
     });

@@ -7,6 +7,8 @@ import type { Db } from "../db";
 import { eq } from "drizzle-orm";
 import pino from "pino";
 
+import { runLogger } from "../run-logger";
+
 import { parseCommandEventPayloadV2 } from "../../../../runtime/command-evidence";
 import { canonicalCommandJson } from "../../../../runtime/command-json";
 import { createReceiptRequestDigest } from "../command-receipt";
@@ -16,7 +18,7 @@ import { OPEN_COMMAND_STATES } from "../types";
 
 import { executionCommands, executionEventStreams } from "@/lib/db/schema";
 
-const logger = pino({
+const log = pino({
   name: "create-rejection-projector",
   level: process.env.LOG_LEVEL ?? "info",
 });
@@ -99,6 +101,7 @@ export async function projectCreateRejection(
   });
   const { envelope } = readCreateIntent(command, intent.target.hostKey);
   const terminal = payload.terminal;
+  const logger = await runLogger(tx, command.runId, log);
 
   if (
     !terminal?.error ||

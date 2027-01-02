@@ -1,17 +1,22 @@
 // @vitest-environment jsdom
 
 import type { TranscriptMessage } from "../transcript-view";
+import type { ComponentProps } from "react";
 import type { Root } from "react-dom/client";
 
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { NextIntlClientProvider } from "next-intl";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { TranscriptCanvas } from "../transcript-canvas";
 
 import en from "@/messages/en.json";
 import ru from "@/messages/ru.json";
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: vi.fn() }),
+}));
 
 const labels = {
   thinking: "Thinking",
@@ -113,6 +118,7 @@ afterEach(async () => {
 async function render(
   locale: "en" | "ru" = "en",
   rows = messages,
+  structuredAskActor?: ComponentProps<typeof TranscriptCanvas>["structuredAskActor"],
 ): Promise<void> {
   await act(async () =>
     root.render(
@@ -121,7 +127,11 @@ async function render(
         messages: locale === "en" ? en : ru,
         timeZone: "UTC",
         // eslint-disable-next-line react-jsx/no-children-prop -- Non-JSX renderer.
-        children: createElement(TranscriptCanvas, { labels, messages: rows }),
+        children: createElement(TranscriptCanvas, {
+          labels,
+          messages: rows,
+          structuredAskActor,
+        }),
       }),
     ),
   );
@@ -172,6 +182,44 @@ it("switches the whole transcript including new rows, retaining actionable conte
   expect(window.history.state.kept).toBe(true);
   expect(window.location.search).toContain("wb=timeline");
   expect(window.location.hash).toBe("#read");
+});
+
+it("shows only feasible assigned continuations without enabling a read-only transcript viewer to respond", async () => {
+  const question = messages.find((message) => message.structuredAsk);
+
+  if (!question?.structuredAsk) throw new Error("Missing structured ask fixture");
+  await render(
+    "en",
+    [
+      {
+        ...question,
+        structuredAsk: {
+          ...question.structuredAsk,
+          assignedDisposition: {
+            requestedDisposition: "human_choice",
+            feasibleDispositions: ["new_attempt", "record_only"],
+            blockerReason: "writable_adapter_resume_unsupported",
+          },
+        },
+      },
+    ],
+    { userId: "viewer", runId: "run", canAct: false, refresh: vi.fn() },
+  );
+  const picker = host.querySelector<HTMLElement>(
+    '[data-testid="assigned-question-disposition-picker"]',
+  );
+
+  const group = picker?.querySelector('[role="radiogroup"]');
+
+  expect(group?.getAttribute("aria-disabled")).toBe("true");
+  expect(
+    Array.from(
+      host.querySelectorAll<HTMLElement>("[data-disposition]"),
+      (element) => element.dataset.disposition,
+    ),
+  ).toEqual(["new_attempt", "record_only"]);
+  expect(picker?.querySelectorAll("input:disabled")).toHaveLength(2);
+  expect(host.querySelector('button[type="submit"]')).toBeNull();
 });
 
 it("restores the selected mode and responds to browser history in Russian", async () => {

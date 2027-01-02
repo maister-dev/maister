@@ -199,7 +199,7 @@ export async function generateMetadata({
 async function loadBoardPanel(projectId: string, userId: string) {
   const [{ board, relatedProjectIds }, hitl, platformStatus] =
     await Promise.all([
-      readBoardWithTaskRelations(projectId),
+      readBoardWithTaskRelations(projectId, userId),
       getHitlInbox(projectId, { recipient: { kind: "user", userId } }),
       getPlatformStatus(),
     ]);
@@ -346,7 +346,7 @@ export default async function ProjectBoardPage({
   const logFilters = parseActivityLogFilters(search, project.taskKey);
   const activityLog =
     tab === "activity"
-      ? await getProjectActivityLog(project.id, logFilters)
+      ? await getProjectActivityLog(project.id, user.id, logFilters)
       : null;
   const integrationsTokens =
     tab === "integrations" && isAdmin ? await listTokens(project.id) : [];
@@ -566,6 +566,7 @@ export default async function ProjectBoardPage({
                 }}
                 packagesHref={`/projects/${slug}?tab=packages`}
                 slug={slug}
+                taskAgents={pageData.taskAgents}
               />
             </div>
           ) : undefined

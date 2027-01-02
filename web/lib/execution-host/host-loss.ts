@@ -96,7 +96,9 @@ export async function declareExecutionHostLoss(
       host.id !== registered?.id ||
       host.kind !== registered.kind ||
       host.lastBootId !== observedBootId ||
-      (host.kind !== "outbound" && !Array.isArray(host.capabilities.workspaceProtocol))
+      (host.kind !== "outbound" &&
+        !Array.isArray(host.capabilities.workspaceProtocol) &&
+        host.capabilities.conversationWorkspace !== 1)
     )
       throw new MaisterError(
         "CONFLICT",
@@ -220,7 +222,7 @@ export async function declareExecutionHostLoss(
       )
       .returning();
     for (const intent of held) {
-      if (host.kind === "outbound") await releaseUnboundTaskLaunchReservation(tx, intent.id);
+      await releaseUnboundTaskLaunchReservation(tx, intent.id);
       await emitTaskLaunchChanged(tx, intent, { type: "user", id: operatorId });
     }
 

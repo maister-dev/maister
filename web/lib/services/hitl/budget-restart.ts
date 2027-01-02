@@ -7,15 +7,22 @@ import type { InteractiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 import type { HitlActor } from "./types";
 
+import { randomUUID } from "node:crypto";
+
 import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
 
 import {
-  checkpointBudgetLiveSession,
+  checkpointRestart,
+  reconcileRestartCheckpoint,
+  releaseRestart,
+  type RestartResponse,
+} from "./budget-restart-checkpoint";
+import {
   loadBudgetBreachAvailabilityContext,
   terminalizeBudgetRun,
 } from "./budget-shared";
-import { lockHitlRow, log } from "./shared";
+import { assertHitlOwnsCurrentParkedTurnInTx, lockHitlRow, log } from "./shared";
 
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { requireProjectAction } from "@/lib/authz";
@@ -35,7 +42,7 @@ import {
 import {
   classifyForceRelaunchLaunchability,
   classifyManualTaskLaunchability,
-  getLatestFlowRun,
+  getLatestPrimaryRun,
 } from "@/lib/runs/launchability";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
@@ -53,6 +60,7 @@ import {
   prepareInteractiveTaskLaunchHandoff,
 } from "@/lib/tasks/launch-intent";
 import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
+import { taskDeliveryExecutionPredicate } from "@/lib/tasks/qualification-predicates";
 import { taskLaunchReceipt } from "@/lib/tasks/launch-receipt";
 import { wakeAcceptedTaskLaunch } from "@/lib/tasks/launch-wake";
 
@@ -104,13 +112,15 @@ async function preflightBudgetRestartLaunchability(args: {
   );
 
   if (!launchedLineageRestart) {
-    const activeTaskRuns = await args.db
-      .select({ id: runs.id, status: runs.status })
+    const [otherActive] = await args.db
+      .select({ id: runs.id })
       .from(runs)
       .where(
         and(
           eq(runs.taskId, taskId),
           ne(runs.id, args.runId),
+          sql`${runs.executionRole} IS DISTINCT FROM 'auxiliary'`,
+          taskDeliveryExecutionPredicate(),
           inArray(runs.status, [
             "Pending",
             "Running",
@@ -118,16 +128,14 @@ async function preflightBudgetRestartLaunchability(args: {
             "NeedsInputIdle",
             "HumanWorking",
             "WaitingOnChildren",
+            "Waiting",
             "Review",
           ]),
         ),
       )
       .limit(1);
-    const otherActive = activeTaskRuns.filter(
-      (run: { id: string }) => run.id !== args.runId,
-    );
 
-    if (otherActive.length > 0) {
+    if (otherActive) {
       throw new MaisterError(
         "PRECONDITION",
         `task is not launchable (classification: busy)`,
@@ -135,11 +143,11 @@ async function preflightBudgetRestartLaunchability(args: {
     }
   }
 
-  const latestFlowRun = await getLatestFlowRun(taskId, args.db);
+  const latestPrimaryRun = await getLatestPrimaryRun(taskId, args.db);
   const latestForRestart =
-    latestFlowRun === null || latestFlowRun.id === args.runId
+    latestPrimaryRun === null || latestPrimaryRun.id === args.runId
       ? ({ status: "Failed" } as const)
-      : latestFlowRun;
+      : latestPrimaryRun;
   const openBlockers =
     (await getOpenRelationBlockers([taskId], args.db)).get(taskId) ?? [];
   const openBlocking = await countOpenBlockingClarifications(taskId, args.db);
@@ -160,14 +168,9 @@ async function preflightBudgetRestartLaunchability(args: {
       );
 
   if (launchability !== "launchable") {
-    const blockerSuffix =
-      launchability === "blocked"
-        ? ` — blocked by ${openBlockers.map((b) => `${b.key}-${b.number}`).join(", ")}`
-        : "";
-
     throw new MaisterError(
       "PRECONDITION",
-      `task is not launchable (classification: ${launchability})${blockerSuffix}`,
+      `task is not launchable (classification: ${launchability})`,
     );
   }
 }
@@ -232,6 +235,7 @@ async function applyBudgetRestartInTx(args: {
   hitlRequestId: string;
   principal: InteractiveTaskLaunchPrincipal;
   request: ReturnType<typeof readBudgetRestartLaunch>;
+  claimId: string | undefined;
   prepared: Exclude<
     Awaited<ReturnType<typeof prepareInteractiveTaskLaunchHandoff>>,
     { kind: "replayed" }
@@ -260,10 +264,7 @@ async function applyBudgetRestartInTx(args: {
       .orderBy(asc(executionAssignments.id))
       .for("update");
     const gate = await lockHitlRow(tx, args.hitlRequestId);
-    const stored = gate?.response as {
-      restartLaunch?: unknown;
-      launchIntentId?: string;
-    } | null;
+    const stored = gate?.response as RestartResponse | null;
 
     if (
       !source ||
@@ -287,6 +288,13 @@ async function applyBudgetRestartInTx(args: {
 
       return taskLaunchReceipt(accepted);
     }
+    if (stored.stage !== "claimed" || stored.claimId !== args.claimId)
+      throw budgetRestartDecisionRequired();
+    await assertHitlOwnsCurrentParkedTurnInTx(tx, {
+      runId: args.runId,
+      runStatus: source.status,
+      locked: gate,
+    });
     const terminal = await terminalizeBudgetRun({
       tx,
       runId: source.id,
@@ -376,22 +384,47 @@ export async function handleBudgetRestartIntent(args: {
   const [currentGate] = await args.db
     .select()
     .from(hitlRequests)
-    .where(eq(hitlRequests.id, args.hitlRequestId));
-  const currentClaim = currentGate?.response as {
-    stage?: string;
-    launchIntentId?: string;
-  } | null;
-  const originalSource =
-    currentClaim?.launchIntentId || currentClaim?.stage === "claimed"
-      ? await createBudgetRestartLaunchSource(
-          args.db,
-          request,
-          args.hitlRequestId,
-        )
-      : undefined;
+    .where(and(eq(hitlRequests.id, args.hitlRequestId), eq(hitlRequests.runId, args.runId)));
+  const currentClaim = currentGate?.response as RestartResponse | null;
+  const interrupted =
+    currentClaim?.stage === "claimed" && currentClaim.optionId === "restart" &&
+    !currentGate.respondedAt
+      ? {
+          db: args.db, runId: args.runId, hitlRequestId: args.hitlRequestId,
+          claimId: currentClaim.claimId,
+          request: readBudgetRestartLaunch(currentClaim.restartLaunch),
+        }
+      : null;
 
-  if (!originalSource)
-    await assertBudgetRestartRunAvailable(args.db, args.runRow, args.runId);
+  if (interrupted) {
+    if (interrupted.request.taskId !== request.taskId ||
+        interrupted.request.relaunchOfRunId !== args.runId)
+      throw budgetRestartDecisionRequired();
+    await assertTaskLaunchUserAuthority(args.db, args.runRow.projectId, principal.userId, [
+      "answerHitl", "launchRun",
+    ]);
+    await reconcileRestartCheckpoint(interrupted, args.executionHosts);
+  }
+  const originalRequest = interrupted?.request ?? request;
+  const prepareRestart = async (
+    decision: typeof request,
+    source?: Awaited<ReturnType<typeof createBudgetRestartLaunchSource>>,
+  ): ReturnType<typeof prepareInteractiveTaskLaunchHandoff> => {
+    if (!source)
+      await assertBudgetRestartRunAvailable(args.db, args.runRow, args.runId);
+    const prepared = await prepareInteractiveTaskLaunchHandoff(
+      args.db, principal, decision, requestKey, source, args.runRow,
+    );
+
+    if (prepared.kind !== "replayed") {
+      // A new blocker can invalidate the saved decision without changing its
+      // settings token. Include that refusal in the same recovery boundary.
+      await assertBudgetRestartRunAvailable(args.db, args.runRow, args.runId);
+      await preflightBudgetRestartLaunchability(args);
+    }
+
+    return prepared;
+  };
   log.debug(
     {
       runId: args.runId,
@@ -400,14 +433,27 @@ export async function handleBudgetRestartIntent(args: {
     },
     "[FIX:LA08] budget restart handoff",
   );
-  const preflight = await prepareInteractiveTaskLaunchHandoff(
-    args.db,
-    principal,
-    request,
-    requestKey,
-    originalSource,
-    args.runRow,
-  );
+  const changed = retryDigest(originalRequest) !== retryDigest(request);
+  let originalPreflight: Awaited<ReturnType<typeof prepareInteractiveTaskLaunchHandoff>> | undefined;
+
+  try {
+    const originalSource = currentClaim?.launchIntentId || interrupted
+      ? await createBudgetRestartLaunchSource(args.db, originalRequest, args.hitlRequestId)
+      : undefined;
+
+    originalPreflight = await prepareRestart(originalRequest, originalSource);
+  } catch (error) {
+    // Eligibility can be withdrawn before settings tokens are compared.
+    // Only a definitive refusal of the original decision releases its claim.
+    // Transport failures and an unauthorized responder cannot do so.
+    if (!interrupted || !isMaisterError(error) || error.details?.reason === "launch_not_found" ||
+        !["PRECONDITION", "CONFLICT", "CONFIG"].includes(error.code)) throw error;
+    await releaseRestart(interrupted);
+    if (!changed) throw error;
+  }
+  // A changed request cannot displace a still-valid claim.
+  if (originalPreflight && changed) throw budgetRestartDecisionRequired();
+  const preflight = originalPreflight ?? await prepareRestart(request);
   const response = (receipt: TaskLaunchReceipt): NextResponse =>
     NextResponse.json(
       {
@@ -436,13 +482,7 @@ export async function handleBudgetRestartIntent(args: {
     },
     "[FIX:LA08] budget restart handoff",
   );
-  await assertBudgetRestartRunAvailable(args.db, args.runRow, args.runId);
-  await preflightBudgetRestartLaunchability({
-    db: args.db,
-    runId: args.runId,
-    runRow: args.runRow,
-  });
-  await args.db.transaction(async (tx) => {
+  const claimId = await args.db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
     await assertTaskLaunchUserAuthority(
       tx,
@@ -451,20 +491,25 @@ export async function handleBudgetRestartIntent(args: {
       ["answerHitl", "launchRun"],
     );
     await lockTaskLaunchReservation(tx, request.taskId);
-    await tx
-      .select({ id: runs.id })
+    const [lockedRun] = await tx
+      .select({ status: runs.status })
       .from(runs)
       .where(eq(runs.id, args.runId))
       .for("update");
     const gate = await lockHitlRow(tx, args.hitlRequestId);
 
     if (!gate) throw budgetRestartDecisionRequired();
+    await assertHitlOwnsCurrentParkedTurnInTx(tx, {
+      runId: args.runId,
+      runStatus: lockedRun?.status,
+      locked: gate,
+    });
     const claim = evaluateBudgetBreachClaim({
       storedResponse: gate.response,
       respondedAt: gate.respondedAt,
       incoming: { optionId: "restart" },
     });
-    const stored = gate.response as { restartLaunch?: unknown } | null;
+    const stored = gate.response as RestartResponse | null;
 
     if (
       claim.kind === "conflict" ||
@@ -473,68 +518,79 @@ export async function handleBudgetRestartIntent(args: {
           retryDigest(stored.restartLaunch) !== retryDigest(request)))
     )
       throw budgetRestartDecisionRequired();
-    if (claim.kind === "fresh" || claim.kind === "re-claimable")
+    if (claim.kind === "fresh" || claim.kind === "re-claimable") {
+      const id = randomUUID();
+
       await tx
         .update(hitlRequests)
         .set({
           response: {
             optionId: "restart",
             stage: "claimed",
+            claimId: id,
             restartLaunch: request,
+            checkpointCommandId: stored?.checkpointCommandId ?? null,
           },
           respondedAt: null,
         })
         .where(eq(hitlRequests.id, args.hitlRequestId));
+
+      return id;
+    }
+
+    return stored?.claimId;
   });
-  const source = await createBudgetRestartLaunchSource(
-    args.db,
-    request,
-    args.hitlRequestId,
-  );
+  const owner = {
+    db: args.db, runId: args.runId, hitlRequestId: args.hitlRequestId, claimId, request,
+  };
+  let phase: "preparing" | "checkpointing" | "applying" = "preparing";
 
-  log.debug(
-    {
-      runId: args.runId,
-      hitlRequestId: args.hitlRequestId,
-      stage: "claim_stored",
-    },
-    "[FIX:LA08] budget restart handoff",
-  );
-  const prepared = await prepareInteractiveTaskLaunchHandoff(
-    args.db,
-    principal,
-    request,
-    requestKey,
-    source,
-  );
-
-  if (prepared.kind === "replayed") {
-    wakeAcceptedTaskLaunch(args.db, prepared.receipt);
-
-    return response(prepared.receipt);
-  }
-  await checkpointBudgetLiveSession({
-    db: args.db,
-    executionHosts: args.executionHosts,
-    runId: args.runId,
-    hitlRequestId: args.hitlRequestId,
-    phase: "restart",
-  });
-  log.debug(
-    {
-      runId: args.runId,
-      hitlRequestId: args.hitlRequestId,
-      stage: "checkpointed",
-    },
-    "[FIX:LA08] budget restart handoff",
-  );
   try {
+    const source = await createBudgetRestartLaunchSource(
+      args.db,
+      request,
+      args.hitlRequestId,
+    );
+
+    log.debug(
+      {
+        runId: args.runId,
+        hitlRequestId: args.hitlRequestId,
+        stage: "claim_stored",
+      },
+      "[FIX:LA08] budget restart handoff",
+    );
+    const prepared = await prepareInteractiveTaskLaunchHandoff(
+      args.db,
+      principal,
+      request,
+      requestKey,
+      source,
+    );
+
+    if (prepared.kind === "replayed") {
+      wakeAcceptedTaskLaunch(args.db, prepared.receipt);
+
+      return response(prepared.receipt);
+    }
+    phase = "checkpointing";
+    await checkpointRestart(owner, args.executionHosts);
+    phase = "applying";
+    log.debug(
+      {
+        runId: args.runId,
+        hitlRequestId: args.hitlRequestId,
+        stage: "checkpointed",
+      },
+      "[FIX:LA08] budget restart handoff",
+    );
     const receipt = await applyBudgetRestartInTx({
       db: args.db,
       runId: args.runId,
       hitlRequestId: args.hitlRequestId,
       principal,
       request,
+      claimId,
       prepared,
       recordSuccessAudit: args.recordSuccessAudit,
     });
@@ -553,41 +609,15 @@ export async function handleBudgetRestartIntent(args: {
 
     return response(receipt);
   } catch (error) {
-    await args.db.transaction(async (tx) => {
-      const [source] = await tx
-        .select()
-        .from(runs)
-        .where(eq(runs.id, args.runId))
-        .for("update");
-      const gate = await lockHitlRow(tx, args.hitlRequestId);
-      const stored = gate?.response as { restartLaunch?: unknown } | null;
-
-      if (
-        source &&
-        ["NeedsInput", "NeedsInputIdle"].includes(source.status) &&
-        gate &&
-        !gate.respondedAt &&
-        stored?.restartLaunch &&
-        retryDigest(stored.restartLaunch) === retryDigest(request)
-      )
-        await tx
-          .update(hitlRequests)
-          .set({
-            response: {
-              optionId: "restart",
-              stage: "failed",
-              restartLaunch: request,
-            },
-          })
-          .where(eq(hitlRequests.id, gate.id));
-    });
+    await releaseRestart(owner);
     log.warn(
       {
         runId: args.runId,
         hitlRequestId: args.hitlRequestId,
+        phase,
         code: isMaisterError(error) ? error.code : "CRASH",
       },
-      "[FIX:LA08] budget restart handoff refused; source terminalization rolled back",
+      "budget restart refused before handoff completed",
     );
     throw error;
   }

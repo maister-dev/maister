@@ -76,8 +76,7 @@ export function HitlStoredAnswerCard({
   operationStatus,
   responseInProgress,
   canAct,
-  busy,
-  pending,
+  retryDisabled,
   sessionEnded,
   storedActionRef,
   onRetryDelivery,
@@ -101,8 +100,7 @@ export function HitlStoredAnswerCard({
   operationStatus: ReactNode;
   responseInProgress: boolean;
   canAct: boolean;
-  busy: boolean;
-  pending: boolean;
+  retryDisabled: boolean;
   sessionEnded: boolean;
   storedActionRef: RefObject<HTMLButtonElement | null>;
   onRetryDelivery: (payload: Record<string, unknown>) => void;
@@ -198,7 +196,7 @@ export function HitlStoredAnswerCard({
           !sessionEnded ? (
             <Button
               ref={storedActionRef}
-              isDisabled={busy || pending}
+              isDisabled={retryDisabled}
               size="sm"
               type="button"
               variant="primary"

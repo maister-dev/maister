@@ -3,6 +3,82 @@ import type { ClaudeNativePermissions } from "../../runtime/claude-native-permis
 
 import { fileURLToPath } from "node:url";
 
+// Defense in depth. Explicit tools: [] also closes the set to future built-ins.
+const CONVERSATION_DENY = [
+  "Agent",
+  "AskUserQuestion",
+  "Bash",
+  "BashOutput",
+  "CronCreate",
+  "CronDelete",
+  "CronList",
+  "Edit",
+  "EnterPlanMode",
+  "EnterWorktree",
+  "ExitPlanMode",
+  "ExitWorktree",
+  "Glob",
+  "Grep",
+  "KillShell",
+  "ListMcpResourcesTool",
+  "LS",
+  "LSP",
+  "MultiEdit",
+  "NotebookEdit",
+  "PowerShell",
+  "Read",
+  "ReadMcpResourceTool",
+  "RemoteTrigger",
+  "SendMessage",
+  "Skill",
+  "SlashCommand",
+  "Sleep",
+  "Subagent",
+  "Task",
+  "TaskCreate",
+  "TaskGet",
+  "TaskList",
+  "TaskOutput",
+  "TaskStop",
+  "TaskUpdate",
+  "TeamCreate",
+  "TeamDelete",
+  "TodoWrite",
+  "ToolSearch",
+  "WebFetch",
+  "WebSearch",
+  "Write",
+] as const;
+
+/** Both the isolated HOME and the ACP handshake must use this supervisor-owned policy. */
+export function conversationClaudeSettings(model: string) {
+  return {
+    ...claudeModelOptions(model),
+    allowDangerouslySkipPermissions: false,
+    permissionMode: "default",
+    tools: [],
+    allowedTools: [],
+    disallowedTools: [...CONVERSATION_DENY],
+    mcpServers: {},
+    strictMcpConfig: true,
+    agents: {},
+    settingSources: [],
+    persistSession: false,
+    promptSuggestions: false,
+    enableFileCheckpointing: false,
+    settings: {
+      permissions: {
+        defaultMode: "default",
+        disableBypassPermissionsMode: "disable",
+        disableAutoMode: "disable",
+        allow: [],
+        deny: [...CONVERSATION_DENY],
+        ask: ["*"],
+      },
+    },
+  } as const;
+}
+
 /** Only explicit model pins override Claude's native environment/settings defaults. */
 export function claudeModelOptions(model: string | undefined): {
   readonly model?: string;

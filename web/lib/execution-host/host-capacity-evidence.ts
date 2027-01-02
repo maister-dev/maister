@@ -79,6 +79,12 @@ export function reservedHostOccupancy(
        AND (${filter?.assignment ?? sql`true`}))
     + (SELECT count(*) FROM ${taskLaunchHostReservations}
        WHERE ${taskLaunchHostReservations.hostId} = ${hostId} AND ${taskLaunchHostReservations.state} = 'provisional'
+         AND EXISTS (
+           SELECT 1 FROM task_launch_intents active_intent
+           WHERE active_intent.id = ${taskLaunchHostReservations.intentId}
+             AND active_intent.state = 'preparing'
+             AND active_intent.lease_expires_at > clock_timestamp()
+         )
          AND (${filter?.provisional ?? sql`true`}))
   )`;
 }

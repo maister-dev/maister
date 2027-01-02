@@ -2,11 +2,23 @@ import { randomUUID } from "node:crypto";
 
 import { eq } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import * as schema from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors-core";
 import { flowManifestIncompatibilityDetails } from "@/lib/flows/manifest-parser";
+import {
+  actorForUserId,
+  recordTaskTargetActivity,
+} from "@/lib/social/activity";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
@@ -949,5 +961,70 @@ describe("dispatchScheduleNow", () => {
     expect(["conflict", "skipped_task_busy", "launched"]).toContain(
       triggerOutcome,
     );
+  });
+
+  it("DAR-09: skips a recurring Flow schedule when its task was reassigned to a project agent", async () => {
+    const seed = await seedBase();
+    const id = await seedSchedule(seed);
+    const agentId = `rs-dar09-${seed.projectId.slice(0, 8)}:dev`;
+    const linkId = randomUUID();
+
+    await db.insert(schema.agents).values({
+      id: agentId,
+      packageName: `rs-dar09-${seed.projectId.slice(0, 8)}`,
+      versionLabel: "1.0.0",
+      origin: "git",
+      name: "Schedule Dev",
+      description: "Reassigned agent target",
+      kind: "code_delivery",
+      workspace: "worktree",
+      mode: "session",
+      riskTier: "standard",
+      triggers: ["manual"],
+      sourcePath: "/tmp/rs-dar09/maister-agents/dev.md",
+      enabled: true,
+    });
+    await db.insert(schema.agentProjectLinks).values({
+      id: linkId,
+      projectId: seed.projectId,
+      agentId,
+      enabled: true,
+      taskParticipation: "manual",
+    });
+    await db.transaction(async (tx) => {
+      await tx
+        .update(schema.tasks)
+        .set({
+          flowId: null,
+          assignedAgentLinkId: linkId,
+          targetRevision: 1,
+          targetSource: "explicit",
+        })
+        .where(eq(schema.tasks.id, seed.taskId));
+      await recordTaskTargetActivity(tx, {
+        projectId: seed.projectId,
+        taskId: seed.taskId,
+        actor: actorForUserId(seed.userId),
+        payload: {
+          previousTarget: { kind: "flow", flowId: seed.flowId },
+          nextTarget: { kind: "agent", attachmentId: linkId },
+          previousTargetRevision: 0,
+          nextTargetRevision: 1,
+          targetSource: "explicit",
+          viaLegacyFlowId: false,
+        },
+      });
+    });
+
+    const launch = launchStub();
+    const summary = await dispatch.dispatchDueSchedules({ launch });
+
+    expect(launch).not.toHaveBeenCalled();
+    expect(summary.fired).toBe(0);
+    expect(summary.skippedUnconfigured).toBe(1);
+
+    const row = await scheduleRow(id);
+
+    expect(row.lastFireOutcome).toBe("skipped_unconfigured");
   });
 });

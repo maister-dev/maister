@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { MaisterError } from "@/lib/errors";
+import { preflightedPrAdapter } from "@/lib/workbench-git/pull-request";
 
 // =============================================================================
 // M18 Phase 3 — RED until `web/lib/runs/pr-adapter.ts` lands.
@@ -660,6 +662,51 @@ describe("GiteaApiAdapter — createOrUpdatePr happy path (no existing PR)", () 
 // =============================================================================
 // idempotency — an existing PR for the head branch is UPDATED, not duplicated
 // =============================================================================
+
+it("pins Workbench PR lookup and creation, then confirms the provider receipt without a second write", async () => {
+  const identity = "github.com/org/repo";
+  const config = {
+    project: { provider: "github", repoUrl: `git@${identity.replace("/", ":")}.git` },
+    parentRepoPath: PR_ARGS.repoPath, repositoryDigest: retryDigest(identity),
+  };
+  const request = { ...PR_ARGS, expectedHead: "a".repeat(40), draft: false };
+  const receipt = {
+    url: `https://${identity}/pull/42`, number: 42, headRefOid: request.expectedHead,
+    headRefName: request.sourceBranch, baseRefName: request.targetBranch, isDraft: false,
+    isCrossRepository: false,
+  };
+  const mismatch = { details: { reason: "repository_identity_mismatch" } };
+  const operations: string[] = [];
+  let observed: typeof receipt[] = [];
+  let created = receipt;
+
+  execImpls.gh = async (args) => {
+    if (args[0] !== "pr") return { stdout: "ok", stderr: "" };
+    expect(args.slice(2, 4)).toEqual(["--repo", identity]);
+    operations.push(args[1]);
+    if (args[1] === "list") return { stdout: JSON.stringify(observed), stderr: "" };
+    observed = [created];
+    return { stdout: receipt.url, stderr: "" };
+  };
+  await expect(preflightedPrAdapter({ ...config, repositoryDigest: retryDigest("github.com/other/repo") }))
+    .rejects.toMatchObject(mismatch);
+  expect(execCalls).toHaveLength(0);
+  const adapter = await preflightedPrAdapter(config);
+
+  created = { ...receipt, headRefOid: "b".repeat(40) };
+  await expect(adapter.createOrUpdatePr(request)).rejects.toMatchObject({ code: "PRECONDITION" });
+  expect(operations).toEqual(["list", "create", "list"]);
+  observed = [];
+  created = receipt;
+  await expect(adapter.createOrUpdatePr(request)).resolves.toEqual({
+    number: 42, url: receipt.url, reused: false,
+  });
+  observed = [{ ...receipt, isDraft: true }];
+  await expect(adapter.createOrUpdatePr(request)).resolves.toEqual({
+    number: 42, url: receipt.url, reused: true,
+  });
+  expect(operations).toEqual(["list", "create", "list", "list", "create", "list", "list"]);
+});
 
 it("IT-RPW-06 IT-EDGE-RPW-04 reconciles a lost enrolled PR reply only for a unique matching provider receipt", async () => {
   const { selectPrAdapter } = await loadAdapter();

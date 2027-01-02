@@ -5,10 +5,10 @@
 ## Purpose
 
 A **task** is the operator's unit of intent — one card on a project's
-board with a title, prompt, and Flow assignment. Tasks have a simple
+board with a title, prompt and optional Flow or project agent. Tasks have a simple
 board state (`Backlog | InFlight | Done | Abandoned`) and a **1:N**
 relationship to runs ([ADR-018](../decisions.md#adr-018-task--run-cardinality-is-1n)).
-With ADR-078 (Designed) every task additionally carries a stable
+With ADR-078 (Implemented) every task additionally carries a stable
 human-readable identity `KEY-N` (`projects.task_key` + `tasks.number`) and
 may participate in typed inter-task relations that gate launching; the
 comment/activity/subscription/inbox substrate around tasks is owned by
@@ -30,18 +30,12 @@ comment/activity/subscription/inbox substrate around tasks is owned by
 - **External operation** — implemented token-authenticated API or MCP action that
   can create/read/update tasks, launch runs, or report evidence without using
   the web UI.
-- **Attempt number** — monotonic counter per task, starting at 1. Current code
-  stores it as a **mutable high-water mark** on `tasks.attempt_number`
-  allocated under the preparation claim; there is no per-Run attempt-column guarantee
-  that a given attempt was actually persisted on a run. The
-  `tasks_id_attempt_uq` UNIQUE on `(tasks.id, attempt_number)` is
-  vacuous (PK already enforces unique `id`) and provides no
-  per-attempt guard. Current canonical intents freeze the exact run/attempt in
-  `preparationIdentity`; historical counter-only rows remain unchanged. The
-  designed run-attempt schema moves the stamp onto
-  `runs.attempt_number` with a real UNIQUE `(task_id, attempt_number)`
-  so every run row is immutably tagged and duplicates are rejected at
-  the DB.
+- **Primary attempt** (Implemented, ADR-255) — `tasks.attempt_number` is the
+  allocation high-water mark. Preparation records the allocated number in
+  `preparationIdentity.taskAttemptNumber`. Binding a new primary Run copies
+  the number to `runs.primary_attempt_number` and stamps `execution_role` as
+  `primary`. Historical unstamped Flow Runs and auxiliary helpers keep their
+  separate identities. See [direct task assignment](direct-task-assignment.md).
 - **Task key** (Implemented, ADR-078) — `projects.task_key`: platform-wide
   unique, matches `^[A-Z][A-Z0-9]{1,9}$`, set at registration (optional
   explicit `taskKey` or derived from the project name; collision →
@@ -110,17 +104,18 @@ stateDiagram-v2
     [*] --> Backlog: create task<br/>(title + prompt; flow optional)
     Backlog --> InFlight: Accepted request binds a Run<br/>(preparation and technical gates pass)
     InFlight --> InFlight: latest run terminates<br/>Failed | Crashed | Abandoned<br/>(retry eligibility is derived)
-    InFlight --> Done: latest run merged<br/>(terminal)
+    InFlight --> Done: verified delivery or human acceptance
+    Done --> InFlight: reopen or confirmed return for corrections
     Backlog --> Abandoned: explicit Discard click
     InFlight --> Abandoned: explicit Discard click
-    Done --> [*]
     Abandoned --> [*]
 ```
 
 Notes:
 
-- The InFlight bucket contains runs in any of `Pending | Running |
-NeedsInput | NeedsInputIdle | HumanWorking | Review | Crashed`.
+- `InFlight` persists while a primary Run executes, a report awaits human
+  acceptance, a retry is available or a correction awaits its successor.
+  The board column is derived separately.
 - Planned assignment-aware board cards show the latest active assignment:
   role, assignee or unclaimed state, elapsed time, action kind, branch/ref when
   relevant, and stale-evidence summary.
@@ -132,9 +127,10 @@ NeedsInput | NeedsInputIdle | HumanWorking | Review | Crashed`.
   (diff visible) or in the HITL Inbox. Click-anywhere opens the run via a
   stretched-link overlay; the `KEY-N` link and lifecycle/launch buttons stay
   independently clickable above it.
-- "Latest run" on the card today is `runs ORDER BY started_at DESC
-LIMIT 1 WHERE task_id = ?`. Once `runs.attempt_number`
-  lands this becomes `MAX(attempt_number) WHERE task_id = ?`.
+- The board ranks primary Runs by `primary_attempt_number` descending.
+  Without a stamped primary Run it uses workspace-backed legacy Flow history,
+  ordered by `started_at` then `id`, both descending. Auxiliary helpers cannot
+  replace the primary card.
 - A failed, crashed, or abandoned latest run does not mutate the persisted task
   status back to `Backlog`. Retry placement and the launch affordance are derived
   from the latest-run classifier while the task remains `InFlight`.
@@ -279,9 +275,9 @@ semantics. Full state, recovery, and retry details live in
 ```mermaid
 flowchart LR
     Latest{Latest run terminal?} -->|status in <br/>Failed/Crashed/Abandoned| Retry[task status stays InFlight<br/>latest-run classifier permits retry]
-    Latest -->|status=Done| Done[UPDATE tasks SET status=Done<br/>terminal]
+    Latest -->|status=Done| Done[Check delivery or non-code acceptance before closing the task]
     Retry --> UI[Board presents retry placement<br/>and Launch button]
-    UI --> NextLaunch[Next Launch click<br/>attempt_number = max + 1]
+    UI --> NextLaunch[New launch request and preparation claim]
 ```
 
 ### Launch progress and uncertain responses
@@ -308,30 +304,28 @@ flowchart TD
     T[Task T launch decision] --> Q{open relation blockers?}
     Q -- none --> Rest[existing classification:
 target_terminal / crashed / busy / launchable]
-    Q -- yes --> Pred{counterpart status in
-Backlog or InFlight?}
-    Pred -- no --> Rest
-    Pred -- yes --> Blocked[blocked — launch refused with
-blocker KEY-N list in the message]
-    Blocked --> UI[card shows reason chip,
-Launch disabled]
+    Q -- yes --> Blocked[Launch refused as blocked]
+    Blocked --> UI[Disable launch and show only authorized references]
     Blocked --> Sched[dispatcher records skip outcome]
 ```
 
-Blocking predicate: task T is blocked iff there exists a relation
-`(X blocks T)` or `(T depends_on Y)` whose counterpart task status is in
-{`Backlog`, `InFlight`} — `Done` AND `Abandoned` both release, so a
-discarded blocker cannot deadlock its dependents. `parent_of` never gates.
-Cycle-safe relation authoring is owned by [task queue](task-queue.md) and the
-relation service. Existing blockers remain visible and must be resolved; manual
-admission does not waive them.
+A `blocks` or `depends_on` dependency holds launch while the prerequisite is
+in `Backlog` or `InFlight`. A `requires` dependency waits for `Done` even if
+the prerequisite is abandoned. `parent_of` never gates launch.
+
+The blocker applies regardless of the reader's project access. Board, Work,
+Task Detail and Launch Options show the blocked state even when no reference
+is visible. A reader without access to the other project receives no private
+task identifier, key or relation activity. See [task queue](task-queue.md).
 
 ### Automatic launch and manual Run again
 
 A current accepted Ready assessment and independent automatic arm allow
-`enqueueQualifiedAutomaticTaskLaunch` to accept one request for the selected
-Flow. Both the slot-free scheduler and existing backstop use that canonical
-reservation; relation-blocked work waits rather than bypassing its blockers.
+`enqueueQualifiedAutomaticTaskLaunch` to reserve work for the selected Flow
+or [jointly authorized agent](direct-agent-routing-automation.md). A
+`pending_source` request already owns the reservation. Board, Work and Task
+Detail show queued or held work before an intent exists. Cancellation
+releases the reservation and leaves the automatic request key consumed.
 Parent-created tasks use their exact parent proof and source contract.
 
 Manual **Launch / Run again** records a new one-shot decision. Its assessment can
@@ -368,24 +362,15 @@ flowchart TD
 merged (the run-level machine is owned by [`branch-sync.md`](branch-sync.md)).
 Its board-axis consequences:
 
-- **Derived column.** `deriveStage` (`web/lib/board.ts`) keys the card's column
-  on the latest run status, so the card moves from **InDelivery**/**Done** back
-  to **OnReview**. `InDelivery` is only a worktree-presence approximation —
-  `deriveStage` returns `InDelivery` for a `Done` run whose worktree still
-  exists and `Done` once it is GC'd; reopen supersedes both by returning the run
-  to `Review`.
-- **Board status.** The task re-enters the `InFlight` bucket (its latest run is
-  `Review` again). Reopen is the one path by which a `Done` task leaves
-  the `Done` board status; it returns to `InFlight`, never to `Backlog` (the
-  "Done never returns to Backlog" rule still holds).
-- **Relations re-gate.** `getOpenRelationBlockers`
-  (`web/lib/social/relations.ts`) counts a counterpart as an open blocker only
-  while its `tasks.status ∈ {Backlog, InFlight}` (`Done` and `Abandoned` both
-  release — see **Relations gate launching** above). Because reopen returns the
-  task to `InFlight`, every dependent whose blocker released when this task
-  reached `Done` re-gates: the dependent classifies `blocked` again at every
-  launch entry point. This is honest — the PR is not merged, so the dependency
-  is not truly satisfied.
+- **Reopen** returns the Run to `Review` and an already completed task to
+  `InFlight`. Its card moves to **OnReview**.
+- **Return for corrections** on a completed assigned task requires explicit
+  confirmation. The accepted handoff returns the task to `InFlight` and
+  preserves the predecessor's `Done` Run in history. The board shows a
+  launch card until a successor binds. Cancelling before binding leaves
+  the prior result superseded, even after worktree cleanup. See
+  [direct agent continuation](direct-agent-continuation.md).
+- Both paths reapply open relation gates to dependent tasks.
 
 ```mermaid
 flowchart TD
@@ -471,19 +456,30 @@ none bound). `--apply` binds only `bindable` rows, one transaction per task,
 `ON CONFLICT DO NOTHING`; it never edits titles/prompts or touches runs,
 relations or activity. The report lists task keys and classes, never prompt text.
 
+### Task evidence in agent history
+
+Creation, explicit reassignment or clear, applied qualification and reviewed detach preserve each agent side of the target change in the [assignment witness](../db/project-agent-conversations.md#assignment-evidence). The task timeline keeps its public payload. [Work history](project-agent-work-history.md) groups these facts with numbered primary attempts. A closure belongs to the same task's primary in `task_completed.payload.runId`. A later helper, changed target or reopened task cannot transfer that closure or prove a new acceptance.
+
 ## Completion after a confirmed merge
 
 (Implemented — [ADR-207](../decisions.md#adr-207-task-completion-after-a-confirmed-pull-request-merge))
 
-Two triggers feed one consumer (`taskDeliveryCompletion`): `run.pr_merged`
+Manual completion uses the recorded `workspaces.promotion_mode` to determine
+delivery. Only when that field is absent does it use the launch snapshot.
+If Review changed the strategy to `pull_request`, completion requires
+`workspaces.pr_state = 'merged'`. An open or closed unmerged PR blocks
+completion with `pull_request_not_merged` and keeps success dependencies
+blocked.
+
+The `task_delivery_completion` consumer handles both `run.pr_merged`
 (emitted by `pr_state_scan` in the merged-edge transaction) and `run.done`
-(emitted by every promotion/finalize path). The pure evaluator
+(emitted by promotion and finalization). The pure evaluator
 `evaluateMergeCompletion` in `web/lib/tasks/completion-evidence.ts` decides;
 `completeTaskFromConfirmedMerge` loads, locks the task `FOR UPDATE` and writes.
 
 ```mermaid
 flowchart TD
-    E["run.pr_merged | run.done"] --> S1{taskId present and run_kind = flow?}
+    E["run.pr_merged | run.done"] --> S1{"Task and primary Run or legacy Flow?"}
     S1 -- no --> SK[skip silently]
     S1 -- yes --> S2{"merged Run's workspace pr_state = merged?"}
     S2 -- no --> SK
@@ -491,11 +487,13 @@ flowchart TD
     L --> D1{task status}
     D1 -- Done --> NO[idempotent no-op]
     D1 -- Backlog / Abandoned --> R1[refuse task_not_in_flight]
-    D1 -- InFlight --> D2{merged Run is newest flow Run?}
+    D1 -- InFlight --> D2{"Newest primary for current target and no competing reservation?"}
     D2 -- no --> R2[refuse superseded_by_newer_attempt]
     D2 -- yes --> D3{"newest Run Done + promotion done?"}
     D3 -- no --> SK
-    D3 -- yes --> D4{resolvesTask}
+    D3 -- yes --> RS{"Required agent_task result valid and complete?"}
+    RS -- no --> R4["refuse result_invalid or result_not_complete"]
+    RS -- yes or not required --> D4{resolvesTask}
     D4 -- false --> R3[refuse partial_resolution]
     D4 -- true --> OK["Done + task_completed {runId, cause: pr_merged, prNumber}"]
 ```
@@ -508,7 +506,8 @@ Decision table (skip = no activity; refuse = one deduplicated
 | `pull_request`, Run Done, PR not merged | — (not emitted) | skip |
 | `pull_request`, Run Done, PR merged, newest, resolves | complete | complete (or no-op if already Done) |
 | `pull_request`, merged before finalize (Run parked) | skip (`run_not_done`) | complete on finalize |
-| `pull_request`, merged, newer attempt exists | refuse `superseded_by_newer_attempt` | refuse |
+| `pull_request`, merged, newer primary, competing reservation or changed target | refuse `superseded_by_newer_attempt` | refuse |
+| `pull_request`, merged, required `agent_task` result missing, invalid or incomplete | refuse `result_invalid` or `result_not_complete` | refuse |
 | `pull_request`, merged, `resolvesTask=false` | refuse `partial_resolution` | refuse |
 | `pull_request`, merged, task `Backlog`/`Abandoned` | refuse `task_not_in_flight` | refuse |
 | `local_merge` / `rebase_merge` / `ai_rebase_merge` / result-only / `publish_branch` | — | skip (manual completion as today) |
@@ -530,7 +529,8 @@ discovery must not race the completion).
 
 A one-time reconciliation (`pnpm --filter maister-web tasks:reconcile-merged`,
 dry-run by default) applies the same entry point to InFlight tasks whose newest
-flow Run is already merged; existing `Done` tasks are untouched.
+primary Run is already merged. The [primary selector](direct-task-assignment.md)
+also covers historical Flow attempts. Existing `Done` tasks are untouched.
 
 Generated PR bodies (promotion and the Run Git panel prefill) append
 `Closes <scope_key>#<n>` only when the task's binding is `github`, its
@@ -542,23 +542,11 @@ default branch; MAIster never claims the issue is closed.
 
 - Task ↔ Run cardinality is 1:N; a task can spawn many runs over its
   lifetime via the retry loop.
-- Current code: per-task attempt counter lives on `tasks.attempt_number` as a
-  mutable high-water mark, monotonic starting at 1, allocated by the
-  preparation claim. An accepted intent freezes its exact attempt allocation.
-  The DB has **no** per-Run attempt-column uniqueness guard
-  (`tasks_id_attempt_uq` is vacuous because `tasks.id` is the PK);
-  `runs` rows carry no attempt stamp at all, so duplicate or missing
-  attempts are not detectable from a single table.
-- **(Designed)** `runs.attempt_number` becomes the immutable
-  per-attempt stamp, monotonic per `task_id` starting at 1, with the
-  real DB-enforced UNIQUE `(task_id, attempt_number)` on `runs`.
-- "Latest run" displayed on a card is the row with `MAX(started_at)`
-  for the `task_id`. Designed run-attempt schema switches to
-  `MAX(attempt_number) WHERE task_id = ?` on `runs`.
+- A primary attempt stamp is immutable. The partial unique index on
+  `(task_id, primary_attempt_number)` rejects duplicate stamped attempts.
+- The latest primary controls the task card. A superseded result remains in
+  history and cannot regain completion authority after cancellation.
 - Board state is exactly `Backlog | InFlight | Done | Abandoned`.
-- `InFlight` is a derived bucket; it contains tasks whose latest run is
-  in `Pending | Running | NeedsInput | NeedsInputIdle | HumanWorking |
-Review | Crashed`.
 - **(Planned)** Human-owned waits create assignments. The latest active
   assignment is rendered directly on the task card and in the portfolio inbox;
   the card must make clear that the task is waiting on a role/person, not just
@@ -574,9 +562,8 @@ Review | Crashed`.
 - Latest run terminates in `Failed | Crashed | Abandoned` → the persisted task
   remains `InFlight`; the latest-run classifier exposes retry placement and the
   Launch affordance without recreating the task.
-- `Done` tasks NEVER return to `Backlog`. `Done` is otherwise terminal EXCEPT
-  via ADR-141 reopen, which returns the task to `InFlight` (never `Backlog`)
-  together with its run's `Done → Review` flip.
+- Reopen and confirmed Return for corrections change a completed task to
+  `InFlight`. Neither writes `Backlog` to the task.
 - Title and prompt are non-empty at creation.
 - A flowless task can select a real enabled Flow at explicit Launch, or select a
   task-bound code-delivery agent. Acceptance refuses an unresolved target;
@@ -753,6 +740,19 @@ See [the governing contract](execution-policy.md).
   (`task_create.source`, `GET …/tasks/by-source`, `PUT …/tasks/{taskId}/source`),
   [`../api/web.openapi.yaml`](../api/web.openapi.yaml) (session detach, `delivery-policy` `resolvesTask`).
 - Related domains: [`runs.md`](runs.md), [`workspaces.md`](workspaces.md),
+  [`direct-task-assignment.md`](direct-task-assignment.md) (Implemented —
+  [ADR-255](../decisions/adr-255.md) exclusive project execution targets,
+  immutable primary attempts and attachment capacity),
+  [`direct-agent-continuation.md`](direct-agent-continuation.md) (Implemented
+  for P3/P8 — writable checkpoint questions and Return for corrections into a
+  linked fresh successor attempt with explicit `Done -> InFlight` reopening and
+  dependent re-gating),
+  [`direct-agent-routing-automation.md`](direct-agent-routing-automation.md)
+  (Implemented — agent routing guidance and joint automatic launch),
+  [`direct-agent-config-delivery.md`](direct-agent-config-delivery.md)
+  (Implemented — standalone `agent_task` results and non-code acceptance),
+  [`cross-run-branch-continuation.md`](cross-run-branch-continuation.md)
+  (Implemented — authorized existing-branch updates),
   [`executors.md`](executors.md), [`social-board.md`](social-board.md)
   (comments, activity, subscriptions, inbox),
   [`run-schedules.md`](run-schedules.md) (dispatcher skip-on-blocked),

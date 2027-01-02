@@ -20,6 +20,7 @@ import pino from "pino";
 import { calculateStreamLag } from "./lag";
 
 import { reportStrandedAgentTurns } from "@/lib/agents/stranded-turns";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { OPEN_COMMAND_STATES } from "@/lib/execution-host/types";
 import {
   HOST_SPAN_ANOMALY_WINDOW_DAYS,
@@ -161,6 +162,7 @@ export function executionConsumerLagQuery(): SQL {
         LIMIT 1
       ) active_assignment ON true
       WHERE r.status NOT IN (${terminalRunStatusSql()})
+        AND r.agent_conversation_id IS NULL
     ), run_horizons AS MATERIALIZED (
       SELECT
         eligible_runs.*,
@@ -311,7 +313,9 @@ function streamProjection(totalCount: SQL): SQL {
       s.last_contiguous_sequence::text,
       s.last_ack_confirmed_sequence::text,
       s.last_seen_at AS stream_last_seen_at,
-      s.last_error,
+      CASE WHEN s.last_error->>'reason' ~ '^[a-zA-Z_]{1,64}$'
+        THEN jsonb_build_object('reason', s.last_error->>'reason')
+      END AS last_error,
       s.claim_owner,
       s.claim_expires_at,
       s.last_boot_id
@@ -348,20 +352,15 @@ function poisonQuery(after?: { runId: string; consumerName: string }): SQL {
   const previous = after
     ? sql`(
       SELECT jsonb_build_object('runId', run_id, 'consumerName', consumer_name)
-      FROM execution_event_consumers
-      WHERE state = 'poisoned'
-        AND (run_id, consumer_name) <= (${after.runId}, ${after.consumerName})
+      FROM visible_poison
+      WHERE (run_id, consumer_name) <= (${after.runId}, ${after.consumerName})
       ORDER BY run_id DESC, consumer_name DESC
       LIMIT 1 OFFSET ${POISON_LIMIT}
     )`
     : sql`NULL::jsonb`;
 
   return sql`
-    WITH poison_total AS (
-      SELECT COUNT(*)::int AS total_count
-      FROM execution_event_consumers
-      WHERE state = 'poisoned'
-    ), poison_page AS (
+    WITH visible_poison AS MATERIALIZED (
       SELECT
         c.consumer_name,
         c.run_id,
@@ -373,7 +372,12 @@ function poisonQuery(after?: { runId: string; consumerName: string }): SQL {
         c.last_error->>'reason' AS last_error_reason
       FROM execution_event_consumers c
       INNER JOIN runs r ON r.id = c.run_id
-      WHERE c.state = 'poisoned' ${afterPredicate}
+      WHERE c.state = 'poisoned' AND r.agent_conversation_id IS NULL
+    ), poison_total AS (
+      SELECT COUNT(*)::int AS total_count FROM visible_poison
+    ), poison_page AS (
+      SELECT c.* FROM visible_poison c
+      WHERE true ${afterPredicate}
       ORDER BY c.run_id, c.consumer_name
       LIMIT ${POISON_LIMIT + 1}
     )
@@ -411,7 +415,8 @@ function commandsQuery(): SQL {
       MIN(accepted_at) FILTER (
         WHERE state = 'accepted' AND accepted_at IS NOT NULL
       ) AS oldest_accepted_at
-    FROM execution_commands
+    FROM execution_commands ec
+    INNER JOIN runs r ON r.id = ec.run_id AND r.agent_conversation_id IS NULL
     WHERE state IN (${openCommandStateSql()})
   `;
 }
@@ -455,6 +460,7 @@ export function hostSpanQuery(now: Date): SQL {
         )::int AS host_span_settled_1h,
         COUNT(*) FILTER (WHERE ${CONFLICTED})::int AS post_hoc_conflicts
       FROM execution_commands ec
+      INNER JOIN runs r ON r.id = ec.run_id AND r.agent_conversation_id IS NULL
       WHERE ec.execution_host_id = h.id
         AND ec.settled_from = 'host_span'
         AND ec.completed_at > ${anomalySince}
@@ -763,7 +769,7 @@ export async function collectExecutionEventLag(input: {
     logger.warn(
       {
         durationMs: Math.round((performance.now() - startedAt) * 100) / 100,
-        err: error,
+        ...queryErrorDiagnostics(error),
       },
       "execution-event-lag-collection-failed",
     );

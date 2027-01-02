@@ -4,6 +4,7 @@ import { and, desc, eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { sendAgentMessage, sendDelegatedAgentSteer } from "@/lib/agents/launch";
 import { captureNativeChildInput } from "@/lib/orchestrator/native-child-input";
 import { getDb } from "@/lib/db/client";
@@ -182,7 +183,7 @@ export async function POST(
             eq(runs.projectId, ctx.projectId),
             body.addressableKey !== undefined
               ? eq(runs.addressableKey, body.addressableKey)
-              : eq(runs.id, body.childRunId as string),
+              : sharedRunById(body.childRunId as string),
           ),
         )
         .orderBy(desc(runs.persistent));

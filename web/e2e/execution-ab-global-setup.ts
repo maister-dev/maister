@@ -11,6 +11,15 @@ import { EXECUTION_AB_SUPERVISOR_PORT } from "./_seed/execution-ab-lane";
 export default async function globalSetup(): Promise<() => Promise<void>> {
   const worktreesRoot = process.env.MAISTER_WORKTREES_ROOT;
 
+  if (
+    process.env.MAISTER_MAX_CONCURRENT_RUNS !== "64" ||
+    process.env.MAISTER_MAX_CONCURRENT_AGENTS !== "64"
+  ) {
+    throw new Error(
+      "execution-ab lane requires capacity for both Run and agent fixtures",
+    );
+  }
+
   if (!worktreesRoot) {
     throw new Error(
       "execution-ab lane: MAISTER_WORKTREES_ROOT must be set by the config",

@@ -420,6 +420,11 @@ exists. Both directions are matrix-tested. See [`branch-sync.md`](branch-sync.md
 - ERD: [`../db/runs-domain.md`](../db/runs-domain.md) and
   [`../db/erd.md`](../db/erd.md) (`workspaces.lifecycle_operation_*`).
 - Related domains: [`workbench.md`](workbench.md), [`workspaces.md`](workspaces.md),
+  [`direct-agent-continuation.md`](direct-agent-continuation.md) (Implemented
+  for P3/P8 — Return for corrections requires a verified preserved snapshot ref
+  on `workspaces.archived_branch`/`archived_commit` before superseding an
+  unpublished `Review` primary agent Run and reconstructs an isolated worktree
+  from those preserved bytes without mutating the predecessor worktree),
   [`scratch-runs.md`](scratch-runs.md), [`runs.md`](runs.md),
   [`git-integration.md`](git-integration.md),
   [`reconciliation-gc.md`](reconciliation-gc.md), and

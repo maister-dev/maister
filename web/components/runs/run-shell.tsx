@@ -30,7 +30,7 @@ export interface RunShellProps {
   subtitle?: string;
   keyRef?: string | null;
   taskHref?: string | null;
-  agentHistory?: { href: string; label: string };
+  agentHistory?: RunHeaderProps["agentHistory"];
   projectHref?: string | null;
   projectLabel?: string | null;
   taskPrompt?: string | null;
@@ -132,7 +132,11 @@ export function RunShell({
       inspector: open ? "open" : "closed",
     });
 
-    window.history.pushState(null, "", `${address}${hash}`);
+    window.history.pushState(
+      { runInspector: window.history.state?.runInspector },
+      "",
+      `${address}${hash}`,
+    );
   }
 
   useModalA11y(dialog, () => setInspectorOpen(false), overlay);

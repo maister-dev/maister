@@ -272,6 +272,15 @@ on every page request. [Agent activity queries](../../web/lib/agents/activity-qu
 own the sort, scope, and continuation checks. [Agent history browser coverage](../../web/e2e/platform-agents-activity.spec.ts)
 exercises the independent tabs and the First recovery link.
 
+The session history reader filters protected Runs before counting, paging and
+loading operational outcomes. A reader who can open the agent but lacks access
+to all its Runs sees the same empty page and null continuation as for an agent
+with no Runs. A later grant can make the retained Run and its outcome visible
+on a fresh request. [History disclosure coverage](../../web/lib/run-results/__tests__/findings-history.integration.test.ts)
+checks both states against the same governed result.
+
+The [Work view](project-agent-work-history.md) groups independent facts by task. Run history and trigger attempts retain their own filters, cursors and deep links. Task assignment alone must never create an execution.
+
 ## Expectations
 
 - **C14:** History and Attempts each keep their own latest-first ordering and continuation, and an invalid continuation must offer First with the same authorized scope, tab, and filters.

@@ -1,15 +1,15 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
 import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { computeRunAutoPromotion } from "@/lib/auto-promotion/panel";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import {
   authorizeProjectScratchRun,
@@ -19,8 +19,6 @@ import {
 // ADR-126 §4.8: read-only auto-promotion verdict for the run-detail panel. The
 // run-detail RSC embeds the SAME computeRunAutoPromotion object server-side for
 // first paint — both call the ONE evaluator (INV-10). authz = readBoard.
-
-const { runs } = schemaModule as unknown as Record<string, any>;
 
 const log = pino({
   name: "api-run-auto-promotion",
@@ -53,11 +51,11 @@ export async function GET(
   try {
     const user = await requireActiveSession();
 
-    const db = getDb() as any;
+    const db = getDb();
     const rows = await db
       .select({ id: runs.id, projectId: runs.projectId, runKind: runs.runKind })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
 
     if (!rows[0] || !rows[0].projectId) {
       throw unavailableScratchRun();

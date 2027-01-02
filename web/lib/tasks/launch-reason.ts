@@ -1,6 +1,7 @@
 const REASON_KEYS: Readonly<Record<string, string>> = {
   launch_input_changed: "inputChanged",
   launch_parent_capacity_wait: "parentCapacity",
+  launch_attachment_capacity_wait: "attachmentCapacity",
   launch_capacity_wait: "capacity",
   launch_runner_unavailable: "runner",
   flow_runner_unresolved: "runner",
@@ -38,6 +39,16 @@ const REASON_KEYS: Readonly<Record<string, string>> = {
   launch_status_unavailable: "statusUnavailable",
   launch_storage_unavailable: "storageUnavailable",
   launch_request_invalid: "requestInvalid",
+  target_ineligible: "targetIneligible",
+  assignment_changed: "assignmentChanged",
+  concurrent_primary_agent_forbidden: "concurrentPrimaryAgentForbidden",
+  delivery_policy_inconsistent: "deliveryPolicyInconsistent",
+  automatic_participation_unavailable: "automaticParticipationUnavailable",
+  automatic_agent_not_authorized: "automaticAgentNotAuthorized",
+  execution_target_runner_forbidden: "executionTargetRunnerForbidden",
+  agent_link_disabled: "targetIneligible",
+  launch_automation_not_armed: "automaticAgentNotAuthorized",
+  continuation_unsupported: "continuationUnsupported",
 };
 
 type IsolationLaunchCode = "PRECONDITION" | "EXECUTOR_UNAVAILABLE";

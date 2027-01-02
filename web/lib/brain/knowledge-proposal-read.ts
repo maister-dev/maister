@@ -12,6 +12,7 @@ import { sql, type SQL } from "drizzle-orm";
 import { z } from "zod";
 import pino from "pino";
 import { assertScratchLessonProposalSource } from "./lesson-source-authority";
+import { assertPromotionSources } from "./promotion-source-authority";
 import {
   authorizeKnowledge,
   knowledgeOwner,
@@ -169,6 +170,13 @@ async function readProposal(
     action,
   );
   await assertScratchLessonProposalSource(tx, proposalId);
+  await assertPromotionSources(
+    tx,
+    "knowledge_add",
+    proposalId,
+    actor.kind === "user" ? actor.actor.id : null,
+    row.source_restrictions,
+  );
   let access = await authorizeSourceRestrictions(tx, principal, [owner]);
 
   access = await authorizeSourceRestrictions(
@@ -519,13 +527,35 @@ export async function listKnowledgeProposals(
         principal,
         listSelection(parsed.data),
       );
-      const after =
-        cursor === null
-          ? sql`true`
-          : sql`(p.created_at,p.id)<(${cursor.at}::timestamptz,${cursor.id})`;
-      const rows = (
-        await tx.execute(
-          sql`${policy} SELECT p.*,to_char(p.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at,
+      const reviewerId = actor.kind === "user" ? actor.actor.id : null;
+      const items: KnowledgeProposalSummary[] = [];
+      let access: KnowledgeAccessWalk = { visited: [], remaining: 256 };
+      let pageAfter: { at: string; id: string } | null = cursor
+        ? { at: cursor.at, id: cursor.id }
+        : null;
+      let lastAccepted: { at: string; id: string } | null = null;
+      let exhausted = false;
+
+      const isUnavailablePromotionOrigin = (error: unknown): boolean =>
+        isMaisterError(error) &&
+        (error.code === "UNAUTHORIZED" ||
+          (error.code === "PRECONDITION" &&
+            [
+              "knowledge_reference_unavailable",
+              "conversation_resource_not_found",
+            ].includes(String(error.details?.reason))));
+
+      // Fetch in bounded keyset batches so skipping revoked or non-user
+      // conversation-origin promotions neither leaks existence via nextCursor
+      // nor starves authorized proposals on the same page.
+      scan: for (let batch = 0; batch < 8; batch++) {
+        const after =
+          pageAfter === null
+            ? sql`true`
+            : sql`(p.created_at,p.id)<(${pageAfter.at}::timestamptz,${pageAfter.id})`;
+        const rows = (
+          await tx.execute(
+            sql`${policy} SELECT p.*,to_char(p.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at,
             (SELECT coalesce(jsonb_agg(DISTINCT dependencies.ref),'[]'::jsonb) FROM (
               SELECT jsonb_build_object('kind',CASE WHEN o.company_id IS NULL THEN 'project' ELSE 'company' END,CASE WHEN o.company_id IS NULL THEN 'projectId' ELSE 'companyId' END,coalesce(o.company_id,o.project_id)) AS ref
               FROM jsonb_array_elements(p.draft->'evidence') proof JOIN brain_evidence_witnesses w ON proof->'reference'->>'kind'='witness' AND w.id=proof->'reference'->>'id' JOIN brain_evidence_observations o ON o.id=w.observation_id
@@ -535,92 +565,121 @@ export async function listKnowledgeProposals(
             FROM brain_proposals p JOIN knowledge_readable_proposals permitted ON permitted.id=p.id
             WHERE permitted.inspection_action='review' AND p.created_at<=${upper}::timestamptz AND ${after}
             ORDER BY p.created_at DESC,p.id DESC LIMIT ${filters.limit + 1} FOR SHARE OF p`,
-        )
-      ).rows;
-      const items: KnowledgeProposalSummary[] = [];
-      let access: KnowledgeAccessWalk = { visited: [], remaining: 256 };
-      let nextCursor: string | null = null;
-
-      for (
-        let index = 0;
-        index < rows.length && index < filters.limit;
-        index++
-      ) {
-        const row = rows[index];
-        const summary = proposalSummary(row);
-        let candidateAccess = access;
-
-        try {
-          candidateAccess = await authorizeSourceRestrictions(
-            tx,
-            principal,
-            [summary.owner],
-            access,
-          );
-
-          candidateAccess = await authorizeSourceRestrictions(
-            tx,
-            principal,
-            row.source_restrictions,
-            candidateAccess,
-          );
-          candidateAccess = await authorizeSourceRestrictions(
-            tx,
-            principal,
-            row.evidence_restrictions,
-            candidateAccess,
-          );
-          if (
-            summary.acceptedRecordId !== null &&
-            summary.acceptedRecordRevision !== null
           )
-            candidateAccess = await authorizeKnowledgeRevisionRead(
-              tx,
-              principal,
-              summary.acceptedRecordId,
-              summary.acceptedRecordRevision,
-              candidateAccess,
-            );
-        } catch (error) {
-          if (
-            items.length > 0 &&
-            isMaisterError(error) &&
-            error.code === "PRECONDITION" &&
-            error.details?.reason === "knowledge_reference_budget_exceeded"
-          )
-            break;
-          throw error;
-        }
-        const visited = candidateAccess.visited;
-        const next =
-          index + 1 < rows.length
-            ? encodeKnowledgeCursor({
-                version: 1,
-                scope,
-                upper,
-                at: String(rows[index].at),
-                id: String(rows[index].id),
-              })
-            : null;
+        ).rows;
 
-        if (
-          visited.length > 256 ||
-          Buffer.byteLength(
-            JSON.stringify({ items: [...items, summary], nextCursor: next }),
-            "utf8",
-          ) > 131072
-        ) {
-          if (items.length === 0)
-            throw new MaisterError(
-              "PRECONDITION",
-              "Knowledge proposal summary exceeds its bounded page contract",
-            );
+        if (rows.length === 0) {
+          exhausted = true;
           break;
         }
-        items.push(summary);
-        access = { visited, remaining: 256 - visited.length };
-        nextCursor = next;
+
+        for (const row of rows) {
+          const rowCursor = { at: String(row.at), id: String(row.id) };
+
+          pageAfter = rowCursor;
+          try {
+            await assertPromotionSources(
+              tx,
+              "knowledge_add",
+              String(row.id),
+              reviewerId,
+              row.source_restrictions,
+            );
+          } catch (error) {
+            if (isUnavailablePromotionOrigin(error)) continue;
+            throw error;
+          }
+
+          const summary = proposalSummary(row);
+          let candidateAccess = access;
+
+          try {
+            candidateAccess = await authorizeSourceRestrictions(
+              tx,
+              principal,
+              [summary.owner],
+              access,
+            );
+
+            candidateAccess = await authorizeSourceRestrictions(
+              tx,
+              principal,
+              row.source_restrictions,
+              candidateAccess,
+            );
+            candidateAccess = await authorizeSourceRestrictions(
+              tx,
+              principal,
+              row.evidence_restrictions,
+              candidateAccess,
+            );
+            if (
+              summary.acceptedRecordId !== null &&
+              summary.acceptedRecordRevision !== null
+            )
+              candidateAccess = await authorizeKnowledgeRevisionRead(
+                tx,
+                principal,
+                summary.acceptedRecordId,
+                summary.acceptedRecordRevision,
+                candidateAccess,
+              );
+          } catch (error) {
+            if (isUnavailablePromotionOrigin(error)) continue;
+            if (
+              items.length > 0 &&
+              isMaisterError(error) &&
+              error.code === "PRECONDITION" &&
+              error.details?.reason === "knowledge_reference_budget_exceeded"
+            )
+              break scan;
+            throw error;
+          }
+          // A continuation from lookahead requires the same grants as a returned item.
+          if (items.length === filters.limit) break scan;
+          const visited = candidateAccess.visited;
+          const candidateCursor = encodeKnowledgeCursor({
+            version: 1,
+            scope,
+            upper,
+            at: rowCursor.at,
+            id: rowCursor.id,
+          });
+
+          if (
+            visited.length > 256 ||
+            Buffer.byteLength(
+              JSON.stringify({
+                items: [...items, summary],
+                nextCursor: candidateCursor,
+              }),
+              "utf8",
+            ) > 131072
+          ) {
+            if (items.length === 0)
+              throw new MaisterError(
+                "PRECONDITION",
+                "Knowledge proposal summary exceeds its bounded page contract",
+              );
+            break scan;
+          }
+          items.push(summary);
+          access = { visited, remaining: 256 - visited.length };
+          lastAccepted = rowCursor;
+        }
+
+        if (rows.length <= filters.limit) {
+          exhausted = true;
+          break;
+        }
       }
+
+      // A fully skipped scan still needs to advance beyond its bounded window.
+      const resume = exhausted ? null : (lastAccepted ?? pageAfter);
+      const nextCursor = resume
+        ? encodeKnowledgeCursor({ version: 1, scope, upper, ...resume })
+        : null;
+
       await recordKnowledgeDisclosure(
         tx,
         consumer,

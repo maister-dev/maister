@@ -2,16 +2,21 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 import type { ExecutionHostTransport } from "@/lib/execution-host/contracts";
+import type { PublicCredential } from "@/lib/tokens/verify";
+import type { QueueWriteFields } from "@/lib/tasks/queue-fields";
 import type {
   TaskQualificationMode,
   TaskQualificationValue,
   TaskQualificationRouting,
+  TaskQualificationRoutingApplication,
+  TaskQualificationRoutingExpected,
+  TaskQualificationRoutingProposalSummary,
   TaskQualificationLaunchSnapshot,
 } from "@/lib/tasks/qualification-types";
 
 import { createHash } from "node:crypto";
 
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { taskTriageAutoEnqueuePredicate } from "@/lib/tasks/qualification-predicates";
@@ -24,22 +29,35 @@ import {
   type Run,
   tasks,
   taskLaunchIntents,
+  taskLaunchRequests,
   workspaces,
 } from "@/lib/db/schema";
-import { validateVerdictRefs } from "@/lib/services/triage";
-import { recordTaskActivity, actorForUserId } from "@/lib/social/activity";
+import { setTaskQueueFields, validateVerdictRefs } from "@/lib/services/triage";
+import { recordTaskActivity, recordTaskTargetActivity, actorForUserId, type SocialActor } from "@/lib/social/activity";
 import { emitDomainEvent } from "@/lib/domain-events/outbox";
-import { tokenHasScope } from "@/lib/tokens/scopes";
+import { tokenHasExactScope, tokenHasScope } from "@/lib/tokens/scopes";
+import { lockPublicTaskRoutingAuthority } from "@/lib/tasks/qualifier-authority";
 import {
   taskQualificationWriteSchema,
   type TaskQualificationWrite,
 } from "@/lib/tasks/qualification-schema";
-import { projectRolesForActions } from "@/lib/authz";
+import {
+  evaluateAttachmentTaskEligibility,
+  taskExecutionTargetFromColumns,
+} from "@/lib/tasks/execution-target";
+import { tryLockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
+import { lockProjectWriteGrant } from "@/lib/project-action-authority";
 import { MaisterError } from "@/lib/errors";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
 
-import { loadTaskQualificationInput } from "./qualification-snapshot";
+import { evaluateAgentAutomaticLaunchAuthorization } from "./launch-automatic";
+import {
+  loadQualifierAnswerAdvances,
+  loadTaskQualificationInput,
+  matchesQualifierAfterAnswers,
+  type TaskQualificationInput,
+} from "./qualification-snapshot";
 import { qualificationSource } from "./qualification-source";
 
 const log = pino({
@@ -112,10 +130,246 @@ export type TaskQualificationAuthor =
   | {
       kind: "project_token";
       identity: string;
+      publicCredential?: PublicCredential;
       tokenId: string;
       userId: string | null;
     }
   | { kind: "agent_run"; runId: string; tokenId: string };
+export function summarizeQualificationRouting(
+  routing: TaskQualificationRouting | null | undefined,
+): TaskQualificationRoutingProposalSummary {
+  if (!routing) {
+    return {
+      targetKind: "none",
+      flowId: null,
+      attachmentId: null,
+      expectedLinkRevision: null,
+      runnerId: null,
+      baseBranch: null,
+      enqueue: false,
+      routeDigest: null,
+    };
+  }
+
+  const targetKind =
+    routing.targetKind ??
+    (routing.attachmentId ? "agent" : routing.flowId ? "flow" : "none");
+
+  return {
+    targetKind,
+    flowId: routing.flowId ?? null,
+    attachmentId: routing.attachmentId ?? null,
+    expectedLinkRevision: routing.expectedLinkRevision ?? null,
+    runnerId: routing.runnerId ?? null,
+    baseBranch: routing.baseBranch ?? null,
+    enqueue: Boolean(routing.enqueue),
+    routeDigest: routing.routeDigest ?? null,
+  };
+}
+
+function qualificationRouteDigest(payload: Record<string, unknown>): string {
+  return createHash("sha256")
+    .update(canonicalCommandJson(payload))
+    .digest("hex");
+}
+
+// Older v2 candidates stored omitted runners as null. Use only their frozen
+// expectation on the same Flow, leaving the original proposal and digest intact.
+function qualifiedFlowRunner(
+  route: Pick<
+    TaskQualificationRouting,
+    "schemaVersion" | "flowId" | "runnerId" | "expected"
+  >,
+): string | null {
+  if (
+    route.schemaVersion === 2 &&
+    route.flowId !== null &&
+    route.flowId === route.expected?.flowId
+  ) {
+    return route.runnerId ?? route.expected.runnerId;
+  }
+
+  return route.runnerId;
+}
+
+async function resolveSubmittedQualificationRouting(
+  tx: Db,
+  input: Readonly<{
+    projectId: string;
+    task: typeof tasks.$inferSelect;
+    request: TaskQualificationWrite;
+    /** Bound triage round frozen on the originating qualifier run (F15); null for non-run/unconsented callers. */
+    boundTriageRound: string | null;
+  }>,
+): Promise<TaskQualificationRouting> {
+  const { projectId, task, request, boundTriageRound } = input;
+  const currentTargetRevision = Number(task.targetRevision ?? 0);
+
+  if (
+    request.expectedTargetRevision !== undefined &&
+    request.expectedTargetRevision !== currentTargetRevision
+  ) {
+    throw new MaisterError(
+      "CONFLICT",
+      "Task execution target changed; reload and reassess",
+      {
+        details: {
+          reason: "qualification_routing_changed",
+          targetRevision: currentTargetRevision,
+        },
+      },
+    );
+  }
+
+  const expected: TaskQualificationRoutingExpected = {
+    flowId: task.flowId ?? null,
+    assignedAgentLinkId: task.assignedAgentLinkId ?? null,
+    targetRevision: currentTargetRevision,
+    runnerId: task.runnerId ?? null,
+    baseBranch: task.baseBranch ?? null,
+    triageRound: boundTriageRound,
+  };
+
+  if (request.routing !== undefined) {
+    const resolved = await validateVerdictRefs(
+      projectId,
+      {
+        baseBranch: request.baseBranch ?? task.baseBranch,
+        flowId:
+          request.routing.targetKind === "flow" ? request.routing.flowId : undefined,
+      },
+      tx,
+    );
+    const resolvedBaseBranch = resolved.baseBranch ?? null;
+
+    if (request.routing.targetKind === "none") {
+      const routeDigest = qualificationRouteDigest({
+        schemaVersion: 2,
+        targetKind: "none",
+        baseBranch: resolvedBaseBranch,
+      });
+
+      return {
+        schemaVersion: 2,
+        targetKind: "none",
+        flowId: null,
+        attachmentId: null,
+        expectedLinkRevision: null,
+        runnerId: null,
+        baseBranch: resolvedBaseBranch,
+        enqueue: false,
+        routeDigest,
+        expected,
+      };
+    }
+
+    if (request.routing.targetKind === "agent") {
+      const evaluated = await evaluateAttachmentTaskEligibility(tx, {
+        projectId,
+        linkId: request.routing.attachmentId,
+        requireOptIn: true,
+        lockLinkShare: true,
+      });
+
+      if (!evaluated.eligible) {
+        throw new MaisterError(
+          "PRECONDITION",
+          "Proposed project agent attachment is not eligible for task assignment",
+          {
+            details: {
+              reason: "target_ineligible",
+              blockers: evaluated.blockers,
+            },
+          },
+        );
+      }
+
+      if (evaluated.linkRevision !== request.routing.expectedLinkRevision) {
+        throw new MaisterError(
+          "CONFLICT",
+          "Proposed project agent attachment changed; reload task targets and reassess",
+          {
+            details: {
+              reason: "assignment_link_stale",
+              expectedLinkRevision: request.routing.expectedLinkRevision,
+              actualLinkRevision: evaluated.linkRevision,
+            },
+          },
+        );
+      }
+
+      const enqueue = request.routing.enqueue ?? false;
+      const routeDigest = qualificationRouteDigest({
+        schemaVersion: 2,
+        targetKind: "agent",
+        attachmentId: evaluated.linkId,
+        expectedLinkRevision: evaluated.linkRevision,
+        baseBranch: resolvedBaseBranch,
+        enqueue,
+      });
+
+      return {
+        schemaVersion: 2,
+        targetKind: "agent",
+        flowId: null,
+        attachmentId: evaluated.linkId,
+        expectedLinkRevision: evaluated.linkRevision,
+        runnerId: null,
+        baseBranch: resolvedBaseBranch,
+        enqueue,
+        routeDigest,
+        expected,
+      };
+    }
+
+    // Compare resolved IDs so a Flow ref preserves the same task runner as its UUID.
+    const flowId = resolved.flowId ?? null;
+    const runnerId = qualifiedFlowRunner({
+      schemaVersion: 2,
+      flowId,
+      runnerId: request.routing.runnerId ?? null,
+      expected,
+    });
+
+    if (runnerId !== null) await validateVerdictRefs(projectId, { runnerId }, tx);
+    const route = {
+      schemaVersion: 2,
+      targetKind: "flow",
+      flowId,
+      runnerId,
+      baseBranch: resolvedBaseBranch,
+      enqueue: request.routing.enqueue ?? false,
+    } as const;
+
+    return {
+      ...route,
+      attachmentId: null,
+      expectedLinkRevision: null,
+      routeDigest: qualificationRouteDigest(route),
+      expected,
+    };
+  }
+
+  // Legacy routing fields (Flow-only)
+  const verdict = await validateVerdictRefs(
+    projectId,
+    {
+      flowId: request.flowId ?? task.flowId,
+      runnerId: request.runnerId ?? task.runnerId,
+      baseBranch: request.baseBranch ?? task.baseBranch,
+    },
+    tx,
+  );
+
+  return {
+    flowId: verdict.flowId ?? null,
+    runnerId: verdict.runnerId ?? null,
+    baseBranch: verdict.baseBranch ?? null,
+    enqueue: request.enqueue ?? false,
+    expected,
+  };
+}
+
 export type TaskQualificationReceipt = {
   qualificationId: string;
   inputRevision: number;
@@ -140,13 +394,19 @@ export type PreparedTaskQualification = {
   apply: (tx: Db) => Promise<TaskQualificationReceipt>;
 };
 
-/** Called after locking the source run and task; never reads an external authority. */
+/** Hold the author's authority through the write, including a receipt replay. */
 async function assertQualificationCredential(
   tx: Db,
   projectId: string,
   author: TaskQualificationAuthor,
   sourceAgentId: string | null | undefined,
+  targetKind: TaskQualificationRouting["targetKind"],
 ): Promise<void> {
+  if (author.kind === "project_token" && targetKind !== undefined) {
+    await lockPublicTaskRoutingAuthority(tx, projectId, author);
+
+    return;
+  }
   const userId =
     author.kind === "user"
       ? author.userId
@@ -155,13 +415,7 @@ async function assertQualificationCredential(
         : null;
 
   if (userId) {
-    const roles = projectRolesForActions(["editTask"]);
-    const allowed =
-      await tx.execute(sql`SELECT u.id FROM users u JOIN projects p ON p.id=${projectId}
-      WHERE u.id=${userId} AND u.account_status='active' AND NOT u.must_change_password AND p.archived_at IS NULL
-      AND (u.role='admin' OR EXISTS(SELECT 1 FROM project_members membership WHERE membership.user_id=u.id AND membership.project_id=p.id AND membership.role IN ${roles})) FOR SHARE OF u,p`);
-
-    if (!allowed.rows.length)
+    if (!(await lockProjectWriteGrant(tx, projectId, userId, ["editTask"])))
       throw new MaisterError(
         "UNAUTHORIZED",
         "The qualification author no longer has task editing authority",
@@ -180,9 +434,15 @@ async function assertQualificationCredential(
       token.revoked_at ||
       (token.expires_at && token.expires_at.getTime() <= Date.now()) ||
       token.project_id !== projectId ||
-      !tokenHasScope(token.scopes, "tasks:triage") ||
+      !(targetKind === undefined ? tokenHasScope : tokenHasExactScope)(
+        token.scopes,
+        "tasks:triage",
+      ) ||
       (author.kind === "agent_run" &&
         (token.token_kind !== "agent" ||
+          ((token.origin_kind !== null || token.bound_run_id !== null) &&
+            (token.origin_kind !== "agent_run" ||
+              token.bound_run_id !== author.runId)) ||
           token.name !== `agent-run:${author.runId}` ||
           token.agent_id !== sourceAgentId))
     )
@@ -194,6 +454,51 @@ async function assertQualificationCredential(
   }
 }
 
+async function assertQualifierInputRevision(
+  db: Db,
+  runId: string,
+  frozen: TaskQualificationLaunchSnapshot,
+  current: TaskQualificationInput,
+  expectedInputRevision: number,
+): Promise<void> {
+  if (
+    frozen.inputRevision === undefined ||
+    (frozen.inputRevision === current.inputRevision &&
+      current.inputRevision === expectedInputRevision)
+  )
+    return;
+  if (
+    frozen.inputDigest &&
+    frozen.inputRevision < current.inputRevision &&
+    current.inputRevision === expectedInputRevision
+  ) {
+    const advances = await loadQualifierAnswerAdvances(db, [runId]);
+    if (
+      await matchesQualifierAfterAnswers(
+        db,
+        current,
+        {
+          inputRevision: frozen.inputRevision,
+          inputDigest: frozen.inputDigest,
+        },
+        advances.get(`${runId}:${current.taskId}`),
+      )
+    )
+      return;
+  }
+  throw new MaisterError(
+    "CONFLICT",
+    "Qualifier snapshot input revision no longer matches the task",
+    {
+      details: {
+        reason: "qualification_stale",
+        inputRevision: current.inputRevision,
+        frozenInputRevision: frozen.inputRevision,
+      },
+    },
+  );
+}
+
 /** Git resolution precedes the transaction. Authority and both freshness tokens are rechecked in apply. */
 export async function prepareTaskQualification(
   db: Db,
@@ -202,6 +507,7 @@ export async function prepareTaskQualification(
     taskId: string;
     author: TaskQualificationAuthor;
     request: TaskQualificationWrite;
+    queueEdit?: Readonly<{ fields: QueueWriteFields; actor: SocialActor }>;
     humanAuthoring?: Readonly<{
       requestDigest: string;
       evidenceSha: string | null;
@@ -217,6 +523,12 @@ export async function prepareTaskQualification(
     });
   const request = parsed.data;
 
+  const queueEdit = input.queueEdit;
+
+  if (queueEdit && author.kind === "user")
+    throw new MaisterError("CONFIG", "Only external triage can include a queue edit", {
+      details: { reason: "qualification_author_scope" },
+    });
   if (
     input.humanAuthoring &&
     (author.kind !== "user" ||
@@ -231,6 +543,8 @@ export async function prepareTaskQualification(
       .update(
         canonicalCommandJson({
           request,
+          // Keep historical no-edit digests stable. A clear is a distinct edit.
+          ...(queueEdit ? { queueFields: queueEdit.fields } : {}),
           author:
             author.kind === "agent_run"
               ? { kind: author.kind, runId: author.runId }
@@ -284,6 +598,11 @@ export async function prepareTaskQualification(
     (!sourceRun ||
       sourceRun.projectId !== input.projectId ||
       sourceRun.taskId !== input.taskId ||
+      sourceRun.runKind !== "agent" ||
+      sourceRun.agentKind !== "operational" ||
+      sourceRun.resultContract?.kind !== "agent_operational" ||
+      sourceRun.resultContract.definition.taskQualification?.role !==
+        "qualifier" ||
       frozen?.role !== "qualifier" ||
       (!existing && frozen.target !== before.target) ||
       !frozen.sha)
@@ -292,6 +611,14 @@ export async function prepareTaskQualification(
       "PRECONDITION",
       "A task assessment requires its bound qualifier evidence run",
       { details: { reason: "qualification_author_scope" } },
+    );
+  if (!existing && author.kind === "agent_run" && frozen)
+    await assertQualifierInputRevision(
+      db,
+      author.runId,
+      frozen,
+      before,
+      request.expectedInputRevision,
     );
   const [project] = await db
     .select({ repoPath: projects.repoPath })
@@ -334,6 +661,15 @@ export async function prepareTaskQualification(
 
   return {
     apply: async (tx) => {
+      // Canonical lock order: lock `projects FOR SHARE` before `runs`/`tasks`/
+      // `agent_project_links` when an agent routing proposal will share-lock the link.
+      if (request.routing?.targetKind === "agent") {
+        await tx
+          .select({ id: projects.id })
+          .from(projects)
+          .where(eq(projects.id, input.projectId))
+          .for("share");
+      }
       const source =
         author.kind === "agent_run"
           ? (
@@ -352,6 +688,14 @@ export async function prepareTaskQualification(
           "Qualifier source identity is unavailable",
           { details: { reason: "qualification_author_identity_missing" } },
         );
+      // Lock project authority before the task, in the same order as opt-out.
+      await assertQualificationCredential(
+        tx,
+        input.projectId,
+        author,
+        sourceAgentId,
+        request.routing?.targetKind,
+      );
       const [task] = await tx
         .select()
         .from(tasks)
@@ -366,7 +710,13 @@ export async function prepareTaskQualification(
         author.kind === "agent_run" &&
         (!source ||
           source.status !== "Running" ||
+          source.runKind !== "agent" ||
+          source.agentKind !== "operational" ||
+          source.resultContract?.kind !== "agent_operational" ||
+          source.resultContract.definition.taskQualification?.role !==
+            "qualifier" ||
           source.taskQualificationSnapshot?.role !== "qualifier" ||
+          source.taskQualificationSnapshot.taskId !== task.id ||
           source.taskId !== task.id ||
           source.projectId !== input.projectId)
       )
@@ -375,12 +725,6 @@ export async function prepareTaskQualification(
           "The qualifier run no longer owns an active assessment",
           { details: { reason: "qualification_author_inactive" } },
         );
-      await assertQualificationCredential(
-        tx,
-        input.projectId,
-        author,
-        sourceAgentId,
-      );
       const [replay] = await tx
         .select()
         .from(taskQualifications)
@@ -401,8 +745,17 @@ export async function prepareTaskQualification(
             { details: { reason: "qualification_request_conflict" } },
           );
 
+        log.debug(
+          { taskId: task.id, qualificationId: replay.id, queueEdit: !!queueEdit },
+          "task-qualification-replayed",
+        );
         return taskQualificationReceipt(replay);
       }
+      // Terminal status prevents new writes, including those with a new request key.
+      if (task.status === "Done" || task.status === "Abandoned")
+        throw new MaisterError("PRECONDITION", "Terminal tasks cannot be qualified", {
+          details: { reason: "task_terminal" },
+        });
       await proof?.verify?.(tx);
       const current = await loadTaskQualificationInput(
         tx,
@@ -464,26 +817,23 @@ export async function prepareTaskQualification(
           .set({ qualificationMode: "required", qualificationChildProof: null })
           .where(eq(tasks.id, task.id));
       }
-      const verdict = await validateVerdictRefs(
-        input.projectId,
-        {
-          flowId: request.flowId ?? task.flowId,
-          runnerId: request.runnerId ?? task.runnerId,
-          baseBranch: request.baseBranch ?? task.baseBranch,
-        },
-        tx,
-      );
-      const routing: TaskQualificationRouting = {
-        flowId: verdict.flowId ?? null,
-        runnerId: verdict.runnerId ?? null,
-        baseBranch: verdict.baseBranch ?? null,
-        enqueue: request.enqueue ?? false,
-        expected: {
-          flowId: task.flowId,
-          runnerId: task.runnerId,
-          baseBranch: task.baseBranch,
-        },
-      };
+      if (author.kind === "agent_run" && source?.taskQualificationSnapshot)
+        await assertQualifierInputRevision(
+          tx,
+          author.runId,
+          source.taskQualificationSnapshot,
+          current,
+          request.expectedInputRevision,
+        );
+      const routing = await resolveSubmittedQualificationRouting(tx, {
+        projectId: input.projectId,
+        task,
+        request,
+        boundTriageRound:
+          author.kind === "agent_run"
+            ? (source?.taskQualificationSnapshot?.triageRound ?? null)
+            : null,
+      });
       const [allocation] = await tx
         .update(tasks)
         .set({
@@ -518,9 +868,21 @@ export async function prepareTaskQualification(
         })
         .returning();
 
-      let routingApplication: QualificationRoutingApplication | null = null;
+      let routingApplication: TaskQualificationRoutingApplication | null = null;
 
       if (agent) {
+        log.info(
+          {
+            taskId: task.id,
+            runId: author.runId,
+            qualificationId: assessment.id,
+            revision: assessment.revision,
+            inputRevision: current.inputRevision,
+            targetKind: summarizeQualificationRouting(routing).targetKind,
+            routeDigest: routing.routeDigest ?? null,
+          },
+          "task-qualification-candidate-staged",
+        );
         await emitDomainEvent({
           db: tx,
           kind: "task.qualification_changed",
@@ -535,7 +897,9 @@ export async function prepareTaskQualification(
           },
         });
       } else {
-        routingApplication = await acceptTaskQualification(tx, assessment);
+        routingApplication = await acceptTaskQualification(tx, assessment, {
+          actor: actorForUserId(author.userId),
+        });
       }
       await recordTaskActivity(tx, {
         projectId: input.projectId,
@@ -552,10 +916,19 @@ export async function prepareTaskQualification(
           ...(routingApplication ? { routingApplication } : {}),
         },
       });
+      // The locked replay check above covers both the assessment and its queue activity.
+      if (queueEdit)
+        await setTaskQueueFields(tx, {
+          projectId: input.projectId,
+          taskId: task.id,
+          actor: queueEdit.actor,
+          queueFields: queueEdit.fields,
+        });
       log.info(
         {
           taskId: task.id,
           qualificationId: assessment.id,
+          queueEdit: !!queueEdit,
           revision: assessment.revision,
           inputRevision: current.inputRevision,
           state: assessment.publicationState,
@@ -569,23 +942,23 @@ export async function prepareTaskQualification(
   };
 }
 
-type QualificationRoutingApplication = Readonly<{
-  outcome:
-    "applied" | "not_applied_active_launch" | "not_applied_independent_hold";
-  intentId: string | null;
-  proposal: Readonly<{
-    flowId: string | null;
-    runnerId: string | null;
-    enqueue: boolean;
-  }>;
-}>;
-
 async function acceptTaskQualification(
   tx: Db,
   assessment: typeof taskQualifications.$inferSelect,
-): Promise<QualificationRoutingApplication> {
+  options: Readonly<{
+    actor:
+      | { type: "user"; id: string }
+      | { type: "agent"; id: string }
+      | { type: "system"; id: null };
+  }>,
+): Promise<TaskQualificationRoutingApplication> {
   const routing = assessment.routing;
+  const proposal = summarizeQualificationRouting(routing);
   const ready = assessment.value.decision === "ready";
+  const reservationLocked = await tryLockTaskLaunchReservation(
+    tx,
+    assessment.taskId,
+  );
   const [current] = await tx
     .select()
     .from(tasks)
@@ -593,7 +966,7 @@ async function acceptTaskQualification(
   const retainFlag =
     current?.triageStatus === "flagged" &&
     current.triageFlagOrigin !== "qualification";
-  const [activeLaunch] = await tx
+  const [activeIntent] = await tx
     .select({ id: taskLaunchIntents.id })
     .from(taskLaunchIntents)
     .where(
@@ -603,14 +976,214 @@ async function acceptTaskQualification(
       ),
     )
     .limit(1);
-  const preserveSelection = Boolean(activeLaunch);
-  const enqueue =
-    ready &&
+  const [pendingSourceRequest] = activeIntent
+    ? [undefined]
+    : await tx
+        .select({ id: taskLaunchRequests.id })
+        .from(taskLaunchRequests)
+        .where(
+          and(
+            eq(taskLaunchRequests.taskId, assessment.taskId),
+            eq(taskLaunchRequests.policyVersion, 2),
+            eq(taskLaunchRequests.reservationLane, "ordinary"),
+            inArray(taskLaunchRequests.state, ["pending_source", "held"]),
+          ),
+        )
+        .limit(1);
+  const [livePrimaryRun] =
+    activeIntent || pendingSourceRequest
+      ? [undefined]
+      : await tx
+          .select({ id: runs.id })
+          .from(runs)
+          .where(
+            and(
+              eq(runs.taskId, assessment.taskId),
+              eq(runs.projectId, assessment.projectId),
+              inArray(runs.status, [
+                "Pending",
+                "Running",
+                "Review",
+                "NeedsInput",
+                "NeedsInputIdle",
+                "HumanWorking",
+                "WaitingOnChildren",
+                "Waiting",
+              ]),
+              sql`(${runs.executionRole} = 'primary' OR (${runs.executionRole} IS NULL AND ${runs.runKind} = 'flow'))`,
+            ),
+          )
+          .limit(1);
+  const hasActiveLaunch = Boolean(
+    activeIntent || pendingSourceRequest || livePrimaryRun,
+  );
+
+  const proposesAgent =
+    proposal.targetKind === "agent" && proposal.attachmentId !== null;
+  const proposesFlow =
+    proposal.targetKind === "flow" && proposal.flowId !== null;
+  const proposesTarget = proposesAgent || proposesFlow;
+  const sameTarget =
+    (proposesAgent &&
+      current.assignedAgentLinkId === proposal.attachmentId &&
+      current.flowId === null) ||
+    (proposesFlow &&
+      current.flowId === proposal.flowId &&
+      current.assignedAgentLinkId === null);
+  const changesTarget = proposesTarget && !sameTarget;
+  const targetProtected =
+    changesTarget &&
+    (current.assignedAgentLinkId !== null ||
+      current.targetSource === "explicit" ||
+      current.flowId !== null);
+
+  let consumedConsent = false;
+  let consumedConsentActorUserId: string | null = null;
+  let consumedConsentTriageRound: string | null = null;
+
+  if (
+    targetProtected &&
+    reservationLocked &&
+    !hasActiveLaunch &&
     !retainFlag &&
-    !preserveSelection &&
-    routing.enqueue &&
-    routing.flowId !== null;
+    ready &&
+    assessment.authorKind === "agent_run" &&
+    assessment.authorRunId !== null &&
+    current.reassignmentConsent !== null
+  ) {
+    const consent = current.reassignmentConsent;
+    const expectedRound = routing.expected?.triageRound ?? null;
+    const [qualifierRun] = await tx
+      .select({ taskQualificationSnapshot: runs.taskQualificationSnapshot })
+      .from(runs)
+      .where(
+        and(
+          eq(runs.id, assessment.authorRunId),
+          eq(runs.projectId, assessment.projectId),
+          eq(runs.taskId, assessment.taskId),
+        ),
+      )
+      .limit(1);
+    const frozenSnapshot = qualifierRun?.taskQualificationSnapshot;
+    const frozenRoundMatches =
+      frozenSnapshot?.role === "qualifier" &&
+      frozenSnapshot.triageRound === consent.triageRound;
+    let frozenInputMatches =
+      consent.continuedByRunId === undefined &&
+      (frozenSnapshot?.inputRevision === undefined ||
+        frozenSnapshot.inputRevision === consent.inputRevision);
+
+    // Reconstruct the original grant only from this qualifier's own answers.
+    if (
+      consent.continuedByRunId === assessment.authorRunId &&
+      consent.sourceInputRevision != null &&
+      frozenSnapshot?.inputDigest &&
+      frozenSnapshot.inputRevision === consent.sourceInputRevision + 1
+    ) {
+      const [qualificationInput, advances] = await Promise.all([
+        loadTaskQualificationInput(tx, assessment.projectId, assessment.taskId),
+        loadQualifierAnswerAdvances(tx, [assessment.authorRunId]),
+      ]);
+
+      frozenInputMatches = await matchesQualifierAfterAnswers(
+        tx,
+        qualificationInput,
+        { inputRevision: frozenSnapshot.inputRevision, inputDigest: frozenSnapshot.inputDigest },
+        advances.get(`${assessment.authorRunId}:${assessment.taskId}`),
+      );
+    }
+
+    if (
+      consent.version === 1 &&
+      consent.targetRevision === Number(current.targetRevision ?? 0) &&
+      consent.inputRevision === assessment.inputRevision &&
+      current.qualificationInputRevision === assessment.inputRevision &&
+      expectedRound !== null &&
+      expectedRound === consent.triageRound &&
+      frozenRoundMatches &&
+      frozenInputMatches &&
+      (await lockProjectWriteGrant(
+        tx,
+        assessment.projectId,
+        consent.actorUserId,
+        ["editTask"],
+      ))
+    ) {
+      consumedConsent = true;
+      consumedConsentActorUserId = consent.actorUserId;
+      consumedConsentTriageRound = consent.triageRound;
+    }
+  }
+
+  const outcome: TaskQualificationRoutingApplication["outcome"] =
+    !reservationLocked
+      ? "not_applied_lock_contended"
+      : hasActiveLaunch
+        ? "not_applied_active_launch"
+        : retainFlag
+          ? "not_applied_independent_hold"
+          : !ready || !proposesTarget
+            ? "not_applied_no_route"
+            : targetProtected && !consumedConsent
+              ? "not_applied_target_protected"
+              : "applied";
+
+  const applyRouting = outcome === "applied";
+  const canArmFromAssessment =
+    reservationLocked && !hasActiveLaunch && !retainFlag && applyRouting;
+  // ADR-255 (P5/DAR-06): Flow auto-enqueue preserves existing behavior;
+  // direct-agent auto-enqueue requires all five joint axes (project opt-in,
+  // enabled automatic link, accepted ready assessment, permitted launch_intent,
+  // and explicit enqueue proposal).
+  let agentAutoDecision: Awaited<
+    ReturnType<typeof evaluateAgentAutomaticLaunchAuthorization>
+  > | null = null;
+
+  if (applyRouting && ready && proposesAgent && proposal.attachmentId !== null) {
+    agentAutoDecision = await evaluateAgentAutomaticLaunchAuthorization(tx, {
+      projectId: assessment.projectId,
+      taskId: assessment.taskId,
+      attachmentId: proposal.attachmentId,
+      launchIntent: current.launchIntent,
+      assessmentAcceptedReady: true,
+      explicitEnqueueOrArm: proposal.enqueue,
+      proposal: {
+        targetKind: proposal.targetKind,
+        attachmentId: proposal.attachmentId,
+        expectedLinkRevision: proposal.expectedLinkRevision,
+        enqueue: proposal.enqueue,
+      },
+      stage: "qualification_arm",
+    });
+  }
+
+  const enqueue =
+    applyRouting &&
+    ready &&
+    ((proposesFlow && proposal.enqueue && proposal.flowId !== null) ||
+      (proposesAgent && Boolean(agentAutoDecision?.authorized)));
+  const intentPermitted =
+    current.launchIntent === null ||
+    current.launchIntent === "triage_then_launch";
+  const willArm = canArmFromAssessment && enqueue && intentPermitted;
   const arm = sql`${enqueue} AND ${taskTriageAutoEnqueuePredicate()}`;
+
+  const nextFlowId = applyRouting
+    ? proposesFlow
+      ? proposal.flowId
+      : null
+    : current.flowId;
+  const nextAssignedAgentLinkId = applyRouting
+    ? proposesAgent
+      ? proposal.attachmentId
+      : null
+    : current.assignedAgentLinkId;
+  const nextRunnerId = applyRouting
+    ? proposesFlow
+      ? qualifiedFlowRunner(routing)
+      : null
+    : current.runnerId;
+  const previousTargetRevision = Number(current.targetRevision ?? 0);
 
   await tx
     .update(tasks)
@@ -623,40 +1196,134 @@ async function acceptTaskQualification(
         : ready
           ? null
           : "qualification",
-      flowId: preserveSelection ? current.flowId : routing.flowId,
-      runnerId: preserveSelection ? current.runnerId : routing.runnerId,
-      launchMode: preserveSelection
-        ? current.launchMode
-        : sql`CASE WHEN ${arm} THEN 'auto' ELSE NULL END`,
-      launchArmedAt: preserveSelection
-        ? current.launchArmedAt
-        : sql`CASE WHEN ${arm} THEN ${new Date()}::timestamptz ELSE NULL END`,
-      queueClaimedAt: preserveSelection ? current.queueClaimedAt : null,
+      flowId: nextFlowId,
+      assignedAgentLinkId: nextAssignedAgentLinkId,
+      runnerId: nextRunnerId,
+      ...(applyRouting && (changesTarget || nextRunnerId !== current.runnerId)
+        ? { revision: sql`${tasks.revision} + 1` }
+        : {}),
+      ...(applyRouting && changesTarget
+        ? {
+            targetRevision: sql`${tasks.targetRevision} + 1`,
+            targetSource: "triage" as const,
+          }
+        : {}),
+      // Publication terminates its own round even if contention prevents
+      // routing. A stale qualifier cannot retire a newer round's consent.
+      ...(current.reassignmentConsent &&
+        routing.expected?.triageRound === current.reassignmentConsent.triageRound
+        ? { reassignmentConsent: null }
+        : {}),
+      // F16: replacing the accepted assessment without applying a matching
+      // enqueue=true route MUST disarm any prior automatic launch authorization.
+      launchMode: willArm
+        ? sql`CASE WHEN ${arm} THEN 'auto' ELSE NULL END`
+        : null,
+      launchArmedAt: willArm
+        ? sql`CASE WHEN ${arm} THEN ${new Date()}::timestamptz ELSE NULL END`
+        : null,
+      queueClaimedAt: null,
     })
     .where(eq(tasks.id, assessment.taskId));
-  if (preserveSelection)
+
+  if (willArm) {
+    log.info(
+      {
+        taskId: assessment.taskId,
+        projectId: assessment.projectId,
+        qualificationId: assessment.id,
+        targetKind: proposal.targetKind,
+        flowId: nextFlowId,
+        attachmentId: nextAssignedAgentLinkId,
+      },
+      "task-automatic-launch-armed",
+    );
+  } else if (current.launchMode === "auto" || proposal.enqueue) {
+    log.info(
+      {
+        taskId: assessment.taskId,
+        projectId: assessment.projectId,
+        qualificationId: assessment.id,
+        targetKind: proposal.targetKind,
+        attachmentId: nextAssignedAgentLinkId,
+        previousLaunchMode: current.launchMode,
+        reason:
+          agentAutoDecision?.reason ??
+          (!intentPermitted ? "launch_automation_not_armed" : outcome),
+      },
+      "task-automatic-launch-disarmed",
+    );
+  }
+
+  if (applyRouting && changesTarget) {
+    await recordTaskTargetActivity(tx, {
+      projectId: assessment.projectId,
+      taskId: assessment.taskId,
+      actor: options.actor,
+      payload: {
+        previousTarget: taskExecutionTargetFromColumns({
+          flowId: current.flowId ?? null,
+          assignedAgentLinkId: current.assignedAgentLinkId ?? null,
+        }),
+        nextTarget: taskExecutionTargetFromColumns({
+          flowId: nextFlowId ?? null,
+          assignedAgentLinkId: nextAssignedAgentLinkId ?? null,
+        }),
+        previousTargetRevision,
+        nextTargetRevision: previousTargetRevision + 1,
+        targetSource: "triage",
+        qualificationId: assessment.id,
+        consumedConsent,
+        ...(consumedConsentActorUserId
+          ? { consumedConsentActorUserId }
+          : {}),
+        ...(consumedConsentTriageRound
+          ? { triageRound: consumedConsentTriageRound }
+          : {}),
+      },
+    });
     log.info(
       {
         taskId: assessment.taskId,
         qualificationId: assessment.id,
-        intentId: activeLaunch.id,
-        outcome: "not_applied_active_launch",
+        targetKind: proposal.targetKind,
+        flowId: nextFlowId,
+        attachmentId: nextAssignedAgentLinkId,
+        previousTargetRevision,
+        nextTargetRevision: previousTargetRevision + 1,
+        consumedConsent,
       },
-      "qualification routing retained as proposal",
+      "qualification-routing-applied",
     );
+  } else if (applyRouting) {
+    log.info(
+      {
+        taskId: assessment.taskId,
+        qualificationId: assessment.id,
+        targetKind: proposal.targetKind,
+        targetRevision: previousTargetRevision,
+        runnerChanged: nextRunnerId !== current.runnerId,
+      },
+      "[FIX:assignment] Applied qualification to existing execution target",
+    );
+  } else {
+    log.info(
+      {
+        taskId: assessment.taskId,
+        qualificationId: assessment.id,
+        intentId: activeIntent?.id ?? null,
+        outcome,
+        targetKind: proposal.targetKind,
+      },
+      "qualification-routing-retained-as-suggestion",
+    );
+  }
 
   return {
-    outcome: preserveSelection
-      ? "not_applied_active_launch"
-      : retainFlag
-        ? "not_applied_independent_hold"
-        : "applied",
-    intentId: activeLaunch?.id ?? null,
-    proposal: {
-      flowId: routing.flowId,
-      runnerId: routing.runnerId,
-      enqueue: routing.enqueue,
-    },
+    outcome,
+    intentId: activeIntent?.id ?? null,
+    consumedConsent,
+    proposal,
   };
 }
 
@@ -773,6 +1440,13 @@ export async function prepareQualificationPublication(
   return async (tx, successful, references) => {
     if (frozen?.role !== "qualifier")
       return { reason: null, publish: async () => {} };
+    // Serialize agent publication with project opt-out. Settings updates lock
+    // the project before scanning tasks, including those newly armed here.
+    await tx
+      .select({ id: projects.id })
+      .from(projects)
+      .where(eq(projects.id, projectId))
+      .for("share");
     const [task] = await tx
       .select()
       .from(tasks)
@@ -812,6 +1486,8 @@ export async function prepareQualificationPublication(
         ? "qualification_task_missing"
         : null;
 
+    if (task?.status === "Done" || task?.status === "Abandoned")
+      reason = "qualification_stale";
     if (!reason && candidate && current) {
       if (
         candidate.taskId !== current.taskId ||
@@ -844,12 +1520,17 @@ export async function prepareQualificationPublication(
       )
         reason = "qualification_reference_missing";
       else if (
-        canonicalCommandJson(candidate.routing.expected) !==
-        canonicalCommandJson({
-          flowId: task!.flowId,
-          runnerId: task!.runnerId,
-          baseBranch: task!.baseBranch,
-        })
+        candidate.routing.expected &&
+        (candidate.routing.expected.flowId !== (task!.flowId ?? null) ||
+          candidate.routing.expected.runnerId !== (task!.runnerId ?? null) ||
+          candidate.routing.expected.baseBranch !==
+            (task!.baseBranch ?? null) ||
+          (candidate.routing.expected.assignedAgentLinkId !== undefined &&
+            candidate.routing.expected.assignedAgentLinkId !==
+              (task!.assignedAgentLinkId ?? null)) ||
+          (candidate.routing.expected.targetRevision !== undefined &&
+            candidate.routing.expected.targetRevision !==
+              Number(task!.targetRevision ?? 0)))
       )
         reason = "qualification_routing_changed";
       else {
@@ -863,8 +1544,38 @@ export async function prepareQualificationPublication(
               tokenId: candidate.authorTokenId!,
             },
             run.sourceAgentId ?? run.agentId,
+            candidate.routing.targetKind,
           );
-          await validateVerdictRefs(projectId, candidate.routing, tx);
+          const proposal = summarizeQualificationRouting(candidate.routing);
+
+          if (proposal.targetKind === "agent") {
+            const evaluated = await evaluateAttachmentTaskEligibility(tx, {
+              projectId,
+              linkId: proposal.attachmentId!,
+              requireOptIn: true,
+              lockLinkShare: true,
+            });
+
+            if (
+              !evaluated.eligible ||
+              evaluated.linkRevision !== proposal.expectedLinkRevision
+            ) {
+              throw new MaisterError(
+                "PRECONDITION",
+                "Proposed agent attachment is no longer eligible or changed revision",
+                { details: { reason: "qualification_routing_unavailable" } },
+              );
+            }
+          } else if (proposal.targetKind === "flow") {
+            await validateVerdictRefs(
+              projectId,
+              {
+                ...candidate.routing,
+                runnerId: qualifiedFlowRunner(candidate.routing),
+              },
+              tx,
+            );
+          }
         } catch (error) {
           if (!(error instanceof MaisterError)) throw error;
           if (
@@ -941,15 +1652,32 @@ export async function prepareQualificationPublication(
           .update(taskQualifications)
           .set({ publicationState: "accepted", publishedAt: new Date() })
           .where(eq(taskQualifications.id, candidate.id));
-        const routingApplication = await acceptTaskQualification(tx, candidate);
+        log.info(
+          {
+            runId: run.id,
+            taskId: candidate.taskId,
+            qualificationId: candidate.id,
+            revision: candidate.revision,
+          },
+          "qualification-terminal-accepted",
+        );
+        const actor =
+          run.sourceAgentId || run.agentId
+            ? ({
+                type: "agent",
+                id: (run.sourceAgentId ?? run.agentId)!,
+              } as const)
+            : ({ type: "system", id: null } as const);
+        const routingApplication = await acceptTaskQualification(
+          tx,
+          candidate,
+          { actor },
+        );
 
         await recordTaskActivity(tx, {
           projectId,
           taskId: candidate.taskId,
-          actor:
-            run.sourceAgentId || run.agentId
-              ? { type: "agent", id: (run.sourceAgentId ?? run.agentId)! }
-              : { type: "system", id: null },
+          actor,
           eventKind: "triage_set",
           payload: {
             qualificationId: candidate.id,

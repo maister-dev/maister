@@ -1,5 +1,6 @@
 import type { RecoveryClaim } from "../../../../runtime/workspace-recovery";
 import type { LaneClass } from "@/lib/auto-promotion/config";
+import type { WorkspaceBranchDeliveryRecord } from "@/lib/workbench-git/branch-continuation";
 import type {
   WaitJson,
   WaitConditionSnapshot,
@@ -196,10 +197,9 @@ export const workspaces = pgTable(
     }),
     // Pin the destination before pushing so a reclaimed attempt can find it
     // even when the remote update landed without a local upstream.
-    branchDelivery: jsonb("branch_delivery").$type<{
-      target: { remote: string; remoteBranch: string } | null;
-      error: string | null;
-    }>(),
+    // ADR-257 (P9): also holds optional versioned cross-run continuation witness
+    // and promotion continuation receipt without adding new DB columns.
+    branchDelivery: jsonb("branch_delivery").$type<WorkspaceBranchDeliveryRecord>(),
   },
   (t) => ({
     retainedFenceRange: check(

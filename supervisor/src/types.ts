@@ -22,6 +22,11 @@ import { packageSkillAlias } from "../../runtime/package-names";
 import { ADDRESSED_PACKAGE_SKILL_SLUG } from "../../runtime/package-skill-tree";
 import { WORKSPACE_INPUT_MAX_FILES } from "../../runtime/workspace-input-policy";
 import { MAX_ATTESTED_RUNNER_PROFILES } from "../../runtime/runner-smoke-profile";
+import { ConversationSmokeV1Schema } from "../../runtime/conversation-smoke";
+import {
+  ConversationSessionSchema,
+  type ConversationSession,
+} from "../../runtime/conversation-session";
 
 import { AttestedRunnerProfileSchema } from "./adapter-smoke-cache";
 import { NEW_WORK_REFUSALS, type OutboxLimit } from "./host-runtime-errors";
@@ -391,8 +396,8 @@ export const EnvRefsResponseSchema = z
   .strict();
 
 // ADR-130: derived capability-enforcement set for the capability_guard seam
-// interceptor. Present iff the resolved node/agent declares strict tools/mcps on an
-// enforceable adapter. Seeded onto SessionRecord like hooksConfig; read at the
+// interceptor. Flow restrictions, agent allowlists and native subagent prohibition
+// can each arm the guard. Seeded onto SessionRecord like hooksConfig and read at the
 // requestPermission seam. An empty `tools.allow` is a deliberate deny-all
 // profile for tool-less summary turns. `escalationThreshold` (N) is
 // web-resolved and delivered here so the supervisor stays config-free.
@@ -407,6 +412,7 @@ export const SessionEnforcementProfileSchema = z
       .object({ allowServers: z.array(z.string().min(1)) })
       .strict()
       .optional(),
+    forbidNativeSubagents: z.boolean().optional(),
     enforcedClasses: z.array(z.enum(["tools", "mcps"])).min(1),
     escalationThreshold: z.number().int().min(1),
   })
@@ -505,6 +511,7 @@ const workspaceRelativePath = z
 
 export const StartSessionRequestSchema = z
   .object({
+    purpose: z.literal("project_agent_conversation").optional(),
     // The host derives cwd, the confinement roots, the run dir, and the
     // context mounts from the handle (server state) — never from the body.
     executionWorkspaceId: ExecutionWorkspaceIdSchema,
@@ -664,6 +671,12 @@ export const StartSessionRequestSchema = z
     enforcementProfile: SessionEnforcementProfileSchema.optional(),
   })
   .strict()
+  .refine(
+    (session) =>
+      session.purpose === undefined ||
+      ConversationSessionSchema.safeParse(session).success,
+    "Conversation sessions require the closed zero-tool launch profile",
+  )
   .refine(
     ({ packageSkillView, addressedPackageSkills }) =>
       packageSkillView === undefined || addressedPackageSkills === undefined,
@@ -860,6 +873,7 @@ export const REASON_TOKENS = [
   "read_only_process_unavailable",
   "isolation_unavailable",
   "workspace_diff_range_invalid",
+  "unsupported_checkout",
   "workspace_diff_too_large",
   "restart_checkpoint_ignored_files",
   "workspace_log_cursor_invalid",
@@ -1487,6 +1501,7 @@ const AdapterSmokeDiagnosticSchema = z
     protocolVersion: z.number().int().positive().nullable(),
     attestedRunnerProfiles: z.array(AttestedRunnerProfileSchema).max(MAX_ATTESTED_RUNNER_PROFILES).readonly().optional(),
     readOnlySession: AdapterSmokeReadOnlySessionSchema,
+    conversationV1: ConversationSmokeV1Schema.optional(),
     // ADR-130: capabilityEnforcement is a simple dimension (no probe version /
     // staleness) — distinct from the richer read-only-session evidence.
     capabilityEnforcement: z
@@ -1497,6 +1512,33 @@ const AdapterSmokeDiagnosticSchema = z
         protocolVersion: z.number().int().positive().nullable(),
       })
       .strict(),
+    // ADR-255 (P6/EDGE-DAD-01): optional native subagent prohibition smoke
+    // evidence bound to host, adapter version, mode, policy digest, and resume.
+    nativeSubagentProhibition: z
+      .object({
+        status: z.enum([
+          "not_required",
+          "pending",
+          "ok",
+          "skipped",
+          "error",
+          "stale",
+        ]),
+        reason: z.string().min(1).nullable(),
+        checkedAt: z.string().datetime().nullable(),
+        probeVersion: z.number().int().positive().nullable(),
+        hostId: z.string().min(1).nullable(),
+        adapterVersion: z.string().min(1).nullable(),
+        mode: z.enum(["native", "isolated"]).nullable(),
+        policyDigest: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/)
+          .nullable(),
+        resumeVerified: z.boolean().nullable(),
+        staleReason: z.enum(["probe_contract", "freshness"]).nullable(),
+      })
+      .strict()
+      .optional(),
     // ADR-182: informational family-level steering evidence from the smoke
     // cache; `supported: null` = no evidence. The per-session advertisement is
     // what the manager acts on.
@@ -1567,6 +1609,7 @@ export type SessionCapabilities = {
 };
 
 export type SessionRecord = {
+  purpose?: ConversationSession["purpose"];
   sessionId: string;
   processGroup?: number;
   processOwnerToken?: string;
@@ -1706,6 +1749,11 @@ export type SessionRecord = {
   // adapter never reported (no toolCall.locations) — the mount guard cannot
   // verify such a call, and L3 (terminal dirty check) is the backstop.
   contextMountFallbackWarned?: boolean;
+  // Private conversation sessions are strictly one-shot: remember the first
+  // admitted prompt commandId so a second distinct prompt cannot reuse the
+  // session, and record end-turn result.usage without emitting raw session.line.
+  conversationPromptCommandId?: string;
+  recordPromptUsage?: (result: unknown) => void;
   // Interrupt (session/cancel): set by POST /sessions/:id/cancel just before the
   // protocol-level cancel notification, so the in-flight prompt's `cancelled`
   // stop reason is classified as a user interrupt (turn ends, session stays

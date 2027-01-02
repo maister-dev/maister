@@ -160,7 +160,7 @@ async function authorizeTaskEvidence(tx: SqlTransaction, actor: Actor) {
     SELECT r.project_id,r.task_id,r.status,r.run_kind,p.knowledge_language,p.brain_enabled,
       p.lesson_suggestion_generation,r.lesson_suggestion_generation AS run_generation
     FROM runs r JOIN projects p ON p.id=r.project_id AND p.archived_at IS NULL
-    WHERE r.id=${actor.runId} FOR SHARE OF r,p
+    WHERE r.id=${actor.runId} AND r.agent_conversation_id IS NULL FOR SHARE OF r,p
   `)
   ).rows;
 
@@ -570,7 +570,7 @@ export async function suggestLessonsFromFinishedTaskRun(
     await db.execute(sql`
     SELECT r.created_by_user_id,r.lesson_suggestion_generation
     FROM runs r JOIN projects p ON p.id=r.project_id
-    WHERE r.id=${runId} AND r.task_id IS NOT NULL AND r.run_kind<>'scratch'
+    WHERE r.id=${runId} AND r.agent_conversation_id IS NULL AND r.task_id IS NOT NULL AND r.run_kind<>'scratch'
       AND p.brain_enabled AND p.archived_at IS NULL
       AND r.lesson_suggestion_generation IS NOT NULL AND r.lesson_suggestion_generation=p.lesson_suggestion_generation
   `)
@@ -800,51 +800,4 @@ export async function submitTaskRunLessons(
   });
 }
 
-export async function readAuthorizedTaskEvidence(
-  db: Db,
-  input: { runId: string; userId: string; evidenceId: string },
-) {
-  try {
-    return await db.transaction(async (tx) => {
-      const [run] = (
-        await tx.execute(
-          sql`SELECT project_id,task_id,run_kind FROM runs WHERE id=${input.runId} FOR SHARE`,
-        )
-      ).rows;
-
-      if (
-        typeof run?.project_id !== "string" ||
-        !run.task_id ||
-        run.run_kind === "scratch"
-      )
-        return null;
-      if (
-        !(await lockProjectRepositoryReadGrant(
-          tx,
-          run.project_id,
-          input.userId,
-        ))
-      )
-        return null;
-      await authorizeWorkspaceRun(
-        tx,
-        { kind: "user", userId: input.userId },
-        { kind: "project", projectId: run.project_id },
-        input.runId,
-      );
-      const [source] = await readExactTaskRunEvidence(tx, input.runId, [
-        input.evidenceId,
-      ]);
-
-      return source ?? null;
-    });
-  } catch (error) {
-    if (
-      isMaisterError(error) &&
-      (error.code === "UNAUTHORIZED" ||
-        error.details?.reason === "knowledge_reference_unavailable")
-    )
-      return null;
-    throw error;
-  }
-}
+export { readAuthorizedTaskDecisions, readAuthorizedTaskEvidence } from "./task-decision-read";

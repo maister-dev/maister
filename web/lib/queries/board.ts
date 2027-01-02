@@ -11,7 +11,7 @@ import type { TaskPriority } from "@/lib/tasks/criticality";
 import type { FlowManifestIncompatibility } from "@/lib/flows/manifest-parser";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
-import { and, count, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { crashActionFor, deriveStage } from "@/lib/board";
@@ -20,7 +20,9 @@ import {
   type PromotedKind,
   type WorkStage,
 } from "@/lib/work/stage";
-import { boardTaskPredicate } from "@/lib/tasks/qualification-predicates";
+import { automaticArmStateSql, boardTaskPredicate } from "@/lib/tasks/qualification-predicates";
+import { acceptedCorrectionSql, primaryAttemptOrder } from "@/lib/tasks/primary-execution";
+import { isRetryBacklogTask } from "@/lib/tasks/execution-target-schema";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import {
@@ -39,16 +41,31 @@ import {
   presenceForRows,
   type WorkbenchLifecycleAction,
 } from "@/lib/queries/portfolio";
-import { latestWorkRunOrder } from "@/lib/queries/latest-work-run-order";
+import {
+  isNonCodeWorkRun,
+  latestWorkRunOrder,
+  primaryRunCountFilter,
+  primaryWorkRunFilter,
+  workRunEvidenceColumns,
+} from "@/lib/queries/latest-work-run-order";
 import { computeReadinessByRun } from "@/lib/queries/readiness-batch";
 import { runnerAgentFromFields } from "@/lib/queries/runner-agent";
 import {
   getOpenRelationBlockers,
   getTaskRelationsByTaskIds,
+  visibleRelationProject,
 } from "@/lib/social/relations";
 import { countOpenBlockingClarificationsByTask } from "@/lib/tasks/clarification-gate";
+import { activeTaskLaunches, automaticAgentRouting } from "@/lib/queries/task-launch-status";
+import { resolveAllowAgentAutoLaunch } from "@/lib/tasks/queue-settings";
+import {
+  classifyTaskLaunchStatus,
+  type TaskLaunchStatusCode,
+} from "@/lib/tasks/task-next-action";
 
 const {
+  agentProjectLinks,
+  agents,
   flowRevisions,
   flows,
   hitlRequests,
@@ -105,6 +122,8 @@ export interface ChildTaskRef {
 
 export interface BacklogCard {
   taskId: string;
+  revision: number;
+  targetOnly: boolean;
   number: number;
   keyRef: string;
   title: string;
@@ -126,12 +145,18 @@ export interface BacklogCard {
   // the task or run lifecycle state.
   awaitingClarification: boolean;
   runCount: number;
-  // ADR-078 D5: open relation blockers — non-empty disables Launch and
-  // renders the reason chip with the blocker KEY-Ns.
+  // ADR-078 D5: private dependencies still gate Launch.
+  relationBlocked: boolean;
   blockedBy: Array<{ key: string; number: number }>;
   clarificationPending: boolean;
   // M34 (ADR-089) launch-verdict fields — pre-fill the card's launch popover.
   flowId: string | null;
+  hasPrimaryReservation?: boolean;
+  assignedAgentLinkId?: string | null;
+  assignedAgentId?: string | null;
+  assignedAgentName?: string | null;
+  targetRevision: number;
+  launchStatus?: TaskLaunchStatusCode | null;
   triageStatus: "triaged" | "flagged" | null;
   triageFlagOrigin?: TriageFlagOrigin | null;
   runnerId: string | null;
@@ -156,7 +181,7 @@ export interface BacklogCard {
 
 export interface BacklogLatestRun {
   id: string;
-  kind: "flow";
+  kind: "flow" | "agent";
   status: RunStatus;
   lifecycleActions: WorkbenchLifecycleAction[];
 }
@@ -174,6 +199,11 @@ export interface FlightCard {
   title: string;
   // null on a flowless simple-intent task.
   flowRef: string | null;
+  hasPrimaryReservation?: boolean;
+  assignedAgentLinkId?: string | null;
+  assignedAgentId?: string | null;
+  assignedAgentName?: string | null;
+  latestRunKind?: "flow" | "agent" | null;
   flowIncompatibility: BoardFlowIncompatibility | null;
   // ADR-121: the task's first-class criticality priority + queue-pause flag.
   taskPriority: TaskPriority;
@@ -374,12 +404,12 @@ export async function getBoardTaskCount(projectId: string): Promise<number> {
   return row.total;
 }
 
-export async function getBoardData(projectId: string): Promise<BoardData> {
-  return (await readBoardWithTaskRelations(projectId)).board;
+export async function getBoardData(projectId: string, viewerId?: string): Promise<BoardData> {
+  return (await readBoardWithTaskRelations(projectId, viewerId)).board;
 }
 
 /** Keep foreign relation IDs on the server until the page authorizes them. */
-export async function readBoardWithTaskRelations(projectId: string): Promise<{
+export async function readBoardWithTaskRelations(projectId: string, viewerId?: string): Promise<{
   board: BoardData;
   relatedProjectIds: string[];
 }> {
@@ -393,6 +423,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     .select({
       taskId: tasks.id,
       number: tasks.number,
+      revision: tasks.revision,
       title: tasks.title,
       prompt: tasks.prompt,
       status: tasks.status,
@@ -404,6 +435,20 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
       enabledRevisionEngineMin: flowRevisions.engineMin,
       enabledRevisionEngineMax: flowRevisions.engineMax,
       flowId: tasks.flowId,
+      assignedAgentLinkId: tasks.assignedAgentLinkId,
+      assignedAgentId: agentProjectLinks.agentId,
+      assignedAgentName: agents.name,
+      linkTaskParticipation: agentProjectLinks.taskParticipation,
+      launchMode: tasks.launchMode,
+      launchArmedAt: tasks.launchArmedAt,
+      automaticArmState: automaticArmStateSql(),
+      qualificationStale: sql<boolean>`(${tasks.currentQualificationId} IS NULL AND EXISTS(
+        SELECT 1 FROM task_qualifications q
+        WHERE q.task_id = ${tasks.id}
+          AND q.publication_state = 'accepted'
+          AND q.input_revision < ${tasks.qualificationInputRevision}
+      ))`,
+      targetRevision: tasks.targetRevision,
       triageStatus: tasks.triageStatus,
       triageFlagOrigin: tasks.triageFlagOrigin,
       priority: tasks.priority,
@@ -418,6 +463,11 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     .from(tasks)
     .leftJoin(flows, eq(flows.id, tasks.flowId))
     .leftJoin(flowRevisions, eq(flowRevisions.id, flows.enabledRevisionId))
+    .leftJoin(
+      agentProjectLinks,
+      eq(agentProjectLinks.id, tasks.assignedAgentLinkId),
+    )
+    .leftJoin(agents, eq(agents.id, agentProjectLinks.agentId))
     .where(and(eq(tasks.projectId, projectId), boardTaskPredicate()))
     .orderBy(desc(tasks.createdAt));
 
@@ -468,10 +518,18 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
       taskKey: projects.taskKey,
       autoPlacement: projects.executionHostAutoPlacement,
       pinnedHostId: projects.defaultExecutionHostId,
+      taskQueueSettings: projects.taskQueueSettings,
     })
     .from(projects)
     .where(eq(projects.id, projectId));
   const projectTaskKey = projectKeyRow?.taskKey ?? "";
+  const allowAgentAutoLaunch = resolveAllowAgentAutoLaunch({
+    taskQueueSettings: projectKeyRow?.taskQueueSettings ?? null,
+  });
+  const [activeIntentByTask, routingByTask] = await Promise.all([
+    activeTaskLaunches(client, taskIds),
+    automaticAgentRouting(client, taskRows),
+  ]);
   const relationCandidates: BoardRelationCandidate[] = taskRows.map((task) => ({
     taskId: task.taskId,
     key: projectTaskKey,
@@ -480,8 +538,31 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     prompt: task.prompt,
     status: task.status,
   }));
-  const openBlockers = await getOpenRelationBlockers(taskIds, client);
+  const visible = visibleRelationProject(projectId, viewerId);
+  const openBlockers = await getOpenRelationBlockers(taskIds, client, visible);
   const relationsByTask = await getTaskRelationsByTaskIds(taskIds, client);
+
+  const relatedProjectIds = new Set<string>();
+
+  for (const relations of relationsByTask.values()) {
+    for (const { other } of relations) {
+      if (other.projectId !== projectId) relatedProjectIds.add(other.projectId);
+    }
+  }
+
+  // The page needs the complete set to refuse incomplete live subscriptions.
+  // Strip foreign content before constructing any client-facing card.
+  if (relatedProjectIds.size > 0) {
+    const allowed = await client
+      .select({ id: projects.id })
+      .from(projects)
+      .where(and(inArray(projects.id, [...relatedProjectIds]), visible));
+    const ids = new Set([projectId, ...allowed.map((row) => row.id)]);
+
+    for (const [taskId, relations] of relationsByTask) {
+      relationsByTask.set(taskId, relations.filter(({ other }) => ids.has(other.projectId)));
+    }
+  }
 
   // M37 Phase 6 (ADR-098): the `parent_of` decomposition children of every task
   // on the board, with each child's latest-run status. Zero-impact on a task
@@ -504,6 +585,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     .innerJoin(projects, eq(projects.id, tasks.projectId))
     .where(
       and(
+        visible,
         eq(taskRelations.kind, "parent_of"),
         inArray(taskRelations.fromTaskId, taskIds),
       ),
@@ -517,13 +599,14 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
       .selectDistinctOn([runs.taskId], {
         taskId: runs.taskId,
         status: runs.status,
+        supersededByCorrection: acceptedCorrectionSql(),
       })
       .from(runs)
-      .where(and(eq(runs.runKind, "flow"), inArray(runs.taskId, childTaskIds)))
-      .orderBy(runs.taskId, desc(runs.startedAt), desc(runs.id));
+      .where(and(primaryRunCountFilter(), inArray(runs.taskId, childTaskIds)))
+      .orderBy(runs.taskId, ...primaryAttemptOrder);
 
     for (const row of childRunRows) {
-      if (row.taskId) childLatestStatus.set(row.taskId, row.status);
+      if (row.taskId && !row.supersededByCorrection) childLatestStatus.set(row.taskId, row.status);
     }
   }
 
@@ -556,6 +639,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     .innerJoin(projects, eq(projects.id, tasks.projectId))
     .where(
       and(
+        visible,
         eq(taskRelations.kind, "parent_of"),
         inArray(taskRelations.toTaskId, taskIds),
       ),
@@ -571,34 +655,39 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     ]),
   );
 
-  const boardFlows = and(
-    eq(runs.runKind, "flow"),
+  const boardPrimaryCounts = and(
+    primaryRunCountFilter(),
     inArray(runs.taskId, taskIds),
   );
   const runCountRows = await client
     .select({ taskId: runs.taskId, runCount: count() })
     .from(runs)
-    .where(boardFlows)
+    .where(boardPrimaryCounts)
     .groupBy(runs.taskId);
   const runCountByTask = new Map(
     runCountRows.map((r) => [r.taskId, r.runCount]),
   );
 
   // Select keys first so session lookups run once per card, including on retry-heavy boards.
+  // Workspace is optional for stamped primary runs (e.g. workspace-free primary attempts).
   const latest = client
     .selectDistinctOn([runs.taskId], {
-      runId: workspaces.runId,
-      workspaceId: workspaces.id,
+      runId: sql<string>`${runs.id}`.as("latest_run_id"),
+      workspaceId: sql<string | null>`${workspaces.id}`.as(
+        "latest_workspace_id",
+      ),
     })
     .from(runs)
-    .innerJoin(workspaces, eq(workspaces.runId, runs.id))
-    .where(boardFlows)
+    .leftJoin(workspaces, eq(workspaces.runId, runs.id))
+    .where(and(primaryWorkRunFilter(), inArray(runs.taskId, taskIds)))
     .orderBy(...latestWorkRunOrder)
     .as("latest");
-  const runRows = await client
+  const latestRows = await client
     .select({
       runId: runs.id,
       taskId: runs.taskId,
+      runKind: runs.runKind,
+      ...workRunEvidenceColumns,
       status: runs.status,
       acpSessionId: activeSessionAcpSessionId(runs.id),
       currentStepId: runs.currentStepId,
@@ -620,8 +709,14 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     })
     .from(latest)
     .innerJoin(runs, eq(runs.id, latest.runId))
-    .innerJoin(workspaces, eq(workspaces.id, latest.workspaceId));
+    .leftJoin(workspaces, eq(workspaces.id, latest.workspaceId));
 
+  // Retire only after selecting the newest primary so an older delivery never
+  // regains its card while a correction is unbound or cancelled.
+  const runRows = latestRows.filter((row) => !row.supersededByCorrection);
+  if (latestRows.length > runRows.length) {
+    boardReadLog.debug({ projectId, retired: latestRows.length - runRows.length }, "retired corrected deliveries");
+  }
   const latestRunByTask = new Map(runRows.map((row) => [row.taskId, row]));
   const latestRunIds = runRows.map((r) => r.runId);
   const openBlockingClarificationsByTask =
@@ -734,7 +829,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
 
   const presence = await presenceForRows([...latestRunByTask.values()]);
   const workspaceFacts = (row: (typeof runRows)[number]) => ({
-    runKind: "flow" as const,
+    runKind: row.runKind,
     runStatus: row.status,
     dialogStatus: null,
     hasWorkspace: Boolean(row.workspaceId),
@@ -756,19 +851,54 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
 
   for (const task of taskRows) {
     const run = latestRunByTask.get(task.taskId) ?? null;
+    const nonCodeReport = isNonCodeWorkRun(run);
     const column = deriveStage({
       taskStatus: task.status,
       taskStage: task.stage,
       runStatus: run?.status ?? null,
       workspaceRemoved: run?.removedAt != null,
+      nonCodeReport,
     });
     const bucket = columns[column];
+
+    const activeIntent = activeIntentByTask.get(task.taskId) ?? null;
+    const hasPrimaryReservation = Boolean(activeIntent && !activeIntent.auxiliary);
 
     bucket.total += 1;
 
     if (run === null || column === "Backlog" || column === "Prepare") {
+      const launchStatus = classifyTaskLaunchStatus({
+        taskStatus: task.status,
+        hasActiveRun:
+          run !== null &&
+          !["Done", "Failed", "Abandoned", "Crashed"].includes(run.status),
+        queuePaused: task.queuePaused ?? false,
+        assignedAgentLinkId: task.assignedAgentLinkId ?? null,
+        launchMode:
+          task.launchMode === "auto" || task.launchMode === "manual"
+            ? task.launchMode
+            : null,
+        launchArmedAt: task.launchArmedAt ?? null,
+        automaticArmState: task.automaticArmState,
+        routingStatus: routingByTask.get(task.taskId)?.routingStatus,
+        allowAgentAutoLaunch,
+        linkTaskParticipation:
+          task.linkTaskParticipation === "off" ||
+          task.linkTaskParticipation === "manual" ||
+          task.linkTaskParticipation === "automatic"
+            ? task.linkTaskParticipation
+            : null,
+        qualificationFreshness: task.qualificationStale ? "stale" : "current",
+        activeIntentReason: activeIntent?.blockerReason ?? null,
+        activeIntentState: activeIntent?.state ?? null,
+        activeIntentBasis: activeIntent?.basisKind ?? null,
+      });
+
       bucket.backlog.push({
+        hasPrimaryReservation,
         taskId: task.taskId,
+        revision: task.revision,
+        targetOnly: !activeIntent && isRetryBacklogTask(task.status, run?.status ?? null),
         number: task.number,
         keyRef: `${projectTaskKey}-${task.number}`,
         title: task.title,
@@ -785,10 +915,16 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
         triageConfidence: parseConfidence(task.triageConfidence),
         awaitingClarification: awaitingClarificationTaskIds.has(task.taskId),
         runCount: runCountByTask.get(task.taskId) ?? 0,
+        relationBlocked: openBlockers.has(task.taskId),
         blockedBy: openBlockers.get(task.taskId) ?? [],
         clarificationPending:
           (openBlockingClarificationsByTask.get(task.taskId) ?? 0) > 0,
         flowId: task.flowId ?? null,
+        assignedAgentLinkId: task.assignedAgentLinkId ?? null,
+        assignedAgentId: task.assignedAgentId ?? null,
+        assignedAgentName: task.assignedAgentName ?? null,
+        targetRevision: task.targetRevision,
+        ...(launchStatus ? { launchStatus } : {}),
         triageStatus: (task.triageStatus ?? null) as
           "triaged" | "flagged" | null,
         triageFlagOrigin: task.triageFlagOrigin,
@@ -809,7 +945,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
           presence.get(run.worktreePath) === true
             ? {
                 id: run.runId,
-                kind: "flow",
+                kind: run.runKind === "agent" ? "agent" : "flow",
                 status: run.status as RunStatus,
                 lifecycleActions: lifecycleActionsForWorkspace(
                   workspaceFacts(run),
@@ -837,10 +973,11 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
       taskStage: task.stage,
       triageStatus: (task.triageStatus ?? null) as "triaged" | "flagged" | null,
       runStatus: run.status,
-      runKind: null,
+      runKind: run.runKind,
+      nonCodeReport,
       promotionState: run.promotionState ?? null,
       workspaceRemoved: run.removedAt != null,
-      blockingRelationCount: (openBlockers.get(task.taskId) ?? []).length,
+      blockingRelationCount: Number(openBlockers.has(task.taskId)),
       openBlockingClarificationCount:
         openBlockingClarificationsByTask.get(task.taskId) ?? 0,
       progress: null,
@@ -853,11 +990,16 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     };
 
     bucket.flight.push({
+      hasPrimaryReservation,
       taskId: task.taskId,
       number: task.number,
       keyRef: `${projectTaskKey}-${task.number}`,
       title: task.title,
       flowRef: task.flowRef ?? null,
+      assignedAgentLinkId: task.assignedAgentLinkId ?? null,
+      assignedAgentId: task.assignedAgentId ?? null,
+      assignedAgentName: task.assignedAgentName ?? null,
+      latestRunKind: run.runKind === "agent" ? "agent" : "flow",
       flowIncompatibility: boardFlowIncompatibility(
         task.enabledRevisionManifest ?? null,
         task.enabledRevisionEngineMin ?? null,
@@ -894,7 +1036,7 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
       owner: takeover?.owner ?? null,
       refused: refusedRunIds.has(run.runId),
       crashAction: crashActionFor({
-        runKind: "flow",
+        runKind: run.runKind,
         runStatus: run.status,
         acpSessionId: run.acpSessionId,
       }),
@@ -922,19 +1064,11 @@ export async function readBoardWithTaskRelations(projectId: string): Promise<{
     });
 
     if (
-      run.status === "Done" &&
+      derivedWorkStage.stage === "Promoted" &&
       run.endedAt &&
       now.getTime() - run.endedAt.getTime() <= SEVEN_DAYS_MS
     ) {
       merged7d += 1;
-    }
-  }
-
-  const relatedProjectIds = new Set<string>();
-
-  for (const relations of relationsByTask.values()) {
-    for (const { other } of relations) {
-      if (other.projectId !== projectId) relatedProjectIds.add(other.projectId);
     }
   }
 

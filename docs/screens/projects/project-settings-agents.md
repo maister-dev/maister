@@ -1,9 +1,26 @@
 # Project Settings → Agents
 
 - **Name / route:** Project **Agents** tab · `/projects/{slug}?tab=agents`
-- **Status:** Implemented (ADR-106, amended by ADR-240)
-- **Source:** `web/components/board/panels/agents-attach-panel.tsx` +
-  `web/components/board/panels/agents-attach-edit-modal.tsx` — a second instance
+- **Status:** Implemented (ADR-106, amended by ADR-240 and ADR-255)
+- **Direct task assignment (Implemented — ADR-255, P1–P7):** Eligible
+  `code_delivery` attachments (`worktree`, `repo_read`, or `none`) expose a
+  `Direct task assignment` selector (`off` / `manual` / `automatic`), optional
+  `maxConcurrentRuns` cap, untrusted `routeWhenOverride` guidance, and P6/P7
+  capability & delivery controls (`selectedSkillPins` with drift remap/restore,
+  `toolAuthorityOverride` with required/optional/effective MCP preview,
+  `nativeSubagentPolicy`, and `deliveryPolicyOverride` within project
+  restrictions) inside the Edit modal, guarded by `expectedLinkRevision`.
+  Participating rows show the `Task target: Manual` / `Task target: Automatic`
+  badge and assigned-task count; ineligible attachments display localized
+  blocker reasons, and disabling the attachment explains why task participation
+  is inert until re-enabled. Detaching a link with assigned tasks reports impact
+  counts and sends `clearAssignedTasks: true` after explicit confirmation;
+  participation-only and disable/enable updates wake authorized open pages via
+  project-scoped attention ticks.
+- **Source:** `web/components/board/panels/agents-attach-panel.tsx`,
+  `web/components/board/panels/agents-attach-edit-modal.tsx`,
+  `web/components/board/panels/agents-attach-capability-controls.tsx`, and
+  `web/components/board/panels/attachment-delivery-controls.tsx` — a second instance
   of the data-management-page pattern (precedent: admin
   `web/components/settings/agents-panel.tsx`,
   `web/components/admin/users-table.tsx` + `user-edit-modal.tsx`). The panel
@@ -57,45 +74,36 @@ Full-width block (drop `mx-auto max-w`); the table sits in an `overflow-x-auto`
 with a `min-w`. Forms (the modal) stay narrow (520–760px).
 
 - **Attached agents — view-only table.** One row per attached agent. Columns:
-  **Agent** (`packageName:stem` + name, the `flow_ref` shown as a small "drives
-  *flowId*" chip when set), **State** (a green-check `✓` enabled / `—` disabled
-  glyph + a quarantine warning glyph when `quarantined_at`), **Triggers** (chips:
-  `cron`, `event` counts and — **Implemented, ADR-151** — a `mention` chip when an
-  enabled mention binding exists; `manual`/`webhook`/`flow` are capability badges
-  from the definition), **Runner** (override or the resolved default), **Auto-apply**
-  (`off` / `permissions` "с чел" / `full` "без чел"), **On budget breach**
-  (`escalate` / `terminate` / `terminate_restorable`), **Branch base**, and a
-  **`brain:rw` chip** (ADR-122) when the link grants `canReadBrain` /
-  `canWriteBrain` (`r`, `w`, or `rw` per the granted axes), and — **(ADR-152 —
-  Implemented)** — a **`mem` chip** in the same axes cluster when
-  `memoryEnabled` is set. No inline
-  editing — the row carries data only; an action cluster on the right reads
-  left→right **Edit (⚙) · Memory (📄, ADR-152 — Implemented) · Launch (▶) ·
-  Disable/Enable (toggle) · Detach (danger-soft button opening the shared
-  portaled `ConfirmDeleteDialog` with `variant="danger"` confirm)**, all action
-  buttons with accessible labels. On initial **Attach**, `memoryEnabled` and
-  `memoryWritePolicy` are omitted from the follow-up settings `PATCH` (the
-  Memory toggle is edit-only) so `attachAgent` preserves package-declared
-  `memory: true` defaults and subagent-mode exclusions server-side.
-- **Memory drawer** (ADR-152 — Implemented) — the row's Memory action opens a
-  **dedicated portaled drawer**, deliberately NOT the 520–760px instance-config
-  modal: a memory file is a document up to
-  `MAISTER_AGENT_MEMORY_MAX_CHARS` (default 32 768) characters and needs the
-  width. It renders `memory.md` read-only by default with a live
-  **`sizeChars / max`** indicator (so "compact when near the cap" is actionable),
-  an **Edit** affordance switching to a textarea, and a **Save** that submits
-  directly (the request carries `ifHash` — a stale hash returns 409 with the
-  current content, which is surfaced in place with the agent's version, because
-  a blind human Save must not clobber a concurrent agent write). **Clear** is
-  destructive and goes through the **shared portaled `ConfirmDialog`**; a failed
-  clear reports its own error rather than silently reloading. Clear carries the
-  loaded `ifHash` too (ADR-152 D27), so an agent write that lands while the
-  confirmation is open wins with a 409 showing its content instead of being
-  destroyed. Save is deliberately NOT confirmed — it is reversible and
-  CAS-guarded, and Clear is guarded but not reversible. Accessibility comes from the shared `ModalSurface` (focus trap,
-  initial focus, focus restore, Esc, body scroll lock) plus `aria-labelledby`,
-  `role="alert"` for errors, and `createPortal` to `document.body`. Behavior
-  lives in
+  **Agent** (`packageName:stem` link to the agent detail page, activity counts,
+  last launch link, quarantine badge when `quarantined_at`, task-participation
+  badge + assigned count, and concurrency cap badge), **Workspace** (localized
+  workspace mode, session/subagent mode, and code-delivery/operational kind),
+  **Runner override**, **Policy** (compact summary of branch base,
+  `auto:`/`budget:` overrides, `brain:r|w|rw`, `mem`, `reach`/`reach!`, skill
+  pin/drift, tool restrictions, native subagent policy, and delivery strategy),
+  **Config** (overridden param count), **Effective MCPs** (resolution-toned
+  chips), **Schedules** (cron, event + filter count, and mention summary),
+  **Enabled** (`✓` / `—` with screen-reader `Enabled`/`Disabled` text), and
+  **Actions**. No inline editing — the row carries data only; the right-hand
+  action cluster reads left→right **Edit · Memory (📄, links to
+  `/projects/{slug}/agents/{agentId}?tab=memory`, ADR-152 — Implemented) ·
+  Detach (danger-soft button opening the shared portaled `ConfirmDeleteDialog`
+  with `variant="danger"` confirm)**, with accessible labels. Enabling or
+  disabling an attachment happens inside the Edit modal. On initial **Attach**,
+  the modal shows the **Attach agent** title (distinct from **Edit attachment**),
+  creates the disabled attachment via `POST`, and applies settings via `PATCH`;
+  if `POST` succeeds and `PATCH` fails, a status notice explains that the
+  disabled attachment was created, retrying **Save** runs `PATCH` only, and
+  closing the dialog refreshes the list so the newly created row is never
+  hidden. `memoryEnabled` and `memoryWritePolicy` are omitted from the initial
+  attach `PATCH` (the Memory toggle is edit-only) so `attachAgent` preserves
+  package-declared `memory: true` defaults and subagent-mode exclusions
+  server-side.
+- **Memory link** (ADR-152 — Implemented) — the row's Memory action links
+  directly to `/projects/{slug}/agents/{agentId}?tab=memory` (the dedicated
+  **Agent memory tab** described below), keeping long-form vault browsing,
+  CAS-guarded note editing, history, and redaction out of the 520–760px
+  instance-config modal. Behavior lives in
   [`../../system-analytics/agent-memory.md`](../../system-analytics/agent-memory.md).
 - **Available agents — list.** Agents projected from the project's **attached +
   trusted** packages that are not yet linked. Each shows `packageName:stem` + name
@@ -161,11 +169,23 @@ with a `min-w`. Forms (the modal) stay narrow (520–760px).
     Flow-driving attachment. Each eligible Flow session resolves memory from
     its acting agent, giving an explicit node persona precedence over the Flow
     Run's agent. The write policy controls immediate application or review.
-    External input requires review.
+    External input requires review. A change submitted from a
+    [private discussion](project-agent-conversations.md) always enters review.
   - Close affordance: top-right **✕** (+ Esc + backdrop), `createPortal` to body
     (shared popup convention).
 
-The agent attachment editor uses the shared large modal. Its controls have labeled fields and selections, and the action row remains visible while the settings scroll.
+The agent attachment editor groups related settings in the shared large
+modal. The action row remains visible while the settings scroll. Only
+standalone sessions use the attachment concurrency limit. Flow-backed
+agents use the Flow pool and can select AI rebase and merge when the
+project permits it. Editing the tool list preserves the operator's strict
+enforcement choice while replacing entries.
+
+After confirmation of a project instruction change, reopen **Definition**
+to inspect the effective prompt. A replacement belongs to this project.
+Restoring the package prompt clears that override. A stale binding, adopted
+package or schedule requires a new comparison before confirmation. Neither
+action changes an earlier Run or publishes configuration to Git.
 
 ### Project execution isolation restrictions (Implemented)
 
@@ -203,11 +223,35 @@ stateDiagram-v2
 
 ## Data & APIs
 
-- **Read:** `GET /api/projects/{slug}/agents` → `{ attached: AttachedAgent[],
-  available: AgentSummary[] }` (member+). `AttachedAgent` now carries
-  `branchBase` + `executionPolicyOverride` (ADR-106),
-  `canReadBrain` + `canWriteBrain` (ADR-122), and `memoryEnabled`
-  (ADR-152 — Implemented).
+- **Read the binding.** `GET /api/projects/{slug}/agents` requires a member
+  with `readRepoFiles`. It returns `attached` rows with the agent summary,
+  `linkId`, `linkRevision`, configured settings, schedule revision and schedules,
+  plus `available` agent summaries. Both lists carry the binding `review` guard.
+  Configured settings include `taskParticipation`, `maxConcurrentRuns`,
+  `routeWhenOverride`, `selectedSkillPins`, `toolAuthorityOverride`,
+  `nativeSubagentPolicy` and `deliveryPolicyOverride`.
+- **Render the editor.** The [server view](../../../web/lib/agents/project-agents-view.ts)
+  enriches these rows for the page. `taskAssignment` eligibility and counts,
+  skill availability and drift, required, optional and effective MCP references,
+  `nativeSubagentProhibitionAvailable` and `projectDelivery` come from this
+  projection. Clients cannot infer these values from the list response alone.
+  The editor requires affirmative runtime support before offering a new native
+  subagent prohibition (the fail-closed gate is **Implemented**; the live
+  `adapter-smoke` prohibition evidence producer is **Designed**). When
+  `nativeSubagentPolicy` is already `forbidden` and becomes blocked — either
+  because tool permissions changed or because the selected runner lacks
+  verified evidence — Save stays disabled while an inline `role="alert"` block
+  explains the exact cause and provides a one-click **Switch to Inherited**
+  reset control so the operator can unblock Save without losing edits.
+  Delivery preview applies project restrictions to the selected overrides and
+  surfaces the specific restriction or inconsistency reason when blocked.
+  When the target derives from the base, changing the base updates the
+  preview. Report-only attachments show human review and acceptance.
+  **Clear saved Git policy** removes a previously saved override.
+  **Publish branch** fixes automatic push and trigger together. An incompatible
+  override blocks saving until corrected or reset, and the delivery disclosure
+  stays user-collapsible even while blocked. See
+  [attachment settings and delivery](../../system-analytics/direct-agent-config-delivery.md).
 - **Memory (ADR-152 — Implemented):** `GET | PUT | DELETE
   /api/projects/{slug}/agents/{agentId}/memory`. `GET` requires
   **`readRepoFiles` (member)** — NOT `readBoard` (ADR-152 D28): the agent writes
@@ -221,14 +265,26 @@ stateDiagram-v2
   `memoryEnabled` itself is NOT a per-field route — it rides the existing
   aggregating `PATCH /api/projects/{slug}/agents/{agentId}` in one transaction,
   which refuses an explicit `true` for a flow-bound agent with `422 CONFIG`.
-- **Attach:** `POST /api/projects/{slug}/agents` `{ agentId, enabled?,
-  runnerOverrideId? }` (admin) — `409 PRECONDITION` when the package is not
-  attached+trusted.
+- **Attach:** `POST /api/projects/{slug}/agents` `{ agentId, review, enabled?,
+  runnerOverrideId?, taskParticipation?, maxConcurrentRuns?,
+  routeWhenOverride?, selectedSkillPins?, toolAuthorityOverride?,
+  nativeSubagentPolicy?, deliveryPolicyOverride? }` (admin) — `409 PRECONDITION`
+  when the package is not attached+trusted.
 - **Edit (one aggregating endpoint):** `PATCH /api/projects/{slug}/agents/{agentId}`
-  — partial `{ enabled?, runnerOverrideId?, branchBase?, executionPolicyOverride?,
+  — partial `{ review, enabled?, runnerOverrideId?, expectedLinkRevision?,
+  taskParticipation?, maxConcurrentRuns?, routeWhenOverride?,
+  selectedSkillPins?, toolAuthorityOverride?, nativeSubagentPolicy?,
+  deliveryPolicyOverride?, branchBase?, executionPolicyOverride?,
   schedulesRevision?, schedules? (with optional eventFilters on event rows),
-  canReadBrain?, canWriteBrain? }` in one transaction.
-- **Detach:** `DELETE /api/projects/{slug}/agents/{agentId}` (revokes tokens).
+  canReadBrain?, canWriteBrain?, memoryEnabled?, memoryWritePolicy?,
+  crossProjectReach?, config? }` in one transaction.
+- **Detach:** `DELETE /api/projects/{slug}/agents/{agentId}` `{ review,
+  clearAssignedTasks? }` (revokes tokens; requires `clearAssignedTasks: true`
+  when the attachment owns assigned tasks, and refuses while active owned work
+  is in flight). Confirmed removal leaves each affected task unassigned and
+  increments its target revision. It restores manual launch, clears any launch
+  arm and queue claim, and resets `triaged` to `null`. Task status and
+  `flagged` holds are preserved.
 - **Launch:** `POST /api/projects/{slug}/agents/{agentId}/launch` `{ taskId?,
   runnerId?, workspace? }` (launchRun). The launch dialog may override the
   workspace for this run; runner compatibility is checked against that final
@@ -288,7 +344,7 @@ and the flow-bound disabled-reason — all land in this namespace.
 - Source: `web/components/board/panels/agents-attach-panel.tsx`,
   `web/components/board/panels/agents-attach-edit-modal.tsx`.
 
-## Designed agent activity extension
+## Agent activity extension (Implemented)
 
 Agent rows gain retained/active history summary and a link to dedicated details. New qualification-capable definitions require explicit project required-policy configuration before enablement. One-off retry runner and permanent future runner are separate actions with launchRun versus editSettings grants. See [canonical behavior](../../system-analytics/agent-activity-history.md).
 
@@ -297,6 +353,16 @@ runs through the existing batch preview. Saving does not launch work; confirmati
 uses the new current runner and reports eligibility per task. A failed preview
 does not misreport a successful settings save as failed. See
 [retry behavior](../../system-analytics/agent-retry.md).
+
+### Instruction review from a private conversation (Implemented)
+
+The [conversation](project-agent-conversations.md) can open a review of
+the project prompt. Show the package default, the current project value
+and the proposed full replacement or explicit restore. Identify the affected
+attachment and future launches. Require an authorized editor to confirm the
+diff. If the binding or prompt changed, show the current value alongside
+the authorized draft and require a new preview. Keep package files and
+unrelated settings unchanged. See [reviewed changes](../../system-analytics/project-agent-improvement.md).
 
 ## Request at launch
 

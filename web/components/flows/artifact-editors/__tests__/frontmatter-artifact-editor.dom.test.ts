@@ -365,4 +365,104 @@ describe("FrontmatterArtifactEditor recommended.mention round-trip", () => {
     expect(read()).toContain("runner: claude-default");
     expect(read()).toContain("mention: true");
   });
+
+  it("round-trips route_when alongside unknown keys, runner clear, cron edits, and invalid >2000 draft (DAR-01)", () => {
+    const withUnknownAndRunner = content.replace(
+      "capability_profile:",
+      [
+        "runner: claude-default",
+        "x_custom_marker: keep-me",
+        "recommended:",
+        "  cron:",
+        '    expr: "0 9 * * 1-5"',
+        "    timezone: UTC",
+        "capability_profile:",
+      ].join("\n"),
+    );
+    const { node, read } = mountAgentEditor(withUnknownAndRunner);
+    const routeField = node.querySelector<HTMLTextAreaElement>(
+      '[data-testid="agent-route-when"] textarea',
+    );
+
+    expect(routeField).not.toBeNull();
+    if (!routeField) throw new Error("route_when field missing");
+
+    const setTextarea = (el: HTMLTextAreaElement, next: string): void => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )?.set;
+
+      if (!setter) throw new Error("textarea setter missing");
+      setter.call(el, next);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    const setInput = (el: HTMLInputElement, next: string): void => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        "value",
+      )?.set;
+
+      if (!setter) throw new Error("input setter missing");
+      setter.call(el, next);
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+
+    const guidance =
+      "Use for isolated API bugfixes; exclude DB schema migrations; expect unit tests.";
+
+    act(() => {
+      setTextarea(routeField, guidance);
+    });
+
+    expect(read()).toContain("route_when:");
+    expect(read()).toContain("x_custom_marker: keep-me");
+    expect(read()).toContain("0 9 * * 1-5");
+
+    // Clear runner -> route_when and unknown key survive.
+    const runnerInput = [
+      ...node.querySelectorAll<HTMLInputElement>("input[type=text]"),
+    ].find((input) =>
+      Array.from(input.labels ?? []).some(
+        (label) => label.textContent?.trim() === "Runner",
+      ),
+    );
+
+    expect(runnerInput).toBeDefined();
+    if (runnerInput) {
+      act(() => {
+        setInput(runnerInput, "");
+      });
+    }
+
+    expect(read()).not.toContain("\nrunner:");
+    expect(read()).toContain(guidance);
+    expect(read()).toContain("x_custom_marker: keep-me");
+
+    // Oversized route_when (>2000 chars) stays visible in draft and triggers BLOCK validation.
+    act(() => {
+      setTextarea(routeField, "z".repeat(2001));
+    });
+    expect(node.querySelector('[data-testid="agent-schema-warning"]')).not.toBeNull();
+    expect(
+      validateArtifactContent({
+        manifest: null,
+        files: [
+          {
+            kind: "agent_definition",
+            path: "maister-agents/reviewer.md",
+            content: read(),
+          },
+        ],
+      }).some((issue) => issue.severity === "block"),
+    ).toBe(true);
+
+    // Clear route_when -> key removed cleanly.
+    act(() => {
+      setTextarea(routeField, "");
+    });
+    expect(read()).not.toContain("route_when:");
+    expect(read()).toContain("x_custom_marker: keep-me");
+  });
 });

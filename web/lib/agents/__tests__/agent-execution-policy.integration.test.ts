@@ -26,6 +26,7 @@ import {
   vi,
 } from "vitest";
 
+import { insertActivePrincipal } from "@/test-support/active-principal";
 import {
   createFakeExecutionHost,
   fakeExecutionHosts,
@@ -36,6 +37,10 @@ import {
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 import { mkdtempReal } from "@/test-support/worktree-test-root";
+import { nativeSubagentPolicyDigest } from "@/lib/agents/execution-policy";
+import { mintAssignment, releaseAssignmentForRun } from "@/lib/execution-host/assignments";
+import { loadProjectAgentsPanelData } from "@/lib/agents/project-agents-view";
+import { getAgentDefinitionView } from "@/lib/agents/activity-access";
 
 // Keep the allocated Run pending until the test explicitly starts its session.
 vi.mock(
@@ -156,12 +161,19 @@ beforeEach(async () => {
 async function seedAgent(args: {
   stem: string;
   prompt?: string;
+  workspace?: "none" | "worktree";
   recommendedYaml?: string;
+  capabilityProfileYaml?: string;
   linkOverride?: Record<string, unknown> | null;
 }): Promise<string> {
   const id = `pkg:${args.stem}`;
+  const workspace = args.workspace ?? "none";
+  const riskTier = workspace === "worktree" ? "standard" : "read_only";
   const recommendedBlock = args.recommendedYaml
     ? `recommended:\n${args.recommendedYaml}`
+    : "";
+  const capabilityBlock = args.capabilityProfileYaml
+    ? `capability_profile:\n${args.capabilityProfileYaml}`
     : "";
 
   await writeFile(
@@ -169,12 +181,13 @@ async function seedAgent(args: {
     `---
 name: ${args.stem}
 description: a standalone agent
-workspace: none
+workspace: ${workspace}
 mode: session
 triggers:
   - manual
-risk_tier: read_only
+risk_tier: ${riskTier}
 ${recommendedBlock}
+${capabilityBlock}
 ---
 ${args.prompt ?? `You are ${args.stem}.`}
 `,
@@ -182,8 +195,14 @@ ${args.prompt ?? `You are ${args.stem}.`}
   );
   await pool.query(
     `INSERT INTO "agents" ("id", "package_name", "version_label", "origin", "name", "description", "workspace", "mode", "triggers", "risk_tier", "source_path")
-     VALUES ($1, 'pkg', 'v1.0.0', 'git', $2, 'd', 'none', 'session', '["manual"]'::jsonb, 'read_only', $3)`,
-    [id, args.stem, path.join(agentsRoot, "maister-agents", `${args.stem}.md`)],
+     VALUES ($1, 'pkg', 'v1.0.0', 'git', $2, 'd', $4, 'session', '["manual"]'::jsonb, $5, $3)`,
+    [
+      id,
+      args.stem,
+      path.join(agentsRoot, "maister-agents", `${args.stem}.md`),
+      workspace,
+      riskTier,
+    ],
   );
   await pool.query(
     `INSERT INTO "agent_project_links" ("id", "agent_id", "project_id", "execution_policy_override")
@@ -361,6 +380,7 @@ describe("launchAgentRun — execution-policy snapshot (M39 T5.1, ADR-106)", () 
 // BEFORE the launch so the run's `launch` assignment lands on this host.
 async function recordingHost(): Promise<{
   hosts: ExecutionHosts;
+  hostId: string;
   fake: FakeExecutionHost;
   createSessionCalls: () => Array<Record<string, unknown>>;
   adoptedPath: () => string;
@@ -376,10 +396,11 @@ async function recordingHost(): Promise<{
       reason: "checkpoint",
     } as SupervisorEvent,
   ]);
-  const { hosts } = await fakeExecutionHosts(db, { fake });
+  const { hosts, hostId } = await fakeExecutionHosts(db, { fake });
 
   return {
     hosts,
+    hostId,
     fake,
     createSessionCalls: () =>
       fake
@@ -413,6 +434,392 @@ async function launchRunningAgent(agentId: string): Promise<string> {
 }
 
 describe("startAgentSession — autoApply → supervisor auto-approve (M39 T5.2, ADR-106)", () => {
+  it(
+    "IT-DAD-06 binds verified tool/MCP authority and native-subagent guard to initial and resumed createSession and refuses missing required MCP or skip-permissions",
+    async () => {
+      // 1. Missing required declared MCP binding fails closed before Run creation.
+      const missingMcpAgentId = await seedAgent({
+        stem: "needs-mcp",
+        capabilityProfileYaml: "  mcps:\n    - required-github",
+      });
+      const host = await recordingHost();
+
+      await expect(launchRunningAgent(missingMcpAgentId)).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "required_mcp_binding_missing" },
+      });
+      expect(
+        (await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId]))
+          .rows,
+      ).toEqual([]);
+
+      // 2. Strict tool allowlist refuses dangerously_skip_permissions end-to-end.
+      const agentId = await seedAgent({ stem: "controlled" });
+      const toolAuthorityOverride = {
+        allowedTools: ["Read"],
+        allowedMcpServers: [] as string[],
+      };
+      const policyDigest = nativeSubagentPolicyDigest(
+        toolAuthorityOverride,
+        "forbidden",
+      );
+
+      await pool.query(
+        `INSERT INTO platform_acp_runners (id,adapter,capability_agent,model,provider,readiness_status,permission_policy)
+         VALUES ('bypass', 'claude', 'claude', 'claude-sonnet-4-6', '{"kind":"anthropic"}', 'Ready', 'dangerously_skip_permissions')`,
+      );
+      await pool.query(
+        `UPDATE agent_project_links
+         SET runner_override_id='bypass', native_subagent_policy='inherited', tool_authority_override=$1
+         WHERE agent_id=$2 AND project_id=$3`,
+        [
+          { allowedTools: ["Read"], strictEnforcement: true },
+          agentId,
+          projectId,
+        ],
+      );
+      await expect(launchRunningAgent(agentId)).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+      });
+      expect(
+        (await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId]))
+          .rows,
+      ).toEqual([]);
+
+      // 3. Verified diagnostics bind the exact enforcementProfile to initial and resumed createSession.
+      await pool.query(
+        `UPDATE agent_project_links
+         SET runner_override_id=NULL, native_subagent_policy='forbidden', tool_authority_override=$1
+         WHERE agent_id=$2 AND project_id=$3`,
+        [toolAuthorityOverride, agentId, projectId],
+      );
+      const checkedAt = new Date().toISOString();
+      const smoke = {
+        status: "ok" as const,
+        checkedAt,
+        reason: null,
+        protocolVersion: 1,
+      };
+
+      host.fake.setDiagnostics({
+        kind: "ready",
+        diagnostics: {
+          status: "ready",
+          version: "1",
+          checkedAt,
+          envRefs: [],
+          adapters: [
+            {
+              id: "claude",
+              binary: "claude-agent-acp",
+              source: "path",
+              path: "/usr/bin/claude",
+              available: true,
+              version: "0.75.1",
+              error: null,
+              smoke: {
+                ...smoke,
+                readOnlySession: {
+                  ...smoke,
+                  probeVersion: 1,
+                  staleReason: null,
+                },
+                capabilityEnforcement: smoke,
+                nativeSubagentProhibition: {
+                  status: "ok",
+                  checkedAt,
+                  reason: null,
+                  probeVersion: 1,
+                  staleReason: null,
+                  hostId: host.hostId,
+                  adapterVersion: "0.75.1",
+                  mode: "native",
+                  policyDigest,
+                  resumeVerified: true,
+                },
+              },
+            },
+          ],
+        },
+      });
+      // The editor must test the proposed prohibition, not the inherited policy.
+      const setPolicy = (policy: "forbidden" | "inherited") =>
+        pool.query(
+          "UPDATE agent_project_links SET native_subagent_policy=$1 WHERE project_id=$2 AND agent_id=$3",
+          [policy, projectId, agentId],
+        );
+
+      await setPolicy("inherited");
+      const actor = await insertActivePrincipal(testDatabase.db, { role: "admin" });
+      const panel = await loadProjectAgentsPanelData({
+        projectId, agentId, userId: actor.id, canReadRepoFiles: true, mcpRequirements: [],
+      }, testDatabase.db);
+      const editor = await getAgentDefinitionView({
+        db: testDatabase.db, projectId, agentId, displayName: "Controlled",
+        actor,
+        attachmentState: "attached", canReadDefinition: true, canEditSettings: true, canRetry: true, canDiscuss: true,
+      });
+
+      expect(panel.attached[0].nativeSubagentProhibitionAvailable).toBe(true);
+      expect(panel.attached[0].nativeSubagentProhibitionByRunner).toMatchObject(
+        {
+          "": true,
+          "aexec-runner": true,
+          bypass: false,
+        },
+      );
+      expect(editor.instance?.nativeSubagentProhibitionAvailable).toBe(true);
+      await setPolicy("forbidden");
+      const runId = await launchRunningAgent(agentId);
+      const controller = new AbortController();
+
+      host.fake.setStreamEvents(null);
+      host.fake.setPromptBehavior(() => new Promise(() => {}));
+      const driving = startAgentSession(runId, {
+        db,
+        executionHosts: host.hosts,
+        signal: controller.signal,
+      });
+
+      await expect
+        .poll(
+          async () =>
+            (
+              await pool.query(
+                "SELECT state FROM execution_commands WHERE run_id=$1 AND kind='session.prompt'",
+                [runId],
+              )
+            ).rows[0]?.state,
+          { timeout: 30_000 },
+        )
+        .toBe("accepted");
+      controller.abort();
+      await driving;
+      const enforcementProfile = {
+        forbidNativeSubagents: true,
+        tools: { allow: ["Read"] },
+        mcps: { allowServers: ["maister"] },
+        enforcedClasses: ["tools", "mcps"],
+        allowedToolApproval: "execution_policy",
+      };
+
+      expect(host.createSessionCalls()).toMatchObject([{ enforcementProfile }]);
+      const session = (
+        await pool.query<{ acp_session_id: string; host_session_id: string }>(
+          "SELECT acp_session_id,host_session_id FROM run_sessions WHERE run_id=$1",
+          [runId],
+        )
+      ).rows[0];
+
+      expect(session.acp_session_id).toBeTruthy();
+      const initial = await pool.query<{ prompt: string }>(
+        "UPDATE agent_turns SET state='applied',completed_at=now() WHERE run_id=$1 AND state='dispatched' RETURNING prompt",
+        [runId],
+      );
+
+      expect(initial.rows).toHaveLength(1);
+      await (await host.hosts.forRun(runId)).checkpoint(session.host_session_id);
+      await host.fake.waitForCanonicalEvents();
+      await testDatabase.db.transaction(async (tx) => {
+        await releaseAssignmentForRun(tx, runId, "parked");
+        await mintAssignment(tx, {
+          runId,
+          hostId: host.hostId,
+          reason: "resume",
+        });
+      });
+      host.fake.setStreamEvents([
+        {
+          type: "session.exited",
+          sessionId: "resumed",
+          monotonicId: 2,
+          exitCode: 0,
+          reason: "checkpoint",
+        },
+      ]);
+      host.fake.setPromptBehavior(async () => ({
+        stopReason: "end_turn",
+        meta: null,
+      }));
+      await startAgentSession(runId, {
+        db,
+        executionHosts: host.hosts,
+        overridePrompt: initial.rows[0].prompt,
+      });
+      expect(host.createSessionCalls()).toMatchObject([
+        { enforcementProfile },
+        { enforcementProfile, resumeSessionId: session.acp_session_id },
+      ]);
+    },
+  );
+
+  it(
+    "IT-EDGE-DAD-01 refuses native-subagent prohibition end-to-end for unproven, dangerously_skip_permissions, pending_smoke, stale digest or adapter version, and missing required MCP",
+    async () => {
+      const agentId = await seedAgent({
+        stem: "edge-controlled",
+        workspace: "worktree",
+      });
+      const host = await recordingHost();
+      const toolAuthorityOverride = {
+        allowedTools: ["Read"],
+        allowedMcpServers: [] as string[],
+      };
+      const policyDigest = nativeSubagentPolicyDigest(
+        toolAuthorityOverride,
+        "forbidden",
+      );
+
+      await pool.query(
+        `UPDATE agent_project_links SET native_subagent_policy='forbidden', tool_authority_override=$1
+         WHERE agent_id=$2 AND project_id=$3`,
+        [toolAuthorityOverride, agentId, projectId],
+      );
+
+      // 1. Unproven (missing nativeSubagentProhibition evidence) refused before Run creation.
+      await expect(launchRunningAgent(agentId)).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "native_subagent_prohibition_unproven" },
+      });
+
+      // 2. dangerously_skip_permissions runner refused immediately.
+      await pool.query(
+        `INSERT INTO platform_acp_runners (id,adapter,capability_agent,model,provider,readiness_status,permission_policy)
+         VALUES ('edge-bypass', 'claude', 'claude', 'claude-sonnet-4-6', '{"kind":"anthropic"}', 'Ready', 'dangerously_skip_permissions')`,
+      );
+      await pool.query(
+        `UPDATE agent_project_links SET runner_override_id='edge-bypass' WHERE agent_id=$1 AND project_id=$2`,
+        [agentId, projectId],
+      );
+      await expect(launchRunningAgent(agentId)).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "native_subagent_prohibition_unsupported" },
+      });
+
+      // 3. pending_smoke adapter (gemini) refused immediately.
+      await pool.query(
+        `INSERT INTO platform_acp_runners (id,adapter,capability_agent,model,provider,readiness_status,permission_policy)
+         VALUES ('edge-gemini', 'gemini', 'gemini', 'gemini-2.5-pro', '{"kind":"google"}', 'Ready', 'default')`,
+      );
+      await pool.query(
+        `UPDATE agent_project_links SET runner_override_id='edge-gemini' WHERE agent_id=$1 AND project_id=$2`,
+        [agentId, projectId],
+      );
+      await expect(launchRunningAgent(agentId)).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "native_subagent_prohibition_unsupported" },
+      });
+
+      // Reset to default claude runner for stale digest & stale adapterVersion checks.
+      await pool.query(
+        `UPDATE agent_project_links SET runner_override_id=NULL WHERE agent_id=$1 AND project_id=$2`,
+        [agentId, projectId],
+      );
+      const checkedAt = new Date().toISOString();
+      const smoke = {
+        status: "ok" as const,
+        checkedAt,
+        reason: null,
+        protocolVersion: 1,
+      };
+      const setDiagnosticsWith = (override: {
+        policyDigest: string;
+        adapterVersion: string;
+      }) =>
+        host.fake.setDiagnostics({
+          kind: "ready",
+          diagnostics: {
+            status: "ready",
+            version: "1",
+            checkedAt,
+            envRefs: [],
+            adapters: [
+              {
+                id: "claude",
+                binary: "claude-agent-acp",
+                source: "path",
+                path: "/usr/bin/claude",
+                available: true,
+                version: "0.75.1",
+                error: null,
+                smoke: {
+                  ...smoke,
+                  readOnlySession: {
+                    ...smoke,
+                    probeVersion: 1,
+                    staleReason: null,
+                  },
+                  capabilityEnforcement: smoke,
+                  nativeSubagentProhibition: {
+                    status: "ok",
+                    checkedAt,
+                    reason: null,
+                    probeVersion: 1,
+                    staleReason: null,
+                    hostId: host.hostId,
+                    adapterVersion: override.adapterVersion,
+                    mode: "native",
+                    policyDigest: override.policyDigest,
+                    resumeVerified: true,
+                  },
+                },
+              },
+            ],
+          },
+        });
+
+      // 4. Stale / mismatched policyDigest refused.
+      setDiagnosticsWith({
+        policyDigest: "0".repeat(64),
+        adapterVersion: "0.75.1",
+      });
+      await expect(launchRunningAgent(agentId)).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "native_subagent_prohibition_unproven" },
+      });
+
+      // 5. Stale / mismatched adapterVersion refused.
+      setDiagnosticsWith({
+        policyDigest,
+        adapterVersion: "0.74.0",
+      });
+      await expect(launchRunningAgent(agentId)).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE",
+        details: { reason: "native_subagent_prohibition_unproven" },
+      });
+
+      // 6. Missing required MCP refused end-to-end before Run creation even with fresh smoke evidence.
+      const missingMcpAgentId = await seedAgent({
+        stem: "edge-missing-mcp",
+        workspace: "worktree",
+        capabilityProfileYaml: "  mcps:\n    - required-tracker",
+      });
+      const missingMcpDigest = nativeSubagentPolicyDigest(null, "forbidden");
+
+      await pool.query(
+        `UPDATE agent_project_links SET native_subagent_policy='forbidden'
+         WHERE agent_id=$1 AND project_id=$2`,
+        [missingMcpAgentId, projectId],
+      );
+      setDiagnosticsWith({
+        policyDigest: missingMcpDigest,
+        adapterVersion: "0.75.1",
+      });
+      await expect(launchRunningAgent(missingMcpAgentId)).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: {
+          reason: "required_mcp_binding_missing",
+          missingRequired: ["required-tracker"],
+        },
+      });
+
+      expect(
+        (await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId]))
+          .rows,
+      ).toEqual([]);
+      expect(host.createSessionCalls()).toHaveLength(0);
+    },
+  );
   it("threads autoApprovePermissions=true into createSession for an autoApply='permissions' agent", async () => {
     const id = await seedAgent({
       stem: "approver",

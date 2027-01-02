@@ -1,6 +1,26 @@
 import { branchNameViolation } from "./git-branch.ts";
 import { GIT_OBJECT_ID } from "./wait-head.ts";
 
+/** Git push --porcelain reports each ref separately, including incidental tags. */
+export function readPublicationPushResult(
+  stdout: string,
+  sourceRef: string,
+  targetRef: string,
+): "created" | "unchanged" | "rejected" | "unknown" {
+  const expected = `${sourceRef}:${targetRef}`;
+
+  for (const line of stdout.split("\n")) {
+    const [flag, refs, summary] = line.split("\t");
+
+    if (refs !== expected) continue;
+    if (flag === "*") return "created";
+    if (flag === "=") return "unchanged";
+    if (flag === "!" && /^\[(?:remote )?rejected\] /u.test(summary ?? "")) return "rejected";
+  }
+
+  return "unknown";
+}
+
 export type WorkspacePublicationTarget = {
   remote: string;
   headRef: string;
@@ -131,9 +151,23 @@ export function matchesPublicationPullRequest(
   );
 }
 
+/** A provider number belongs to the repository named by the recorded PR URL. */
+export function matchesRecordedPullRequest(
+  remoteUrl: string,
+  url: string | null,
+  number: number,
+): boolean {
+  const identity = normalizePublicationOrigin(remoteUrl);
+
+  return !!identity && !!url && matchesPublicationPullRequest(identity, url, number);
+}
+
 /** Repository identity without credentials, for comparing an observed origin to its configured source. */
 export function normalizePublicationOrigin(remote: string): string | null {
-  if (remote.startsWith("/")) return remote;
+  // Local paths have no optional provider suffix. Use a distinct namespace
+  // for both spellings so an old, suffix-stripped receipt cannot match either.
+  if (remote.startsWith("/"))
+    return `file://${remote.split("/").map(encodeURIComponent).join("/")}`;
   const scp = remote.includes("://")
     ? null
     : /^(?:[^@/:]+@)?([A-Za-z0-9.-]+):([^\s]+)$/.exec(remote);
@@ -152,6 +186,8 @@ export function normalizePublicationOrigin(remote: string): string | null {
     parsed.hash
   )
     return null;
+
+  if (parsed.protocol === "file:") return remote;
 
   return `${parsed.host.toLowerCase()}${parsed.pathname.replace(/\.git$/, "")}`;
 }

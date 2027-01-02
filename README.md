@@ -18,13 +18,16 @@ or across several repos through initiatives in **Spaces**. Human tasks and agent
 work live in one workspace that tracks progress, acceptance checks, and what is
 ready to ship.
 
-**Platform and project agents** keep persistent memory across runs. You can
-assign them to Flow steps, summon them with `@mentions` in task comments, hand
-them standalone assignments, or trigger them on cron schedules, platform events,
-and webhooks to triage requests, inspect logs, and diagnose stands. Changes pass
-through team review or move forward automatically under your project rules. For
-quick ad-hoc work, open a **Scratch Run** (`Cmd/Ctrl+K`) or your **Personal
-Librarian** in familiar chat mode, then pin repeating patterns into Flows later.
+**Platform and project agents** can keep Markdown notes across Runs. Assign a
+task to a project agent, open its work history, and
+[discuss an exact Run in private](site-docs/guides/project-agent-conversations.md).
+Check the sources in the reply and decide which lessons to
+[keep in agent memory or share through Project Brain](site-docs/concepts/project-brain-and-agents.md#review-a-lesson-from-a-private-conversation).
+
+Changes pass through team review or move forward automatically under your project
+rules. For quick ad-hoc work, open a **Scratch Run** (`Cmd/Ctrl+K`) or your
+**Personal Librarian** in familiar chat mode, then pin repeating patterns into
+Flows later.
 
 ## The 60-second model
 

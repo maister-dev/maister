@@ -17,8 +17,9 @@ import {
   E2E_HOLD_TURN_MARKER,
   STUB_SESSIONS_DIR,
 } from "./_seed/stub-supervisor";
-import { withE2EDb, withE2ETransaction, seedDefaultRunSession } from "./_seed/db";
+import { singleValue, withE2EDb, withE2ETransaction, seedDefaultRunSession } from "./_seed/db";
 import { seedOperationalStopAgent } from "./_seed/operational-stop-agent";
+import { withSystemSweep } from "./_seed/system-sweep";
 import {
   insertOperationalHistory,
   insertOperationalResult,
@@ -351,8 +352,16 @@ test.describe("operational results, history and attention", () => {
     const stopFacts = await withE2EDb(
       async (pool) =>
         (
-          await pool.query(
+          await pool.query<{
+            cleanup: OperationalCleanup["state"];
+            cleanup_reason: string | null;
+            cleanup_revision: string;
+          }>(
             `SELECT r.id,r.status,r.execution_assignment_id,
+            r.operational_cleanup->>'state' AS cleanup,
+            r.operational_cleanup->>'errorCode' AS cleanup_reason,
+            r.operational_cleanup->>'attempts' AS cleanup_attempts,
+            r.operational_cleanup->>'revision' AS cleanup_revision,
             (SELECT jsonb_agg(jsonb_build_object('id',i.id,'state',i.state,'hostSessionId',i.host_session_id,'assignmentId',i.execution_assignment_id,'epoch',i.assignment_epoch)) FROM run_session_incarnations i WHERE i.run_id=r.id) AS incarnations,
             (SELECT jsonb_agg(jsonb_build_object('id',c.id,'kind',c.kind,'state',c.state,'epoch',c.assignment_epoch,'receiptPhase',c.receipt_evidence->>'phase','httpStatus',c.receipt_evidence->>'httpStatus')) FROM execution_commands c WHERE c.run_id=r.id) AS commands,
             (SELECT jsonb_agg(jsonb_build_object('type',e.event_type,'hostSessionId',e.host_session_id,'epoch',e.assignment_epoch,'receivedAt',e.received_at)) FROM execution_events e WHERE e.run_id=r.id AND e.event_type IN ('session.created','session.exited','session.crashed','session.checkpointed')) AS lifecycle
@@ -375,16 +384,39 @@ test.describe("operational results, history and attention", () => {
       page.locator('[data-testid="operational-outcome"]:visible'),
     ).toHaveText("Cancelled");
     await expect(actions).toHaveCount(0);
-    await withE2EDb(async (pool) => {
-      const result = await pool.query(
-        "SELECT status, operational_cleanup->>'state' AS cleanup FROM runs WHERE id=$1",
+    // Stop commits the terminal outcome before the independent cleanup receipt.
+    // If cleanup deferred, wait for the host commands and advance only its timer.
+    if (stopFacts.cleanup === "retry") {
+      expect(stopFacts.cleanup_reason).toBeTruthy();
+      await expect.poll(() => singleValue<boolean>(
+        `SELECT NOT EXISTS (SELECT 1 FROM execution_assignments WHERE run_id=$1 AND state='active')
+          AND NOT EXISTS (SELECT 1 FROM execution_commands WHERE run_id=$1 AND state NOT IN ('succeeded','failed','fenced'))
+          AND NOT EXISTS (SELECT 1 FROM run_session_incarnations WHERE run_id=$1 AND state='active') AS value`,
         [runningId],
-      );
+      )).toBe(true);
+      await withSystemSweep(async () => {
+        const due = await withE2EDb((pool) => pool.query(
+          `UPDATE runs SET operational_cleanup=jsonb_set(operational_cleanup,'{dueAt}',to_jsonb(now()))
+           WHERE id=$1 AND operational_cleanup->>'state'='retry' AND operational_cleanup->>'revision'=$2`,
+          [runningId, stopFacts.cleanup_revision],
+        ));
 
-      expect(result.rows).toEqual([
-        { status: "Abandoned", cleanup: "released" },
-      ]);
-    });
+        if (due.rowCount) {
+          const sweep = await page.request.post("/api/cron/gc", {
+            headers: {
+              "X-Maister-Cron-Token": process.env.MAISTER_CRON_TOKEN ?? "e2e-cron-token-change-me",
+            },
+          });
+
+          expect(sweep.ok()).toBe(true);
+        }
+      });
+    }
+    await expect.poll(() => singleValue<{ status: string; cleanup: OperationalCleanup["state"] }>(
+      `SELECT json_build_object('status',status,'cleanup',operational_cleanup->>'state') AS value
+       FROM runs WHERE id=$1`,
+      [runningId],
+    )).toEqual({ status: "Abandoned", cleanup: "released" });
   });
 
   test("IT-OPL-02 browser actions acknowledge a failure and rearm only workspace cleanup", async ({
@@ -438,6 +470,10 @@ test.describe("operational results, history and attention", () => {
     const stale = await retryCleanup();
 
     expect(stale.status()).toBe(409);
+    expect(await stale.json()).toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "operational_revision_stale" },
+    });
     const failure = "Action failed. Refresh and review the current revision.";
 
     await expect(
@@ -543,6 +579,7 @@ fi
     const created = await page.request.post(
       `/api/projects/${fixture.slug}/tasks`,
       {
+        headers: { Origin: new URL(baseURL!).origin },
         data: {
           title: "Inspect preparation infrastructure failure",
           prompt:
@@ -780,7 +817,9 @@ test("E2E-CAP-05 save, inspect and restore a project persona in EN and RU", asyn
       // Exercise the binding review while this Run is still in the work set.
       await page.reload();
       await expect(compare).toBeVisible();
-      const stopped = await page.request.post(`/api/runs/${runId}/stop`);
+      const stopped = await page.request.post(`/api/runs/${runId}/stop`, {
+        headers: { Origin: new URL(baseURL!).origin },
+      });
 
       expect(stopped.status(), await stopped.text()).toBe(200);
       expect(await stopped.json()).toMatchObject({

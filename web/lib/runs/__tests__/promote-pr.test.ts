@@ -13,10 +13,13 @@ import {
   runs as runsTable,
   scratchRuns as scratchRunsTable,
   taskExternalSources as taskExternalSourcesTable,
+  taskLaunchIntents as taskLaunchIntentsTable,
+  taskLaunchRequests as taskLaunchRequestsTable,
   tasks as tasksTable,
   workspaces as workspacesTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { assertEvidenceReady } from "@/lib/flows/graph/evidence-readiness";
 import { getPrState, selectPrAdapter } from "@/lib/runs/pr-adapter";
 import {
@@ -32,8 +35,10 @@ import {
   remoteBranchHead,
   resolveBaseCommit,
   resolveBaseRef,
+  setBranchUpstream,
   squashRunBranch,
 } from "@/lib/worktree";
+import { remoteBranchHead as publishedBranchHead } from "@/lib/worktree/remotes";
 import {
   executeScratchPublicationQuery,
   type ScratchPublicationFixtureRow,
@@ -74,6 +79,8 @@ type Tables = {
   tasks: Row[];
   // ADR-207: the task's binding feeds the PR body's closing reference.
   task_external_sources: Row[];
+  task_launch_intents: Row[];
+  task_launch_requests: Row[];
 };
 
 function emptyTables(): Tables {
@@ -84,6 +91,8 @@ function emptyTables(): Tables {
     projects: [],
     tasks: [],
     task_external_sources: [],
+    task_launch_intents: [],
+    task_launch_requests: [],
   };
 }
 
@@ -96,6 +105,8 @@ function tableOf(t: unknown): keyof Tables {
   if (t === projectsTable) return "projects";
   if (t === tasksTable) return "tasks";
   if (t === taskExternalSourcesTable) return "task_external_sources";
+  if (t === taskLaunchIntentsTable) return "task_launch_intents";
+  if (t === taskLaunchRequestsTable) return "task_launch_requests";
   throw new Error("unknown table");
 }
 
@@ -104,12 +115,21 @@ function selectChain() {
 
   return {
     from: (table: unknown) => {
+      const orderedResult = {
+        limit: async (_n: number) => result(table),
+        then: (resolve: (rows: Row[]) => unknown) => resolve(result(table)),
+      };
       const whereResult = {
         for: async (_mode: string) => result(table),
+        orderBy: (..._cols: unknown[]) => orderedResult,
+        limit: async (_n: number) => result(table),
         then: (resolve: (rows: Row[]) => unknown) => resolve(result(table)),
       };
 
       return {
+        innerJoin: (other: unknown) => ({
+          where: async () => result(other),
+        }),
         where: (_pred?: unknown) => whereResult,
       };
     },
@@ -162,6 +182,7 @@ vi.mock("@/lib/webhooks/outbox", () => ({
 // `pushBranch` + `selectPrAdapter` are the NEW seams. The createOrUpdatePr spy
 // is shared so tests can inspect / reconfigure it.
 const createOrUpdatePr = vi.fn(async () => ({
+  reused: true,
   url: "https://github.com/org/repo/pull/77",
   number: 77,
 }));
@@ -179,10 +200,16 @@ const OPEN_AT_HEAD = {
   headSha: "source-head-000",
 };
 
-// The fixture checkout has no Git origin beyond the URL recorded on the project.
+// The provider resolves from the project. Publication verifies the pushed
+// ref through the remote helpers directly, after the pre-push lease check.
 vi.mock("@/lib/repo-source", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/repo-source")>()),
   readRemoteOrigin: async () => null,
+}));
+
+vi.mock("@/lib/worktree/remotes", () => ({
+  publicationRepositoryDigest: async () => retryDigest("github.com/org/repo"),
+  remoteBranchHead: vi.fn(async () => "source-head-000"),
 }));
 
 vi.mock("@/lib/runs/pr-adapter", () => ({
@@ -208,6 +235,7 @@ vi.mock("@/lib/worktree", () => ({
   // ADR-181 D4: no upstream yet → the template names the PR branch; no remote
   // head yet → the lease expects the ref absent.
   branchUpstream: vi.fn(async () => null),
+  setBranchUpstream: vi.fn(async () => undefined),
   remoteBranchHead: vi.fn(async () => null),
   promoteLocalMerge: vi.fn(async () => "merged00"),
   promoteRebaseMerge: vi.fn(async () => "rebased00"),
@@ -275,7 +303,12 @@ function seedGithubFlowRun(
     currentStepId: "review-node",
     endedAt: null,
   });
-  dbState.tables.tasks.push({ id: "task-1", number: 5, title: "Ship it" });
+  dbState.tables.tasks.push({
+    id: "task-1",
+    number: 5,
+    title: "Ship it",
+    targetRevision: 0,
+  });
   dbState.tables.projects.push({
     id: "project-1",
     slug: "demo",
@@ -329,6 +362,9 @@ beforeEach(() => {
   vi.mocked(promoteLocalMerge).mockReset().mockResolvedValue("merged00");
   vi.mocked(pushBranch).mockReset().mockResolvedValue(undefined);
   vi.mocked(remoteBranchHead).mockReset().mockResolvedValue(null);
+  vi.mocked(publishedBranchHead)
+    .mockReset()
+    .mockResolvedValue("source-head-000");
   vi.mocked(assertPushKeepsPublication)
     .mockReset()
     .mockResolvedValue(undefined);
@@ -349,6 +385,7 @@ beforeEach(() => {
   preflight.mockReset().mockResolvedValue(undefined);
   vi.mocked(getPrState).mockReset().mockResolvedValue(OPEN_AT_HEAD);
   createOrUpdatePr.mockReset().mockResolvedValue({
+    reused: true,
     url: "https://github.com/org/repo/pull/77",
     number: 77,
   });
@@ -400,16 +437,29 @@ describe("promoteRun — pull_request happy path (github)", () => {
       remote: "origin",
       branch: "maister/flow-1",
       remoteBranch: "feature/DEMO-5-ship-it",
-      setUpstream: true,
+      repositoryDigest: retryDigest("github.com/org/repo"),
+      sourceCommit: "source-head-000",
     });
     expect(dbState.tables.workspaces[0]).toMatchObject({
       publishedBranch: "feature/DEMO-5-ship-it",
       publishedRemote: "origin",
     });
+    expect(publishedBranchHead).toHaveBeenCalledWith({
+      projectRepoPath: "/repos/demo",
+      remote: "origin",
+      branch: "feature/DEMO-5-ship-it",
+      repositoryDigest: retryDigest("github.com/org/repo"),
+    });
+    expect(setBranchUpstream).toHaveBeenCalledWith("/repos/demo", "maister/flow-1", {
+      remote: "origin", branch: "feature/DEMO-5-ship-it",
+    });
     const pushOrder = vi.mocked(pushBranch).mock.invocationCallOrder[0];
+    const verifiedOrder =
+      vi.mocked(publishedBranchHead).mock.invocationCallOrder[0];
     const prOrder = createOrUpdatePr.mock.invocationCallOrder[0];
 
-    expect(pushOrder).toBeLessThan(prOrder);
+    expect(pushOrder).toBeLessThan(verifiedOrder);
+    expect(verifiedOrder).toBeLessThan(prOrder);
 
     // createOrUpdatePr received the source/target branches — the PR head is
     // the public name the push created. A promotion opens a ready PR (ADR-181
@@ -417,6 +467,8 @@ describe("promoteRun — pull_request happy path (github)", () => {
     expect(createOrUpdatePr).toHaveBeenCalledWith(
       expect.objectContaining({
         repoPath: "/repos/demo",
+        providerRepository: "github.com/org/repo",
+        expectedHead: "source-head-000",
         sourceBranch: "feature/DEMO-5-ship-it",
         targetBranch: "main",
         draft: false,
@@ -602,7 +654,8 @@ describe("promoteRun — scratch pull_request (ADR-181 D13)", () => {
       remote: "origin",
       branch: "scratch/demo",
       remoteBranch: publicBranch,
-      setUpstream: true,
+      repositoryDigest: retryDigest("github.com/org/repo"),
+      sourceCommit: "source-head-000",
     });
     expect(createOrUpdatePr).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -786,6 +839,7 @@ describe("promoteRun — idempotent re-promote (pr_url already set)", () => {
     // (via the provider query inside the adapter) and updates, returning the
     // SAME url/number.
     createOrUpdatePr.mockResolvedValueOnce({
+      reused: true,
       url: "https://github.com/org/repo/pull/77",
       number: 77,
     });
@@ -828,6 +882,7 @@ describe("promoteRun — crash-window (PR upstream, pr_url unset, stale claim)",
     // The adapter's createOrUpdatePr finds the existing PR (provider query) and
     // returns it — no duplicate create.
     createOrUpdatePr.mockResolvedValueOnce({
+      reused: true,
       url: "https://github.com/org/repo/pull/77",
       number: 77,
     });
@@ -967,6 +1022,7 @@ describe("promoteRun — transient failures → EXECUTOR_UNAVAILABLE (503), no p
     );
 
     expect(pushBranch).toHaveBeenCalledTimes(1);
+    expect(createOrUpdatePr).toHaveBeenCalledTimes(1);
     expect(dbState.tables.runs[0].status).toBe("Review");
     expect(dbState.tables.workspaces[0].prUrl).toBeNull();
     expect(dbState.tables.workspaces[0].promotionState).not.toBe("done");

@@ -1,6 +1,8 @@
 import "server-only";
 
-import { eq, sql } from "drizzle-orm";
+import type { PgUpdateSetSource } from "drizzle-orm/pg-core";
+
+import { and, asc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
@@ -20,29 +22,30 @@ import {
   type BrainHomeResolution,
 } from "@/lib/brain/home-resolution";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { platformAcpRunners, projects, tasks } from "@/lib/db/schema";
+import { lockProjectSettingsGrant } from "@/lib/project-action-authority";
 import { configMutationError } from "@/lib/project-config-persistence/mutation-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
-import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
-import { taskQueueSettingsSchema } from "@/lib/tasks/queue-settings";
+import {
+  assertDeliveryPolicyRestrictions,
+  projectDeliveryPolicyRestrictionsSchema,
+  storedDeliveryPolicySchema,
+} from "@/lib/runs/delivery-policy";
+import {
+  resolveAllowAgentAutoLaunch,
+  taskQueueSettingsSchema,
+} from "@/lib/tasks/queue-settings";
+import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
 import { autoPromotionConfigSchema } from "@/lib/auto-promotion/config";
 import { projectCompletionPatchSchema } from "@/lib/auto-promotion/completion-policy";
 import { setProjectCompletion } from "@/lib/auto-promotion/completion-settings";
 import {
   type SettingsSubmission,
-  assertIsolationMutationOrigin,
   isolationSettingsError,
   parseIsolationPatch,
   readSettingsBody,
   writeProjectIsolation,
 } from "@/lib/execution-isolation/settings";
-
-// FIXME(any): remove the schema-module bridge once Drizzle's generated table
-// types remain stable across route and integration-test boundaries.
-const { platformAcpRunners, projects } = schemaModule as unknown as Record<
-  string,
-  any
->;
 
 const log = pino({
   name: "api-project-settings",
@@ -58,9 +61,13 @@ const patchBodySchema = z
       .optional(),
     runnerId: z.string().min(1).nullable().optional(),
     deliveryPolicyDefault: storedDeliveryPolicySchema.nullable().optional(),
+    deliveryPolicyRestrictions: projectDeliveryPolicyRestrictionsSchema
+      .nullable()
+      .optional(),
     // ADR-121 §4.3: per-project queue settings. `null` clears the override (env
     // defaults apply). `.strict()` + `maxInFlightAuto.min(1)` reject bad input → 422.
     taskQueueSettings: taskQueueSettingsSchema.nullable().optional(),
+    expectedTaskQueueSettings: taskQueueSettingsSchema.nullable().optional(),
     // ADR-122: toggle the Project Brain for this repo.
     brainEnabled: z.boolean().optional(),
     knowledgeLanguage: z.enum(["en", "ru"]).nullable().optional(),
@@ -152,7 +159,7 @@ export async function PATCH(
     // the body schema or force body parsing via a validation error.
     const actor = await requireActiveSession();
 
-    const db = getDb() as any;
+    const db = getDb();
     const projectRows = await db
       .select()
       .from(projects)
@@ -164,13 +171,9 @@ export async function PATCH(
     }
 
     await requireProjectAction(project.id, "editSettings");
-    const body = await readSettingsBody(req, patchBodySchema, {
-      requireOrigin: false,
-    });
+    const body = await readSettingsBody(req, patchBodySchema);
 
     submitted = body;
-    if (body.isolation !== undefined || body.autonomousCompletion !== undefined)
-      assertIsolationMutationOrigin(req);
     const isolationPatch =
       body.isolation === undefined
         ? undefined
@@ -227,7 +230,7 @@ export async function PATCH(
       await assertBrainSchemaApplied(db);
     }
 
-    const update: Record<string, unknown> = {};
+    const update: PgUpdateSetSource<typeof projects> = {};
 
     if (body.taskQualificationPolicy !== undefined) {
       update.taskQualificationOverride = body.taskQualificationPolicy;
@@ -237,6 +240,33 @@ export async function PATCH(
     }
     if (body.deliveryPolicyDefault !== undefined) {
       update.deliveryPolicyDefault = body.deliveryPolicyDefault;
+    }
+    if (body.deliveryPolicyRestrictions !== undefined) {
+      update.deliveryPolicyRestrictions = body.deliveryPolicyRestrictions;
+    }
+
+    const nextDeliveryPolicyDefault =
+      body.deliveryPolicyDefault !== undefined
+        ? body.deliveryPolicyDefault
+        : project.deliveryPolicyDefault;
+    const nextDeliveryPolicyRestrictions =
+      body.deliveryPolicyRestrictions !== undefined
+        ? body.deliveryPolicyRestrictions
+        : project.deliveryPolicyRestrictions;
+
+    if (nextDeliveryPolicyDefault && nextDeliveryPolicyRestrictions) {
+      assertDeliveryPolicyRestrictions({
+        policy: {
+          ...nextDeliveryPolicyDefault,
+          targetBranch:
+            nextDeliveryPolicyDefault.targetBranch ?? project.mainBranch,
+        },
+        projectMainBranch: project.mainBranch,
+        projectRestrictions: nextDeliveryPolicyRestrictions,
+      });
+    }
+    if (body.expectedTaskQueueSettings !== undefined && body.taskQueueSettings === undefined) {
+      throw new MaisterError("CONFIG", "Expected queue settings require a queue update");
     }
     if (body.taskQueueSettings !== undefined) {
       update.taskQueueSettings = body.taskQueueSettings;
@@ -281,7 +311,31 @@ export async function PATCH(
     }
 
     const { completionSettings, isolation } = await db.transaction(
-      async (tx: any) => {
+      async (tx) => {
+        if (!(await lockProjectSettingsGrant(tx, project.id, actor.id)))
+          throw new MaisterError("UNAUTHORIZED", "Cannot edit project settings");
+
+        // The queue editor replaces all overrides. Compare the original JSONB
+        // under the project lock before any section writes or task disarming.
+        if (body.expectedTaskQueueSettings !== undefined) {
+          const expected = body.expectedTaskQueueSettings === null
+            ? null
+            : JSON.stringify(body.expectedTaskQueueSettings);
+          const [current] = await tx.select({ id: projects.id }).from(projects)
+            .where(and(
+              eq(projects.id, project.id),
+              sql`${projects.taskQueueSettings} IS NOT DISTINCT FROM ${expected}::jsonb`,
+            ))
+            .for("update");
+
+          if (!current) {
+            log.debug({ projectId: project.id }, "queue settings changed before save");
+            throw new MaisterError("CONFLICT", "Reload the changed task queue settings before saving", {
+              details: { reason: "task_queue_settings_changed" },
+            });
+          }
+        }
+
         const isolation =
           isolationPatch === undefined
             ? undefined
@@ -306,6 +360,79 @@ export async function PATCH(
             .update(projects)
             .set(update)
             .where(eq(projects.id, project.id));
+        }
+
+        // ADR-255 (P5/DAR-06) + F16: turning off project-level automatic
+        // direct-agent launch disarms ALL non-terminal (Backlog + InFlight
+        // failure-backoff) armed agent tasks so re-enabling later never
+        // triggers a delayed dispatch of a stale arm.
+        // Canonical lock order (under projects FOR UPDATE): sorted
+        // lockTaskLaunchReservation ASC -> tasks ORDER BY id FOR UPDATE -> UPDATE.
+        if (
+          body.taskQueueSettings !== undefined &&
+          !resolveAllowAgentAutoLaunch({
+            taskQueueSettings: body.taskQueueSettings,
+          })
+        ) {
+          const armedRows = await tx
+            .select({ id: tasks.id })
+            .from(tasks)
+            .where(
+              and(
+                eq(tasks.projectId, project.id),
+                inArray(tasks.status, ["Backlog", "InFlight"]),
+                isNotNull(tasks.assignedAgentLinkId),
+                eq(tasks.launchMode, "auto"),
+              ),
+            )
+            .orderBy(asc(tasks.id));
+
+          if (armedRows.length > 0) {
+            const armedTaskIds = armedRows.map((row) => row.id);
+
+            for (const taskId of armedTaskIds) {
+              await lockTaskLaunchReservation(tx, taskId);
+            }
+            await tx
+              .select({ id: tasks.id })
+              .from(tasks)
+              .where(
+                and(
+                  eq(tasks.projectId, project.id),
+                  inArray(tasks.id, armedTaskIds),
+                ),
+              )
+              .orderBy(asc(tasks.id))
+              .for("update");
+            const disarmed = await tx
+              .update(tasks)
+              .set({
+                launchMode: null,
+                launchArmedAt: null,
+                queueClaimedAt: null,
+              })
+              .where(
+                and(
+                  eq(tasks.projectId, project.id),
+                  inArray(tasks.id, armedTaskIds),
+                  inArray(tasks.status, ["Backlog", "InFlight"]),
+                  isNotNull(tasks.assignedAgentLinkId),
+                  eq(tasks.launchMode, "auto"),
+                ),
+              )
+              .returning({ id: tasks.id });
+
+            if (disarmed.length > 0) {
+              log.info(
+                {
+                  projectId: project.id,
+                  disarmedCount: disarmed.length,
+                  reason: "project_agent_auto_launch_disabled",
+                },
+                "agent-automatic-tasks-disarmed",
+              );
+            }
+          }
         }
 
         if (body.homeResolution !== undefined) {
@@ -396,6 +523,13 @@ export async function PATCH(
           : {}),
         runnerId: body.runnerId,
         deliveryPolicyDefault: body.deliveryPolicyDefault,
+        ...(body.taskQueueSettings !== undefined
+          ? {
+              allowAgentAutoLaunch: resolveAllowAgentAutoLaunch({
+                taskQueueSettings: body.taskQueueSettings,
+              }),
+            }
+          : {}),
         homeResolutionChanged: body.homeResolution !== undefined,
         ambientMemoryEnabled: body.ambientMemoryEnabled,
         brainIndexingProfileChanged: body.brainIndexingProfile !== undefined,
@@ -433,10 +567,8 @@ export async function PATCH(
       },
       defaultRunnerId:
         body.runnerId === undefined ? project.defaultRunnerId : body.runnerId,
-      deliveryPolicyDefault:
-        body.deliveryPolicyDefault === undefined
-          ? project.deliveryPolicyDefault
-          : body.deliveryPolicyDefault,
+      deliveryPolicyDefault: nextDeliveryPolicyDefault,
+      deliveryPolicyRestrictions: nextDeliveryPolicyRestrictions,
       taskQueueSettings:
         body.taskQueueSettings === undefined
           ? project.taskQueueSettings

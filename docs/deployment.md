@@ -365,6 +365,31 @@ and kills remaining children after exit or the 30-second stop deadline. This
 allows the supervisor to mark intentional shutdown and drain agent output
 before child termination. See the [systemd kill contract](https://github.com/systemd/systemd/blob/main/man/systemd.kill.xml).
 
+### Private agent conversations on Linux
+
+Use a local-direct supervisor from the installed release. For systemd with
+`DelegateSubgroup` support, add this service drop-in.
+
+```ini
+[Service]
+Delegate=cpu memory pids
+DelegateSubgroup=supervisor
+```
+
+In the delegated unit, keep the service processes in `supervisor/`. Leave
+the unit root empty and enable `+cpu +memory +pids` in its
+`cgroup.subtree_control`. Create the sibling `workloads/` as the service
+user and enable those controllers in its own `cgroup.subtree_control`.
+Verify an empty `workloads/cgroup.procs` and writable delegation from the
+service namespace on every boot. Fail startup of the conversation workload
+if any prerequisite is missing. A Docker container with
+`--cgroupns=private` may see only its own root or a read-only mount.
+That layout cannot prove access to the required sibling.
+
+Follow the [installed Claude probe](supervisor.md#private-project-agent-conversations)
+before admitting turns. For a database upgrade, reserve a
+[maintenance window for migration 0579](db/project-agent-conversations.md#confirmation-and-delivery-receipts).
+
 ### Stand helper preflight
 
 Install the helper unit and copy the example helper environment and target

@@ -117,6 +117,11 @@ const records = z.object({
     publicBranch: text,
     worktreePath: text,
     remotePath: text,
+    continuation: z.object({
+      taskId: id,
+      taskNumber: z.number().int().positive(),
+      mainBaseSha: text,
+    }),
   }),
 });
 

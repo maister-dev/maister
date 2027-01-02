@@ -22,6 +22,8 @@ const BASE_CONTEXT: BudgetBreachAvailabilityContext = {
   parentRunId: null,
   agentWorkspace: null,
   hasOwnedWorkspace: true,
+  hasBranchContinuation: false,
+  hostOwnedWorkspace: false,
 };
 
 function context(
@@ -110,6 +112,21 @@ describe("budget breach option availability", () => {
         context({ parentRunId: "p" }),
       ),
     ).toThrowError(/unavailable/i);
+  });
+
+  it("offers preservation without branch export on a continuation", () => {
+    const options = getBudgetBreachAvailableOptions(context({ hasBranchContinuation: true }));
+
+    expect(options.find(({ optionId }) => optionId === "park")).toMatchObject({
+      modes: ["snapshot"],
+      requiresBranchName: false,
+    });
+    const addressed = getBudgetBreachAvailableOptions(context({
+      hasBranchContinuation: true,
+      hostOwnedWorkspace: true,
+    }));
+
+    expect(addressed.map(({ optionId }) => optionId)).toEqual(["raise", "restart", "abandon"]);
   });
 });
 

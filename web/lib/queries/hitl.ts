@@ -8,6 +8,10 @@ import type {
   HitlAnswerState,
   HitlStoredResponse,
 } from "@/lib/hitl-response-contract";
+import {
+  projectAssignedQuestionContinuationView,
+  type AssignedQuestionContinuationView,
+} from "@/lib/hitl-assigned-question-view";
 
 import {
   and,
@@ -80,10 +84,30 @@ const {
   workspaces,
 } = schema;
 
-/** Node questions become actionable only after their exact checkpoint, and close with the source Run. */
+/** Resuming an idle permission changes the Run to Running before the
+ * adapter acknowledges the stored answer. Every Inbox keeps it until ACK. */
+export function unacknowledgedPermission() {
+  return and(
+    eq(runs.status, "Running"),
+    eq(hitlRequests.kind, "permission"),
+    isNotNull(hitlRequests.response),
+    isNull(hitlRequests.respondedAt),
+    isNull(hitlRequests.supersededAt),
+  );
+}
+
+/** A checkpoint can supersede a permission without answering it. The Run
+ * can also park before its assigned or Flow node question activates. */
 export function visibleFlowNodeQuestion() {
-  return sql`(${hitlRequests.flowNodeAttemptId} IS NULL OR (
-    ${hitlRequests.activationState}='active' AND ${hitlRequests.supersededAt} IS NULL AND EXISTS (
+  return sql`${hitlRequests.supersededAt} IS NULL AND (
+    ${hitlRequests.kind} <> 'permission' OR NOT EXISTS (
+      SELECT 1 FROM runs budget_owner WHERE budget_owner.id=${hitlRequests.runId}
+        AND budget_owner.budget_state->'pauseCheckpoint' IS NOT NULL
+    )
+  ) AND (
+    ${hitlRequests.assignedQuestionVersion} IS NULL OR ${hitlRequests.activationState}='active'
+  ) AND (${hitlRequests.flowNodeAttemptId} IS NULL OR (
+    ${hitlRequests.activationState}='active' AND EXISTS (
       SELECT 1 FROM runs qrun JOIN node_attempts n ON n.run_id=qrun.id AND n.id=${hitlRequests.flowNodeAttemptId}
       WHERE qrun.id=${hitlRequests.runId} AND qrun.status IN ('Running','NeedsInput','NeedsInputIdle')
         AND n.status IN ('Running','NeedsInput') AND n.action_resume->>'questionId'=${hitlRequests.id}
@@ -93,6 +117,29 @@ export function visibleFlowNodeQuestion() {
 import { visibleScratchQuestion } from "./hitl-visibility";
 
 export { visibleScratchQuestion };
+
+/** A saved decision remains actionable while the source is parked without a
+ * Resume grant. A new open question takes precedence over that decision. */
+export function openOrRecoverableHitl(runStatus: typeof runs.status | schema.Run["status"]) {
+  return or(
+    isNull(hitlRequests.respondedAt),
+    and(
+      eq(hitlRequests.kind, "agent_question"),
+      isNotNull(hitlRequests.assignedQuestionVersion),
+      eq(hitlRequests.activationState, "active"),
+      isNull(hitlRequests.supersededAt),
+      sql`${runStatus} = 'NeedsInputIdle'`,
+      inArray(hitlRequests.continuationOutcome, ["refused", "pending", "skipped", "queued"]),
+      sql`${hitlRequests.response}->'_agentResume' IS NULL`,
+      sql`NOT EXISTS (
+        SELECT 1 FROM hitl_requests newer_open
+        WHERE newer_open.run_id = ${hitlRequests.runId}
+          AND newer_open.responded_at IS NULL
+          AND newer_open.superseded_at IS NULL
+      )`,
+    ),
+  );
+}
 
 function db(): NodePgDatabase<typeof schema> {
   return getDb();
@@ -239,6 +286,7 @@ export interface HitlItem {
   createdAt: string;
   schema: unknown;
   criticality: "low" | "medium" | "high" | "critical" | null;
+  assignedContinuation?: AssignedQuestionContinuationView | null;
 }
 
 export interface HitlInbox {
@@ -347,12 +395,21 @@ export type HitlRowBase = {
   agentKind?: BudgetBreachAvailabilityContext["agentKind"];
   workspaceId: string | null;
   workspaceRemovedAt: Date | null;
+  hasBranchContinuation: boolean;
+  hostOwnedWorkspace: boolean;
   taskNumber: number | null;
   taskKey: string | null;
   taskTitle: string | null;
   stepId: string;
   flowRevisionId: string | null;
   flowId: string | null;
+  assignedQuestionVersion?: number | null;
+  requestedDisposition?: string | null;
+  chosenDisposition?: string | null;
+  continuationOutcome?: string | null;
+  continuationReason?: string | null;
+  successorRunId?: string | null;
+  respondedAt?: Date | null;
 };
 
 // Map a batch of HitlRowBase rows + pre-fetched assignment/actor maps to HitlItem[].
@@ -413,10 +470,25 @@ export function mapRowsToHitlItems(
               parentRunId: row.parentRunId,
               agentWorkspace: row.agentWorkspace,
               agentKind: row.agentKind,
+              hasBranchContinuation: row.hasBranchContinuation,
+              hostOwnedWorkspace: row.hostOwnedWorkspace,
               hasOwnedWorkspace:
                 row.workspaceId !== null && row.workspaceRemovedAt === null,
             })
         : undefined;
+
+    const assignedContinuation = projectAssignedQuestionContinuationView({
+      schema: row.rawSchema,
+      assignedQuestionVersion: row.assignedQuestionVersion,
+      requestedDisposition: row.requestedDisposition,
+      chosenDisposition: row.chosenDisposition,
+      continuationOutcome: row.continuationOutcome,
+      continuationReason: row.continuationReason,
+      successorRunId: row.successorRunId,
+      respondedAt: row.respondedAt,
+      runStatus: row.runStatus,
+      adapter: row.runnerSnapshot?.adapter ?? row.capabilityAgent,
+    });
 
     return {
       runKind: row.runKind,
@@ -424,6 +496,7 @@ export function mapRowsToHitlItems(
       runId: row.runId,
       kind: row.kind,
       ...answer,
+      ...(assignedContinuation ? { assignedContinuation } : {}),
       displayedAskResponse: projectStoredStructuredAskDisplay(
         row.rawSchema,
         row.storedResponse,
@@ -498,12 +571,17 @@ export function projectQuestionForm(kind: string, schema: unknown, options?: { i
   }
 
   if (
-    kind !== "agent_question" ||
+    (kind !== "agent_question" && kind !== "hook_trip" && kind !== "budget_breach") ||
     schema === null ||
     typeof schema !== "object" ||
     Array.isArray(schema)
   )
     return schema;
+
+  if (kind !== "agent_question") {
+    const { parkedWorkspaceSnapshot: _snapshot, ...form } = schema as Record<string, unknown>;
+    return form;
+  }
 
   if ("requestingAgent" in schema && "flowQuestion" in schema) {
     const form = schema as Record<string, unknown>;
@@ -524,6 +602,7 @@ export function projectQuestionForm(kind: string, schema: unknown, options?: { i
           "agentPrompt",
           "flowQuestion",
           "supervisorSessionId",
+          "parkedWorkspaceSnapshot",
         ].includes(key),
     ),
   );
@@ -585,12 +664,21 @@ export async function getHitlInbox(
       agentKind: runs.agentKind,
       workspaceId: workspaces.id,
       workspaceRemovedAt: workspaces.removedAt,
+      hostOwnedWorkspace: sql<boolean>`${workspaces.ownershipKind} IS NOT DISTINCT FROM 'host_owned'`,
+      hasBranchContinuation: sql<boolean>`(${workspaces.branchDelivery}->>'continuationWitness') IS NOT NULL`,
       taskNumber: tasks.number,
       taskKey: projects.taskKey,
       taskTitle: tasks.title,
       stepId: hitlRequests.stepId,
       flowRevisionId: runs.flowRevisionId,
       flowId: runs.flowId,
+      assignedQuestionVersion: hitlRequests.assignedQuestionVersion,
+      requestedDisposition: hitlRequests.requestedDisposition,
+      chosenDisposition: hitlRequests.chosenDisposition,
+      continuationOutcome: hitlRequests.continuationOutcome,
+      continuationReason: hitlRequests.continuationReason,
+      successorRunId: hitlRequests.successorRunId,
+      respondedAt: hitlRequests.respondedAt,
     })
     .from(hitlRequests)
     .innerJoin(runs, eq(runs.id, hitlRequests.runId))
@@ -600,19 +688,14 @@ export async function getHitlInbox(
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .where(
       and(
-        isNull(hitlRequests.respondedAt),
+        openOrRecoverableHitl(runs.status),
         visibleFlowNodeQuestion(),
         visibleScratchQuestion(viewerUserId),
         eq(runs.projectId, projectId),
         runIdVisibleToViewerSql(runs.id, viewerUserId),
         or(
           inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
-          and(
-            eq(runs.status, "Running"),
-            eq(hitlRequests.kind, "permission"),
-            isNotNull(hitlRequests.response),
-            isNull(hitlRequests.supersededAt),
-          ),
+          unacknowledgedPermission(),
           and(
             eq(hitlRequests.kind, "agent_question"),
             eq(hitlRequests.activationState, "active"),

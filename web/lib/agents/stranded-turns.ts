@@ -52,6 +52,7 @@ export function strandedAgentTurnsQuery(now: Date, limit: number): SQL {
       FROM agent_turns t
       JOIN runs r ON r.id = t.run_id
       WHERE t.state = 'queued'
+        AND r.agent_conversation_id IS NULL
         AND t.variant IN (${messages})
         AND t.created_at < ${before.toISOString()}::timestamptz
         AND NOT (r.status = 'NeedsInputIdle' AND r.resume_requested_at IS NOT NULL)

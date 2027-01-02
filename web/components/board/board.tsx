@@ -47,7 +47,7 @@ const STAGE_DOT: Record<BoardColumn, string> = {
   InDelivery: "bg-accent-3",
   // M19: full Crashed-column styling is Phase 5; minimal entry keeps the
   // exhaustive Record typecheck-green.
-  Crashed: "bg-red-500",
+  Crashed: "bg-danger",
   Done: "bg-accent-4 opacity-[0.45]",
 };
 
@@ -140,6 +140,7 @@ export async function Board({
     launch: t("runAgain"),
     launchUnavailable: t("launchUnavailable"),
     unconfigured: t("unconfigured"),
+    agentTarget: t("agentTarget"),
     needsAttention: t("needsAttention"),
     awaitingClarification: t("awaitingClarification"),
     flagged: t("flagged"),
@@ -194,7 +195,7 @@ export async function Board({
       triageFlagOrigin: card.triageFlagOrigin,
       queuePaused: card.queuePaused,
       clarificationPending: card.workStageClarificationPending,
-      blockedByCount: card.blockedBy.length,
+      relationBlocked: card.workStageBlocked,
     });
 
     if (gate === "flagged") return t("launchFlagged");
@@ -202,6 +203,7 @@ export async function Board({
     if (gate === "clarification_pending")
       return t("launchClarificationPending");
     if (gate === "blocked") {
+      if (!card.blockedBy.length) return t("launchBlockedShort");
       return `${t("launchBlocked")} ${card.blockedBy
         .map((b) => `${b.key}-${b.number}`)
         .join(", ")}`;
@@ -218,7 +220,7 @@ export async function Board({
       triageFlagOrigin: card.triageFlagOrigin,
       queuePaused: card.queuePaused,
       clarificationPending: card.clarificationPending,
-      blockedByCount: card.blockedBy.length,
+      relationBlocked: card.relationBlocked,
     });
 
     if (gate === "flagged") return t("launchFlagged");
@@ -226,6 +228,7 @@ export async function Board({
     if (gate === "clarification_pending")
       return t("launchClarificationPending");
     if (gate === "blocked") {
+      if (!card.blockedBy.length) return t("launchBlockedShort");
       return `${t("launchBlocked")} ${card.blockedBy.map((b) => `${b.key}-${b.number}`).join(", ")}`;
     }
 
@@ -293,8 +296,9 @@ export async function Board({
                   className="[[data-layout=swimlanes]_&]:w-[268px] [[data-layout=swimlanes]_&]:flex-none"
                 >
                   <TaskCard
+                    agentTargetLabel={(name) => t("agentTargetChip", { name })}
                     awaitingClarificationLabel={t("awaitingClarification")}
-                    blockedByLabel={t("launchBlocked")}
+                    blockedByLabel={t(card.blockedBy.length ? "launchBlocked" : "launchBlockedShort")}
                     canAct={canAct}
                     card={card}
                     decompositionLabels={decompositionLabels}
@@ -308,13 +312,18 @@ export async function Board({
                     }
                     flaggedLabel={t("flagged")}
                     launchDisabledLabel={
-                      card.blockedBy.length > 0 && !launchDisabledReason
+                      card.relationBlocked && !launchDisabledReason
                         ? t("launchBlockedShort")
                         : t("launchUnavailable")
                     }
                     launchDisabledReason={backlogLaunchDisabledReason(card)}
                     launchLabel={
                       card.runCount > 0 ? t("runAgain") : t("launchFirst")
+                    }
+                    launchStatusLabel={
+                      card.launchStatus
+                        ? t(`launchStatus.${card.launchStatus}`)
+                        : undefined
                     }
                     queueControlsLabels={queueControlsLabels}
                     relationCandidates={data.relationCandidates}

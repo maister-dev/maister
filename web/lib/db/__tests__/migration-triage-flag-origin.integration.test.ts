@@ -6,6 +6,7 @@ import { afterAll, beforeAll, expect, it } from "vitest";
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { upgradeMainTestDb } from "@/test-support/migration-upgrade";
 import {
+  declareCurrentTestDatabaseWriter,
   startMainPostgresTestDbUpTo,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
@@ -32,6 +33,7 @@ beforeAll(async () => {
     )
   ).rows[0].value;
   await upgradeMainTestDb(database, "0222_task_launch_preparation");
+  await declareCurrentTestDatabaseWriter(database);
 }, 180_000);
 
 afterAll(async () => {
@@ -51,6 +53,11 @@ it("populated upgrade classifies historical flags unknown without rewriting task
     ...before,
     triage_flag_origin: "unknown",
     agent_event_claim_id: null,
+    assigned_agent_link_id: null,
+    target_revision: 0,
+    target_source: "legacy",
+    reassignment_consent: null,
+    queue_claim_generation: 0,
   });
 });
 

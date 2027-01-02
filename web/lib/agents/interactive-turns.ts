@@ -39,6 +39,10 @@ import {
 import { requireDelegatedChildInput } from "@/lib/orchestrator/native-child-input";
 import { resolveSharedTreeWorkspaceForUpdate } from "@/lib/runs/shared-tree";
 import { markReworkFromReview } from "@/lib/runs/state-transitions";
+import {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  checkAttachmentCapacityForRun,
+} from "@/lib/scheduler/attachment-capacity";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 
@@ -339,6 +343,38 @@ async function claimAgentReworkCapacity(
         details: { reason: fence ?? "agent_pool_full", runId },
       },
     );
+
+  const [runRow] = await tx
+    .select({
+      id: runs.id,
+      runKind: runs.runKind,
+      companyId: runs.companyId,
+      projectId: runs.projectId,
+      agentLinkId: runs.agentLinkId,
+      sourceAgentId: runs.sourceAgentId,
+      agentId: runs.agentId,
+      taskLaunchIntentId: runs.taskLaunchIntentId,
+    })
+    .from(runs)
+    .where(eq(runs.id, runId));
+
+  if (runRow) {
+    const attachmentCap = await checkAttachmentCapacityForRun(tx, runRow);
+
+    if (attachmentCap && !attachmentCap.available) {
+      throw new MaisterError(
+        "CONFLICT",
+        "agent attachment concurrency limit reached; retry rework when a slot is available",
+        {
+          details: {
+            reason: ATTACHMENT_CAPACITY_WAIT_REASON,
+            runId,
+            linkId: attachmentCap.linkId,
+          },
+        },
+      );
+    }
+  }
 }
 
 // FOR UPDATE load of an OWN (non-shared) child's `workspaces` row promotion_state —

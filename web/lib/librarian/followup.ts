@@ -6,6 +6,7 @@ import type { DomainEventConsumer } from "@/lib/domain-events/consumers";
 import { and, eq, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 import { isProjectDomainEvent } from "@/lib/domain-events/scope";
 import { getDb } from "@/lib/db/client";
 import {
@@ -163,16 +164,21 @@ export function buildLibrarianFollowupConsumer(db?: Db): DomainEventConsumer {
 
       for (const event of events) {
         if (!FOLLOWUP_KINDS.has(event.kind)) continue;
-        const taskId =
-          event.taskId ??
-          (event.runId
-            ? (
-                await client
-                  .select({ taskId: runs.taskId })
-                  .from(runs)
-                  .where(eq(runs.id, event.runId))
-              )[0]?.taskId
-            : null);
+        // A shared follow-up cannot use a private source, even when the
+        // event already carries a task id and no Run lookup is needed for it.
+        const [run] = event.runId
+          ? await client
+              .select({ taskId: runs.taskId })
+              .from(runs)
+              .where(and(
+                eq(runs.id, event.runId),
+                eq(runs.projectId, event.projectId),
+                runIdVisibleToViewerSql(runs.id, null),
+              ))
+          : [];
+
+        if (event.runId && !run) continue;
+        const taskId = event.taskId ?? run?.taskId;
 
         if (!taskId) continue;
         const conversations = await followedConversations(client, taskId);

@@ -46,6 +46,13 @@ erDiagram
         text last_delivery_error_code
         text last_delivery_error_reason
         bigint retrigger_event_id
+        integer assigned_question_version
+        integer assigned_question_turn_ordinal
+        text assigned_question_request_key
+        text assigned_question_payload_digest
+        text requested_disposition
+        text chosen_disposition
+        text continuation_instruction
         text successor_run_id
         text continuation_outcome
         text continuation_reason
@@ -416,3 +423,12 @@ Migration `0409` adds cross-process notifications for committed prompt, incarnat
 ### HITL first acceptance and immutable channel (Designed)
 
 See the [R1 migration contract](../database-schema.md#structured-ask-and-personal-answer-persistence-designed).
+
+## Assigned question custody (Implemented, ADR-256)
+
+Migration `0556` binds each question to its Run, turn ordinal, request key and
+payload digest. A Run may have one unanswered, unsuperseded question in
+`pending_termination` or `active`. The partial unique indexes protect retries
+and the open question independently. The answer receipt guard (0557) enforces
+the [continuation transitions](../system-analytics/direct-agent-continuation.md).
+Migration `0566` requires a current assignment writer for assigned-question writes.

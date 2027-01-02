@@ -16,10 +16,14 @@ import type {
 
 import { and, eq } from "drizzle-orm";
 
+import { assertAgentToolAuthority } from "./tool-authority";
 import { AgentLaunchError } from "./launch-types";
-import { effectiveTaskQualificationPolicy } from "./qualification-policy";
+import {
+  assertQualifierSkillSelection,
+  effectiveTaskQualificationPolicy,
+} from "./qualification-policy";
 
-import { loadAddressedRunnerCatalog } from "@/lib/acp-runners/catalog";
+import { loadAddressedRunnerCatalog, loadProjectRunnerCatalog } from "@/lib/acp-runners/catalog";
 import { resolveAgentRunner } from "@/lib/acp-runners/resolve";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { resolveAgentLaunchExecutionPolicy } from "@/lib/agents/execution-policy";
@@ -108,6 +112,25 @@ async function loadProjectAgentLink(
   return { agent, link };
 }
 
+/** Bind a routed task to its project independently of current launch eligibility. */
+export async function assertAgentTaskProject(
+  db: RuntimeSelectDb,
+  projectId: string,
+  taskId: string,
+): Promise<void> {
+  const [task] = await db
+    .select({ id: tasks.id })
+    .from(tasks)
+    .where(and(eq(tasks.id, taskId), eq(tasks.projectId, projectId)));
+
+  if (!task)
+    throw new AgentLaunchError(
+      "task_mismatch",
+      "PRECONDITION",
+      `task ${taskId} is not in project ${projectId}`,
+    );
+}
+
 export async function loadAgentContext(
   dbHandle: ExecutionDb | NodePgDatabase | SqlTransaction,
   input: LaunchAgentRunInput,
@@ -192,22 +215,14 @@ export async function loadAgentContext(
       { details: { reason: "qualification_policy_required" } },
     );
 
-  if (input.taskId) {
-    const taskRows = await db
-      .select({ id: tasks.id })
-      .from(tasks)
-      .where(
-        and(eq(tasks.id, input.taskId), eq(tasks.projectId, input.projectId)),
-      );
+  if (input.taskId)
+    await assertAgentTaskProject(db, input.projectId, input.taskId);
 
-    if (!taskRows[0]) {
-      throw new AgentLaunchError(
-        "task_mismatch",
-        "PRECONDITION",
-        `task ${input.taskId} is not in project ${input.projectId}`,
-      );
-    }
-  }
+  assertQualifierSkillSelection(effective, link.selectedSkillPins);
+  assertAgentToolAuthority(
+    effective.parsed.capabilityProfile?.mcps ?? [],
+    link.toolAuthorityOverride,
+  );
 
   return { agent, effective, link, project };
 }
@@ -220,19 +235,25 @@ export async function resolveRunnerForAgent(
   launchOverrideRunnerId: string | null | undefined,
   workspace: "none" | "repo_read" | "worktree",
   catalog?: readonly RunnerCatalogEntry[],
+  preloadedPlatformDefaultRunnerId?: string | null,
 ): Promise<RunnerResolution> {
   const db: RuntimeSelectDb = dbHandle;
-  const runtimeRows = await db
-    .select()
-    .from(platformRuntimeSettings)
-    .where(eq(platformRuntimeSettings.id, "singleton"));
-  const platformRuntime = runtimeRows[0];
+  let platformDefaultRunnerId = preloadedPlatformDefaultRunnerId ?? null;
 
-  if (!platformRuntime) {
-    throw new MaisterError(
-      "EXECUTOR_UNAVAILABLE",
-      "platform default ACP runner is not configured",
-    );
+  if (!platformDefaultRunnerId) {
+    const runtimeRows = await db
+      .select()
+      .from(platformRuntimeSettings)
+      .where(eq(platformRuntimeSettings.id, "singleton"));
+    const platformRuntime = runtimeRows[0];
+
+    if (!platformRuntime) {
+      throw new MaisterError(
+        "EXECUTOR_UNAVAILABLE",
+        "platform default ACP runner is not configured",
+      );
+    }
+    platformDefaultRunnerId = platformRuntime.defaultRunnerId as string;
   }
 
   const runners =
@@ -252,7 +273,7 @@ export async function resolveRunnerForAgent(
       workspace,
     },
     project: { defaultRunnerId: ctx.project.defaultRunnerId },
-    platform: { defaultRunnerId: platformRuntime.defaultRunnerId as string },
+    platform: { defaultRunnerId: platformDefaultRunnerId },
     runners,
   });
 }
@@ -279,7 +300,9 @@ export async function resolveAgentLaunchRuntime(
     ctx,
     input.launchOverrideRunnerId,
     workspace,
-    catalog,
+    catalog ?? await loadProjectRunnerCatalog(db, ctx.project, {
+      placement: input.placement ?? undefined,
+    }),
   );
 
   return { ...ctx, resolution };

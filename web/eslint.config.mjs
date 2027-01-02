@@ -163,7 +163,6 @@ const forwardingRoutes = [
   "app/(app)/specialist-assignments/actions.ts",
   "app/(app)/specialist-assignments/page.tsx",
   "app/(app)/work/runs/[runId]/asks/[requestId]/context/page.tsx",
-  "app/(app)/work/runs/[runId]/decisions/[evidenceId]/page.tsx",
   "app/(app)/work/runs/[runId]/decisions/page.tsx",
 ].map((route) => route.replaceAll("[", "[[]"));
 
@@ -515,6 +514,29 @@ export default defineConfig([
       "lib/spaces/release-review-pin.ts",
       "lib/runs/dirty-summary.ts",
       "lib/local-packages/provenance.ts",
+      "lib/tasks/primary-execution.ts",
+      "lib/tasks/launch-dispatch-disposition.ts",
+      "lib/agents/external-dispatch-guard.ts",
+      "lib/knowledge-learning/task-decision-read.ts",
+      "lib/agent-memory-vault/reviewed-principal.ts",
+      "lib/agent-conversations/change-origin.ts",
+      "lib/brain/promotion-source-authority.ts",
+      "lib/agent-memory-vault/review.ts",
+      "lib/queries/knowledge-memory-reviews.ts",
+      "lib/tasks/execution-target-schema.ts",
+      "lib/tasks/launch-handoff.ts",
+      "lib/tasks/agent-attachment-digest.ts",
+      "lib/tasks/host-owned-attempt-seed.ts",
+      "lib/scheduler/attachment-capacity.ts",
+      "lib/scheduler/attachment-capacity-sql.ts",
+      "lib/scheduler/attachment-capacity-resolve.ts",
+      "lib/execution-host/workspace-prepare-requests.ts",
+      "lib/tasks/launch-intent-apply.ts",
+      "lib/tasks/launch-intent-envelope.ts",
+      "lib/tasks/launch-intent-tx-guards.ts",
+      "lib/agents/project-link-mutations.ts",
+      "lib/agents/project-link-update.ts",
+      "lib/workbench-git/branch-continuation.ts",
     ],
 
     rules: {
@@ -614,6 +636,8 @@ export default defineConfig([
       "lib/scratch-runs/question-facade.ts",
       "lib/runs/promote.ts",
       "lib/runs/promote/addressed.ts",
+      "lib/runs/promote/branch-continuation-pr.ts",
+      "lib/runs/promote/branch-continuation-resolve.ts",
       "lib/runs/promote/merge-delivery.ts",
       "lib/runs/promote/pull-request.ts",
       "lib/runs/promote/queries.ts",
@@ -639,6 +663,10 @@ export default defineConfig([
       "lib/execution-host/prompt-evidence.ts",
       "lib/execution-host/prompt-output.ts",
       "lib/execution-host/runtime-objects.ts",
+      "lib/execution-host/workspace-prepare-recovery.ts",
+      "lib/execution-host/workspace-prepare-capacity.ts",
+      "lib/execution-host/workspace-prepare-dispatch.ts",
+      "lib/execution-host/workspace-prepare-receipts.ts",
       "lib/flows/graph/prompt-owner.ts",
       "lib/flows/graph/prompt-permission.ts",
       "lib/flows/graph/runner-graph.ts",
@@ -656,6 +684,23 @@ export default defineConfig([
       "import-x/no-cycle": [
         "error",
         {
+          ignoreExternal: true,
+          allowUnsafeDynamicCyclicDependency: true,
+        },
+      ],
+    },
+  },
+  {
+    files: [
+      "lib/scheduler/promotion-choose.ts",
+      "lib/scheduler/promotion-choose-c1-c3.ts",
+      "lib/scheduler/promotion-choose-c2.ts",
+    ],
+    rules: {
+      "import-x/no-cycle": [
+        "error",
+        {
+          maxDepth: 8,
           ignoreExternal: true,
           allowUnsafeDynamicCyclicDependency: true,
         },

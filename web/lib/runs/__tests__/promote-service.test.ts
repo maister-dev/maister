@@ -9,12 +9,16 @@ import {
   systemCloseActiveAssignmentsForRun,
 } from "@/lib/assignments/service";
 import {
+  artifactInstances,
+  evaluationParticipants as evaluationParticipantsTable,
+  projects as projectsTable,
   runs as runsTable,
   scratchRuns as scratchRunsTable,
   workspaces as workspacesTable,
 } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertEvidenceReady } from "@/lib/flows/graph/evidence-readiness";
+import { promoteRun } from "@/lib/runs/promote";
 import { readWorktreeProvenanceForPromotion } from "@/lib/worktree-provenance";
 import {
   branchExists,
@@ -45,16 +49,26 @@ import {
 
 type Row = Record<string, unknown>;
 type Tables = {
+  evaluation_participants: Row[];
+  projects: Row[];
   runs: Row[];
   scratch_runs: ScratchPublicationFixtureRow[];
   workspaces: Row[];
 };
 
 const dbState: { tables: Tables } = {
-  tables: { runs: [], scratch_runs: [], workspaces: [] },
+  tables: {
+    evaluation_participants: [],
+    projects: [],
+    runs: [],
+    scratch_runs: [],
+    workspaces: [],
+  },
 };
 
 function tableOf(t: unknown): keyof Tables {
+  if (t === evaluationParticipantsTable) return "evaluation_participants";
+  if (t === projectsTable) return "projects";
   if (t === runsTable) return "runs";
   if (t === scratchRunsTable) return "scratch_runs";
   if (t === workspacesTable) return "workspaces";
@@ -93,10 +107,21 @@ function updateChain(table: unknown) {
   };
 }
 
+const recordArtifactWrite =
+  vi.fn<(row: typeof artifactInstances.$inferInsert) => void>();
+
 const fakeDb: Record<string, unknown> = {
   select: selectChain,
   update: updateChain,
-  insert: () => ({ values: async () => undefined }),
+  insert: (table: unknown) => ({
+    values: (row: typeof artifactInstances.$inferInsert) => ({
+      onConflictDoUpdate: async () => {
+        if (table !== artifactInstances)
+          throw new Error("unknown artifact table");
+        recordArtifactWrite(row);
+      },
+    }),
+  }),
   execute: async (query: SQL) =>
     executeScratchPublicationQuery(query, dbState.tables.scratch_runs),
   transaction: async <T>(fn: (tx: unknown) => Promise<T>): Promise<T> =>
@@ -115,6 +140,18 @@ const emitWebhookEventMock = vi.fn();
 vi.mock("@/lib/webhooks/outbox", () => ({
   emitWebhookEvent: (...args: unknown[]) => emitWebhookEventMock(...args),
 }));
+
+const pushBranchMock = vi.hoisted(() => vi.fn(async () => undefined));
+
+vi.mock("@/lib/worktree/remotes", async (orig) => {
+  const actual = await orig<typeof import("@/lib/worktree/remotes")>();
+
+  return {
+    ...actual,
+    GitPushRejectedError: actual.GitPushRejectedError,
+    pushBranch: pushBranchMock,
+  };
+});
 
 vi.mock("@/lib/worktree", async () => ({
   // The REAL class: its `super("CONFLICT")` is the entire defect under test, and
@@ -138,7 +175,7 @@ vi.mock("@/lib/worktree", async () => ({
   findTargetMergeByRunId: vi.fn(async () => null),
   promoteLocalMerge: vi.fn(async () => "merged00"),
   promoteRebaseMerge: vi.fn(async () => "rebased00"),
-  pushBranch: vi.fn(async () => undefined),
+  pushBranch: pushBranchMock,
   resolveBaseCommit: vi.fn(async () => "tip00000"),
   resolveBaseRef: vi.fn(async () => "base0000"),
 }));
@@ -308,6 +345,7 @@ function seedAgentRun(): string {
   dbState.tables.runs.push({
     id: runId,
     runKind: "agent",
+    parentRunId: null,
     projectId: "project-1",
     taskId: null,
     status: "Review",
@@ -341,8 +379,6 @@ function seedAgentRun(): string {
 }
 
 async function callPromote(runId: string, input: Record<string, unknown>) {
-  const { promoteRun } = await import("../promote");
-
   return promoteRun(runId, input as never, ctx() as never);
 }
 
@@ -351,7 +387,16 @@ async function expectMaisterCode(p: Promise<unknown>, code: string) {
 }
 
 beforeEach(() => {
-  dbState.tables = { runs: [], scratch_runs: [], workspaces: [] };
+  recordArtifactWrite.mockClear();
+  dbState.tables = {
+    evaluation_participants: [],
+    projects: [
+      { id: "project-1", mainBranch: "main", deliveryPolicyRestrictions: null },
+    ],
+    runs: [],
+    scratch_runs: [],
+    workspaces: [],
+  };
   vi.mocked(branchExists).mockReset().mockResolvedValue(true);
   vi.mocked(deliveryHistoryStats).mockReset().mockResolvedValue({
     files: 0,
@@ -640,6 +685,17 @@ describe("promoteRun — happy path (flow local_merge)", () => {
     });
     expect(dbState.tables.runs[0].endedAt).toBeInstanceOf(Date);
     expect(dbState.tables.workspaces[0].promotionState).toBe("done");
+    expect(recordArtifactWrite).toHaveBeenCalledWith(
+      expect.objectContaining({
+        runId,
+        kind: "diff",
+        locator: {
+          kind: "git-range",
+          baseCommit: "base0000",
+          headRef: "maister/flow-1",
+        },
+      }),
+    );
     expect(systemCloseActiveAssignmentsForRun).toHaveBeenCalled();
 
     // The finalize tx emits exactly run.promoted then run.done.
@@ -957,8 +1013,6 @@ describe("promoteRun — happy path (flow local_merge)", () => {
     );
     syncTargetMock.syncRunTarget.mockClear();
 
-    const { promoteRun } = await import("../promote");
-
     await promoteRun(
       runId,
       { reviewedTargetCommit: "tip00000" } as never,
@@ -988,8 +1042,6 @@ describe("promoteRun — happy path (flow local_merge)", () => {
       new MaisterError("CONFLICT", "rebase conflict"),
     );
     syncTargetMock.syncRunTarget.mockClear();
-
-    const { promoteRun } = await import("../promote");
 
     await promoteRun(
       runId,
@@ -1122,12 +1174,15 @@ describe("promoteRun — scratch dispatch (behavior preserved)", () => {
 
   it("refuses host-owned Scratch promotion before taking a local Git claim", async () => {
     const runId = seedScratchRun();
+
     Object.assign(dbState.tables.workspaces[0], {
       ownershipKind: "host_owned",
       worktreePath: null,
     });
 
-    await expect(callPromote(runId, { mode: "local_merge" })).rejects.toMatchObject({
+    await expect(
+      callPromote(runId, { mode: "local_merge" }),
+    ).rejects.toMatchObject({
       code: "PRECONDITION",
       details: { reason: "workspace_protocol_unsupported" },
     });
@@ -1281,6 +1336,52 @@ describe("promoteRun — agent worktree dispatch", () => {
       currentStepId: null,
     });
     expect(dbState.tables.workspaces[0].promotionState).toBe("done");
+  });
+
+  it("F07: allows unattended local merge for delegated child agent runs while blocking top-level direct agent auto-merge", async () => {
+    const { promoteChildRunForToken } = await import("../promote");
+    const orchestrator = {
+      projectId: "project-1",
+      actor: { kind: "system" },
+    } as const;
+    const childRunId = seedAgentRun();
+
+    dbState.tables.runs[0].parentRunId = "parent-run-1";
+    dbState.tables.runs[0].rootRunId = "parent-run-1";
+    dbState.tables.runs[0].deliveryPolicySnapshot = {
+      strategy: "merge",
+      push: "never",
+      trigger: "auto_on_ready",
+      targetBranch: "main",
+    };
+
+    const childRes = await promoteChildRunForToken(childRunId, orchestrator);
+
+    expect(childRes).toMatchObject({
+      ok: true,
+      mode: "local_merge",
+      commit: "merged00",
+    });
+
+    // Top-level agent run (parentRunId === null) MUST still be refused for unattended merge.
+    dbState.tables.runs = [];
+    dbState.tables.workspaces = [];
+    const topLevelRunId = seedAgentRun();
+
+    dbState.tables.runs[0].parentRunId = null;
+    dbState.tables.runs[0].deliveryPolicySnapshot = {
+      strategy: "merge",
+      push: "never",
+      trigger: "auto_on_ready",
+      targetBranch: "main",
+    };
+
+    await expect(
+      promoteChildRunForToken(topLevelRunId, orchestrator),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "delivery_policy_inconsistent" },
+    });
   });
 });
 

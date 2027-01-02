@@ -292,6 +292,7 @@ test("AV-07-live: real adapter prepares a governed Brain confirmation", async ({
 });
 
 test("QL-L-02: real adapter finds a duplicate before creating two task statements", async ({
+  baseURL,
   page,
 }) => {
   const slug = loadReviewBoard().projectSlug;
@@ -299,6 +300,7 @@ test("QL-L-02: real adapter finds a duplicate before creating two task statement
   const existingTitle = `Invoice existing ${marker}`;
   const titles = [`Invoice discovery ${marker}`, `Invoice receipt ${marker}`];
   const seed = await page.request.post(`/api/projects/${slug}/tasks`, {
+    headers: { Origin: new URL(baseURL!).origin },
     data: {
       title: existingTitle,
       prompt: "Existing invoice work to find as a duplicate.",

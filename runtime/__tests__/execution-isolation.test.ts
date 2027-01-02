@@ -6,6 +6,7 @@ import { parse } from "yaml";
 
 import { CommandEvidenceError, parseCommandEventPayloadV2, parseCommandReceiptV2, type CommandReceiptV2 } from "../command-evidence.ts";
 import { CAPABILITY_PROFILE_V2 } from "../execution-host-address.ts";
+import { isConversationIsolation } from "../conversation-session.ts";
 import {
   effectiveExecutionHostOperations,
   parseWorkspaceWorkloadControlRequest,
@@ -72,6 +73,28 @@ const base = {
   limits: EXECUTION_HOST_CAPABILITY_LIMITS,
 };
 
+test("conversation isolation permits only the bounded provider grant on the default slot", () => {
+  const intent = request.payload.isolationIntent;
+  const policy: IsolationIntent["policy"] = {
+    ...intent.policy,
+    workspace: "none", network: "allowlist", destinationIds: ["anthropic-api"],
+    serviceIds: [], toolIds: [], mcpIds: [], readOnlyRootIds: [], writableRootIds: [], hardLimits: [],
+    limits: { ...intent.policy.limits, timeoutMs: 300_000 },
+  };
+  const input = { ...intent, policy };
+  assert.equal(isConversationIsolation(input), true);
+  for (const overrides of [
+    { network: "public" }, { workspace: "repo_read" }, { destinationIds: [] },
+    { destinationIds: ["anthropic-api", "other"] }, { serviceIds: ["stand"] },
+    { toolIds: ["Read"] }, { mcpIds: ["maister"] }, { readOnlyRootIds: ["root"] },
+    { writableRootIds: ["root"] }, { hardLimits: ["cpuMillicores"] },
+    { limits: { ...policy.limits, timeoutMs: 300_001 } },
+    { limits: { ...policy.limits, cpuMillicores: 9 } },
+  ] satisfies Partial<IsolationIntent["policy"]>[]) {
+    assert.equal(isConversationIsolation({ ...input, policy: { ...policy, ...overrides } }), false, JSON.stringify(overrides));
+  }
+});
+
 test("capability discovery accepts a closed isolation profile bound to the addressed host, store and boot", () => {
   const response = { ...base, isolation: capability };
   assert.deepEqual(parseExecutionHostCapabilities(response), { ok: true, value: response });
@@ -125,6 +148,16 @@ test("wire readers retain policy, driver and retirement identities and refuse al
     const command = { ...request, payload: { ...request.payload, isolationIntent } };
     assert.throws(() => readWssCommand({ ...wssCommand, payload: { operation: "createSession", arguments: [command] } }));
   }
+});
+
+test("project agent conversation creation is never relayed through outbound WSS or polling", () => {
+  const command = {
+    ...request,
+    payload: { ...request.payload, purpose: "project_agent_conversation" },
+  };
+  assert.throws(() => readWssCommand({
+    ...wssCommand, payload: { operation: "createSession", arguments: [command] },
+  }));
 });
 
 test("protected receipt retirement preserves the result and binds proof to the original create", () => {

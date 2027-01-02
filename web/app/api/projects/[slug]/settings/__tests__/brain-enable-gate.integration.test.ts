@@ -1,3 +1,4 @@
+import { insertActivePrincipal } from "@/test-support/active-principal";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
 import { sql } from "drizzle-orm";
@@ -28,6 +29,8 @@ import {
 let ctx: BrainTestDb;
 let dbRef: NodePgDatabase;
 
+let actorId: string;
+
 vi.mock("@/lib/db/client", async (orig) => {
   const actual = await orig<typeof import("@/lib/db/client")>();
 
@@ -40,12 +43,12 @@ vi.mock("@/lib/authz", async (orig) => {
   return {
     ...actual,
     requireActiveSession: async () => ({
-      id: "u1",
+      id: actorId,
       role: "admin",
       accountStatus: "active",
       mustChangePassword: false,
     }),
-    requireProjectAction: async () => ({ user: { id: "u1" }, role: "owner" }),
+    requireProjectAction: async () => ({ user: { id: actorId }, role: "owner" }),
   };
 });
 
@@ -140,6 +143,7 @@ function patchReq(slug: string, body: unknown): NextRequest {
 beforeAll(async () => {
   ctx = await startBrainTestDb();
   dbRef = ctx.db;
+  actorId = (await insertActivePrincipal(ctx.db, { role: "admin" })).id;
 
   const mod = await import("@/app/api/projects/[slug]/settings/route");
 

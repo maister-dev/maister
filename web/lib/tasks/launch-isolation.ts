@@ -15,6 +15,7 @@ import type {
 import { eq } from "drizzle-orm";
 
 import {
+  type DirectHostResolver,
   launchSourceHostIds,
   readLaunchSourceHost,
 } from "./launch-source-authority";
@@ -26,7 +27,7 @@ import {
 import { projectRunnerIsolation } from "@/lib/acp-runners/isolation-policy";
 import { executionHosts, platformAcpRunners } from "@/lib/db/schema";
 import { readQualifiedIsolationCapability } from "@/lib/execution-host/capability-evidence";
-import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-preparation";
+import { usesHostWorkspacePreparation } from "@/lib/execution-host/workspace-prep-predicates";
 import { evaluateOperationDemand } from "@/lib/execution-host/operation-demand";
 import { flowCompanionRefusal, requireProtectedRunnerReadiness, type ProtectedCompanionInventory } from "@/lib/execution-isolation/preflight";
 import { isMaisterError, MaisterError } from "@/lib/errors";
@@ -232,6 +233,7 @@ export async function previewTaskIsolation(
     projectId: string;
     slots: readonly TaskIsolationPreviewSlot[];
     placement: TaskLaunchPlacementPolicy | null;
+    directHostIds?: DirectHostResolver;
     flowRevisionId?: string;
     agentId?: string;
   }>,
@@ -388,6 +390,7 @@ export async function previewTaskIsolation(
     (await hasQualifiedIsolationHost(db, {
       projectId,
       placement,
+      directHostIds: input.directHostIds,
       flowRevisionId: input.flowRevisionId,
       agentId: input.agentId,
       slots: protectedDecisions,
@@ -430,21 +433,18 @@ type IsolationHostDemand = Readonly<{
 async function hasQualifiedIsolationHost(
   db: Db,
   target: IsolationHostDemand &
-    Readonly<{ placement: TaskLaunchPlacementPolicy }>,
+    Readonly<{ placement: TaskLaunchPlacementPolicy; directHostIds?: DirectHostResolver }>,
 ): Promise<boolean> {
   const { projectId, placement, slots } = target;
   const requiresRepositorySource = slots.some(
     ({ policy }) => policy.workspace !== "none",
   );
-  const candidates = await launchSourceHostIds(db, projectId, placement, {
-    requiresRepositorySource,
-  });
+  const sourceOptions = { requiresRepositorySource, directHostIds: target.directHostIds };
+  const candidates = await launchSourceHostIds(db, projectId, placement, sourceOptions);
 
   for (const hostId of candidates) {
     try {
-      await readLaunchSourceHost(db, projectId, hostId, {
-        requiresRepositorySource,
-      });
+      await readLaunchSourceHost(db, projectId, hostId, sourceOptions);
     } catch (error) {
       if (
         isMaisterError(error) &&

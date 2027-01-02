@@ -443,6 +443,7 @@ export async function loadCandidates(
       .where(
         and(
           eq(runs.projectId, project.id),
+          isNull(runs.agentConversationId),
           runScope,
           or(
             inArray(runs.status, ["Running", "WaitingOnChildren"]),
@@ -476,6 +477,7 @@ export async function loadCandidates(
       .where(
         and(
           eq(runs.projectId, project.id),
+          isNull(runs.agentConversationId),
           runScope,
           inArray(runs.status, [
             "Pending",
@@ -549,6 +551,7 @@ export async function loadCandidates(
     .where(
       and(
         isNull(runs.projectId),
+        isNull(runs.agentConversationId),
         runScope,
         or(
           inArray(runs.status, ["Running", "WaitingOnChildren"]),

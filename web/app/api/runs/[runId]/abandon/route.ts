@@ -10,6 +10,7 @@ import {
   cancelActiveAssignmentsForRun,
   ensureUserActor,
 } from "@/lib/assignments/service";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import {
   authorizeProjectScratchRun,
@@ -62,7 +63,7 @@ function errorResponse(err: unknown, ctx: { runId: string }): NextResponse {
 
   if (unavailable) {
     log.warn(
-      { ...ctx, code: "PRECONDITION", reason: "run_unavailable", status: 404 },
+      { code: "PRECONDITION", reason: "run_unavailable", status: 404 },
       "abandon error",
     );
 
@@ -112,7 +113,7 @@ export async function POST(
     const user = await requireActiveSession();
 
     const db = getDb() as Db;
-    const rows = await db.select().from(runs).where(eq(runs.id, runId));
+    const rows = await db.select().from(runs).where(sharedRunById(runId));
     const run = rows[0];
 
     if (!run) {
@@ -186,7 +187,7 @@ export async function POST(
         const [fresh] = await db
           .select({ status: runs.status })
           .from(runs)
-          .where(eq(runs.id, runId));
+          .where(sharedRunById(runId));
 
         if (!fresh || refusesAbandon(fresh.status)) {
           log.warn(
@@ -246,7 +247,7 @@ export async function POST(
             const [freshRun] = await tx
               .select({ status: runs.status })
               .from(runs)
-              .where(eq(runs.id, runId))
+              .where(sharedRunById(runId))
               .for("no key update");
 
             if (!freshRun) {

@@ -1,8 +1,8 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
-import { domainEvents, taskLaunchIntents } from "@/lib/db/schema";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { domainEvents, hitlRequests, taskLaunchIntents } from "@/lib/db/schema";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import {
   parseWorkspaceIntegrityLimit,
   type WorkspaceIntegrityLimit,
@@ -18,6 +18,25 @@ export async function emitTaskLaunchChanged(
   actor: DomainEventActor,
   integrityLimit?: WorkspaceIntegrityLimit,
 ): Promise<void> {
+  // The domain-event subscriber deliberately skips assigned questions. Settle
+  // their queue receipt with the launch transition, even if no Run ever binds.
+  const handoff = intent.executionWitness?.predecessorHandoff;
+  if (
+    (intent.state === "cancelled" || intent.state === "failed") &&
+    handoff?.kind === "question_new_attempt" &&
+    handoff.hitlRequestId && handoff.acceptedAnswerId
+  ) {
+    await db.update(hitlRequests).set({
+      continuationOutcome: "refused",
+      continuationReason: intent.state === "cancelled" ? "launch_cancelled" : "launch_failed",
+    }).where(and(
+      eq(hitlRequests.id, handoff.hitlRequestId),
+      eq(hitlRequests.runId, handoff.predecessorRunId),
+      eq(hitlRequests.acceptedId, handoff.acceptedAnswerId),
+      eq(hitlRequests.continuationOutcome, "queued"),
+      intent.runId ? eq(hitlRequests.successorRunId, intent.runId) : isNull(hitlRequests.successorRunId),
+    ));
+  }
   const limit =
     intent.state === "held" &&
     intent.runId &&

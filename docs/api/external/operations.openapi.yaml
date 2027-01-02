@@ -821,18 +821,19 @@ paths:
         without `source`. The designed public variant checks its integration
         receipt first. Distinct keys never bypass source uniqueness.
 
-        (Designed — ADR-188) The body carries exactly one of `prompt` or
-        `statement`. A `statement` (`TaskStatement`) is stored as the task's
-        first immutable statement revision and rendered deterministically into
-        `tasks.prompt` (`renderStatementPrompt`), so an executor never needs the
-        conversation it came from.
+        Public callers supply `prompt` and receive `taskId`, plus `source`
+        when they bound a source. An explicit `executionTarget` requires
+        a user-backed credential with exact `tasks:create` and live project
+        authority. Read the task to obtain its revisions and target metadata.
 
-        (Designed — ADR-186/185) Also admits a `librarianTurnToken`: the owner's
+        A native Librarian turn supplies a `statement` (`TaskStatement`).
+        The server stores the first immutable statement revision and renders
+        it into `tasks.prompt` with `renderStatementPrompt`. The owner's
         live role must allow `createTask` in the slug's project on every
         request, and `Idempotency-Key` is required. The task is written with
         `launch_intent='none'` (creating work never arms auto-launch),
         `created_via_operation_id`, and a `created_from` conversation link, in
-        the same transaction as the operation finalize. A body without `flowId`
+        the same transaction as the operation finalize. A Librarian request without `flowId`
         in a project with exactly one launchable flow gets that flow; otherwise
         the response's `launchability` (e.g. `unconfigured`) says the task
         cannot launch yet, never implying that it can.
@@ -869,38 +870,22 @@ paths:
           content:
             application/json:
               schema:
-                type: object
-                required: [taskId]
-                properties:
-                  taskId:
-                    type: string
-                    format: uuid
-                  revision:
-                    type: integer
-                    minimum: 0
-                    description: (Designed — ADR-188) The new task's `tasks.revision`.
-                  statementRevision:
-                    type: integer
-                    minimum: 1
-                    nullable: true
-                    description: (Designed — ADR-188) `1` when the body carried a `statement`, else null.
-                  launchIntent:
-                    allOf:
-                      - $ref: "#/components/schemas/TaskLaunchIntent"
-                    nullable: true
-                    description: (Designed — ADR-187) `none` for a task created with a librarian turn token; null otherwise.
-                  source:
-                    allOf:
-                      - $ref: "#/components/schemas/TaskSource"
-                    nullable: true
-                    description: (Implemented — ADR-206) The binding created with the task, or null.
-                  launchability:
-                    allOf:
-                      - $ref: "#/components/schemas/TaskLaunchability"
-                    description: |
-                      (Designed — ADR-187) The server launchability
-                      classification right after create, so a caller never
-                      reports an `unconfigured` task as launchable.
+                oneOf:
+                  - type: object
+                    additionalProperties: false
+                    required: [taskId]
+                    properties:
+                      taskId: { type: string, format: uuid }
+                      source: { $ref: "#/components/schemas/TaskSource" }
+                  - type: object
+                    description: Native Librarian creation receipt.
+                    additionalProperties: false
+                    required: [taskId, revision, launchability, nextStep]
+                    properties:
+                      taskId: { type: string, format: uuid }
+                      revision: { type: integer, enum: [1] }
+                      launchability: { type: string, enum: [requires_admission_check, unconfigured] }
+                      nextStep: { type: string, enum: [check_launch_options, send_to_triage_or_choose_flow] }
         "401":
           $ref: "#/components/responses/TokenUnauthorized"
         "403":
@@ -909,6 +894,11 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
         "503":
@@ -1151,12 +1141,20 @@ paths:
     patch:
       x-required-scope: tasks:update
       tags: [tasks]
-      summary: Update a task (Backlog-only fields)
+      summary: Update task content or its execution target
       description: |
-        Scope `tasks:update`. Updates `title` and/or `prompt` on a task in
-        `Backlog` status. Fields not present
-        in the body are left unchanged. The `projectId` is derived server-side;
-        `taskId` ownership is re-validated against the token's project.
+        Updates `title`, `prompt` or `executionTarget` for a Backlog task or
+        an editable queued launch. A failed primary shown in Backlog also
+        permits a target-only correction if no primary owner remains.
+        Omitted fields stay unchanged. The server verifies the task belongs
+        to the token's project.
+
+        Explicit target edits require a user-backed P or U credential with
+        exact `tasks:update` scope and current `editTask` permission. Active
+        primary ownership returns `409 CONFLICT` with `primary_owner_active`.
+        A concurrent reservation can return `409 CONFLICT` with
+        `task_reservation_busy`. This refusal leaves the operation key
+        available to retry the same request.
 
         Returns the full updated `TaskDTO` on success. Writes a
         `token_audit_log` row with scope `tasks:update` after success.
@@ -1216,6 +1214,11 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
 
@@ -1227,15 +1230,19 @@ paths:
       description: |
         Scope `tasks:complete`. Requires a global personal user token whose
         owner currently has `editTask` access to the addressed project. Project,
-        agent, service, run-bound, and librarian tokens are refused.
+        agent, service, run-bound, and librarian tokens are refused. An omitted
+        body means `{}`. The optional JSON body is limited to 4096 bytes.
 
-        The newest Flow run must be `Done` and its workspace promotion state
+        The newest primary run must be `Done` and its workspace promotion state
         must be `done`. Pull-request delivery additionally requires the provider
-        state to be `merged`; opening a PR is not sufficient. The transition is
-        idempotent, increments `tasks.revision`, cancels open task
-        clarifications, records `task_completed`, and releases relation blockers.
-        A later unfinished run prevents completion even when an older run was
-        delivered.
+        state to be `merged`; opening a PR is not sufficient. Non-code report
+        obligations remain session-only and are refused on external/MCP callers
+        with `non_code_acceptance_requires_session` and a browser `reviewUrl`.
+        The transition is idempotent, increments `tasks.revision`, cancels open
+        task clarifications, records `task_completed`, and releases relation
+        blockers. A later unfinished run prevents completion even when an older
+        run was delivered. An accepted correction supersedes earlier delivery
+        evidence even before its successor starts (`409 superseded_by_newer_attempt`).
       operationId: extCompleteTask
       security:
         - projectToken: []
@@ -1253,7 +1260,7 @@ paths:
             type: string
             format: uuid
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema: { $ref: "#/components/schemas/ExtCompleteTaskBody" }
@@ -1271,6 +1278,11 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
 
@@ -1441,6 +1453,12 @@ paths:
         bound agents receive 202 candidate. Human authority may publish 200. Legacy
         shape/status remains unchanged; required tasks cannot bypass qualification.
         Existing malformed body validation remains 422 CONFIG.
+        Structured `routing` requires an exact `tasks:triage` grant on submission
+        and replay. A wildcard alone is insufficient. Personal and project user
+        tokens require live project `editTask` authority. Service tokens must
+        belong to the project. Agent tokens must belong to a running operational
+        qualifier for this project and task. The server rechecks the credential
+        before publishing the candidate.
         Scope `tasks:triage`. The triager's verdict op — ONE transactional
         update of the task's launch-verdict fields plus the triage-status
         stamp. At least one body field is required; every provided field is
@@ -1529,20 +1547,28 @@ paths:
               schema:
                 $ref: "#/components/schemas/TaskQualificationReceipt"
         "200":
-          description: |
-            Triage applied. `triageStatus` is `triaged` for a verdict body or
-            `flagged` for a `flag: true` body.
+          description: Accepted human qualification or legacy verdict. A priority or confidence update can leave the triage status unset.
           content:
             application/json:
               schema:
-                type: object
-                required: [ok, triageStatus]
-                properties:
-                  ok: { type: boolean }
-                  triageStatus: { type: string, enum: [triaged, flagged] }
+                oneOf:
+                  - $ref: "#/components/schemas/TaskQualificationReceipt"
+                  - type: object
+                    additionalProperties: false
+                    required: [ok]
+                    properties:
+                      ok: { type: boolean, enum: [true] }
+                      triageStatus: { type: string, enum: [triaged, flagged] }
         "401": { $ref: "#/components/responses/TokenUnauthorized" }
         "403": { $ref: "#/components/responses/HitlForbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "422":
           description: |
             Request body failed schema validation, or a `CONFIG` precondition
@@ -1827,6 +1853,51 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExtErrorBody" }
+
+  /api/v1/ext/projects/{slug}/task-targets:
+    get:
+      x-required-scope: tasks:triage
+      tags: [discovery]
+      summary: (ADR-255, Implemented) List launchable Flows and eligible project agent attachments for task routing
+      description: |
+        Scope `tasks:triage` (exact non-wildcard grant required). Returns the
+        bounded authorized directory of launchable Flows and eligible project
+        agent attachments for task qualification and routing.
+
+        **Strict authority.** User-backed callers (`P`/`U`) require exact
+        `tasks:triage` plus live project `editTask` authority; project service
+        tokens (`S`) require exact `tasks:triage` bound to the project. Agent
+        tokens additionally require an active (`Running`), same-project,
+        declared operational qualifier Run — ordinary `code_delivery` agents
+        holding default `tasks:triage` scope, settled qualifiers, orchestrator
+        tokens, and librarian tokens are refused `403 UNAUTHORIZED`.
+
+        **Safe DTO.** Exposes only safe ID, label, description, `routeWhen`
+        guidance, `routeWhenSource`, permitted `taskParticipation` (`manual` or
+        `automatic`), and `linkRevision`. Never discloses drafts, private
+        prompts, tool/MCP config, credentials, or runner choices.
+      operationId: extListProjectTaskTargets
+      security:
+        - projectToken: ["tasks:triage"]
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+            minLength: 1
+      responses:
+        "200":
+          description: Launchable Flows and eligible project agent attachments for the project.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtProjectTaskTargetsResponse" }
+        "401":
+          $ref: "#/components/responses/TokenUnauthorized"
+        "403":
+          $ref: "#/components/responses/HitlForbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
 
   /api/v1/ext/projects/{slug}/flows:
     get:
@@ -4449,6 +4520,11 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          description: JSON body exceeds the 128 KiB byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
 
@@ -4464,6 +4540,10 @@ paths:
         `project_id IS NULL`). Project tokens, project-scoped user tokens, and
         agent tokens return 403 because they do not carry a user-wide project
         set.
+
+        For assigned primary agent questions, `hitl_inbox` includes
+        `assignedQuestionVersion: 1` and `requestedDisposition` so the owner
+        can choose an allowed response before submitting it.
 
         Governed prompts and their schemas/responses require current source
         authority under the actual bearer credential, including `knowledge:read`.
@@ -4862,6 +4942,8 @@ paths:
 
         **DTO policy.** Items NEVER include `acp_session_id`, absolute worktree
         paths, supervisor-internal handles, or any other internal locator.
+        Global personal tokens also receive `assignedQuestionVersion: 1` and
+        `requestedDisposition` on assigned primary agent questions in `hitl_list`.
 
         Writes a `token_audit_log` row with scope `hitl:read` and the
         server-derived run project after success.
@@ -4990,6 +5072,13 @@ paths:
           `hitl:respond:human`; `*` alone is insufficient. The response is
           recorded as a human user action with `HitlActor.kind='user'` and
           `userId=ownerUserId`.
+        - **agent_question** with `assignedQuestionVersion: 1` requires the
+          same personal human grant. For `human_choice`, supply
+          `chosenDisposition` as `resume` or `record_only`. Otherwise, accept
+          the requested `resume` or `record_only` by omitting the field, or
+          override any request with `record_only`. Choosing `new_attempt`,
+          including by accepting that default, requires a browser session and
+          launch authority. The browser separately confirms the transfer.
         - **infra_recovery / budget_breach**: not externally respondable in this
           version; use the session-auth HITL route.
 
@@ -5005,8 +5094,9 @@ paths:
         `hitl:respond:human`; `*` does not satisfy it. The 403 body does NOT
         reveal which scopes the token holds.
 
-        A tagged Structured Ask must send only `response` and the optional
-        `additionalNote` in at most 32 KiB of UTF-8 JSON. Untagged responses
+        A tagged Structured Ask accepts `response`, optional `additionalNote`
+        and, for assigned primary questions only, `chosenDisposition` in
+        at most 32 KiB of UTF-8 JSON. Untagged responses
         retain their payload shape and accept up to 64 KiB of UTF-8 JSON.
         The browser-only stored-delivery command is unavailable
         through bearer authentication.
@@ -5061,10 +5151,16 @@ paths:
                     approved: true
                     comments: "lgtm"
                   confidence: 0.9
+              assigned-record-only:
+                summary: Save the answer to an assigned human_choice question and leave the Run parked
+                value:
+                  response: { target: staging }
+                  chosenDisposition: record_only
       responses:
         "200":
           description: |
-            Response durably recorded. For permission, the supervisor deferred
+            An assigned `record_only` answer returns `state: recorded` and leaves
+            the Run parked. For permission, the supervisor deferred
             was resolved; for form, the input artifact was written and the
             runner was queued. The runner (not this route) owns the
             `NeedsInput → Running` transition.
@@ -5074,7 +5170,8 @@ paths:
         "202":
           description: |
             Delivery is pending for `resume-in-progress` or
-            `delivery-in-progress`. Plan-review and operational-agent-question
+            `delivery-in-progress`. Plan reviews, operational agent questions
+            and assigned primary `resume` answers returning
             `resume-queued` mean the answer was recorded and the run's resume
             is queued; the card
             refreshes away without a delivery retry. The checkpointed-host 410 becomes 202
@@ -5200,16 +5297,32 @@ paths:
       description: |
         **ADR-136 (Implemented).** Requires an authenticated attached agent token
         with exact `hitl:request`. `slug` derives the project; `taskId` is
-        verified to belong to it. The source agent and source standalone run are
+        verified to belong to it. The source agent and running task-bound Run are
         derived from token/server state only and are never accepted in the body.
 
         The body accepts legacy forms and Structured Ask v1. The configured
         task owner may admit Structured Ask v2 when the selected host and
-        actual runner advertise file delivery. Standalone owners terminate
-        the source session before activation. Operational owners checkpoint
-        the same Run. A same-payload active replay returns 200 and a
-        still-pending activation returns 202.
-        The JSON request is limited to 64 KiB.
+        actual runner advertise file delivery. The JSON request is limited to
+        64 KiB. Legacy forms may not supply server checkpoint metadata or
+        declare `_agentResume`, `_closed`, `_audit` or `_delivery` as answer
+        fields. A previously stored form that explicitly declared `_delivery`
+        remains answerable.
+
+        Under ADR-256, a primary assigned agent must supply a nonblank per-turn
+        `requestKey` even when omitting `continuationVersion`. The supported
+        version is 1. The disposition defaults to `resume`. The other choices
+        are `record_only`, `new_attempt` and `human_choice`. Triage is incompatible
+        with an assigned primary question. A key replay must match the original
+        payload for that turn. A different payload conflicts.
+
+        Assigned primary and operational owners checkpoint the same Run in
+        `NeedsInputIdle`. Activation needs proof of the current assignment and
+        prompt. A writable assigned worktree also requires a verified snapshot.
+        The supervisor-owned checkout must retain its exact branch or detached
+        HEAD identity on resume. Other standalone owners terminate the source
+        session before activation. Until activation, the question is hidden
+        from the Inbox and the endpoint returns 202. An active replay returns
+        200 while the source credential remains current.
       operationId: extCreateTaskHumanAsk
       security:
         - projectToken: []
@@ -5241,7 +5354,7 @@ paths:
                   reTriggerMode: agent
       responses:
         "201":
-          description: The standalone owner reached Done or the operational Run reached its checkpoint.
+          description: The question is active after source termination or a proved same-Run checkpoint.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExtHumanAskResponse" }
@@ -5251,7 +5364,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ExtHumanAskResponse" }
         "202":
-          description: Durable request awaits or retries source-session termination; not Inbox-visible.
+          description: The durable request awaits source termination or verified checkpoint activation.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExtHumanAskResponse" }
@@ -5262,13 +5375,28 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          $ref: "#/components/responses/Conflict"
+          description: |
+            A conflicting request (`agent_question_conflict`), a missing assigned
+            prompt (`assigned_question_source_missing`), an in-progress budget
+            checkpoint (`budget_checkpoint_pending`), an unproved checkpoint
+            (`agent_question_checkpoint_unproven`) or an unavailable Structured
+            Ask version (`structured_ask_version_unavailable`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "413":
           description: The JSON body exceeds the 64 KiB limit.
         "422":
-          $ref: "#/components/responses/UnprocessableEntity"
+          description: |
+            `CONFIG` with `details.reason` set to `human_ask_body_invalid`,
+            `request_key_required`, `unsupported_continuation_version`,
+            `contradictory_triage_mode`, `continuation_instruction_invalid`
+            or `continuation_requires_assigned_primary`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "503":
-          description: Retryable supervisor termination failure; intent remains durable and unactivated.
+          description: The host cannot checkpoint the session (`host_transport_operations_unavailable`) or the supervisor is temporarily unavailable.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ExtErrorBody" }
@@ -5620,9 +5748,9 @@ paths:
     post:
       x-required-scope: tasks:triage
       tags: [tasks]
-      summary: (ADR-187 — Designed) Send a task to triage with an explicit launch intent
+      summary: (ADR-187 — Implemented) Send a task to triage with an explicit launch intent
       description: |
-        (Designed — ADR-187 D8, `LOP-05`, `LOP-06`.) Scope `tasks:triage`. Wraps
+        (Implemented — ADR-187 D8, `LOP-05`, `LOP-06`.) Scope `tasks:triage`. Wraps
         `sendTaskToTriage` — qualification-only flags clear; explicit, dispatch-failure and unknown holds remain until an authorized human resolves them. Emits the
         `task.triage_requeued` domain event and the `triage_requeued` activity
         entry — and records `tasks.launch_intent` in the SAME transaction.
@@ -5632,7 +5760,8 @@ paths:
         `launch_mode='auto'`, whatever its `enqueue` says. Under
         `triage_then_launch` the verdict's `enqueue` may arm it, and C2 then
         launches through the standard preconditions. A human Launch click
-        ignores the intent. Returns the requeued task.
+        ignores the intent. Returns the requeue receipt (`ok`, `taskId`,
+        `launchIntent`, `triageStatus`).
 
         The project comes from `slug`; `taskId` is re-validated against it.
         User-owned and librarian tokens authorize the owner's live `editTask`
@@ -5667,7 +5796,19 @@ paths:
           description: Task re-queued for triage with its recorded `launchIntent`.
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/TaskDTO" }
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok, taskId, launchIntent, triageStatus]
+                properties:
+                  ok: { type: boolean, enum: [true] }
+                  taskId: { type: string, format: uuid }
+                  launchIntent:
+                    type: string
+                    enum: [triage_only, triage_then_launch]
+                  triageStatus:
+                    type: string
+                    nullable: true
         "401":
           $ref: "#/components/responses/TokenUnauthorized"
         "403":
@@ -5676,6 +5817,11 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "413":
+          description: JSON body exceeds the byte limit (`details.reason=json_body_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExtErrorBody" }
         "422":
           $ref: "#/components/responses/UnprocessableEntity"
 
@@ -6599,6 +6745,10 @@ paths:
                   type: integer
                   minimum: 0
                   maximum: 9007199254740991
+                expectedTargetRevision:
+                  type: integer
+                  minimum: 0
+                  maximum: 9007199254740991
                 expectedSettingsToken:
                   type: string
                   minLength: 1
@@ -7015,6 +7165,10 @@ paths:
                   minLength: 1
                   maxLength: 256
                 expectedTaskRevision:
+                  type: integer
+                  minimum: 0
+                  maximum: 9007199254740991
+                expectedTargetRevision:
                   type: integer
                   minimum: 0
                   maximum: 9007199254740991
@@ -12325,6 +12479,13 @@ paths:
     get:
       operationId: externalHitlAnswerGet
       summary: Read the accepted answer, delivery status and continuation without replaying the answer
+      description: |
+        While the owning host is retiring the source session, an assigned
+        question reports `pending_termination` with `nextAction: wait` and
+        `retryAllowed: false`. It becomes answerable only after activation.
+        A permission awaiting the same session's budget checkpoint also
+        reports this waiting state. It cannot be answered while the budget
+        pause owns the checkpoint. Supersession takes precedence over waiting.
       x-maister-tool: hitl_answer_get
       x-credential-classes: [P]
       x-required-scope: hitl:read
@@ -16072,7 +16233,7 @@ components:
       additionalProperties: false
       required: [state, retryAllowed, nextAction]
       properties:
-        state: { type: string, enum: [open, unanswered, superseded, unknown] }
+        state: { type: string, enum: [open, unanswered, pending_termination, superseded, unknown] }
         retryAllowed: { type: boolean, enum: [false] }
         nextAction: { type: string, enum: [wait, open_web, none] }
         handoff: { type: string, pattern: "^/[^/]", maxLength: 2048 }
@@ -16137,6 +16298,23 @@ components:
         linkId: { type: string, minLength: 1, maxLength: 256 }
         linkRevision: { type: integer, minimum: 1 }
         schedulesRevision: { type: integer, minimum: 0 }
+        taskParticipation: { type: string, enum: [off, manual, automatic] }
+        maxConcurrentRuns: { type: integer, minimum: 1, maximum: 2147483647, nullable: true }
+        selectedSkillPins:
+          type: array
+          maxItems: 255
+          nullable: true
+          items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
+        toolAuthorityOverride: &nullableAgentAuthority
+          oneOf:
+            - { $ref: "#/components/schemas/AssistantAgentToolAuthorityOverride" }
+            - { type: object, nullable: true, enum: [null] }
+        nativeSubagentPolicy: { type: string, enum: [inherited, allowed, forbidden] }
+        deliveryPolicyOverride: &nullableAgentDelivery
+          oneOf:
+            - { $ref: "#/components/schemas/AssistantAgentDeliveryPolicyOverride" }
+            - { type: object, nullable: true, enum: [null] }
+        taskAssignmentEligibility: { $ref: "#/components/schemas/AttachmentTaskEligibilitySummary" }
         enabled: { type: boolean }
         runnerId: { type: string, minLength: 1, maxLength: 256 }
         triggers: { type: array, maxItems: 100, items: { type: string, minLength: 1, maxLength: 256 } }
@@ -16156,11 +16334,31 @@ components:
         enabled: { type: boolean }
         impactDigest: { type: string, pattern: "^[0-9a-f]{64}$" }
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256 }
+        taskParticipation: { type: string, enum: [off, manual, automatic] }
+        maxConcurrentRuns: { type: integer, minimum: 1, maximum: 2147483647, nullable: true }
+        selectedSkillPins:
+          type: array
+          maxItems: 255
+          nullable: true
+          items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
+        toolAuthorityOverride: *nullableAgentAuthority
+        nativeSubagentPolicy: { type: string, enum: [inherited, allowed, forbidden] }
+        deliveryPolicyOverride: *nullableAgentDelivery
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
     AssistantAgentChange:
       type: object
       additionalProperties: false
       required: [linkId, expectedRevision, installRevision, schedulesRevision, impactDigest]
+      anyOf: &agentBindingChanges
+        - required: [enabled]
+        - required: [runnerOverrideId]
+        - required: [taskParticipation]
+        - required: [maxConcurrentRuns]
+        - required: [selectedSkillPins]
+        - required: [toolAuthorityOverride]
+        - required: [nativeSubagentPolicy]
+        - required: [deliveryPolicyOverride]
+        - required: [configuration]
       properties:
         linkId: { type: string, minLength: 1, maxLength: 256 }
         expectedRevision: { type: integer, minimum: 1 }
@@ -16168,8 +16366,70 @@ components:
         schedulesRevision: { type: integer, minimum: 0 }
         impactDigest: { type: string, pattern: "^[0-9a-f]{64}$" }
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        taskParticipation: { type: string, enum: [off, manual, automatic] }
+        maxConcurrentRuns: { type: integer, minimum: 1, maximum: 2147483647, nullable: true }
+        selectedSkillPins:
+          type: array
+          maxItems: 255
+          nullable: true
+          items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
+        toolAuthorityOverride: *nullableAgentAuthority
+        nativeSubagentPolicy: { type: string, enum: [inherited, allowed, forbidden] }
+        deliveryPolicyOverride: *nullableAgentDelivery
         enabled: { type: boolean }
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
+    AssistantAgentSelectedSkillPin:
+      type: object
+      additionalProperties: false
+      required: [packageName, attachmentId, packageInstallId, resolvedRevision, bundleId, slug, treeDigest]
+      properties:
+        packageName: { type: string, minLength: 1, maxLength: 128 }
+        attachmentId: { type: string, minLength: 1, maxLength: 128 }
+        packageInstallId: { type: string, minLength: 1, maxLength: 128 }
+        resolvedRevision: { type: string, minLength: 1, maxLength: 128 }
+        bundleId: &agentCapabilityRef { type: string, minLength: 1, maxLength: 128, pattern: '^(?!\.$)(?!.*\.\.)[A-Za-z0-9._-]+$' }
+        slug: { type: string, minLength: 1, maxLength: 128, pattern: '^[a-z0-9](?:[a-z0-9._-]*[a-z0-9])?$' }
+        treeDigest: { type: string, pattern: "^[a-f0-9]{64}$" }
+    AssistantAgentToolAuthorityOverride:
+      type: object
+      additionalProperties: false
+      description: Explicit tool or MCP allowlists imply strict enforcement. An empty MCP list denies every external MCP.
+      not:
+        type: object
+        required: [strictEnforcement]
+        anyOf:
+          - properties: { strictEnforcement: { type: boolean, enum: [false] } }
+            anyOf: &authorityLists
+              - required: [allowedTools]
+              - required: [allowedMcpServers]
+          - properties: { strictEnforcement: { type: boolean, enum: [true] } }
+            not: { anyOf: *authorityLists }
+      properties:
+        withheldOptionalMcps:
+          type: array
+          uniqueItems: true
+          maxItems: 64
+          items: *agentCapabilityRef
+        allowedTools:
+          type: array
+          uniqueItems: true
+          minItems: 1
+          maxItems: 128
+          items: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_.:/-]+$' }
+        allowedMcpServers:
+          type: array
+          uniqueItems: true
+          maxItems: 64
+          items: *agentCapabilityRef
+        strictEnforcement: { type: boolean }
+    AssistantAgentDeliveryPolicyOverride:
+      type: object
+      additionalProperties: false
+      properties:
+        strategy: { type: string, enum: [merge, rebase_merge, pull_request, ai_rebase_merge, publish_branch] }
+        push: { type: string, enum: [never, on_success] }
+        trigger: { type: string, enum: [manual, auto_on_ready] }
+        targetBranch: { type: string, minLength: 1, maxLength: 255, nullable: true }
     AssistantAgentStart:
       oneOf:
         - { $ref: "#/components/schemas/AssistantAgentStartBase" }
@@ -16753,6 +17013,24 @@ components:
       type: object
       additionalProperties: false
       required: [action, installRevision]
+      oneOf:
+        - properties:
+            action: { type: string, enum: [attach] }
+            runnerOverrideId: { type: string, minLength: 1, maxLength: 256 }
+          required: [enabled]
+          not:
+            anyOf:
+              - required: [linkId]
+              - required: [expectedRevision]
+              - required: [schedulesRevision]
+              - required: [clearAssignedTasks]
+        - properties: { action: { type: string, enum: [update] } }
+          required: [linkId, expectedRevision, schedulesRevision]
+          anyOf: *agentBindingChanges
+          not: { required: [clearAssignedTasks] }
+        - properties: { action: { type: string, enum: [detach] } }
+          required: [linkId, expectedRevision, schedulesRevision]
+          not: { anyOf: *agentBindingChanges }
       properties:
         action: { type: string, enum: [attach, update, detach] }
         installRevision: { type: string, minLength: 1, maxLength: 256 }
@@ -16761,6 +17039,17 @@ components:
         schedulesRevision: { type: integer, minimum: 0 }
         enabled: { type: boolean }
         runnerOverrideId: { type: string, minLength: 1, maxLength: 256, nullable: true }
+        taskParticipation: { type: string, enum: [off, manual, automatic] }
+        maxConcurrentRuns: { type: integer, minimum: 1, maximum: 2147483647, nullable: true }
+        selectedSkillPins:
+          type: array
+          maxItems: 255
+          nullable: true
+          items: { $ref: "#/components/schemas/AssistantAgentSelectedSkillPin" }
+        toolAuthorityOverride: *nullableAgentAuthority
+        nativeSubagentPolicy: { type: string, enum: [inherited, allowed, forbidden] }
+        deliveryPolicyOverride: *nullableAgentDelivery
+        clearAssignedTasks: { type: boolean }
         configuration: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/AssistantAgentSetting" } }
     AssistantSpaceImpact:
       type: object
@@ -17216,6 +17505,7 @@ components:
         installRevision: { type: string, minLength: 1, maxLength: 256 }
         schedulesRevision: { type: integer, minimum: 0 }
         impactDigest: { type: string, pattern: "^[0-9a-f]{64}$" }
+        clearAssignedTasks: { type: boolean }
     AssistantHitlField:
       type: object
       additionalProperties: false
@@ -21012,6 +21302,14 @@ components:
         deliveryPolicy: { $ref: "#/components/schemas/DeliveryPolicy" }
         executionPolicy: { $ref: "#/components/schemas/ExecutionPolicy" }
         autoPromote: { type: boolean }
+        continuationSupport:
+          type: object
+          additionalProperties: false
+          required: [humanQuestionsSupported, writableResumeSupported, notice]
+          properties:
+            humanQuestionsSupported: { type: boolean }
+            writableResumeSupported: { type: boolean }
+            notice: { type: string, nullable: true }
     TaskLaunchConflictReference:
       type: object
       additionalProperties: false
@@ -21092,6 +21390,10 @@ components:
           minLength: 1
           maxLength: 256
         expectedTaskRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        expectedTargetRevision:
           type: integer
           minimum: 0
           maximum: 9007199254740991
@@ -21190,6 +21492,10 @@ components:
           minLength: 1
           maxLength: 256
         expectedTaskRevision:
+          type: integer
+          minimum: 0
+          maximum: 9007199254740991
+        expectedTargetRevision:
           type: integer
           minimum: 0
           maximum: 9007199254740991
@@ -21486,10 +21792,11 @@ components:
     TaskLaunchOptionsV2:
       type: object
       additionalProperties: false
-      required: [taskId, taskRevision, settingsToken, placement, isolation]
+      required: [taskId, taskRevision, targetRevision, settingsToken, placement, isolation]
       properties:
         taskId: { type: string, minLength: 1 }
         taskRevision: { type: integer, minimum: 0 }
+        targetRevision: { type: integer, minimum: 0 }
         settingsToken: { type: string, minLength: 1 }
         placement: { $ref: "#/components/schemas/TaskLaunchPlacementV2" }
         isolation: { $ref: "#/components/schemas/ExecutionIsolationLaunchPreview" }
@@ -21939,6 +22246,63 @@ components:
           minLength: 1
           maxLength: 256
           nullable: true
+    TaskQualificationProposedRoutingSummary:
+      type: object
+      additionalProperties: false
+      required:
+        - targetKind
+        - flowId
+        - flowLabel
+        - attachmentId
+        - agentLabel
+        - expectedLinkRevision
+        - runnerId
+        - baseBranch
+        - enqueue
+        - routeDigest
+        - staleReason
+      properties:
+        targetKind:
+          type: string
+          enum: [flow, agent, none]
+        flowId:
+          type: string
+          nullable: true
+        flowLabel:
+          type: string
+          nullable: true
+        attachmentId:
+          type: string
+          format: uuid
+          nullable: true
+        agentLabel:
+          type: string
+          nullable: true
+        expectedLinkRevision:
+          type: integer
+          minimum: 1
+          nullable: true
+        runnerId:
+          type: string
+          nullable: true
+        baseBranch:
+          type: string
+          nullable: true
+        enqueue:
+          type: boolean
+        routeDigest:
+          type: string
+          nullable: true
+          pattern: "^[a-f0-9]{64}$"
+        staleReason:
+          type: string
+          nullable: true
+          enum:
+            - target_missing
+            - target_ineligible
+            - link_revision_changed
+            - target_revision_changed
+            - null
     TaskQualificationSummary:
       type: object
       additionalProperties: false
@@ -21954,6 +22318,10 @@ components:
         - blockedReason
         - nextActions
       properties:
+        backlogAdmission:
+          type: string
+          enum: [available, admitted]
+          description: Current input can be admitted manually or already carries a manual backlog decision. Execution authority is checked independently.
         sourceFailure:
           type: object
           additionalProperties: false
@@ -21999,6 +22367,19 @@ components:
         candidate:
           oneOf:
             - $ref: "#/components/schemas/TaskQualificationReceipt"
+            - type: object
+              nullable: true
+              enum: [null]
+        routingStatus:
+          type: string
+          enum:
+            - applied
+            - proposed
+            - stale
+            - none
+        proposedRouting:
+          oneOf:
+            - $ref: "#/components/schemas/TaskQualificationProposedRoutingSummary"
             - type: object
               nullable: true
               enum: [null]
@@ -22743,6 +23124,34 @@ components:
           session_policy_locked,
           workspace_checkpoint_unknown,
           stale_review_preview_fingerprint,
+          new_attempt_requires_session_launch_authority,
+          chosen_disposition_required,
+          invalid_chosen_disposition,
+          disposition_escalation_forbidden,
+          unpreserved_workspace_changes,
+          transfer_already_committed,
+          checkpoint_no_longer_paused,
+          checkpoint_already_consumed,
+          stale_checkpoint_question,
+          continuation_authority_required,
+          stop_authority_required,
+          seed_unavailable,
+          seed_preservation_unavailable,
+          worktree_seed_unavailable,
+          new_attempt_disposition_required,
+          launch_request_key_conflict,
+          transfer_precondition_changed,
+          resumed_worktree_missing,
+          writable_resume_snapshot_limit,
+          resumed_capability_evidence_unavailable,
+          resumed_worktree_commit_changed,
+          resumed_worktree_dirty_bytes_changed,
+          writable_adapter_resume_unsupported,
+          resumed_session_mismatch,
+          resumed_link_revoked,
+          resumed_task_owner_changed,
+          resumed_task_paused,
+          resumed_workspace_generation_changed,
         ]
       description: |
         `agent_session_ended` is deprecated: no producer since 2026-09-26 (a
@@ -23310,23 +23719,114 @@ components:
               type: string
               enum: [active]
 
+    TaskQualificationRoutingProposal:
+      description: |
+        (ADR-255, Implemented) Strict structured routing union submitted alongside
+        `qualification`. Mutually exclusive with legacy `flowId`/`runnerId`/`enqueue`
+        fields; agent proposals forbid `runnerId`/`model` injection.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [targetKind, flowId]
+          properties:
+            targetKind:
+              type: string
+              enum: [flow]
+            flowId:
+              type: string
+              minLength: 1
+              maxLength: 256
+            runnerId:
+              type: string
+              description: |
+                Omit to keep the task runner for the same resolved Flow. A different
+                Flow uses its normal runner selection when this field is omitted.
+                A runner-only change advances the task revision and preserves the target revision.
+              minLength: 1
+              maxLength: 256
+            enqueue:
+              type: boolean
+        - type: object
+          additionalProperties: false
+          required: [targetKind, attachmentId, expectedLinkRevision]
+          properties:
+            targetKind:
+              type: string
+              enum: [agent]
+            attachmentId:
+              type: string
+              format: uuid
+            expectedLinkRevision:
+              type: integer
+              minimum: 1
+              maximum: 2147483647
+            enqueue:
+              type: boolean
+        - type: object
+          additionalProperties: false
+          required: [targetKind]
+          properties:
+            targetKind:
+              type: string
+              enum: [none]
+
     ExtTriageBody:
       type: object
       description: |
-        (M34 — Implemented; ADR-112 `flag`/`enqueue` — Implemented) Triage body —
-        at least one field. Every provided field is allow-list validated. A
-        verdict body stamps `triage_status='triaged'`; a `flag: true` body
-        stamps `triage_status='flagged'`.
-
-        Cross-field rules (enforced server-side; OpenAPI 3.0 cannot express
-        them declaratively), violations → 422 `CONFIG`:
-          - `flag` is **mutually exclusive** with the verdict fields (`flowId`,
-            `runnerId`, `baseBranch`, `targetBranch`, `promotionMode`).
-          - `enqueue: true` is valid ONLY alongside a verdict that yields a
-            `flowId` (this body's `flowId` or the task's existing
-            `tasks.flow_id`); never with `flag`.
+        Submit a legacy verdict, hold, queue update or complete qualification.
+        Only a ready qualification can propose a live route. A structured
+        request key covers the complete assessment, including any supplied
+        priority and confidence. Exact replay returns the receipt without
+        applying those edits again. A different payload conflicts with 409.
       minProperties: 1
       additionalProperties: false
+      oneOf:
+        - anyOf:
+            - &triageVerdict
+              anyOf:
+                - required: [flowId]
+                - required: [runnerId]
+                - required: [baseBranch]
+                - required: [targetBranch]
+                - required: [promotionMode]
+                - required: [enqueue]
+                  properties: { enqueue: { type: boolean, enum: [true] } }
+            - &triageHold
+              required: [flag]
+              properties: { flag: { type: boolean, enum: [true] } }
+            - required: [priority]
+            - required: [confidence]
+          not:
+            anyOf:
+              - required: [qualification]
+              - required: [routing]
+              - required: [expectedInputRevision]
+              - required: [expectedQualificationRevision]
+              - required: [expectedTargetRevision]
+              - required: [requestKey]
+              - allOf: [*triageHold, *triageVerdict]
+        - required: [qualification, expectedInputRevision, expectedQualificationRevision, requestKey]
+          properties:
+            flowId: { type: string, maxLength: 256 }
+            runnerId: { type: string, maxLength: 256 }
+          not:
+            anyOf:
+              - required: [flag]
+              - required: [targetBranch]
+              - required: [promotionMode]
+              - required: [routing, flowId]
+              - required: [routing, runnerId]
+              - required: [routing, enqueue]
+              - required: [routing]
+                properties:
+                  routing:
+                    type: object
+                    properties:
+                      targetKind: { type: string, enum: [flow, agent] }
+                  qualification:
+                    type: object
+                    properties:
+                      decision: { type: string, not: { enum: [ready] } }
       properties:
         requestKey:
           type: string
@@ -23334,10 +23834,21 @@ components:
         expectedInputRevision:
           type: integer
           minimum: 1
+          maximum: 2147483647
         expectedQualificationRevision:
           type: integer
           minimum: 1
+          maximum: 2147483647
           nullable: true
+        expectedTargetRevision:
+          type: integer
+          minimum: 0
+          maximum: 2147483647
+          description: |
+            (ADR-255, Implemented) Optimistic target revision from `task_get`
+            checked alongside structured `qualification` + `routing`.
+        routing:
+          $ref: "#/components/schemas/TaskQualificationRoutingProposal"
         qualification:
           $ref: "#/components/schemas/TaskQualificationValue"
         flowId:
@@ -23400,6 +23911,85 @@ components:
             Observatory-fed, NEVER read by any admission/launch/routing path
             (INV-5). Out-of-range → 422 `CONFIG`. `null` clears. Independent of
             `flag`.
+
+    ExtTaskTargetFlowSummary:
+      type: object
+      description: |
+        (ADR-255, Implemented) One launchable Flow projected in the scoped
+        task-targets discovery directory.
+      required: [id, ref, label, summary, routeWhen, labels]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+        ref:
+          type: string
+        label:
+          type: string
+        summary:
+          type: string
+          nullable: true
+        routeWhen:
+          type: string
+          nullable: true
+        labels:
+          type: array
+          items: { type: string }
+
+    ExtTaskTargetAgentSummary:
+      type: object
+      description: |
+        (ADR-255, Implemented) One eligible project agent attachment projected
+        in the scoped task-targets discovery directory. Omits runner choices,
+        private prompts, tool config, and credentials.
+      required:
+        - attachmentId
+        - agentId
+        - label
+        - description
+        - routeWhen
+        - routeWhenSource
+        - taskParticipation
+        - linkRevision
+      additionalProperties: false
+      properties:
+        attachmentId:
+          type: string
+          format: uuid
+        agentId:
+          type: string
+        label:
+          type: string
+        description:
+          type: string
+        routeWhen:
+          type: string
+          nullable: true
+        routeWhenSource:
+          type: string
+          enum: [definition, project_override, none]
+        taskParticipation:
+          type: string
+          enum: [manual, automatic]
+        linkRevision:
+          type: integer
+          minimum: 1
+
+    ExtProjectTaskTargetsResponse:
+      type: object
+      description: |
+        (ADR-255, Implemented) Authorized directory of launchable Flows and
+        eligible project agent attachments returned by
+        `GET /api/v1/ext/projects/{slug}/task-targets`.
+      required: [flows, agents]
+      additionalProperties: false
+      properties:
+        flows:
+          type: array
+          items: { $ref: "#/components/schemas/ExtTaskTargetFlowSummary" }
+        agents:
+          type: array
+          items: { $ref: "#/components/schemas/ExtTaskTargetAgentSummary" }
 
     ExtFlowSummary:
       type: object
@@ -23658,6 +24248,41 @@ components:
               type: string
         createdAt: { type: string, format: date-time }
 
+    ExecutionTarget:
+      description: |
+        (Implemented — ADR-255) Mutually exclusive task execution target selector.
+        Exactly one of `unassigned`, `flow`, or `agent` is persisted per task.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind]
+          properties:
+            kind: { type: string, enum: [unassigned] }
+        - type: object
+          additionalProperties: false
+          required: [kind, flowId]
+          properties:
+            kind: { type: string, enum: [flow] }
+            flowId: { type: string, minLength: 1, maxLength: 128 }
+        - type: object
+          additionalProperties: false
+          required: [kind, attachmentId]
+          properties:
+            kind: { type: string, enum: [agent] }
+            attachmentId: { type: string, minLength: 1, maxLength: 128 }
+
+    AttachmentTaskEligibilitySummary:
+      type: object
+      additionalProperties: false
+      required: [eligible, canParticipate, blockers]
+      properties:
+        eligible: { type: boolean }
+        canParticipate: { type: boolean }
+        blockers:
+          type: array
+          maxItems: 64
+          items: { type: string, minLength: 1, maxLength: 128 }
+
     TaskDTO:
       type: object
       description: |
@@ -23725,6 +24350,21 @@ components:
           description: |
             The configured flow's UUID (`flows.id`) — always the resolved id,
             even when the task was created or triaged using a `flow_ref_id`.
+            Null when the task is unassigned or targets a project agent.
+        executionTarget:
+          $ref: "#/components/schemas/ExecutionTarget"
+        targetRevision:
+          type: integer
+          minimum: 0
+          description: |
+            (Implemented — ADR-255) Monotonic optimistic concurrency counter
+            incremented whenever the task's execution target changes.
+        targetSource:
+          type: string
+          enum: [legacy, explicit, triage]
+          description: |
+            (Implemented — ADR-255) Provenance of the task's current target
+            selection (`legacy`, `explicit`, or `triage`).
         triageStatus:
           type: string
           nullable: true
@@ -23739,6 +24379,13 @@ components:
           format: uuid
           nullable: true
           description: ID of the most recent run launched for this task, if any.
+        latestPrimaryRunId:
+          type: string
+          format: uuid
+          nullable: true
+          description: |
+            (Implemented — ADR-255) ID of the newest primary execution run for
+            this task, excluding auxiliary helper runs.
         attemptNumber:
           type: integer
           minimum: 0
@@ -23919,6 +24566,81 @@ components:
                   workbench,
                   legacy,
                 ]
+        returnLineage:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required:
+            - predecessorRunId
+            - handoffKind
+            - feedbackCount
+            - reopenedCompletedTask
+          description: |
+            (Implemented — ADR-255 P8) Linked predecessor handoff metadata when
+            the run is a direct-agent successor attempt (e.g. Return for
+            corrections or question-triggered new attempt). Omitted or null for
+            non-successor runs.
+          properties:
+            predecessorRunId:
+              type: string
+              format: uuid
+            handoffKind:
+              type: string
+              nullable: true
+              enum: [return_for_corrections, question_new_attempt, null]
+            feedbackCount:
+              type: integer
+              minimum: 0
+            reopenedCompletedTask:
+              type: boolean
+        branchContinuation:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required:
+            - predecessorRunId
+            - remote
+            - remoteBranch
+            - expectedPriorHead
+            - targetBranch
+            - originalPrUrl
+            - originalPrNumber
+            - receiptState
+          description: |
+            (Implemented — ADR-257 P9) Summary of a verified cross-run
+            existing-branch continuation witness and latest receipt state when
+            the Run's workspace continues a predecessor's published branch or open
+            PR. Omitted or null for standard runs.
+          properties:
+            predecessorRunId:
+              type: string
+              format: uuid
+            remote:
+              type: string
+            remoteBranch:
+              type: string
+            expectedPriorHead:
+              type: string
+            targetBranch:
+              type: string
+            originalPrUrl:
+              type: string
+              format: uri
+              nullable: true
+            originalPrNumber:
+              type: integer
+              minimum: 1
+              nullable: true
+            receiptState:
+              type: string
+              nullable: true
+              enum:
+                - claiming
+                - pushed_unverified_pr
+                - verified
+                - conflict
+                - indeterminate
+                - null
 
     ExtActivitySalience:
       type: string
@@ -24628,11 +25350,15 @@ components:
     ExtCreateTaskBody:
       x-designed-librarian-only:
         selection: { $ref: "#/components/schemas/AssistantCreateSelection" }
+        description: Native creation requires a statement in place of the public prompt and excludes source and executionTarget.
       type: object
+      additionalProperties: false
+      not: { required: [flowId, executionTarget] }
       description: |
-        Public callers supply prompt. A native Librarian turn supplies a
-        statement without source. Only that turn can add the private selection.
-      required: [title]
+        Public creation and preview both require a title and prompt.
+        Only native Librarian creation accepts a statement in place of
+        the prompt and permits a private selection.
+      required: [title, prompt]
       properties:
         title:
           type: string
@@ -24644,17 +25370,20 @@ components:
           allOf:
             - $ref: "#/components/schemas/TaskStatement"
           description: |
-            (Designed — ADR-188) The agreed statement; the server renders
+            (Implemented — ADR-188) The agreed Librarian statement. The server renders
             `tasks.prompt` from it and stores it as statement revision 1.
         flowId:
           type: string
           minLength: 1
           description: |
-            ID of a `flows` row belonging to the project identified by the URL
-            `slug`. Any other flow ID returns 422. (M34 — Implemented) OPTIONAL:
-            a task created without `flowId` is a simple-intent task — it
-            classifies as `unconfigured` (not launchable) until a triage
-            verdict (`POST .../triage`) or a human fills the flow.
+            Project Flow UUID or resolvable Flow reference. An invalid or
+            ambiguous reference returns 422. Mutually exclusive with
+            `executionTarget`, which can select a Flow, select a project
+            agent attachment or explicitly clear routing. A public task
+            without either target remains unconfigured until triage or
+            a human selects one.
+        executionTarget:
+          $ref: "#/components/schemas/ExecutionTarget"
         source:
           allOf:
             - $ref: "#/components/schemas/TaskSourceInput"
@@ -24667,12 +25396,16 @@ components:
     ExtUpdateTaskBody:
       x-designed-librarian-only:
         selection: { $ref: "#/components/schemas/AssistantUpdateSelection" }
-        description: A bound native turn can submit selection alone to attach files without a text edit.
+        description: A native turn with unpublished private files receives a publication refusal.
       type: object
+      additionalProperties: false
+      anyOf:
+        - required: [title]
+        - required: [prompt]
+        - required: [executionTarget]
       description: |
-        Partial update for a `Backlog` task. At least one field must be present.
-        Fields absent from the body are left unchanged. `expectedRevision` does
-        not count as a field: a body carrying only it is refused `422 CONFIG`.
+        Supply at least one editable field. Revision checks alone do not
+        constitute an edit. Omitted fields stay unchanged.
       minProperties: 1
       properties:
         title:
@@ -24681,6 +25414,8 @@ components:
         prompt:
           type: string
           minLength: 1
+        executionTarget:
+          $ref: "#/components/schemas/ExecutionTarget"
         expectedRevision:
           type: integer
           minimum: 0
@@ -24688,6 +25423,13 @@ components:
             (Implemented — ADR-188, `TST-02`) Optional optimistic guard: the
             `TaskDTO.revision` the caller last read. A mismatch is refused
             `409 CONFLICT` with `details.reason: "stale_revision"`.
+        expectedTargetRevision:
+          type: integer
+          minimum: 0
+          description: |
+            (Implemented — ADR-255) Optional optimistic guard for target edits:
+            the `TaskDTO.targetRevision` the caller last read. A mismatch is
+            refused `409 CONFLICT` with `details.reason: "assignment_changed"`.
 
     ExtCompleteTaskBody:
       type: object
@@ -25137,6 +25879,15 @@ components:
           pattern: "^env:[A-Za-z_][A-Za-z0-9_]*$"
           description: An `env:NAME` reference. A literal secret is refused `CONFIG`.
 
+    AssignedQuestionVersion:
+      type: integer
+      enum: [1]
+      description: Present with requestedDisposition on assigned primary questions for global personal readers.
+    AssignedQuestionRequestedDisposition:
+      type: string
+      enum: [resume, new_attempt, record_only, human_choice]
+      description: Requested action from the stored question. A human_choice response requires chosenDisposition.
+
     ExtHitlInboxItem:
       type: object
       description: |
@@ -25146,8 +25897,6 @@ components:
         worktree paths, token material, or supervisor-internal handles.
       required:
         [
-          projectId,
-          projectSlug,
           runId,
           hitlRequestId,
           kind,
@@ -25159,8 +25908,12 @@ components:
         projectId:
           type: string
           format: uuid
+          nullable: true
+          description: Present for project-scoped runs; omitted or null for company-scoped runs when includeCompany=true.
         projectSlug:
           type: string
+          nullable: true
+          description: Present for project-scoped runs; omitted or null for company-scoped runs when includeCompany=true.
         runId:
           type: string
           format: uuid
@@ -25189,6 +25942,8 @@ components:
         createdAt:
           type: string
           format: date-time
+        assignedQuestionVersion: { $ref: "#/components/schemas/AssignedQuestionVersion" }
+        requestedDisposition: { $ref: "#/components/schemas/AssignedQuestionRequestedDisposition" }
         answerState: { $ref: "#/components/schemas/HitlAnswerState" }
 
         structuredAsk:
@@ -25266,6 +26021,7 @@ components:
               agent_question,
               infra_recovery,
               budget_breach,
+              hook_trip,
             ]
         prompt:
           type: string
@@ -25305,6 +26061,8 @@ components:
           type: string
           format: date-time
           description: When the request was created.
+        assignedQuestionVersion: { $ref: "#/components/schemas/AssignedQuestionVersion" }
+        requestedDisposition: { $ref: "#/components/schemas/AssignedQuestionRequestedDisposition" }
         answerState: { $ref: "#/components/schemas/HitlAnswerState" }
         storedResponse: { $ref: "#/components/schemas/HitlStoredResponse" }
 
@@ -25330,6 +26088,7 @@ components:
           description: The declaration exceeded the bounded page. Follow links.schema for authorized chunks of a tagged declaration or links.detail for the native Run.
     ExtHitlRespondBody:
       type: object
+      additionalProperties: false
       description: |
         (M17) HITL response payload. Supply `optionId` for a `permission`
         request, `response` for a `form` or `human` request, or the
@@ -25363,6 +26122,14 @@ components:
             `hitl_requests.human_confidence`. Ignored for `permission`.
 
         additionalNote: { type: string, maxLength: 2000 }
+        chosenDisposition:
+          type: string
+          enum: [resume, record_only]
+          description: |
+            For versioned assigned primary questions only. Required for
+            `human_choice`. A personal token can always select `record_only`
+            and can select `resume` for `resume` or `human_choice` requests.
+            Choosing `new_attempt` and confirming its successor require the browser.
         reviewSourceFingerprint: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
         reviewFeedbackFingerprint: { type: string, pattern: "^sha256:[a-f0-9]{64}$" }
 
@@ -25372,7 +26139,10 @@ components:
       description: |
         (M17) Result of an ext HITL response. Mirrors the session route — the
         runner (not this route) owns the `NeedsInput → Running` transition.
-        (ADR-136, ADR-195 Implemented) a human answer to `agent_question`
+        For an assigned primary question, a saved answer returns its
+        `chosenDisposition` and the current source Run status. A fresh
+        `record_only` answer returns 200 and a fresh `resume` returns 202.
+        For other agent questions (ADR-136, ADR-195), a human answer
         returns 200 with `runStatus: Done` for code-delivery sources. An
         operational source returns 202 with `runStatus: NeedsInputIdle` and
         `state: resume-queued` after committing its same-run continuation fact;
@@ -25409,11 +26179,18 @@ components:
           type: string
           enum: [keep, rewind-to-node-checkpoint, fresh-attempt]
           nullable: true
+        chosenDisposition:
+          type: string
+          enum: [resume, new_attempt, record_only]
+          nullable: true
+          description: Committed continuation disposition for a versioned assigned-agent question.
         state:
           type: string
           enum:
             [
               delivered,
+              recorded,
+              awaiting-successor-confirmation,
               resume-in-progress,
               resume-queued,
               delivery-in-progress,
@@ -25486,6 +26263,7 @@ components:
               type: string
               enum:
                 [
+                  awaiting-successor-confirmation,
                   resume-in-progress,
                   resume-queued,
                   delivery-in-progress,
@@ -25544,6 +26322,19 @@ components:
       type: object
       required: [question, schema]
       additionalProperties: false
+      description: |
+        Only assigned primary Runs accept continuation fields. Other sources
+        receive CONFIG with details.reason `continuation_requires_assigned_primary`.
+      anyOf:
+        - not:
+            anyOf:
+              - required: [continuationVersion]
+              - required: [continuationDisposition]
+              - required: [continuationInstruction]
+        - required: [requestKey]
+          properties:
+            requestKey: { type: string, pattern: '\S' }
+            reTriggerMode: { type: string, enum: [agent] }
       properties:
         question: { type: string, minLength: 1, maxLength: 10000 }
         schema:
@@ -25557,6 +26348,25 @@ components:
           enum: [agent, triage]
           default: agent
           description: "triage is accepted only for the server-recognized core:triager agent."
+        requestKey:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: "Per-turn idempotency key (required when continuationVersion is 1 or for assigned primary task runs)."
+        continuationVersion:
+          type: integer
+          enum: [1]
+          description: "Versioned assigned-task continuation contract (1). Omit for legacy non-assigned callers."
+        continuationDisposition:
+          type: string
+          enum: [resume, new_attempt, record_only, human_choice]
+          description: "Requested continuation disposition after the human answers."
+        continuationInstruction:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          pattern: '\S'
+          description: "Optional bounded (1..2000 chars) untrusted continuation context frozen at ask creation."
     ExtHumanAskResponse:
       type: object
       required: [hitlRequestId, taskId, sourceRunId, activationState]
@@ -33071,7 +33881,7 @@ components:
             queueReason: &taskLaunchV2QueueReason
               type: string
               description: Public reason for waiting after source verification.
-              enum: [launch_capacity_wait, launch_parent_capacity_wait, launch_execution_host_capacity, launch_execution_host_limit_required, launch_execution_host_unavailable, launch_execution_host_draining, host_pressured, project_binding_required, host_transport_operations_unavailable, launch_runner_readiness_required]
+              enum: [launch_capacity_wait, launch_attachment_capacity_wait, launch_parent_capacity_wait, launch_execution_host_capacity, launch_execution_host_limit_required, launch_execution_host_unavailable, launch_execution_host_draining, host_pressured, project_binding_required, host_transport_operations_unavailable, launch_runner_readiness_required]
         - type: object
           additionalProperties: false
           required:

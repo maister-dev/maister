@@ -92,6 +92,7 @@ export async function resolveTaskLaunchHold(
         revision: sql`${tasks.revision}+1`,
         launchMode: null,
         launchArmedAt: null,
+        queueClaimedAt: null,
         updatedAt: new Date(),
       })
       .where(eq(tasks.id, task.id))

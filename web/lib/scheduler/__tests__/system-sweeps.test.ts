@@ -28,6 +28,9 @@ vi.mock("pino", () => {
 
 const runSweepTickMock = vi.hoisted(() => vi.fn());
 const runReconcileSweepMock = vi.hoisted(() => vi.fn());
+const recoverScheduledConversationsMock = vi.hoisted(() =>
+  vi.fn<typeof import("@/lib/agent-conversations/recovery").recoverScheduledConversations>(),
+);
 const reconcileTerminalCostRollupsMock = vi.hoisted(() => vi.fn());
 const runWorkspaceGcSweepMock = vi.hoisted(() => vi.fn());
 const sweepTaskLaunchPreparationCleanupMock = vi.hoisted(() => vi.fn());
@@ -116,6 +119,9 @@ vi.mock("@/lib/product-workspace/artifact-publication", () => ({
 }));
 vi.mock("@/lib/reconcile", () => ({
   runReconcileSweep: runReconcileSweepMock,
+}));
+vi.mock("@/lib/agent-conversations/recovery", () => ({
+  recoverScheduledConversations: recoverScheduledConversationsMock,
 }));
 vi.mock("@/lib/runs/cost-reconcile-sweep", () => ({
   reconcileTerminalCostRollups: reconcileTerminalCostRollupsMock,
@@ -370,6 +376,7 @@ describe("scheduler system sweeps", () => {
       .mockReset()
       .mockResolvedValue({ indexed: 0, embedded: 0, failed: 0 });
     runReconcileSweepMock.mockReset().mockResolvedValue({ reconciled: 0 });
+    recoverScheduledConversationsMock.mockReset().mockResolvedValue(undefined);
     reconcileTerminalCostRollupsMock
       .mockReset()
       .mockResolvedValue({ candidates: 0, reconciled: 0 });
@@ -699,6 +706,7 @@ describe("scheduler system sweeps", () => {
     expect(summary.errors).toEqual([]);
     expect(runSweepTickMock).toHaveBeenCalledTimes(1);
     expect(runReconcileSweepMock).toHaveBeenCalledTimes(1);
+    expect(recoverScheduledConversationsMock).toHaveBeenCalledOnce();
     expect(executionCommandReconcilePassMock).toHaveBeenCalledOnce();
     expect(recoverAddressedFlowStopMock).toHaveBeenCalledOnce();
     expect(recoverAddressedScratchStopMock).toHaveBeenCalledOnce();

@@ -45,6 +45,12 @@ info:
     `BrowserCanonicalRunEvent` spine; correlation IDs and digests only (never
     raw host paths, prompt bodies, or secrets), governed by `LOG_LEVEL`.
 
+    (Implemented — ADR-255) Standalone primary `agent_task` runs reuse the same
+    run-bound `runSequence` cursor replay (`GET /api/runs/{runId}/stream`),
+    strictly separate from the content-free attention invalidation stream
+    (`GET /api/attention/stream`). Frames carry metadata only; result payloads
+    and diffs remain behind authorized read routes with `readRepoFiles` checks.
+
   contact:
     name: MAIster maintainers
     url: https://github.com/your-org/mAIster

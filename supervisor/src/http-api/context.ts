@@ -17,6 +17,7 @@ import type {
 import type { WorkspaceSources } from "../workspace-source";
 import type { RegisterRoutesOptions } from "./types";
 
+import { conversationSafeLogFields } from "../private-log-fields";
 import { join } from "node:path";
 
 import { z, ZodError } from "zod";
@@ -197,14 +198,14 @@ export function createHttpApiContext(
 
     if (!entry) return;
     logger.warn(
-      {
+      conversationSafeLogFields(entry.record.purpose, {
         sessionId,
         runId: entry.record.runId,
         pausedMs,
         boundMs: producerPauseMaxMs,
         unacknowledgedCount:
           hostState.runtimeEventOutboxStats().unacknowledgedCount,
-      },
+      }),
       "producer-pause-exceeded",
     );
     void checkpointSession({
@@ -218,10 +219,10 @@ export function createHttpApiContext(
       // Host-internal like the permission cap: no caller to answer, and the
       // stall pass and reconcile own a session that would not die.
       logger.error(
-        {
+        conversationSafeLogFields(entry.record.purpose, {
           sessionId,
           err: err instanceof Error ? err.message : String(err),
-        },
+        }),
         "checkpoint-pause-bound-escalated",
       );
     });
@@ -392,7 +393,7 @@ export function registerRootHooksAndErrorHandler(ctx: HttpApiContext): void {
       err instanceof Error ? err.message : String(err),
     ).text;
 
-    logger.error({ err: message }, "unhandled-error");
+    logger.error({ code: "ACP_PROTOCOL" }, "unhandled-error");
     reply.status(500).send({ code: "ACP_PROTOCOL", message });
   });
 }

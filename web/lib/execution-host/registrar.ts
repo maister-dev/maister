@@ -298,7 +298,9 @@ async function registerExecutionHost(
     dataPlane !== undefined &&
     (dataPlane.multiWindowUploadV2 !== undefined ||
       dataPlane.workspaceFileRefV1 !== undefined ||
+      dataPlane.workspaceBranchUpdate !== undefined ||
       dataPlane.isolation !== undefined ||
+      dataPlane.conversationWorkspace !== undefined ||
       dataPlane.workspaceOutputVerification !== undefined);
   if (
     dataPlane &&
@@ -394,11 +396,15 @@ async function registerExecutionHost(
             },
           }
         : {}),
+      ...(selected && dataPlane?.conversationWorkspace === 1 ? { conversationWorkspace: 1 } : {}),
       ...(selected && dataPlane?.workspaceProtocol
         ? {
             workspaceProtocol: dataPlane.workspaceProtocol,
             ...(dataPlane.workspaceGitRecovery
               ? { workspaceGitRecovery: dataPlane.workspaceGitRecovery }
+              : {}),
+            ...(dataPlane.workspaceBranchUpdate
+              ? { workspaceBranchUpdate: dataPlane.workspaceBranchUpdate }
               : {}),
             ...(dataPlane.operationalWorkspace
               ? { operationalWorkspace: dataPlane.operationalWorkspace }

@@ -5,6 +5,8 @@
 // contract; a task-less trigger creates its own carrier task. The scheduler
 // keeps allocation Pending so identity and frozen policy are checked without
 // dispatching a model.
+import type { Db } from "@/lib/execution-host/db";
+
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
@@ -12,7 +14,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { Pool } from "pg";
@@ -43,6 +45,7 @@ import {
   serverTaskLaunchRequest,
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
+import { startTaskLaunchWorker } from "@/lib/tasks/launch-worker";
 import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
 import { previewBudgetRestart } from "@/lib/tasks/launch-budget-restart";
 import { respondToHitl } from "@/lib/services/hitl";
@@ -51,7 +54,10 @@ import { createAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-author
 import { cancelInteractiveTaskLaunch } from "@/lib/tasks/launch-cancel";
 import { enrolledLaunchRunnerPreview, flowPlacement, selectInteractiveProjectHost } from "@/lib/execution-host/project-placement";
 import * as lifecycle from "@/lib/server-lifecycle";
-import { domainEvents } from "@/lib/db/schema";
+import { recoverWorkspacePreparation } from "@/lib/execution-host/workspace-prepare-delivery";
+import { domainEvents, executionCommands, runs } from "@/lib/db/schema";
+import { abandonRunInTransaction } from "@/lib/runs/state-transitions";
+import { checkAttachmentCapacityForRun, runAttachmentCapacityAvailableSql } from "@/lib/scheduler/attachment-capacity";
 import { claimEventAgentAttempt } from "@/lib/agents/trigger-attempts";
 import { buildAgentTriggersConsumer } from "@/lib/agents/triggers";
 import { createTasklessAgentFlowCarrier } from "@/lib/agents/carrier-launch-authority";
@@ -329,7 +335,7 @@ afterEach(async () => {
 
 async function getRun(runId: string): Promise<Record<string, unknown>> {
   const rows = await pool.query(
-    `SELECT run_kind, agent_id, flow_id, task_id, status, source_agent_id, launched_at, agent_activity_snapshot FROM runs WHERE id = $1`,
+    `SELECT run_kind, agent_id, flow_id, task_id, status, source_agent_id, launched_at, agent_activity_snapshot, delivery_policy_snapshot, promotion_hold FROM runs WHERE id = $1`,
     [runId],
   );
 
@@ -423,7 +429,7 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
     if ("runId" in result) expect((await getRun(result.runId)).flow_id).toBe(member.id);
   });
 
-  it("IT-EDGE-HPL-10 places taskless Agent and Flow carrier launches through the project route", async () => {
+  async function standaloneProjectRoute() {
     await pool.query("UPDATE projects SET repo_url=$2, execution_host_auto_placement=true WHERE id=$1",
       [projectId, "https://git.example.test/taskless.git"]);
     const standalonePath = path.join(agentsRoot, "maister-agents", "standalone.md");
@@ -439,23 +445,81 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
       `http://localhost/api/projects/${slug}/agents/${encodeURIComponent(agentId)}/launch`,
       { method: "POST", headers: { origin: "http://localhost" } },
     ), { params: Promise.resolve({ slug, agentId: encodeURIComponent(agentId) }) });
-    for (const id of ["pkg:driver", "pkg:standalone"])
-      expect((await launch(id)).status).toBe(503);
-    expect((await pool.query("SELECT id FROM tasks WHERE project_id=$1", [projectId])).rows).toEqual([]);
-    expect((await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId])).rows).toEqual([]);
+    return launch;
+  }
 
+  async function connectProjectSupervisor() {
     const { hostId } = await seedReadyProjectSupervisor(testDatabase.db, {
       projectId, adminId: actorUserId, runnerId: "afl-runner", slots: 3,
     });
     const { fake } = await fakeExecutionHosts(testDatabase.db);
     const base = (await exec("git", ["-C", repoPath, "rev-parse", "refs/heads/main"])).stdout.trim();
+    const sendWorkspacePreparation = vi.fn(async () => {});
     vi.spyOn(lifecycle, "applicationLifecycle").mockReturnValue({
       quiesce: () => {}, drain: async () => {},
       outboundExecutionHostTransport: (ownerId) => {
         expect(ownerId).toBe(hostId);
-        return { ...fake.transport, observeWorkspaceRevision: async () => base };
+
+        return {
+          ...fake.transport, observeWorkspaceRevision: async () => base,
+          sendWorkspacePreparation, getWorkspaceCommandReceipt: async () => null,
+        };
       },
     });
+    return { fake, hostId, sendWorkspacePreparation };
+  }
+
+  it("advances the seventeenth workspace through the launch worker when sixteen older prepares are attachment-blocked", async () => {
+    const launch = await standaloneProjectRoute();
+    const { fake, sendWorkspacePreparation } = await connectProjectSupervisor();
+    const peerPath = path.join(agentsRoot, "maister-agents", "peer.md");
+    await writeFile(peerPath, await readFile(path.join(agentsRoot, "maister-agents", "standalone.md"), "utf8"));
+    await pool.query(`INSERT INTO agents
+      (id, package_name, version_label, origin, name, description, workspace, mode, triggers, risk_tier, source_path)
+      VALUES ('pkg:peer','pkg','v1.0.0','git','Peer','fixture','worktree','session','["manual"]','read_only',$1)`, [peerPath]);
+    await pool.query("INSERT INTO agent_project_links (id,agent_id,project_id) VALUES ($1,'pkg:peer',$2)", [randomUUID(), projectId]);
+    await pool.query("UPDATE agent_project_links SET max_concurrent_runs=1 WHERE project_id=$1", [projectId]);
+
+    const start = async (agentId: string): Promise<string> => {
+      const response = await launch(agentId);
+      const raw = await response.text();
+      expect(response.status, raw).toBe(202);
+      return JSON.parse(raw).runId;
+    };
+    const holder = await start("pkg:standalone");
+    const client = testDatabase.db;
+    const [command] = await client.select().from(executionCommands).where(and(
+      eq(executionCommands.runId, holder), eq(executionCommands.kind, "workspace.prepare"),
+    ));
+    expect(await recoverWorkspacePreparation(client, command, fake.transport, new Date())).toBe(true);
+    const blocked: string[] = [];
+    for (let i = 0; i < 16; i += 1) blocked.push(await start("pkg:standalone"));
+    const peer = await start("pkg:peer");
+    const pending = async () => client.select({ runId: executionCommands.runId }).from(executionCommands)
+      .where(and(inArray(executionCommands.runId, [...blocked, peer]), eq(executionCommands.kind, "workspace.prepare"),
+        eq(executionCommands.state, "queued"), eq(executionCommands.attempts, 0)));
+    expect(await pending()).toHaveLength(17);
+    const worker = startTaskLaunchWorker({ db: client });
+    try {
+      await expect.poll(() => client.select({ state: executionCommands.state, attempts: executionCommands.attempts })
+        .from(executionCommands).where(and(
+          eq(executionCommands.runId, peer), eq(executionCommands.kind, "workspace.prepare"),
+        )), { timeout: 10_000 }).toEqual([{ state: "accepted", attempts: 1 }]);
+      expect((await pending()).map((row) => row.runId).sort()).toEqual([...blocked].sort());
+      expect(sendWorkspacePreparation).toHaveBeenCalledTimes(2);
+    } finally {
+      await worker.stop();
+    }
+  }, 60_000);
+
+  it("IT-EDGE-HPL-10 places taskless Agent and Flow carrier launches through the project route", async () => {
+    const launch = await standaloneProjectRoute();
+    for (const id of ["pkg:driver", "pkg:standalone"])
+      expect((await launch(id)).status).toBe(503);
+    expect((await pool.query("SELECT id FROM tasks WHERE project_id=$1", [projectId])).rows).toEqual([]);
+    expect((await pool.query("SELECT id FROM runs WHERE project_id=$1", [projectId])).rows).toEqual([]);
+
+    const { fake, hostId, sendWorkspacePreparation } = await connectProjectSupervisor();
     // This host can run ordinary worktrees but lacks protected workspace inputs.
     const mounted = await seedProjectRow(testDatabase.db);
     const { rows: [revision] } = await pool.query<{ id: string; manifest: object }>(
@@ -497,7 +561,21 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
       JOIN execution_host_slot_reservations slot ON slot.assignment_id=assignment.id
       WHERE assignment.run_id=$1`, [scheduled.runId])).rows).toEqual([{ execution_host_id: hostId }]);
     await pool.query("UPDATE projects SET execution_host_auto_placement=true, default_execution_host_id=NULL WHERE id=$1", [projectId]);
-    const started = [];
+    await pool.query("UPDATE agent_project_links SET max_concurrent_runs=1 WHERE project_id=$1 AND agent_id='pkg:standalone'", [projectId]);
+    const queued = await launch("pkg:standalone");
+    expect(queued.status).toBe(202);
+    const { runId: waitingId } = await queued.json();
+    const pendingReservations = async () => pool.query<{ id: string }>(`
+      SELECT r.id FROM runs r JOIN execution_host_slot_reservations slot
+        ON slot.assignment_id=r.execution_assignment_id
+      WHERE r.agent_id='pkg:standalone' AND r.project_id=$1 AND r.status='Pending'
+    `, [projectId]);
+
+    expect((await pendingReservations()).rows).toEqual([{ id: scheduled.runId }]);
+    expect((await pool.query("SELECT status FROM runs WHERE id=$1", [waitingId])).rows)
+      .toEqual([{ status: "Pending" }]);
+    await pool.query("UPDATE agent_project_links SET max_concurrent_runs=2 WHERE project_id=$1 AND agent_id='pkg:standalone'", [projectId]);
+    const started: string[] = [];
     for (const id of ["pkg:driver", "pkg:standalone"]) {
       const response = await launch(id);
       const raw = await response.text();
@@ -518,6 +596,39 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
       { run_kind: "flow", agent_id: "pkg:driver", trigger_source: "manual", task_agent_id: "pkg:driver",
         execution_host_id: hostId, kind: "workspace.prepare", attempts: 0 },
     ]);
+
+    // On a limit decrease, retained owners must advance in order instead of
+    // each waiting for the other to release a slot.
+    await pool.query("UPDATE agent_project_links SET max_concurrent_runs=1 WHERE project_id=$1 AND agent_id='pkg:standalone'", [projectId]);
+    const capacityDb: Db = testDatabase.db;
+    const eligible = () => capacityDb.select({ id: runs.id }).from(runs)
+      .where(and(inArray(runs.id, [scheduled.runId, waitingId, started[1]]), eq(runs.status, "Pending"),
+        runAttachmentCapacityAvailableSql()));
+    const [oldest] = await testDatabase.db.select().from(runs).where(eq(runs.id, scheduled.runId));
+
+    expect(await eligible()).toEqual([{ id: scheduled.runId }]);
+    expect(await checkAttachmentCapacityForRun(testDatabase.db, oldest))
+      .toMatchObject({ used: 2, ownDebit: 1, effectiveUsed: 0, available: true });
+    const prepare = async (runId: string): Promise<boolean> => {
+      const [command] = await capacityDb.select().from(executionCommands).where(and(
+        eq(executionCommands.runId, runId), eq(executionCommands.kind, "workspace.prepare"),
+      ));
+
+      return recoverWorkspacePreparation(capacityDb, command, fake.transport, new Date());
+    };
+    for (const blocked of [waitingId, started[1]]) {
+      await expect(prepare(blocked)).rejects.toMatchObject({
+        code: "EXECUTOR_UNAVAILABLE", details: { reason: "launch_attachment_capacity_wait" },
+      });
+    }
+    await capacityDb.transaction((tx) => abandonRunInTransaction(tx, scheduled.runId));
+    expect(await eligible()).toEqual([{ id: started[1] }]);
+    await capacityDb.transaction((tx) => abandonRunInTransaction(tx, started[1]));
+    expect(await eligible()).toEqual([{ id: waitingId }]);
+    expect(sendWorkspacePreparation).not.toHaveBeenCalled();
+    await expect(prepare(waitingId)).resolves.toBe(true);
+    expect(sendWorkspacePreparation).toHaveBeenCalledOnce();
+    expect((await pendingReservations()).rows).toEqual([{ id: waitingId }]);
   });
 
   it("IT-UX-01 UX-IT01 a task-bound launch creates a run_kind='flow' run carrying agent_id + flowId on the agent's same-package flow", async () => {
@@ -548,6 +659,12 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
   });
 
   it("a task-less trigger auto-creates a board task, then runs the flow (run_kind='flow' + agent_id)", async () => {
+    await exec("git", ["-C", repoPath, "branch", "release/v2", "main"]);
+    const override = { strategy: "pull_request", targetBranch: "release/v2" };
+    await pool.query(
+      "UPDATE agent_project_links SET delivery_policy_override = $1 WHERE agent_id = 'pkg:driver'",
+      [override],
+    );
     const result = await launchAgentRun({
       agentId: "pkg:driver",
       projectId,
@@ -563,6 +680,10 @@ describe("launchAgentRun — agent drives a flow (M39, ADR-106)", () => {
     expect(run.run_kind).toBe("flow");
     expect(run.agent_id).toBe("pkg:driver");
     expect(run.task_id).not.toBeNull();
+    expect(run.promotion_hold).toMatchObject({ source: "launch" });
+    expect(run.delivery_policy_snapshot).toMatchObject({
+      ...override, targetBranchOrigin: "link_override",
+    });
 
     // The auto-created board task carries the same flow.
     const task = await pool.query(`SELECT flow_id FROM tasks WHERE id = $1`, [

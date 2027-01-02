@@ -6,7 +6,11 @@ import Link from "next/link";
 import { useState } from "react";
 import { useTranslations } from "next-intl";
 
-import { displayIssue, vaultRequest } from "./agent-memory-requests";
+import {
+  displayIssue,
+  memoryAccessDenied,
+  vaultRequest,
+} from "./agent-memory-requests";
 
 import { Button } from "@/components/ui/button";
 import { TextField } from "@/components/ui/text-field";
@@ -32,7 +36,9 @@ export function AgentMemoryPromotion({
   api,
   note,
   targets,
+  onUnavailable,
 }: {
+  onUnavailable: () => void;
   api: string;
   note: Extract<View, { kind: "note" }>;
   targets: readonly MemoryPromotionTarget[];
@@ -83,11 +89,9 @@ export function AgentMemoryPromotion({
         }),
       );
     } catch (error) {
-      setFailure(
-        displayIssue(error).code === "CONFLICT"
-          ? "conflict"
-          : "promotionFailed",
-      );
+      const issue = displayIssue(error);
+      if (memoryAccessDenied(issue)) return onUnavailable();
+      setFailure(issue.code === "CONFLICT" ? "conflict" : "promotionFailed");
     } finally {
       setBusy(false);
     }

@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { executionAssignments, executionHosts, livePreviewLeases, livePreviewProfiles, runs, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { lockProjectWriteGrant } from "@/lib/project-action-authority";
@@ -38,7 +39,7 @@ function unavailable(message = "Live preview is unavailable"): never {
 }
 
 export async function authorizeLivePreviewRun(tx: Db, runId: string, userId: string) {
-  const [run] = await tx.select().from(runs).where(eq(runs.id, runId));
+  const [run] = await tx.select().from(runs).where(sharedRunById(runId));
   if (!run?.projectId) return unavailable();
   await authorizeRunMediaReader(runId, userId)(tx);
   return { ...run, projectId: run.projectId };

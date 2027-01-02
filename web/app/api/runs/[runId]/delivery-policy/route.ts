@@ -1,16 +1,20 @@
 import "server-only";
 
-import { and, eq, sql } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
 import { runUnavailableTo404 } from "../workbench-lifecycle/route-utils";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
+import { isTaskResolutionFrozen, lockOwningWorkspaceForUpdate } from "@/lib/runs/promote/workspace-lock";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
+import { runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { isJsonBodyTooLargeError, readBoundedJson } from "@/lib/http/bounded-json";
 import {
   switchDeliveryPolicyToManual,
   type DeliveryPolicy,
@@ -19,8 +23,10 @@ import {
   authorizeProjectScratchRun,
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
-
-const { runs, workspaces } = schemaModule as unknown as Record<string, any>;
+import {
+  getLatestPrimaryRun,
+  isPrimaryExecutionRun,
+} from "@/lib/tasks/primary-execution";
 
 const log = pino({
   name: "api-run-delivery-policy",
@@ -65,12 +71,12 @@ function errorResponse(err: unknown, runId: string): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
       { code: err.code, message: err.message, details: err.details },
-      { status: httpStatusForCode(err.code) },
+      { status: isJsonBodyTooLargeError(err) ? 413 : httpStatusForCode(err.code) },
     );
   }
 
   log.error(
-    { runId, err: err instanceof Error ? err.message : String(err) },
+    { runId, ...queryErrorDiagnostics(err) },
     "run delivery policy API error",
   );
 
@@ -81,43 +87,60 @@ function errorResponse(err: unknown, runId: string): NextResponse {
 }
 
 // The flag rendered into a PR body (closing reference) must never change after
-// delivery starts; the run row lock serializes it against a concurrent promote.
+// delivery starts; locking workspace -> run serializes it against promote without deadlocks.
 async function setTaskResolution(
   runId: string,
   resolvesTask: boolean,
 ): Promise<DeliveryPolicy> {
-  const db = getDb() as any;
+  const db = getDb();
 
-  return db.transaction(async (tx: any) => {
+  return db.transaction(async (tx) => {
+    const workspace = await lockOwningWorkspaceForUpdate(tx, runId);
+
     const [run] = await tx
       .select({
         taskId: runs.taskId,
+        runKind: runs.runKind,
+        executionRole: runs.executionRole,
         deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
       })
       .from(runs)
-      .where(eq(runs.id, runId))
+      .where(sharedRunById(runId))
       .for("update");
 
-    if (!run.taskId) {
+    if (!run?.taskId) {
       throw new MaisterError("PRECONDITION", "run has no task to resolve", {
         details: { reason: "run_has_no_task" },
       });
     }
 
-    const [workspace] = await tx
-      .select({
-        promotionState: workspaces.promotionState,
-        prNumber: workspaces.prNumber,
-      })
-      .from(workspaces)
-      .where(eq(workspaces.runId, runId));
+    if (!isPrimaryExecutionRun(run)) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "only a primary task run can configure task resolution",
+        { details: { reason: "auxiliary_run_cannot_resolve_task" } },
+      );
+    }
 
-    if (
-      workspace &&
-      (workspace.promotionState === "claiming" ||
-        workspace.promotionState === "done" ||
-        workspace.prNumber !== null)
-    ) {
+    if (!run.deliveryPolicySnapshot || run.deliveryPolicySnapshot.deliveryObligation === "non_code_report") {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Only a recorded code delivery can configure task resolution",
+        { details: { reason: "task_resolution_unavailable" } },
+      );
+    }
+
+    const latestPrimary = await getLatestPrimaryRun(run.taskId, tx);
+
+    if (!latestPrimary || latestPrimary.id !== runId) {
+      throw new MaisterError(
+        "CONFLICT",
+        "superseded attempt cannot configure task resolution",
+        { details: { reason: "superseded_attempt_cannot_resolve_task" } },
+      );
+    }
+
+    if (isTaskResolutionFrozen(workspace)) {
       throw new MaisterError(
         "CONFLICT",
         "delivery already started; task resolution is frozen",
@@ -126,14 +149,14 @@ async function setTaskResolution(
     }
 
     const deliveryPolicy = {
-      ...(run.deliveryPolicySnapshot as DeliveryPolicy),
+      ...run.deliveryPolicySnapshot,
       resolvesTask,
     };
 
     await tx
       .update(runs)
       .set({ deliveryPolicySnapshot: deliveryPolicy })
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
     log.info({ runId, resolvesTask }, "run task resolution recorded");
 
     return deliveryPolicy;
@@ -149,8 +172,10 @@ export async function PATCH(
   try {
     const user = await requireActiveSession();
 
-    const db = getDb() as any;
-    const rows = await db
+    assertInteractiveLaunchOrigin(req);
+
+    const db = getDb();
+    const [row] = await db
       .select({
         id: runs.id,
         projectId: runs.projectId,
@@ -159,17 +184,7 @@ export async function PATCH(
         deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
       })
       .from(runs)
-      .where(eq(runs.id, runId));
-    const row = rows[0] as
-      | {
-          id: string;
-          projectId: string | null;
-          runKind: string;
-          status: string;
-          deliveryPolicySnapshot: DeliveryPolicy | null;
-        }
-      | undefined;
-
+      .where(sharedRunById(runId));
     if (!row || !row.projectId) {
       throw unavailableScratchRun();
     }
@@ -185,12 +200,12 @@ export async function PATCH(
     let body: z.infer<typeof patchBodySchema>;
 
     try {
-      body = patchBodySchema.parse(await req.json());
-    } catch (err) {
-      throw new MaisterError(
-        "CONFIG",
-        `invalid PATCH body: ${err instanceof Error ? err.message : String(err)}`,
+      body = patchBodySchema.parse(
+        await readBoundedJson(req, 4096, undefined, { requireContentType: false }),
       );
+    } catch (err) {
+      if (isMaisterError(err)) throw err;
+      throw new MaisterError("CONFIG", "Invalid delivery policy request");
     }
 
     if (body.action === "set_task_resolution") {
@@ -199,35 +214,57 @@ export async function PATCH(
       return NextResponse.json({ ok: true, runId, deliveryPolicy });
     }
 
-    if (
-      row.status !== "Review" ||
-      row.deliveryPolicySnapshot?.trigger !== "auto_on_ready"
-    ) {
-      throw new MaisterError(
-        "CONFLICT",
-        `run ${runId} is not waiting for auto delivery cancellation`,
-      );
-    }
+    // Serialize cancellation against concurrent promotion claim acquisition
+    // in canonical lock order (workspaces FOR UPDATE -> runs FOR UPDATE) so a
+    // 200 cancellation can never race an already-claiming publication or AB-BA
+    // deadlock with finalizeWorkspaceDelivery / sync-target (R02 / EDGE-DAD-02).
+    const nextPolicy = await getDb().transaction(async (tx) => {
+      const workspace = await lockOwningWorkspaceForUpdate(tx, runId);
+      const [liveRun] = await tx
+        .select({
+          id: runs.id,
+          status: runs.status,
+          deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
+        })
+        .from(runs)
+        .where(sharedRunById(runId))
+        .for("update");
 
-    const nextPolicy = switchDeliveryPolicyToManual(row.deliveryPolicySnapshot);
-    const updated = await db
-      .update(runs)
-      .set({ deliveryPolicySnapshot: nextPolicy })
-      .where(
-        and(
-          eq(runs.id, runId),
-          eq(runs.status, "Review"),
-          sql`${runs.deliveryPolicySnapshot}->>'trigger' = 'auto_on_ready'`,
-        ),
-      )
-      .returning({ id: runs.id });
+      if (
+        !liveRun ||
+        liveRun.status !== "Review" ||
+        liveRun.deliveryPolicySnapshot?.trigger !== "auto_on_ready"
+      ) {
+        throw new MaisterError(
+          "CONFLICT",
+          `run ${runId} is not waiting for auto delivery cancellation`,
+        );
+      }
 
-    if (updated.length === 0) {
-      throw new MaisterError(
-        "CONFLICT",
-        `run ${runId} delivery policy changed before cancellation`,
+      if (
+        workspace &&
+        (workspace.promotionState === "claiming" ||
+          workspace.promotionState === "done" ||
+          workspace.prNumber !== null)
+      ) {
+        throw new MaisterError(
+          "CONFLICT",
+          "delivery already started; automatic publication can no longer be canceled",
+          { details: { reason: "delivery_already_started" } },
+        );
+      }
+
+      const switched = switchDeliveryPolicyToManual(
+        liveRun.deliveryPolicySnapshot,
       );
-    }
+
+      await tx
+        .update(runs)
+        .set({ deliveryPolicySnapshot: switched })
+        .where(sharedRunById(runId));
+
+      return switched;
+    });
 
     log.info(
       { runId, projectId: row.projectId, deliveryPolicy: nextPolicy },

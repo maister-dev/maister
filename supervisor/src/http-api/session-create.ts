@@ -12,6 +12,7 @@ import type { WorkspaceResolution } from "../workspace-registry";
 import type { HttpApiContext } from "./context";
 import type { ParsedCommand } from "./types";
 
+import { conversationSafeLogFields } from "../private-log-fields";
 import { randomUUID } from "node:crypto";
 
 import { WORKLOAD_WEB_ORIGIN_HEADER } from "../../../runtime/execution-host-address";
@@ -64,6 +65,7 @@ import {
   requirePriorEpochRetirement,
   runCommand,
 } from "./command-runner";
+import { assertConversationSmokeReady } from "./diagnostics-probe";
 
 async function resolveValidatedSessionWorkspace(
   ctx: HttpApiContext,
@@ -139,6 +141,25 @@ function resolveSessionClaudeSettings(
 ) {
   const addressedClaude =
     workspace.ownershipKind === "host_owned" && adapter === "claude";
+
+  if (request.purpose === "project_agent_conversation") {
+    if (
+      !addressedClaude ||
+      workspace.contextMounts?.length ||
+      workspace.addressedPackageSkills?.length ||
+      workspace.packageInstructions !== undefined ||
+      workspace.claudeSubagent ||
+      workspace.readOnlyCheckout
+    )
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Conversation requires an isolated empty host workspace",
+        { details: { reason: "isolation_unavailable" } },
+      );
+
+    // The dedicated zero-tool settings are applied by the protected adapter.
+    return undefined;
+  }
 
   if (
     (request.claudePermissions || workspace.claudeSubagent) &&
@@ -289,12 +310,15 @@ async function prepareSessionSpawn(
         binaryOverride: ctx.opts.spawnOverrides?.binary,
         preArgs: ctx.opts.spawnOverrides?.preArgs,
       }),
-      runtimeObjectEnv: {
-        capabilityProfilePath: capabilityProfile?.path,
-        capabilityInstructionsPath: capabilityInstructions?.path,
-        outputPaths,
-        outputObjectIds: [...outputObjectIds],
-      },
+      runtimeObjectEnv:
+        request.purpose === "project_agent_conversation"
+          ? undefined
+          : {
+              capabilityProfilePath: capabilityProfile?.path,
+              capabilityInstructionsPath: capabilityInstructions?.path,
+              outputPaths,
+              outputObjectIds: [...outputObjectIds],
+            },
     },
   };
 }
@@ -304,6 +328,7 @@ async function cleanupFailedAcpHandshake(
   args: {
     sessionId: string;
     runId: string;
+    purpose: StartSessionRequest["purpose"];
     createdByCommandId: string;
     err: unknown;
     onTerminated: () => void;
@@ -314,7 +339,7 @@ async function cleanupFailedAcpHandshake(
   const entry = ctx.registry.get(sessionId);
   const message = err instanceof Error ? err.message : String(err);
 
-  ctx.logger.warn({ sessionId, err: message }, "acp handshake failed");
+  ctx.logger.warn(conversationSafeLogFields(args.purpose, { sessionId, err: message }), "acp handshake failed");
   ctx.registry.markIntentionalShutdown(sessionId, "intentional");
   const termination = entry
     ? await terminateSessionProcess(entry, ctx.killGraceMs, ctx.logger)
@@ -322,12 +347,12 @@ async function cleanupFailedAcpHandshake(
 
   if (termination !== "confirmed") {
     ctx.logger.error(
-      {
+      conversationSafeLogFields(args.purpose, {
         sessionId,
         runId,
         stage: termination,
         killGraceMs: ctx.killGraceMs,
-      },
+      }),
       "session-create-exit-unconfirmed",
     );
     throw new UnsettledSessionCreateError({
@@ -396,6 +421,13 @@ async function attachCostAndHandshake(
   } = args;
   const { child, emitter, record, acpStdoutTap } = spawned;
 
+  if (record.purpose !== request.purpose)
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Spawned session purpose differs from its admission",
+      { details: { reason: "isolation_unavailable" } },
+    );
+
   // M34 lifecycle: propagate the reap-on-end-turn flag onto the record so
   // the prompt handler can reap a one-shot agent session when its turn ends.
   record.reapOnEndTurn = request.reapOnEndTurn === true;
@@ -409,7 +441,8 @@ async function attachCostAndHandshake(
   if (workspace.ownershipKind) {
     record.workspaceOwnershipKind = workspace.ownershipKind;
   }
-  await attachCost({
+  const costHandle = await attachCost({
+    purpose: request.purpose,
     sessionId,
     sessionName: record.sessionName,
     projectSlug: workspace.projectSlug,
@@ -438,6 +471,8 @@ async function attachCostAndHandshake(
       ctx.runtimeEvents.publishUsage(latest, cost);
     },
   });
+
+  record.recordPromptUsage = costHandle.recordResultUsage;
 
   if (!child.stdin) {
     throw new SupervisorError("SPAWN", "child has no stdin for ACP");
@@ -581,13 +616,13 @@ function recordProtectedPrelaunchRefusal(
       });
     } catch (receiptError) {
       logger.warn(
-        {
+        conversationSafeLogFields(envelope.payload.purpose, {
           commandId: envelope.command.id,
           err:
             receiptError instanceof Error
               ? receiptError.message
               : String(receiptError),
-        },
+        }),
         "protected-create-prelaunch-receipt-write-skipped",
       );
     }
@@ -620,6 +655,18 @@ export async function handleCreateSession(
     },
   );
   const request = parsed.payload;
+
+  if (
+    request.purpose === "project_agent_conversation" &&
+    (!ctx.opts.offlineIsolation ||
+      !Object.hasOwn(parsed.envelope.payload, "isolationIntent"))
+  )
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Conversation requires protected session admission",
+      { details: { reason: "isolation_unavailable" } },
+    );
+
   // The handle's run binds the fence (`run_mismatch`) before execution; its
   // validity (`unknown_workspace` / `workspace_released`) is judged inside
   // the receipt-guarded execution, so a duplicate id replays its stored
@@ -647,6 +694,23 @@ export async function handleCreateSession(
     };
 
     try {
+      if (request.purpose === "project_agent_conversation") {
+        if (!admission || !request.runner || !installedRelease)
+          throw new SupervisorError(
+            "PRECONDITION",
+            "Conversation requires a qualified runner",
+            { details: { reason: "isolation_unavailable" } },
+          );
+        await assertConversationSmokeReady({
+          runner: request.runner,
+          hostKey: hostState.hostKey,
+          storeId: hostState.storeId,
+          buildId: installedRelease.buildId,
+          runtimeRoot: ctx.runtimeRoot,
+          isolationPolicyDigest: admission.intent.policyDigest,
+        });
+        admission.assertCurrent();
+      }
       const workspace = await resolveValidatedSessionWorkspace(
         ctx,
         request,
@@ -735,6 +799,7 @@ export async function handleCreateSession(
         await cleanupFailedAcpHandshake(ctx, {
           sessionId,
           runId: workspace.runId,
+          purpose: request.purpose,
           createdByCommandId: spawned.record.createdByCommandId,
           err,
           admission,
@@ -757,7 +822,7 @@ export async function handleCreateSession(
       ctx.runtimeEvents.publishSessionCreated(record);
 
       ctx.logger.info(
-        {
+        conversationSafeLogFields(record.purpose, {
           sessionId,
           runId: workspace.runId,
           executionWorkspaceId: workspace.executionWorkspaceId,
@@ -768,7 +833,7 @@ export async function handleCreateSession(
           acpSessionId: handshake.acpSessionId,
           mcpServerCount: request.mcpServers?.length ?? 0,
           status: 201,
-        },
+        }),
         "http POST /sessions",
       );
 
@@ -787,11 +852,11 @@ export async function handleCreateSession(
       if (processState.phase === "unknown" || !isSupervisorError(error))
         throw error;
       ctx.logger.debug(
-        {
+        conversationSafeLogFields(request.purpose, {
           commandId: parsed.envelope.command.id,
           code: error.code,
           process: processState.phase,
-        },
+        }),
         "[FIX] session create rejection has quiescence evidence",
       );
       throw new SupervisorError(error.code, error.message, {

@@ -189,8 +189,17 @@ it.each(["agent history", "automation list", "automation detail"] as const)(
     };
     const denied = await read();
 
-    expect(denied.status).toBe(409);
-    expect(await denied.text()).not.toContain(record.assertion);
+    if (kind === "agent history") {
+      expect(denied.status).toBe(200);
+      expect(await denied.json()).toEqual({
+        items: [],
+        asOf: expect.any(String),
+        nextCursor: null,
+      });
+    } else {
+      expect(denied.status).toBe(409);
+      expect(await denied.text()).not.toContain(record.assertion);
+    }
     await createCompanyGrants(database.db, source.submitterId, {
       principalKind: "user",
       principalId: userId,
@@ -200,6 +209,10 @@ it.each(["agent history", "automation list", "automation detail"] as const)(
     const accepted = await read();
 
     expect(accepted.status).toBe(200);
-    expect(await accepted.text()).toContain(record.assertion);
+    const body = await accepted.text();
+
+    expect(body).toContain(record.assertion);
+    if (kind === "agent history")
+      expect(JSON.parse(body)).toMatchObject({ items: [{ runId: source.runId }] });
   },
 );

@@ -22,6 +22,7 @@ import {
   executionAssignments,
   executionCommands,
   executionIsolationBindings as bindings,
+  projectAgentConversationTurns as turns,
   runs,
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -31,6 +32,7 @@ import { createReceiptRequestDigest } from "./command-receipt";
 import { readCreateIntent } from "./create-intent-contract";
 import { transportForExecutionHost } from "./default-transport";
 import { getHostById } from "./hosts";
+import { redactPrivateLogger } from "./private-logger";
 import { readIsolationReceiptStore } from "./isolation-retirement";
 import { foldProtectedCreateReceipt } from "./protected-create-receipt";
 import {
@@ -49,7 +51,7 @@ export async function stopProtectedCreate(
   db: Db,
   command: ExecutionCommand,
   authority: CreateStopAuthority,
-  logger: Logger,
+  baseLogger: Logger,
 ): Promise<"waiting" | "retired" | "stopped"> {
   if (command.state === "failed" || command.state === "fenced") {
     const [binding] = await db
@@ -63,6 +65,8 @@ export async function stopProtectedCreate(
 
   if (!host || host.retiredAt) return "waiting";
   const { intent, envelope } = readCreateIntent(command, host.hostKey);
+  const logger = intent.owner.variant === "project_agent_conversation"
+    ? redactPrivateLogger(baseLogger) : baseLogger;
   const target = intent.isolationIntent?.target;
 
   if (!target || (await readIsolationReceiptStore(db, host)) !== target.storeId)
@@ -109,8 +113,17 @@ export async function stopProtectedCreate(
         assignmentId: command.executionAssignmentId,
       });
 
+      const createOwner = intent.owner;
+      const [privateStop] = createOwner.variant === "project_agent_conversation"
+        ? await tx.select({id: turns.runId}).from(turns)
+          .where(and(eq(turns.runId, command.runId),eq(turns.conversationId,createOwner.conversationId),
+            isNotNull(turns.stopRequestedAt),isNull(turns.settledAt))).for("share")
+        : [];
       if (
-        !assignment?.addressedStopRequestedAt ||
+        !assignment ||
+        (createOwner.variant === "project_agent_conversation"
+          ? createOwner.turnRunId !== command.runId || !privateStop
+          : !assignment.addressedStopRequestedAt) ||
         assignment.epoch !== command.assignmentEpoch ||
         assignment.executionHostId !== host.id
       )
@@ -198,6 +211,7 @@ export async function recoverProtectedCreateStops(
     .where(
       and(
         eq(runs.runKind, kind),
+        isNull(runs.agentConversationId),
         eq(executionAssignments.state, "active"),
         isNotNull(requestedAt),
         after && sql`(${requestedAt}, ${executionCommands.id}) <

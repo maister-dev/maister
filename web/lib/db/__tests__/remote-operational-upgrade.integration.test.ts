@@ -22,6 +22,8 @@ import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { declareStageDHostRegistryWriter } from "@/lib/db/stage-d-writer-capability";
 import {
   AGENT_PREPARATION_WRITER_CAPABILITY,
+  DIRECT_TASK_ASSIGNMENT_WRITER_CAPABILITY,
+  DIRECT_TASK_ASSIGNMENT_WRITER_SETTING,
   EXECUTION_AB_WRITER_CAPABILITY,
   REMOTE_PROJECT_WRITER_SQL,
   SCRATCH_INPUT_DELIVERY_WRITER_CAPABILITY,
@@ -54,7 +56,6 @@ import {
 } from "@/test-support/pg-container";
 
 const {
-  agents,
   executionAssignments,
   executionCommands,
   executionHosts,
@@ -751,6 +752,7 @@ describe("Migration OA (0541_remote_operational_integrity) schema, triggers, wri
          SET maister.agent_preparation_writer = '${AGENT_PREPARATION_WRITER_CAPABILITY}';
          SET ${TASK_LAUNCH_WRITER_SETTING} = '${TASK_LAUNCH_WRITER_CAPABILITY}';
          SET ${SCRATCH_INPUT_DELIVERY_WRITER_SETTING} = '${SCRATCH_INPUT_DELIVERY_WRITER_CAPABILITY}';
+         SET ${DIRECT_TASK_ASSIGNMENT_WRITER_SETTING} = '${DIRECT_TASK_ASSIGNMENT_WRITER_CAPABILITY}';
          ${REMOTE_PROJECT_WRITER_SQL}`,
       );
       await expect(
@@ -1946,55 +1948,23 @@ describe("Migration OA (0541_remote_operational_integrity) schema, triggers, wri
       const v1Baseline = makeV1Baseline();
       const resultContract = makeResultContract();
 
-      await db.db.insert(agents).values([
-        {
-          id: opAgentId,
-          packageName: "t39-pkg",
-          versionLabel: "v1.0.0",
-          origin: "authored",
-          name: "Op Local",
-          description: "local operational",
-          kind: "operational",
-          completionContract: { contract: "operational_v1" },
-          runnerId: "t39-runner",
-          workspace: "none",
-          mode: "session",
-          triggers: ["manual"],
-          riskTier: "read_only",
-          sourcePath: "/tmp/t39-op-local.md",
-        },
-        {
-          id: quarantinedAgentId,
-          packageName: "t39-pkg",
-          versionLabel: "v1.0.0",
-          origin: "authored",
-          name: "Op Quarantined",
-          description: "quarantined operational",
-          kind: "operational",
-          completionContract: { contract: "operational_v1" },
-          runnerId: "t39-runner",
-          workspace: "none",
-          mode: "session",
-          triggers: ["manual"],
-          riskTier: "read_only",
-          sourcePath: "/tmp/t39-op-quar.md",
-        },
-        {
-          id: deliveryAgentId,
-          packageName: "t39-pkg",
-          versionLabel: "v1.0.0",
-          origin: "authored",
-          name: "Code Delivery",
-          description: "code delivery",
-          kind: "code_delivery",
-          runnerId: "t39-runner",
-          workspace: "worktree",
-          mode: "session",
-          triggers: ["manual"],
-          riskTier: "standard",
-          sourcePath: "/tmp/t39-code-del.md",
-        },
-      ]);
+      // Pin the 0540 columns. The current Drizzle insert includes route_when (0558).
+      await db.pool.query(
+        `INSERT INTO agents (
+          id, package_name, version_label, origin, name, description, kind,
+          completion_contract, runner_id, workspace, mode, triggers, risk_tier, source_path
+        ) VALUES
+          ($1, 't39-pkg', 'v1.0.0', 'authored', 'Op Local', 'local operational', 'operational',
+            '{"contract":"operational_v1"}'::jsonb, 't39-runner', 'none', 'session',
+            '["manual"]'::jsonb, 'read_only', '/tmp/t39-op-local.md'),
+          ($2, 't39-pkg', 'v1.0.0', 'authored', 'Op Quarantined', 'quarantined operational', 'operational',
+            '{"contract":"operational_v1"}'::jsonb, 't39-runner', 'none', 'session',
+            '["manual"]'::jsonb, 'read_only', '/tmp/t39-op-quar.md'),
+          ($3, 't39-pkg', 'v1.0.0', 'authored', 'Code Delivery', 'code delivery', 'code_delivery',
+            DEFAULT, 't39-runner', 'worktree', 'session',
+            '["manual"]'::jsonb, 'standard', '/tmp/t39-code-del.md')`,
+        [opAgentId, quarantinedAgentId, deliveryAgentId],
+      );
       await db.pool.query(
         `UPDATE agents SET quarantined_at = now(), quarantine_reason = 'operational_source_changed' WHERE id = $1`,
         [quarantinedAgentId],

@@ -5,7 +5,7 @@ import { branchNameViolation } from "./git-branch.ts";
 import { MaisterError } from "./maister-error.ts";
 import { redactUrl, type Provider } from "./repository-url.ts";
 
-import { matchesPublicationPullRequest } from "./workspace-publication.ts";
+import { matchesPublicationPullRequest, normalizePublicationOrigin, PUBLICATION_REPO_IDENTITY } from "./workspace-publication.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -17,9 +17,6 @@ export const EXEC_MAX_BUFFER = 4 * 1024 * 1024;
 
 // Safety bound on the Gitea open-PR pagination sweep (see findOpenPr).
 const PR_LOOKUP_MAX_PAGES = 200;
-
-// A single safe URL path segment (mirrors repo-source's deriveRepoName guard).
-const SAFE_SEGMENT = /^[A-Za-z0-9._-]+$/;
 
 const providerTokenVar = {
   github: "GH_TOKEN",
@@ -49,6 +46,8 @@ export type CreateOrUpdatePrArgs = {
   providerRepository?: string;
   /** Enrolled publication requires an unambiguous, exact provider witness. */
   expectedHead?: string;
+  /** ADR-181 Workbench reuse leaves the existing PR's draft status untouched. */
+  existingDraft?: "preserve";
   signal?: AbortSignal;
   beforeWrite?: () => Promise<void>;
 };
@@ -414,64 +413,28 @@ export class GlabCliAdapter extends CliPrAdapter {
 
 type ParsedRemote = { apiBase: string; owner: string; repo: string };
 
-// Derive {apiBase, owner, repo} from an scp-like or URL remote, reusing the
-// scp/url forms deriveRepoName() relies on. owner = the path segment before the
-// repo; apiBase = scheme+host (HTTPS for scp/host-only forms).
+// Preserve the complete identity used by publication receipts. A GitLab
+// namespace can have several components, a Gitea/GitHub owner cannot.
+export function parseProviderRemote(remoteUrl: string, provider: Provider): ParsedRemote {
+  const identity = normalizePublicationOrigin(remoteUrl);
+
+  if (!identity || !PUBLICATION_REPO_IDENTITY.test(identity) ||
+    /(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/iu.test(remoteUrl)) {
+    throw new MaisterError("PRECONDITION", "cannot derive API base from remote URL");
+  }
+
+  const [host, ...segments] = identity.split("/");
+
+  if ((provider !== "gitlab" && segments.length !== 2) ||
+    (host.includes(":") && !/^https?:\/\//iu.test(remoteUrl))) {
+    throw new MaisterError("PRECONDITION", "cannot derive owner/repo from remote URL");
+  }
+
+  return { apiBase: `https://${host}`, owner: segments.slice(0, -1).join("/"), repo: segments[segments.length - 1] };
+}
+
 export function parseGiteaRemote(remoteUrl: string): ParsedRemote {
-  const scp = /^[^/@]+@([^/:]+):(.+)$/.exec(remoteUrl);
-  let host: string;
-  let pathPart: string;
-
-  if (scp) {
-    host = scp[1];
-    pathPart = scp[2];
-  } else {
-    const schemed =
-      /^([a-z][a-z0-9+.-]*):\/\/(?:[^/@]+@)?([^/:]+)(?::\d+)?\/(.+)$/i.exec(
-        remoteUrl,
-      );
-
-    if (!schemed) {
-      throw new MaisterError(
-        "PRECONDITION",
-        "cannot derive API base from remote URL",
-      );
-    }
-    host = schemed[2];
-    pathPart = schemed[3];
-  }
-
-  const segments = pathPart
-    .replace(/\.git$/, "")
-    .split("/")
-    .filter((s) => s.length > 0);
-
-  if (segments.length < 2) {
-    throw new MaisterError(
-      "PRECONDITION",
-      "cannot derive owner/repo from remote URL",
-    );
-  }
-
-  const repo = segments[segments.length - 1];
-  const owner = segments[segments.length - 2];
-
-  // owner/repo are interpolated raw into the API URL — reject anything that is
-  // not a single safe path segment (mirrors deriveRepoName in repo-source.ts) so
-  // `.`/`..`/slashes/metacharacters can never traverse or inject into the path.
-  for (const [label, segment] of [
-    ["owner", owner],
-    ["repo", repo],
-  ] as const) {
-    if (segment === "." || segment === ".." || !SAFE_SEGMENT.test(segment)) {
-      throw new MaisterError(
-        "PRECONDITION",
-        `cannot derive a safe ${label} from remote URL`,
-      );
-    }
-  }
-
-  return { apiBase: `https://${host}`, owner, repo };
+  return parseProviderRemote(remoteUrl, "gitea");
 }
 
 export class GiteaApiAdapter implements PrAdapter {
@@ -592,7 +555,7 @@ export class GiteaApiAdapter implements PrAdapter {
             pr.head.repo?.full_name?.toLowerCase() !== repository.pathname.slice(1).toLowerCase() ||
             pr.head.sha !== args.expectedHead ||
             typeof pr.title !== "string" ||
-            /^WIP: /iu.test(pr.title) !== Boolean(args.draft)
+            !matchesDraft(args, /^WIP: /iu.test(pr.title))
           )
             throw ambiguousPullRequest();
           confirmed = exactReceipt(args, pr.html_url, pr.number);
@@ -724,6 +687,11 @@ function exactReceipt(
   return { url, number, reused: true };
 }
 
+function matchesDraft(args: CreateOrUpdatePrArgs, observed: unknown): boolean {
+  return typeof observed === "boolean" &&
+    (args.existingDraft === "preserve" || observed === Boolean(args.draft));
+}
+
 function exactCliPullRequest(
   stdout: string,
   args: CreateOrUpdatePrArgs,
@@ -746,7 +714,7 @@ function exactCliPullRequest(
       item.headRefName !== args.sourceBranch ||
       item.baseRefName !== args.targetBranch ||
       item.isCrossRepository !== false ||
-      item.isDraft !== Boolean(args.draft)
+      !matchesDraft(args, item.isDraft)
     )
       throw ambiguousPullRequest();
     return exactReceipt(args, item.url, item.number);
@@ -757,7 +725,7 @@ function exactCliPullRequest(
     item.target_branch !== args.targetBranch ||
     !Number.isSafeInteger(item.source_project_id) ||
     item.source_project_id !== item.target_project_id ||
-    item.draft !== Boolean(args.draft)
+    !matchesDraft(args, item.draft)
   )
     throw ambiguousPullRequest();
   return exactReceipt(args, item.web_url, item.iid);

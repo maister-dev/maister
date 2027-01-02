@@ -26,6 +26,7 @@ import {
   negotiatedExecutionIsolation,
   WORKSPACE_GIT_RECOVERY,
   WORKSPACE_INTEGRITY,
+  WORKSPACE_RETAINED_BRANCH_UPDATE,
   workloadVariants,
 } from "../../../runtime/execution-host-profile";
 import { createHash } from "node:crypto";
@@ -36,6 +37,7 @@ import pino from "pino";
 import {
   CAPABILITY_PROFILE_HEADER,
   EXECUTION_ISOLATION_HEADER,
+  WORKSPACE_BRANCH_UPDATE_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
   WORKSPACE_OUTPUT_VERIFICATION_HEADER,
@@ -311,6 +313,11 @@ export async function executeWorkloadControl(
                       : {}),
                   ...(effectiveOperations.includes(WORKSPACE_GIT_RECOVERY)
                     ? { [WORKSPACE_GIT_RECOVERY_HEADER]: "1" }
+                    : {}),
+                  ...(effectiveOperations.includes(
+                    WORKSPACE_RETAINED_BRANCH_UPDATE,
+                  )
+                    ? { [WORKSPACE_BRANCH_UPDATE_HEADER]: "1" }
                     : {}),
                   ...(effectiveOperations.includes(WORKSPACE_INTEGRITY)
                     ? { [OPERATIONAL_WORKSPACE_HEADER]: "1" }

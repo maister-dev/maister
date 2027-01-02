@@ -30,6 +30,7 @@ import pino from "pino";
 
 import { createKnowledgeProposal } from "./knowledge-proposals";
 import { projectOnlyBrainItemPolicy } from "./lesson-source-authority";
+import { assertPromotionSources } from "./promotion-source-authority";
 import {
   authorizeSourceRestrictions,
   unavailableKnowledgeReference,
@@ -257,13 +258,19 @@ async function loadProposalForUpdate(
     throw new MaisterError("PRECONDITION", "Brain proposal not found");
   }
 
-  await assertBrainProposalSources(db, rows.rows[0].source_restrictions, actor);
+  await assertBrainProposalSources(
+    db,
+    proposalId,
+    rows.rows[0].source_restrictions,
+    actor,
+  );
 
   return toProposal(rows.rows[0]);
 }
 
 async function assertBrainProposalSources(
   db: ProposalDb,
+  proposalId: string,
   sources: unknown,
   actor?: BrainProposalActor,
 ): Promise<void> {
@@ -275,6 +282,7 @@ async function assertBrainProposalSources(
     { kind: "user", userId: actor.id },
     sources,
   );
+  await assertPromotionSources(db, "brain", proposalId, actor.id, sources);
 }
 
 export async function getBrainProposal(
@@ -295,7 +303,12 @@ export async function getBrainProposal(
     throw new MaisterError("PRECONDITION", "Brain proposal not found");
   }
 
-  await assertBrainProposalSources(db, rows.rows[0].source_restrictions, actor);
+  await assertBrainProposalSources(
+    db,
+    proposalId,
+    rows.rows[0].source_restrictions,
+    actor,
+  );
 
   return toProposal(rows.rows[0]);
 }

@@ -6,8 +6,8 @@ import { notFound } from "next/navigation";
 import { getTranslations } from "next-intl/server";
 
 import { requireActiveSession } from "@/lib/authz";
-import { getDb } from "@/lib/db/client";
-import { readAuthorizedTaskEvidence } from "@/lib/knowledge-learning/project-lessons";
+import { readAuthorizedTaskLessonEvidence } from "@/lib/queries/task-lesson-evidence";
+import { decodeRouteParam } from "@/lib/route-params";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("knowledge.workspace");
@@ -25,10 +25,10 @@ export default async function TaskLessonEvidencePage({
     requireActiveSession(),
     getTranslations("knowledge.workspace"),
   ]);
-  const evidence = await readAuthorizedTaskEvidence(getDb(), {
+  const evidence = await readAuthorizedTaskLessonEvidence({
     runId,
     userId: user.id,
-    evidenceId,
+    evidenceId: decodeRouteParam(evidenceId, "evidenceId"),
   });
 
   if (!evidence) notFound();
@@ -36,13 +36,16 @@ export default async function TaskLessonEvidencePage({
   return (
     <section className="mx-auto grid w-full max-w-4xl gap-4">
       <Link
-        className="text-sm text-accent underline"
+        className="text-sm text-amber underline"
         href={`/runs/${encodeURIComponent(runId)}?inspector=open`}
       >
         {t("sourceRun")}
       </Link>
       <h1 className="text-lg font-semibold text-ink">{t("lessonEvidence")}</h1>
-      <pre className="whitespace-pre-wrap break-words rounded-xl border border-line bg-paper p-4 text-sm text-ink">
+      <pre
+        className="whitespace-pre-wrap break-words rounded-xl border border-line bg-paper p-4 text-sm text-ink"
+        data-testid="decision-excerpt"
+      >
         {evidence.excerpt}
       </pre>
     </section>

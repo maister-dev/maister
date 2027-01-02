@@ -13,6 +13,7 @@ import { packageSkillSourceDigest } from "../../../runtime/package-skill-tree";
 import { captureSessionMcpTargets } from "./session-package-catalog";
 import { loadSelectableCapabilities } from "./resolver";
 import { withBoundPlatformMcpRecords } from "./bound-platform-mcps";
+import { resolveAgentSelectedSkills } from "./selected-skills";
 import { CANONICAL_TOKEN_RE } from "./token-normalizer";
 import {
   type BoundDeliveryPin,
@@ -27,6 +28,12 @@ import { resolveInstalledAgentDefinition } from "@/lib/agents/effective";
 import { agentDefinitionSha256 } from "@/lib/agents/activity-snapshot";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import {
+  agentSelectedSkillPinsSchema,
+  agentToolAuthorityOverrideSchema,
+  nativeSubagentPolicySchema,
+} from "@/lib/agents/capability-controls-schema";
+import { resolveAgentMcpAuthorityView } from "@/lib/agents/tool-authority";
+import {
   applyProjectAgentProfile,
   readProjectAgentProfile,
   type ProjectAgentProfile,
@@ -34,6 +41,12 @@ import {
 import { readPackageMcpScopes } from "@/lib/packages/mcp-scope";
 import { MaisterError } from "@/lib/errors";
 
+const attachmentControls = z.object({
+  linkId: z.string(),
+  selectedSkillPins: agentSelectedSkillPinsSchema.nullable(),
+  toolAuthorityOverride: agentToolAuthorityOverrideSchema.nullable(),
+  nativeSubagentPolicy: nativeSubagentPolicySchema,
+});
 const inputNodes = z.object({
   nodes: z.array(
     z.object({
@@ -90,6 +103,7 @@ type PackageDeliverySource = {
     agentId: string;
     installId: string;
     profile: ProjectAgentProfile | null;
+    controls: z.infer<typeof attachmentControls> | null;
   }[];
 };
 
@@ -207,7 +221,10 @@ async function readPackageDeliverySource(
         `Node ${node.id} requires unattached agent ${agentId}`,
       );
     const { rows: links } = await db.execute(
-      sql`SELECT l.enabled FROM agent_project_links l WHERE l.project_id=${input.projectId} AND l.agent_id=${agentId}`,
+      sql`SELECT l.enabled, l.id AS "linkId", l.selected_skill_pins AS "selectedSkillPins",
+          l.tool_authority_override AS "toolAuthorityOverride",
+          l.native_subagent_policy AS "nativeSubagentPolicy"
+        FROM agent_project_links l WHERE l.project_id=${input.projectId} AND l.agent_id=${agentId}`,
     );
 
     if (links[0]?.enabled === false)
@@ -219,6 +236,7 @@ async function readPackageDeliverySource(
       nodeId: node.id,
       agentId,
       installId: pkg.pin.installId,
+      controls: links.length ? attachmentControls.parse(links[0]) : null,
       profile: links.length
         ? await readProjectAgentProfile(db, input.projectId, agentId)
         : null,
@@ -437,12 +455,46 @@ async function capturePackageDeliveryFiles(
 
   const bindings: Record<string, BoundDeliveryPin> = Object.create(null);
 
-  for (const { nodeId, agentId, installId, profile } of source.assignments) {
+  for (const { nodeId, agentId, installId, profile, controls } of source.assignments) {
     const definition = await resolveInstalledAgentDefinition(db, {
       agentId,
       packageInstallId: installId,
     });
-    const applied = applyProjectAgentProfile(definition.parsed, profile);
+    const declared = definition.parsed.capabilityProfile;
+    const authority = definition.parsed.mode === "session" && controls
+      ? { ...controls, packageMcpRefs: declared?.mcps ?? [] }
+      : undefined;
+    const mcpRefs = authority
+      ? resolveAgentMcpAuthorityView({
+          declaredRequired: authority.packageMcpRefs,
+          additionalRefs: profile?.additionalMcpRefs ?? [],
+          sharedWithAgents: scopes.filter((s) => s.sharedWithAgents).map((s) => s.refId),
+          connectedRefs: new Set(targets.map((target) => target.refId)),
+          toolAuthorityOverride: authority.toolAuthorityOverride,
+          platformFacade: { enabled: false, scopes: [] },
+          mode: "enforce",
+        }).effectiveExternalMcps
+      : applyProjectAgentProfile(definition.parsed, profile).mcpRefs;
+
+    if (authority?.selectedSkillPins) {
+      const selection = await resolveAgentSelectedSkills(db, {
+        projectId: input.projectId,
+        agentId,
+        providerPackageName: definition.packageName,
+        providerPackageInstallId: installId,
+        declaredSkills: declared?.skills,
+        selectedSkillPins: authority.selectedSkillPins,
+        mode: "enforce",
+      });
+      for (const skill of selection.resolved) {
+        const pkg = packages.find((p) => p.installId === skill.packageInstallId);
+        if (pkg?.revision !== skill.resolvedRevision ||
+            pkg.skillDigests?.[skill.slug] !== skill.treeDigest)
+          throw new MaisterError("PRECONDITION", "Selected skill differs from the Flow package capture", {
+            details: { reason: "selected_skill_pin_drift" },
+          });
+      }
+    }
 
     bindings[nodeId] = {
       agentId,
@@ -452,7 +504,8 @@ async function capturePackageDeliveryFiles(
       ...(definition.parsed.capabilityProfile?.skills !== undefined
         ? { skills: definition.parsed.capabilityProfile.skills }
         : {}),
-      mcpRefs: applied.mcpRefs,
+      ...(authority ? { authority } : {}),
+      mcpRefs,
       linkRevision: profile?.revision ?? null,
       promptOverride: profile?.promptOverride ?? null,
     };

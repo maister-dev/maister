@@ -1,5 +1,6 @@
 import "server-only";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import type { ExecutionHosts } from "@/lib/execution-host";
 import type { Run } from "@/lib/db/schema";
 import type {
@@ -64,7 +65,7 @@ export async function teardownOperationalAgentBeforeFinalize(
       status: runs.status,
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
   let supervisorStopped: boolean | undefined;
   let undispatchedCancellation: boolean | undefined =

@@ -10,7 +10,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { sql } from "drizzle-orm";
 import { Pool } from "pg";
 import {
   afterAll,
@@ -24,6 +24,9 @@ import {
 } from "vitest";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { listAvailableProjectPackageSkills } from "@/lib/capabilities/selected-skills";
+import { canonicalSelectedSkillPins } from "@/lib/tasks/agent-attachment-digest";
+import { readAcrossWriters } from "@/test-support/fault-barriers";
 import { isMaisterError } from "@/lib/errors";
 import { fakeExecutionHosts, type FakeExecutionHost } from "@/test-support/fake-execution-host";
 import { readyExecutionHostCapabilities } from "@/test-support/supervisor-health-fixture";
@@ -42,7 +45,7 @@ vi.mock("@/lib/scheduler/start-allocated-run", () => ({
 
 let testDatabase: StartedPostgresTestDb;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 let cacheRoot: string;
 let worktreesTmp: string;
 let originalWorktreesRoot: string | undefined;
@@ -127,7 +130,7 @@ beforeEach(async () => {
     ],
   );
 
-  await (db as any)
+  await db
     .insert((await import("@/lib/db/schema")).platformAcpRunners)
     .values(testPlatformRunnerRow(executorId, "claude"));
   await pool.query(
@@ -986,6 +989,27 @@ describe("Addressed agent preparation", () => {
       });
       expect(await exec("git", ["-C", repoPath, "worktree", "list", "--porcelain"]))
         .not.toHaveProperty("stdout", expect.stringContaining(result.runId));
+
+      // Hold a concurrent revocation until the admitting transaction actually
+      // reaches the profile lock after capturing the providing package's files.
+      const pins = canonicalSelectedSkillPins(await listAvailableProjectPackageSkills(db, projectId));
+      const projectRuns = async () =>
+        (await pool.query("SELECT id FROM runs WHERE project_id=$1 ORDER BY id", [projectId])).rows;
+      const beforeRevocation = await projectRuns();
+
+      expect(pins).toEqual([expect.objectContaining({ slug: "review", packageName: "test-pkg" })]);
+      await pool.query(
+        `UPDATE agent_project_links SET selected_skill_pins=$2, link_revision=link_revision+1
+         WHERE project_id=$1`,
+        [projectId, JSON.stringify(pins)],
+      );
+      await expect(readAcrossWriters(db, "addressed-pin-revocation", [
+        sql`UPDATE agent_project_links SET selected_skill_pins='[]'::jsonb, link_revision=link_revision+1
+            WHERE project_id=${projectId}`,
+      ], launch)).rejects.toMatchObject({
+        details: { reason: "package_skill_view_integrity" },
+      });
+      expect(await projectRuns()).toEqual(beforeRevocation);
     } finally {
       discovery.mockRestore();
       setDefaultTransportForTests(fake.transport);

@@ -316,7 +316,10 @@ export function matchesNativeOwner(
     child.owner.assignmentId === obligation.assignmentId &&
     child.owner.epoch === obligation.epoch &&
     scope.owner_kind === "acp_session" &&
-    scope.driver === "darwin_seatbelt" &&
+    scope.driver ===
+      (record.purpose === "project_agent_conversation"
+        ? "linux_bwrap"
+        : "darwin_seatbelt") &&
     scope.command_id === obligation.commandId &&
     scope.session_process_command_id === obligation.commandId &&
     scope.run_id === obligation.runId &&

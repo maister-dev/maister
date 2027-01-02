@@ -6,7 +6,10 @@
 
 **Implemented.** Own operational integrity, permission concurrency, resource disposition,
 cleanup, retained evidence and actionable failure history. [Results](operational-agent-results.md)
-owns business terminal mapping. This domain adds no new run status or tool approval.
+owns business terminal mapping. Assigned primary task runs share the confirmed checkpoint
+and continuation-episode durability mechanics without altering operational integrity or
+read-only cleanup rules ([ADR-256](../decisions/adr-256.md),
+[direct-agent-continuation.md](direct-agent-continuation.md)). This domain adds no new run status or tool approval.
 
 ## Domain entities
 

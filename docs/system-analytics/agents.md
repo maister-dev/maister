@@ -71,6 +71,9 @@ Operational agent semantics are **Implemented** in the [operational lifecycle](o
 [result contract](operational-agent-results.md) and [definition contract](operational-agents.md).
 They preserve this domain's existing code-delivery behavior.
 
+**Effective project-attachment profile and capability controls (Implemented — ADR-255 P6, migration `0562`).**
+`resolveEffectiveProjectAgentProfile` (`web/lib/agents/project-instance-profile.ts`) provides one typed preview/save/preflight/accept projection separating `linkRevision` from `schedulesRevision` (v1 profile reads keep `schedulesRevision`) and hashing execution-relevant settings, `selected_skill_pins`, `tool_authority_override`, and `native_subagent_policy` into `taskAgentAttachmentDigest`. Sparse skill selection resolves against trusted catalog-enabled `project_ready_capability_imports`, surfaces upgrade drift without silent substitution, and prevents foreign `agents/` or `hooks/` assets from entering materialized homes. Strict tool/MCP allowlists and `native_subagent_policy = 'forbidden'` propagate into `SessionEnforcementProfile` across session creation and resume only when fresh host/adapter smoke evidence is verified; the fail-closed refusal gate and `guardrail-hooks` enforcement seam are **Implemented**, while the live `adapter-smoke` producer for `nativeSubagentProhibition` is **Designed** (so `forbidden` fails closed until that producer ships). See [direct-agent-config-delivery.md](direct-agent-config-delivery.md).
+
 ## Domain entities
 
 - **`agent_turns`** — accepted immutable agent input, its ordinal and exact
@@ -184,8 +187,10 @@ They preserve this domain's existing code-delivery behavior.
   `MAISTER_MAX_CONCURRENT_AGENTS` (default 3), separate from the flow/scratch pool.
   (Implemented — ADR-106) A with-`flow_ref` launch produces a `run_kind='flow'` run
   carrying `runs.agent_id` (the persona + policy source) — NOT a `run_kind='agent'`
-  run. Task-bound agent runs never flip `tasks.status` and never bump
-  `attempt_number`.
+  run. An [assigned primary agent](direct-task-assignment.md#expectations)
+  binds an immutable `runs.primary_attempt_number`, advances the task to
+  `InFlight` and updates the `tasks.attempt_number` high-water mark. Auxiliary
+  helpers, including triage agents, leave both task fields unchanged.
   **(Implemented — ADR-156/157)** two launch snapshots ride the run row:
   `agent_chain_depth integer NOT NULL DEFAULT 0` (the trigger-chain budget,
   migration `0123`) and `context_mounts jsonb` (the resolved
@@ -193,11 +198,15 @@ They preserve this domain's existing code-delivery behavior.
   `0124`). Both are written at the run INSERT and READ — never re-derived — by
   the reach, terminal, and recovery paths.
 - **Agent tokens** (Implemented) — `project_tokens` rows with `token_kind='agent'`
-  + `agent_id`, issued per launch with the fixed scope set `tasks:read,
-  tasks:update, tasks:triage, comments:read, comments:create, relations:read,
-  relations:create, relations:delete, flows:read, runners:read`, revoked at
-  terminal / link detach / link disable / GC. Token
-  actor = `{ type: 'agent', id: agent_id }`.
+  and `agent_id`. Regular project agents receive the
+  [`AGENT_TOKEN_SCOPES` grants](../../web/types/token-scopes.ts) with any
+  [appointed stand scopes](../../web/lib/agents/tokens.ts) for that Run.
+  Terminal transitions, including a crash, revoke the Run's tokens in
+  the same transaction that settles its questions and releases its assignment.
+  A replacement attempt receives its own credential. Repeated reconciliation
+  of the crashed Run cannot retire the replacement's credential. Link detach,
+  link disable and GC also revoke tokens. The actor is
+  `{ type: 'agent', id: agent_id }`.
   **(Implemented — ADR-156)** `tasks:create` joins `AGENT_TOKEN_SCOPES` — a
   SAME-project privilege expansion as much as a cross-project one, since every
   agent in every project gains task creation the moment the grant lands
@@ -676,6 +685,8 @@ The reviewed company binding grants explicit installation reach as described in 
 | Save MCP additions | The same PATCH atomically replaces the link's `additionalMcpRefs` after `connectedAgentMcpRefs` validates their current project catalog and bindings. | The saved list contains unique logical refs. An enabled trusted platform target selected by the project's binding can satisfy the package requirement using its same canonical ref. Clearing the additions leaves inherited package declarations and shared project refs in the effective selection. |
 | Launch or retry | `captureProjectAgentProfile` records the exact pin, prompt digest and origin, link revision and selected refs when a standalone manual or triggered launch or a session-bound Flow node consumes the profile. | New launches see the effective saved profile. Existing Runs and retries read their frozen witnesses. Dispatch and resume still check current binding authority, trust and runner support. |
 
+The [private conversation profile](project-agent-conversations.md) reuses the current attachment and persona under a strictly bounded execution policy. An ordinary agent's task privileges do not carry into a conversation.
+
 ## Expectations
 
 - **CAP-05:** (Implemented) The project-link PATCH must update only the addressed instance after the permission and revision checks above, with `IT-CAP-05` verifying stale-write rejection, isolated persistence and exact execution inputs and `E2E-CAP-05` verifying keyboard use, diff, save and restore in both locales.
@@ -941,9 +952,18 @@ create a clarification only through the server-derived task/project/agent
 identity. The request body contains no run, agent, or project identifiers.
 `reTriggerMode='agent'` is the default; `triage` is accepted only for
 `core:triager` and maps to its existing `task.triage_requeued` helper.
-The following termination/re-trigger flow applies to code-delivery agents.
+An [assigned primary question](direct-agent-continuation.md#process-flows)
+uses a per-turn `requestKey`. The service confirms checkpoint and retirement
+on the owning host, records the workspace evidence and revokes the issuing
+token before activating the question in `NeedsInputIdle`. Only verified
+checkouts can resume a writable session. A permanent snapshot limit still
+allows the owner to record the answer or pursue an eligible new attempt.
+The continuation owner suppresses duplicate `task.clarification_answered` launches.
 Operational agents checkpoint and resume the same run under the
 [operational continuation contract](operational-agent-lifecycle.md#operational-business-question-continuation).
+
+The following termination and re-trigger sequence applies to legacy
+code-delivery questions outside the assigned primary path.
 
 ```mermaid
 sequenceDiagram
@@ -960,8 +980,9 @@ sequenceDiagram
 
 The reconciliation sweep retries durable pending termination through the
 existing reconciliation path; it does not add a scheduler, environment switch,
-poller, or ACP interactivity. Fresh standalone-agent launches atomically
-supersede active asks for their task before launch. An answer emits one
+poller, or ACP interactivity. A fresh launch supersedes only questions
+owned by the predecessor it replaces. An auxiliary launch leaves a parked
+primary question answerable. An answer to a legacy ask emits one
 target-only `task.clarification_answered` event whose consumer bypasses ordinary
 event schedule matching but still applies attachment, enabled, quarantine, and
 single-active-run guards.
@@ -1048,3 +1069,7 @@ The [agent activity and qualification contract](agent-activity-history.md) defin
 ## Operational preparation recovery (Designed)
 
 Operational continuation uses the frozen Run definition and the durable preparation admission rules in [Agent workspace preparation](agent-preparation.md).
+
+## Direct task assignment (Implemented)
+
+Opt-in project-agent task participation, exclusive target selection, per-attachment concurrency limits, standalone `agent_task` results, writable continuation, and verified routing/automation are owned by [Direct task assignment](direct-task-assignment.md) ([ADR-255](../decisions/adr-255.md)) and its sibling contracts in the [traceability matrix](direct-agent-assignment-traceability.md).

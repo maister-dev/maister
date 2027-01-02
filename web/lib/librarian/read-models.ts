@@ -5,6 +5,7 @@ import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import { ne, and, desc, eq, inArray } from "drizzle-orm";
 import pino from "pino";
 
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 import { withCardSavepoint } from "./confirmation-availability";
 import {
   effectContextSchema,
@@ -307,19 +308,28 @@ export async function getLinkedWork(
             status: runs.status,
           })
           .from(runs)
-          .where(inArray(runs.id, runIds))
+          .where(and(
+            inArray(runs.id, runIds),
+            runIdVisibleToViewerSql(runs.id, ownerId),
+          ))
       : Promise.resolve([]),
     runIds.length > 0
       ? db
           .select({ runId: workspaces.runId, branch: workspaces.branch })
           .from(workspaces)
-          .where(inArray(workspaces.runId, runIds))
+          .where(and(
+            inArray(workspaces.runId, runIds),
+            runIdVisibleToViewerSql(workspaces.runId, ownerId),
+          ))
       : Promise.resolve([]),
     hitlIds.length > 0
       ? db
           .select({ id: hitlRequests.id, prompt: hitlRequests.prompt })
           .from(hitlRequests)
-          .where(inArray(hitlRequests.id, hitlIds))
+          .where(and(
+            inArray(hitlRequests.id, hitlIds),
+            runIdVisibleToViewerSql(hitlRequests.runId, ownerId),
+          ))
       : Promise.resolve([]),
   ]);
   const taskById = new Map(taskRows.map((task) => [task.id, task]));
@@ -453,11 +463,8 @@ export async function getLinkedWork(
             : (card.kind === "memory_suggestion" && !projectId
                 ? true
                 : visibleById.has(projectId)) &&
-              (card.target.taskId
-                ? !!task
-                : card.target.runId
-                  ? !!runById.get(card.target.runId)
-                  : true);
+              (!card.target.taskId || !!task) &&
+              (!card.target.runId || runById.get(card.target.runId)?.projectId === projectId);
       const effectLink = effectLinkByCardId.get(card.id);
 
       return {

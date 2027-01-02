@@ -182,6 +182,21 @@ Preserve the supervisor's logs and follow
 [Troubleshooting](/operations/troubleshooting) to investigate the original host.
 Leave the held workspace and its capacity assigned while verification is pending.
 
+### Recover an assigned agent after a question
+
+An assigned agent can pause for human input. MAIster offers the question once
+the owning supervisor confirms the checkpoint and retires the previous process.
+Keep that host, session and working copy intact. Resume checks the original
+session, current permissions, workspace contents and available capacity.
+A saved answer can wait in the queue without starting a second Run.
+
+If resume is blocked, inspect the reason in **Inbox** or on the Run. Reconnect
+the original host or restore the required access before retrying. Preserve
+local edits before confirming a new attempt, when available. For a
+[return for corrections](/guides/review-and-promote), the owning supervisor
+must verify the exact starting point. A changed or unreadable workspace can
+block the handoff.
+
 ## Event delivery and lag
 
 The supervisor writes events to durable storage before delivering them. The web
@@ -466,3 +481,74 @@ requiring a repository checkout, toolchain, or workload credentials on Web.
   specialist or coordinator Flow. See
   [Operational agents](/guides/operational-agents) and
   [Stand maintenance](/guides/stand-maintenance).
+
+## Private project agent conversations on Linux
+
+Private project agent conversations require a signed Linux supervisor running in
+local-direct mode with verified Claude isolation. Enrolled `--workload-socket`
+services, relays, macOS, and Windows cannot serve private conversation turns
+(authorized work history remains browsable without this setup).
+
+### Prerequisites
+
+- A signed Linux release running the supervisor in local-direct mode under a
+  non-root service account.
+- `/usr/bin/python3` and `/usr/bin/bwrap` (with nested user namespaces disabled
+  for the sandbox), plus the packaged native helpers and `claude-agent-acp` on
+  the supervisor `PATH`.
+- `ANTHROPIC_API_KEY` supplied through the private service environment for both
+  the supervisor service and the probe. Leave `MAISTER_ADAPTER_BINARY_CLAUDE`
+  unset so the launcher uses the packaged Claude adapter and SDK, and keep
+  credentials out of runner files, policy files, command arguments, and logs.
+
+### Configure systemd cgroup delegation
+
+Add a systemd drop-in for the local-direct supervisor service with
+`DelegateSubgroup` support:
+
+```ini
+[Service]
+Delegate=cpu memory pids
+DelegateSubgroup=supervisor
+```
+
+Keep supervisor processes inside `supervisor/`, leave the unit root empty with
+`+cpu +memory +pids` enabled in its `cgroup.subtree_control`, and create the
+sibling `workloads/` cgroup owned by the service user with `+cpu +memory +pids`
+enabled in its own `cgroup.subtree_control`. Verify on every boot that
+`workloads/cgroup.procs` is empty and writable from the service namespace.
+Containers using Docker `--cgroupns=private` can hide that sibling group and
+cannot satisfy the isolation check.
+
+### Run the conversation isolation probe
+
+1. Start the local-direct supervisor first so its host database exists.
+2. From the extracted release root, run `smoke-acp-adapter.mjs --conversation`
+   using the supervisor's Node runtime, the same non-root service identity and
+   delegated cgroup context, the same `MAISTER_RUNTIME_ROOT` and host-state
+   directory, and `MAISTER_ADAPTER_SMOKE_CACHE_PATH` pointing to the service's
+   absolute smoke cache file.
+3. Pass the exact Claude/Anthropic runner JSON (`--runner`) and effective
+   isolation policy JSON (`--conversation`) requiring default Claude
+   permissions, workspace `none`, `allowlist` network with only
+   `anthropic-api`, no tool/MCP/filesystem grants, at least 10 CPU millicores,
+   and a timeout of at most 300,000 ms:
+
+```bash
+node supervisor/dist/smoke-acp-adapter.mjs \
+  --cache "${MAISTER_ADAPTER_SMOKE_CACHE_PATH:?Set the installed service cache path}" \
+  --runner /path/to/runner.json \
+  --conversation /path/to/effective-isolation-policy.json claude
+```
+
+4. Confirm exit code `0` and `status: ok`, then restart the direct supervisor
+   (or refresh diagnostics via `GET /diagnostics?refresh=1`) so the fresh
+   conversation evidence is observed before sending the first turn.
+
+### Renewal and failure signals
+
+- Repeat the probe after changing the supervisor release, runner, model, or
+  effective isolation policy, and before the seven-day proof expiry.
+- If the proof is missing, expired, or incompatible with the current host
+  identity, release, runner, or policy, MAIster keeps private conversation
+  admission closed while keeping authorized work history readable.

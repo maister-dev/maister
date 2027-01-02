@@ -1,7 +1,7 @@
 # Project agent details
 
 - **Type:** screen.
-- **Status:** Implemented — ADR-196–198.
+- **Status:** Implemented — ADR-196–198 and [ADR-258](../../decisions/adr-258.md).
 - **Route:** `/projects/{slug}/agents/{agentId}`.
 
 ## JTBD
@@ -26,16 +26,20 @@ Enter from the project Agents summary or project tabs; history rows link to run 
 
 ## Layout & regions
 
-Header: pinned identity, safe configuration provenance, retained/active counts and last launched/completed outcome. URL tabs: History, Attempts, Memory, Definition, Settings. Separate 25/max100 keyset cursors. Definition and Memory are permission-gated. Settings uses the existing modal. History remains after detach; settings/memory edits do not.
+The header shows the pinned identity, safe configuration provenance, retained and active counts and the last launch or completion outcome. Work and Conversations have separate navigation. Definition and Memory require current permissions. Settings uses the existing modal. Detachment preserves authorized history and prevents changes to settings or memory.
 
 The Definition tab shows the effective prompt and the inherited MCP servers
 for the attached agent. When the prompt differs from its package, an icon
 with the **Compare with package prompt** tooltip opens the inline diff.
-Users with `editSettings` can edit or restore the prompt and manage instance
-MCP additions from the connected project references. Inherited references are
-shown separately. **Save changes** writes both edits together against the
-loaded package pin and settings revision. A stale save keeps the draft and
-prompts the user to reload. A successful save gives a check-mark notification.
+Users with `editSettings` can edit or restore the prompt and select connected
+project MCP servers. The editor lists all configured additions separately
+from inherited references. A withheld or disconnected addition stays selected
+and is marked **configured, currently inactive**. Other readers see only
+additions permitted by the attachment policy. **Save changes** sends only
+changed fields against the loaded package pin and settings revision. Changing
+the selection replaces the entire list, so disconnected additions must first
+be reconnected or removed. A stale save keeps the draft and prompts the user
+to reload. A successful save gives a check-mark notification.
 
 The Memory tab browses current notes by path and shows revisions for the
 selected note. Links retain the selected path, page or revision in the URL.
@@ -50,6 +54,37 @@ If delivery is uncertain, retry sends the same command and request key.
 Changing the draft starts a new request. Recursive directory actions capture
 the complete set of affected note revisions before submitting.
 [Agent memory domain](../../system-analytics/agent-memory.md)
+
+### Work
+
+New visits open **Work → Tasks**. **Runs** and **Trigger attempts** retain
+their independent filters and cursors, including existing `tab=history` and
+`tab=attempts` links. Conversations, Memory, Definition and Settings stay alongside Work.
+Detached agents with attributable activity remain discoverable in the project.
+
+Search by task key or permitted title. Filter by dates, responsibility,
+outcome and delivery. Show one row per task, including current assignments
+with no attempts and proven past assignments after detach. Expand to see
+who was assigned, who executed or helped, and which Run resolved the task
+and who accepted it. Mark uncertain dates and missing attribution explicitly.
+List earlier closures separately when a task reopens.
+
+Page attempts independently. Select a specific primary attempt by its
+recorded number, inspect available results, checks, review, artifacts,
+branch and delivery, then open that Run. A returned
+task can show a pending successor before it has a Run. A newer helper
+never replaces the selected primary. Keep helper, qualifier, Flow initiator,
+node participant and specialist roles distinct. Show the specialist's input
+revision and separate links to the source and carrier tasks where available.
+For a verified update to the same pull request, inspect the predecessor and
+the published head without starting a Git operation. Open a [private
+discussion](project-agent-conversations.md) for the exact eligible Run.
+
+Keep safe filters and page state on Back and refresh. Restore the expanded
+task, scroll position and keyboard focus after returning from a Run. Offer
+**First** with filters intact for an expired cursor and a narrower filter
+for a partial page. Keep typed searches and restricted selections out of
+URLs and telemetry. See [work history](../../system-analytics/project-agent-work-history.md).
 
 ## States & interactions
 
@@ -73,7 +108,10 @@ agent/workspace, runner/model and settings witness. Accepting creates a fresh
 canonical manual intent; it does not reuse the source Run's manual grant or
 manufacture an accepted assessment. Queued acceptance is distinct from a created,
 running or completed successor. Source history and recorded trigger/request
-provenance remain inspectable. Operational pre-work retries and fresh qualifier
+provenance remain inspectable. *(Implemented — ADR-255)* Direct primary task
+attempts (`execution_role = 'primary'`) share `tasks/primary-execution.ts`
+ordering and keep `agent_task` payloads behind `readRepoFiles`, while graph
+recovery remains Flow-only. Operational pre-work retries and fresh qualifier
 assessment retain the separate [retry contract](../../system-analytics/agent-retry.md).
 
 Workspace-preparation failures show an infrastructure cause and an actionable

@@ -14,6 +14,7 @@ export type OperationalCompletion = z.infer<typeof operationalCompletionSchema>;
 
 export const OPERATIONAL_ENGINE_MIN = "3.9.0";
 export const OPERATIONAL_EVIDENCE_ENGINE_MIN = "3.12.0";
+export const AGENT_ROUTE_WHEN_ENGINE_MIN = "3.19.0";
 
 export const taskQualificationDeclarationSchema = z
   .object({ contract: z.literal("v1"), role: z.enum(["intake", "qualifier"]) })

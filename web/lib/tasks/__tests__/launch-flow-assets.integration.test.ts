@@ -2,7 +2,7 @@ import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
 
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 
@@ -20,6 +20,9 @@ import {
 import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
 import {
   acceptInteractiveTaskLaunch,
+  commitPreparedTaskLaunch,
+  interactiveTaskLaunchAuthority,
+  prepareTaskLaunchRequest,
   taskLaunchSettingsToken,
 } from "@/lib/tasks/launch-intent";
 import { prepareTaskLaunchIntent } from "@/lib/tasks/launch-dispatch";
@@ -252,9 +255,24 @@ it("asset changes after preview refuse acceptance without creating an intent", a
   ).toEqual([]);
 });
 
-it("asset changes after acceptance hold preparation before any run or execution command", async () => {
+it("commits prepared asset identity without disk access under locks and holds changed assets before execution", async () => {
   const item = await configured();
-  const accepted = await accept(item.taskId);
+  const prepared = await prepareTaskLaunchRequest(
+    database.db,
+    interactiveTaskLaunchAuthority(await interactiveTaskLaunchPrincipal()),
+    {
+      taskId: item.taskId,
+      expectedTaskRevision: 0,
+      expectedSettingsToken: await taskLaunchSettingsToken(database.db, item.taskId),
+      autoPromote: false,
+    },
+    randomUUID(),
+  );
+  if (prepared.kind !== "prepared") throw new Error("Expected a fresh Flow decision");
+  const moved = `${item.directory}.unavailable`;
+  await rename(item.directory, moved);
+  const accepted = await commitPreparedTaskLaunch(database.db, prepared)
+    .finally(() => rename(moved, item.directory));
 
   await writeAssets(item.directory, "B");
   expect(

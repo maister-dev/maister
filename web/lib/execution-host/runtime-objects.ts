@@ -61,6 +61,7 @@ export type RuntimeObjectWithRun = {
   localPackageId: string | null;
   createdByUserId: string | null;
   runKind?: typeof runs.$inferSelect.runKind;
+  privateAgentRun?: boolean;
   executionHost: ExecutionHost;
   sharedPrimary?: boolean;
 };
@@ -333,6 +334,7 @@ export async function getRuntimeObjectForRun(input: {
       localPackageId: runs.localPackageId,
       createdByUserId: runs.createdByUserId,
       runKind: runs.runKind,
+      privateAgentRun: sql<boolean>`${runs.agentConversationId} IS NOT NULL`,
       executionHost: executionHosts,
       sharedPrimary: sql<boolean>`exists (select 1 from ${mediaPublications}
         where ${mediaPublications.reservedObjectId} = ${executionRuntimeObjects.id}
@@ -371,6 +373,7 @@ export function assertSameSource(expected: RuntimeObjectWithRun, current: Runtim
   if (!current || !object || expected.projectId !== current.projectId ||
       expected.companyId !== current.companyId || expected.localPackageId !== current.localPackageId ||
       expected.createdByUserId !== current.createdByUserId || expected.runKind !== current.runKind ||
+      expected.privateAgentRun !== current.privateAgentRun ||
       expected.sharedPrimary !== current.sharedPrimary ||
       expected.executionHost.hostKey !== current.executionHost.hostKey ||
       expected.executionHost.kind !== current.executionHost.kind ||

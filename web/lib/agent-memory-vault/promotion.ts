@@ -3,7 +3,7 @@ import "server-only";
 import type { KnowledgePrincipal } from "@/lib/brain/knowledge-types";
 import type { KnowledgeAttribution } from "@/lib/brain/record-types";
 import type { Owner, VaultRevisionRestriction } from "@/lib/company/types";
-import type { Db } from "@/lib/execution-host/db";
+import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 import type {
   PrepareVaultAccess,
   Vault,
@@ -141,7 +141,7 @@ function attribution(access: VaultAccess): KnowledgeAttribution {
   return { kind: "user", id: author.userId, runId: null, attemptId: null };
 }
 
-async function authorizePromotionNote(
+export async function authorizePromotionNote(
   tx: Db,
   access: VaultAccess,
   principal: KnowledgePrincipal,
@@ -177,192 +177,9 @@ export async function promoteMemory(
   input: ReturnType<typeof parseMemoryPromotion>,
   prepare: PrepareVaultAccess,
 ) {
-  const proposalKind = input.target.kind;
-  const destination = (proposalId: string) =>
-    `/knowledge/reviews?${new URLSearchParams({ proposalKind, proposalId })}`;
-  const result = await db.transaction(async (tx) => {
-    await assertBrainSchemaApplied(tx);
-    await lockKnowledgeWriteConsumer(tx, principal);
-    const access = await prepare(tx);
-    const target: Owner =
-      input.target.ownerKind === "project"
-        ? { kind: "project", projectId: input.target.ownerId }
-        : { kind: "company", companyId: input.target.ownerId };
-
-    if (input.target.kind === "knowledge")
-      await authorizeKnowledge(tx, principal, target, "knowledge:propose");
-    const vault = await lockVault(tx, access.vaultId);
-    const author = attribution(access);
-
-    if (input.target.kind === "brain") {
-      if (target.kind !== "project") throw unavailableMemory();
-      await assertProjectBrainEnabled(tx, target.projectId);
-      if (vault.companyId && principal.kind === "token") {
-        const context = await requireInstallationCredential(
-          tx,
-          principal.tokenId,
-          "memory:propose",
-        );
-
-        if (!context.scopes.includes("agent_memory:read"))
-          throw unavailableMemory();
-        const decision =
-          await tx.execute(sql`SELECT id FROM projects p WHERE p.id=${target.projectId}
-          AND p.archived_at IS NULL AND ${installationProjectAccess(context, sql`p.id`, "writeBrain")} FOR SHARE`);
-
-        if (!decision.rows.length) throw unavailableMemory();
-      } else if (vault.companyId) {
-        await authorizeKnowledge(tx, principal, target, "knowledge:propose");
-      } else if (target.projectId !== vault.projectId)
-        throw unavailableMemory();
-      else if (author.kind === "agent") {
-        const grant =
-          await tx.execute(sql`SELECT 1 FROM agent_project_links WHERE project_id=${target.projectId}
-          AND agent_id=${author.id} AND enabled AND can_write_brain FOR SHARE`);
-
-        if (!grant.rows.length)
-          throw new MaisterError(
-            "UNAUTHORIZED",
-            "The agent cannot propose to the target Brain",
-          );
-      }
-    }
-    const digest = createHash("sha256")
-      .update(canonicalCommandJson(input))
-      .digest("hex");
-    const [prior] = await tx
-      .select({ operation: operations, promotion: promotions })
-      .from(operations)
-      .leftJoin(promotions, eq(promotions.operationId, operations.id))
-      .where(
-        and(
-          eq(operations.vaultId, vault.id),
-          eq(operations.principalKey, access.principalKey),
-          eq(operations.requestKey, input.requestKey),
-        ),
-      );
-
-    if (prior) {
-      if (prior.operation.commandDigest !== digest || !prior.promotion)
-        throw new MaisterError(
-          "CONFLICT",
-          "Memory request key already belongs to another operation",
-        );
-      const original = await readVaultRevision(
-        tx,
-        vault.id,
-        prior.promotion.noteId,
-        prior.promotion.revisionId,
-      );
-
-      await authorizePromotionNote(tx, access, principal, original);
-      await access.capture(tx, [original]);
-
-      return {
-        status: "pending" as const,
-        operationId: prior.operation.id,
-        proposalId: prior.promotion.proposalId,
-        proposalKind,
-        proposalHref: destination(prior.promotion.proposalId),
-      };
-    }
-    const current = (await loadActiveHeads(tx, vault.id)).find(
-      ({ revision }) => revision.path === input.path,
-    )?.revision;
-
-    if (!current) throw unavailableMemory();
-    const source = await authorizePromotionNote(tx, access, principal, current);
-
-    if (
-      source.revisionId !== input.ifRevisionId ||
-      source.contentSha256 !== input.ifHash
-    )
-      throw new MaisterError(
-        "CONFLICT",
-        "Vault revision changed while preparing the promotion",
-      );
-    const witnessId = await ensureWitness(
-      tx,
-      sourceOwner(vault),
-      source,
-      author,
-    );
-    const operationId = randomUUID();
-    let proposalId: string;
-    const basename = current.path
-      .slice(current.path.lastIndexOf("/") + 1, -3)
-      .trim();
-    const title =
-      input.title ?? (truncateUtf16(basename, 256) || "Agent memory proposal");
-
-    if (input.target.kind === "brain" && target.kind === "project") {
-      proposalId = (
-        await createBrainProposal(tx, {
-          projectId: target.projectId,
-          kind: "state",
-          evidenceItemIds: [],
-          draft: { title, witnessId },
-          autonomyDecision: "manual",
-          blastRadius: "low",
-          actor: {
-            type: author.kind === "agent" ? "agent" : "user",
-            id: author.id!,
-          },
-          sourceRestrictions: [source],
-        })
-      ).id;
-    } else {
-      const assertion = await readVaultPayload(tx, current);
-
-      proposalId = (
-        await createKnowledgeProposalInTransaction(tx, {
-          kind: "knowledge_add",
-          owner: target,
-          principal,
-          idempotencyKey: `vault:${operationId}`,
-          draft: {
-            title,
-            kind: "assertion",
-            assertion,
-            basis: "inferred",
-            evidence: [
-              {
-                relation: "derived_from",
-                reference: { kind: "witness", id: witnessId },
-              },
-            ],
-            limitations: [],
-            missingEvidence: [],
-          },
-        })
-      ).id;
-    }
-    await tx.insert(operations).values({
-      id: operationId,
-      vaultId: vault.id,
-      principalKey: access.principalKey,
-      requestKey: input.requestKey,
-      commandKind: "promote",
-      commandDigest: digest,
-      outcome: "pending",
-    });
-    await tx.insert(promotions).values({
-      operationId,
-      vaultId: vault.id,
-      noteId: source.noteId,
-      revisionId: source.revisionId,
-      proposalId,
-    });
-    await access.capture(tx, [current]);
-
-    return {
-      status: "pending" as const,
-      operationId,
-      proposalId,
-      proposalKind,
-      proposalHref: destination(proposalId),
-    };
-  });
+  const result = await db.transaction((tx) =>
+    promoteMemoryInTransaction(tx, principal, input, prepare),
+  );
 
   log.info(
     {
@@ -374,4 +191,191 @@ export async function promoteMemory(
   );
 
   return result;
+}
+
+/** Keep the native proposal and its caller's confirmation receipt atomic. */
+export async function promoteMemoryInTransaction(
+  tx: ExecutionDbTransaction,
+  principal: KnowledgePrincipal,
+  input: ReturnType<typeof parseMemoryPromotion>,
+  prepare: PrepareVaultAccess,
+) {
+  const proposalKind = input.target.kind;
+  const destination = (proposalId: string) =>
+    `/knowledge/reviews?${new URLSearchParams({ proposalKind, proposalId })}`;
+  await assertBrainSchemaApplied(tx);
+  await lockKnowledgeWriteConsumer(tx, principal);
+  const access = await prepare(tx);
+  const target: Owner =
+    input.target.ownerKind === "project"
+      ? { kind: "project", projectId: input.target.ownerId }
+      : { kind: "company", companyId: input.target.ownerId };
+
+  if (input.target.kind === "knowledge")
+    await authorizeKnowledge(tx, principal, target, "knowledge:propose");
+  const vault = await lockVault(tx, access.vaultId);
+  const author = attribution(access);
+
+  if (input.target.kind === "brain") {
+    if (target.kind !== "project") throw unavailableMemory();
+    await assertProjectBrainEnabled(tx, target.projectId);
+    if (vault.companyId && principal.kind === "token") {
+      const context = await requireInstallationCredential(
+        tx,
+        principal.tokenId,
+        "memory:propose",
+      );
+
+      if (!context.scopes.includes("agent_memory:read"))
+        throw unavailableMemory();
+      const decision =
+        await tx.execute(sql`SELECT id FROM projects p WHERE p.id=${target.projectId}
+          AND p.archived_at IS NULL AND ${installationProjectAccess(context, sql`p.id`, "writeBrain")} FOR SHARE`);
+
+      if (!decision.rows.length) throw unavailableMemory();
+    } else if (vault.companyId) {
+      await authorizeKnowledge(tx, principal, target, "knowledge:propose");
+    } else if (target.projectId !== vault.projectId) throw unavailableMemory();
+    else if (author.kind === "agent") {
+      const grant =
+        await tx.execute(sql`SELECT 1 FROM agent_project_links WHERE project_id=${target.projectId}
+          AND agent_id=${author.id} AND enabled AND can_write_brain FOR SHARE`);
+
+      if (!grant.rows.length)
+        throw new MaisterError(
+          "UNAUTHORIZED",
+          "The agent cannot propose to the target Brain",
+        );
+    }
+  }
+  const digest = createHash("sha256")
+    .update(canonicalCommandJson(input))
+    .digest("hex");
+  const [prior] = await tx
+    .select({ operation: operations, promotion: promotions })
+    .from(operations)
+    .leftJoin(promotions, eq(promotions.operationId, operations.id))
+    .where(
+      and(
+        eq(operations.vaultId, vault.id),
+        eq(operations.principalKey, access.principalKey),
+        eq(operations.requestKey, input.requestKey),
+      ),
+    );
+
+  if (prior) {
+    if (prior.operation.commandDigest !== digest || !prior.promotion)
+      throw new MaisterError(
+        "CONFLICT",
+        "Memory request key already belongs to another operation",
+      );
+    const original = await readVaultRevision(
+      tx,
+      vault.id,
+      prior.promotion.noteId,
+      prior.promotion.revisionId,
+    );
+
+    await authorizePromotionNote(tx, access, principal, original);
+    await access.capture(tx, [original]);
+
+    return {
+      status: "pending" as const,
+      operationId: prior.operation.id,
+      proposalId: prior.promotion.proposalId,
+      proposalKind,
+      proposalHref: destination(prior.promotion.proposalId),
+    };
+  }
+  const current = (await loadActiveHeads(tx, vault.id)).find(
+    ({ revision }) => revision.path === input.path,
+  )?.revision;
+
+  if (!current) throw unavailableMemory();
+  const source = await authorizePromotionNote(tx, access, principal, current);
+
+  if (
+    source.revisionId !== input.ifRevisionId ||
+    source.contentSha256 !== input.ifHash
+  )
+    throw new MaisterError(
+      "CONFLICT",
+      "Vault revision changed while preparing the promotion",
+    );
+  const witnessId = await ensureWitness(tx, sourceOwner(vault), source, author);
+  const operationId = randomUUID();
+  let proposalId: string;
+  const basename = current.path
+    .slice(current.path.lastIndexOf("/") + 1, -3)
+    .trim();
+  const title =
+    input.title ?? (truncateUtf16(basename, 256) || "Agent memory proposal");
+
+  if (input.target.kind === "brain" && target.kind === "project") {
+    proposalId = (
+      await createBrainProposal(tx, {
+        projectId: target.projectId,
+        kind: "state",
+        evidenceItemIds: [],
+        draft: { title, witnessId },
+        autonomyDecision: "manual",
+        blastRadius: "low",
+        actor: {
+          type: author.kind === "agent" ? "agent" : "user",
+          id: author.id!,
+        },
+        sourceRestrictions: [source],
+      })
+    ).id;
+  } else {
+    const assertion = await readVaultPayload(tx, current);
+
+    proposalId = (
+      await createKnowledgeProposalInTransaction(tx, {
+        kind: "knowledge_add",
+        owner: target,
+        principal,
+        idempotencyKey: `vault:${operationId}`,
+        draft: {
+          title,
+          kind: "assertion",
+          assertion,
+          basis: "inferred",
+          evidence: [
+            {
+              relation: "derived_from",
+              reference: { kind: "witness", id: witnessId },
+            },
+          ],
+          limitations: [],
+          missingEvidence: [],
+        },
+      })
+    ).id;
+  }
+  await tx.insert(operations).values({
+    id: operationId,
+    vaultId: vault.id,
+    principalKey: access.principalKey,
+    requestKey: input.requestKey,
+    commandKind: "promote",
+    commandDigest: digest,
+    outcome: "pending",
+  });
+  await tx.insert(promotions).values({
+    operationId,
+    vaultId: vault.id,
+    noteId: source.noteId,
+    revisionId: source.revisionId,
+    proposalId,
+  });
+  await access.capture(tx, [current]);
+
+  return {
+    status: "pending" as const,
+    operationId,
+    proposalId,
+    proposalKind,
+    proposalHref: destination(proposalId),
+  };
 }

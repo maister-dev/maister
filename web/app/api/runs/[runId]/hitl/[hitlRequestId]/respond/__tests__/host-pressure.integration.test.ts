@@ -142,7 +142,11 @@ async function respond(
   const response = await POST(
     new NextRequest(
       `http://localhost/api/runs/${runId}/hitl/${hitlRequestId}/respond`,
-      { method: "POST", body: JSON.stringify({ optionId: "allow" }) },
+      {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: "http://localhost" },
+        body: JSON.stringify({ optionId: "allow" }),
+      },
     ),
     { params: Promise.resolve({ runId, hitlRequestId }) },
   );

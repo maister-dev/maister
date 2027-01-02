@@ -15,7 +15,8 @@ compatibility.
 - **Source:** `web/components/chrome/scratch-launch-popover.tsx`,
   `web/components/scratch/scratch-launcher.tsx` (`web/components/scratch/launcher/*`),
   `web/components/chrome/launch-hotkey-hint.tsx`,
-  `web/components/board/launch-popover.tsx` (`web/components/board/launch-popover/*`).
+  `web/components/board/launch-popover.tsx` (`web/components/board/launch/*`),
+  `web/components/agents/task-agent-launch-control.tsx`.
 
 ## JTBD
 
@@ -79,7 +80,7 @@ rail. It preloads launch options from the selected task and shows:
   before an authorized manual Launch;
 - a human-readable launchability banner for states such as active run,
   relation blocker, missing Flow revision, or installed-but-not-enabled Flow;
-- Flow, runner/model, and execution preset controls are initially visible;
+- for Flow launches, Flow, runner/model and execution preset controls are initially visible;
 - logical sessions and consensus roles show configured and effective runners
   or a localized binding requirement. Runner choices are for this launch.
   Project administrators can explicitly save or clear a project mapping for
@@ -95,7 +96,10 @@ rail. It preloads launch options from the selected task and shows:
   package intent;
 - delivery-policy controls for strategy, push, and trigger. **Publish branch**
   uses the project's public branch naming rules and pushes after the Run passes
-  its required checks and review;
+  its required checks and review. The dialog disables **Publish branch** when
+  the project forbids automatic pushes or automatic triggers. Reviewers can
+  still choose a manual PR if the [publication controls](../../system-analytics/direct-agent-config-delivery.md#publication-controls)
+  allow it.
 - advanced checks, human-gate, and promotion selectors remain unchanged after
   their disclosure opens;
 - budget inputs for run/task/tree token, failure, warning-percent, and
@@ -113,6 +117,31 @@ The package-version disclosure starts open exactly when `hasNewerCut ||
 hasUncutEdits`; otherwise it follows existing availability behavior. Opening or
 collapsing a disclosure is visual-only and cannot mutate a version pin or alter
 the existing launch request body.
+
+### Direct project agent preview (Implemented)
+
+When `assignedAgent` is present, the task dialog shows the chosen attachment,
+localized workspace, launch status and effective runner. The **Manage project
+agents** link accompanies eligibility blockers. A manual runner choice applies
+to this attempt. Scheduled and concurrent primary launches are unavailable.
+The dialog omits **Schedule run**. In every workspace mode a runner without
+verified session resume support displays a warning. A human can still record
+an answer when the agent pauses for a question.
+
+A writable worktree shows base, integration target when applicable and delivery
+choices within project limits. The delivery trigger is the sole promotion
+choice for assigned agents. Advanced execution settings omit the Flow
+promotion selector. Remote projects require manual publication and the
+dialog explains the review step before submission. The dialog excludes
+AI-assisted rebase and automatic merge for assigned agents.
+A read-only repository can select the
+base revision unless the agent fixes its source. A verified branch list that
+omits that source blocks launch. The dialog names the missing branch and
+links to **Manage project agents**. Restore the branch or update the source
+in the agent definition. A workspace-free
+agent needs no branch selection. Both
+non-writing modes omit the merge summary and delivery controls and use
+[retained report review](../projects/task-detail.md) instead.
 
 ### Execution isolation preview (Implemented)
 
@@ -162,9 +191,16 @@ status/cancel/replace operations and existing attention SSE; no client poller is
 introduced. Normal Launch has no extra confirmation dialog. Intentional concurrent
 launch is a separate explicit session operation, not a bypass flag.
 
-Task-bound agent controls use `GET /api/task-launch-intents/options` and the
-same POST contract with their actual `agentId`; a genuine Flow facade is resolved
-by the server. See [admission](../../system-analytics/task-launch-admission.md).
+An assigned task uses the same launch-options preview and task launch endpoint
+with `agentId`, `workspace` and `expectedTargetRevision`. The server determines
+the execution role. The separate **Run agent** helper opens in a portaled
+`ModalSurface` dialog (`TaskAgentLaunchControl`), previews with
+`GET /api/task-launch-intents/options` (`helper=1`), and submits to
+`POST /api/projects/{slug}/agents/{agentId}/launch`. Its auxiliary Run cannot
+resolve the task. Versioned launch tracking (`VersionedTaskLaunchStatus`)
+presents compact (`sm`) secondary refresh/retry/new-launch actions, primary
+Replace, and danger-toned Cancel. See [admission](../../system-analytics/task-launch-admission.md)
+and [direct assignment](../../system-analytics/direct-task-assignment.md).
 
 `GET /api/runs/launch-options` returns
 `runnerSlots` (logical sessions and consensus roles), `selectedFlowRevisionId`, and

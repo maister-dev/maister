@@ -33,9 +33,10 @@ Stage D adds the host registry, request and placement ownership, and the committ
 | ---- | ----- |
 | [media-domain.md](media-domain.md) | Publication seals, staged uploads and retention. Application behavior is tracked in the domain contract. |
 | [`ai-output-repair.md`](ai-output-repair.md) | Implemented (`0544`, [ADR-252](../decisions/adr-252.md)): `node_attempts` output-repair metadata/snapshot/resume constraints and `hitl_requests.session_policy` (no SQLite bump; stays v31). |
-| [`task-launch-domain.md`](task-launch-domain.md) | Designed: immutable launch intents, ordinary reservations and preparation ownership. |
-| [`agent-activity-domain.md`](agent-activity-domain.md) | Designed: frozen history, incidents, trigger attempts and retry ownership. |
-| [`task-qualification-domain.md`](task-qualification-domain.md) | Designed: qualification inputs, immutable assessments and delivery admission. |
+| [`task-launch-domain.md`](task-launch-domain.md) | Implemented: immutable launch intents, ordinary reservations and preparation ownership. |
+| [`agent-activity-domain.md`](agent-activity-domain.md) | Implemented: frozen history, incidents, trigger attempts and retry ownership. |
+| [`project-agent-conversations.md`](project-agent-conversations.md) | Implemented: assignment witnesses, private turn ownership, change receipts and cleanup. |
+| [`task-qualification-domain.md`](task-qualification-domain.md) | Implemented: qualification inputs, immutable assessments and delivery admission. |
 | [`operational-agents-domain.md`](operational-agents-domain.md) | Implemented: frozen operational contracts, terminal/baseline/cleanup facts and per-reader acknowledgements. |
 | [`erd.dbml`](erd.dbml) | Generated consolidated ERD across all tables of both lineages (ADR-159). |
 | [`erd.md`](erd.md) | Wrapper for the consolidated ERD: view/regenerate instructions. |

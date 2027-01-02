@@ -1,0 +1,281 @@
+"use client";
+
+import type {
+  AgentToolAuthorityOverride,
+  NativeSubagentPolicy,
+} from "@/lib/agents/capability-controls-schema";
+import type { ReactElement } from "react";
+
+import { useTranslations } from "next-intl";
+
+import { Button } from "@/components/ui/button";
+import { CheckboxField } from "@/components/ui/checkbox-field";
+import { SelectField } from "@/components/ui/select-field";
+import { TextField } from "@/components/ui/text-field";
+
+import {
+  missingStrictAllowlist,
+  normalizeToolAuthorityOverride,
+  parseCsvList,
+  useListDraft,
+} from "./agents-attach-capability-helpers";
+
+const FIELD_LABEL =
+  "font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-mute";
+
+export function AttachToolAuthoritySection({
+  busy,
+  requiredMcpRefs,
+  optionalMcpRefs,
+  toolAuthorityOverride,
+  toolAuthorityChanged,
+  onToolAuthorityOverrideChange,
+  nativeSubagentPolicy,
+  nativeSubagentProhibitionAvailable,
+  onNativeSubagentPolicyChange,
+}: {
+  busy: boolean;
+  requiredMcpRefs: readonly string[];
+  optionalMcpRefs: readonly string[];
+  toolAuthorityOverride: AgentToolAuthorityOverride | null;
+  toolAuthorityChanged?: boolean;
+  onToolAuthorityOverrideChange: (
+    next: AgentToolAuthorityOverride | null,
+  ) => void;
+  nativeSubagentPolicy: NativeSubagentPolicy;
+  nativeSubagentProhibitionAvailable?: boolean | null;
+  onNativeSubagentPolicyChange: (next: NativeSubagentPolicy) => void;
+}): ReactElement {
+  const t = useTranslations("agentsAttach");
+
+  const currentToolOverride: AgentToolAuthorityOverride =
+    toolAuthorityOverride ?? {};
+  const withheldSet = new Set(currentToolOverride.withheldOptionalMcps ?? []);
+  const [toolsText, setToolsText] = useListDraft(
+    currentToolOverride.allowedTools,
+  );
+  const [mcpText, setMcpText] = useListDraft(
+    currentToolOverride.allowedMcpServers,
+  );
+  const denyExternalMcps = currentToolOverride.allowedMcpServers?.length === 0;
+  const hasAllowlist =
+    currentToolOverride.allowedTools !== undefined ||
+    currentToolOverride.allowedMcpServers !== undefined;
+
+  const candidateMcps = [
+    ...new Set([
+      ...requiredMcpRefs,
+      ...optionalMcpRefs.filter((ref) => !withheldSet.has(ref)),
+    ]),
+  ].sort((a, b) => a.localeCompare(b));
+  const effectiveMcps =
+    currentToolOverride.allowedMcpServers !== undefined
+      ? candidateMcps.filter((ref) =>
+          currentToolOverride.allowedMcpServers!.includes(ref),
+        )
+      : candidateMcps;
+
+  return (
+    <>
+      {/* Tool & MCP authority (F19 / DAD-06) */}
+      <section
+        className="flex flex-col gap-2"
+        data-testid="agent-tool-authority-control"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className={FIELD_LABEL}>{t("toolAuthoritySection")}</span>
+          {toolAuthorityOverride !== null ? (
+            <Button
+              data-testid="agent-tool-authority-reset-btn"
+              disabled={busy}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                setToolsText("");
+                setMcpText("");
+                onToolAuthorityOverrideChange(null);
+              }}
+            >
+              {t("toolAuthorityReset")}
+            </Button>
+          ) : null}
+        </div>
+        <CheckboxField
+          disabled={
+            busy || (!hasAllowlist && !currentToolOverride.strictEnforcement)
+          }
+          isSelected={currentToolOverride.strictEnforcement === true}
+          testId="agent-tool-authority-strict"
+          onChange={(checked) =>
+            onToolAuthorityOverrideChange(
+              normalizeToolAuthorityOverride({
+                ...currentToolOverride,
+                strictEnforcement: checked ? true : undefined,
+              }),
+            )
+          }
+        >
+          {t("toolAuthorityStrict")}
+        </CheckboxField>
+        {missingStrictAllowlist(toolAuthorityOverride) ? (
+          <p className="m-0 text-xs text-attention" role="alert">
+            {t("strictNeedsAllowlist")}
+          </p>
+        ) : null}
+        <TextField
+          disabled={busy}
+          label={t("toolAuthorityAllowedTools")}
+          placeholder={t("toolAuthorityAllowedToolsPlaceholder")}
+          size="sm"
+          testId="agent-allowed-tools-input"
+          value={toolsText}
+          onChange={(raw) => {
+            setToolsText(raw);
+            onToolAuthorityOverrideChange(
+              normalizeToolAuthorityOverride({
+                ...currentToolOverride,
+                allowedTools: parseCsvList(raw),
+              }),
+            );
+          }}
+        />
+        <CheckboxField
+          disabled={busy}
+          isSelected={denyExternalMcps}
+          testId="agent-deny-external-mcps"
+          onChange={(checked) => {
+            setMcpText("");
+            onToolAuthorityOverrideChange(
+              normalizeToolAuthorityOverride({
+                ...currentToolOverride,
+                allowedMcpServers: checked ? [] : undefined,
+              }),
+            );
+          }}
+        >
+          {t("toolAuthorityDenyExternalMcps")}
+        </CheckboxField>
+        <TextField
+          disabled={busy || denyExternalMcps}
+          label={t("toolAuthorityAllowedMcps")}
+          placeholder={t("toolAuthorityAllowedMcpsPlaceholder")}
+          size="sm"
+          testId="agent-allowed-mcps-input"
+          value={mcpText}
+          onChange={(raw) => {
+            setMcpText(raw);
+            onToolAuthorityOverrideChange(
+              normalizeToolAuthorityOverride({
+                ...currentToolOverride,
+                allowedMcpServers: parseCsvList(raw),
+              }),
+            );
+          }}
+        />
+        {optionalMcpRefs.length > 0 ? (
+          <div className="flex flex-col gap-1">
+            <span className="font-mono text-[10px] text-mute">
+              {t("toolAuthorityWithholdMcps")}
+            </span>
+            {optionalMcpRefs.map((refId) => (
+              <CheckboxField
+                key={refId}
+                disabled={busy}
+                isSelected={withheldSet.has(refId)}
+                testId={`agent-withhold-mcp-${refId}`}
+                onChange={(checked) => {
+                  const next = new Set(withheldSet);
+
+                  if (checked) next.add(refId);
+                  else next.delete(refId);
+                  onToolAuthorityOverrideChange(
+                    normalizeToolAuthorityOverride({
+                      ...currentToolOverride,
+                      withheldOptionalMcps: [...next].sort(),
+                    }),
+                  );
+                }}
+              >
+                {refId}
+              </CheckboxField>
+            ))}
+          </div>
+        ) : null}
+        <p
+          className="m-0 font-mono text-[11px] text-mute"
+          data-testid="agent-effective-mcps-preview"
+        >
+          {effectiveMcps.length > 0
+            ? t("toolAuthorityEffectiveMcps", {
+                mcps: effectiveMcps.join(", "),
+              })
+            : t("toolAuthorityNoEffectiveMcps")}{" "}
+          ·{" "}
+          {toolAuthorityOverride !== null
+            ? t("toolAuthorityPreviewRestricted")
+            : t("toolAuthorityPreviewInherited")}
+        </p>
+      </section>
+
+      {/* Native subagent policy (F19 / EDGE-DAD-01) */}
+      <section
+        className="flex flex-col gap-1.5"
+        data-testid="agent-native-subagent-policy-control"
+      >
+        <SelectField
+          disabled={busy}
+          label={t("nativeSubagentPolicyLabel")}
+          options={[
+            { value: "inherited", label: t("nativeSubagentInherited") },
+            { value: "allowed", label: t("nativeSubagentAllowed") },
+            {
+              value: "forbidden",
+              label: t("nativeSubagentForbidden"),
+              disabled:
+                nativeSubagentProhibitionAvailable !== true &&
+                nativeSubagentPolicy !== "forbidden",
+            },
+          ]}
+          size="sm"
+          testId="agent-native-subagent-policy-select"
+          value={nativeSubagentPolicy}
+          onChange={(nextValue) =>
+            onNativeSubagentPolicyChange(nextValue as NativeSubagentPolicy)
+          }
+        />
+        {nativeSubagentPolicy === "forbidden" &&
+        nativeSubagentProhibitionAvailable !== true ? (
+          <div
+            className="flex flex-col items-start gap-1.5 rounded-md border border-attention/50 bg-attention-soft px-2.5 py-2 text-[11px] text-attention"
+            role="alert"
+          >
+            <p className="m-0">
+              {toolAuthorityChanged
+                ? t("nativeSubagentRecheck")
+                : t("nativeSubagentForbiddenUnavailable")}
+            </p>
+            <Button
+              data-testid="agent-native-subagent-reset-btn"
+              disabled={busy}
+              size="sm"
+              type="button"
+              variant="secondary"
+              onClick={() => onNativeSubagentPolicyChange("inherited")}
+            >
+              {t("nativeSubagentResetToInherited")}
+            </Button>
+          </div>
+        ) : (
+          <p className="m-0 text-[11px] text-mute">
+            {toolAuthorityChanged
+              ? t("nativeSubagentRecheck")
+              : nativeSubagentProhibitionAvailable !== true
+                ? t("nativeSubagentForbiddenUnavailable")
+                : t("nativeSubagentPolicyHint")}
+          </p>
+        )}
+      </section>
+    </>
+  );
+}

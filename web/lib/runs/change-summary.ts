@@ -7,6 +7,7 @@ import type { DiffChangeStatEntry } from "@/lib/worktree";
 import { eq } from "drizzle-orm";
 import pino from "pino";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
@@ -138,7 +139,7 @@ export async function loadRunChangeSummaryAccess(
       runKind: runs.runKind,
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const row = rows[0];
 
   if (!row) return null;
@@ -168,7 +169,7 @@ async function loadRun(client: NodePgDatabase<typeof schema>, runId: string) {
       runKind: runs.runKind,
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
   return rows[0] ?? null;
 }

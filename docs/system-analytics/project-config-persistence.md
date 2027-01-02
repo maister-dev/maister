@@ -7,7 +7,11 @@ See the [remote project contract](remote-project-source.md) for managed checkout
 (Implemented) Separate runtime application of project configuration from explicit,
 reviewed repository persistence. This domain owns export status, review intent,
 local commit publication, recovery and separate optional push. Registration and
-runtime package/runner behavior keep their existing domain owners.
+runtime package/runner behavior keep their existing domain owners. Sparse
+per-attachment capability controls (`selected_skill_pins`,
+`tool_authority_override`, `native_subagent_policy` — ADR-255 P6) remain
+project-attachment runtime configuration fenced by `link_revision` and
+`expectedInstallId`, separate from `schedules_revision`.
 
 ## Domain entities
 
@@ -205,6 +209,15 @@ outside MAIster; path repair never becomes persistence-status authority.
 `view=workflow` requires both review grants. Bare status retains scalar access.
 Notice dismissal applies to the observed condition. Settings → Git remains
 the durable entry and a new actionable condition can appear after dismissal.
+
+An [instruction review](project-agent-improvement.md) compares the current
+inherited or local prompt with a full replacement or explicit reset.
+[Confirmation](../../web/lib/agent-conversations/prompt-change.ts) verifies
+the installation, attachment, link and schedule revisions, binding impact
+digest and prior override hash. A stale comparison requires a new review.
+The receipt identifies the updated project link and revision. The package
+remains unchanged. Persisting configuration to Git requires the separate
+publication workflow above.
 
 ## Expectations
 

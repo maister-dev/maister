@@ -36,9 +36,12 @@ import {
 } from "./commands";
 import { asAssignmentId, asCommandId } from "./types";
 import { PromptOwnerSchema } from "./prompt-owner-contract";
+import { assertConversationPrompt } from "./conversation-command-authority";
 import { readPromptRequest, storePromptRequest } from "./command-request";
 import { readActiveDeliveryLease } from "./enrollment/session-lease";
 import { acceptsPrivateRequest, isPrivateCommandKind } from "./private-command-request";
+import { runLogger } from "./run-logger";
+import { redactPrivateLogger } from "./private-logger";
 import { redactPayload } from "./redact";
 import {
   bindFollowUpPayload,
@@ -141,7 +144,7 @@ export async function issueCommand<TPayload>(
   db: Db,
   input: IssueCommandInput<TPayload>,
 ): Promise<IssuedCommand<TPayload>> {
-  const logger = input.logger ?? defaultLog;
+  const logger = await runLogger(db, input.assignment.runId, input.logger ?? defaultLog);
   const commandId = input.id ?? randomUUID();
   const issuedAt = input.now ?? new Date();
   const targetSessionId = input.targetSessionId ?? null;
@@ -361,6 +364,7 @@ export async function issueOwnedPrompt(
     const [binding] = await tx
       .select({
         incarnationId: runSessionIncarnations.id,
+        conversationId: runs.agentConversationId,
         companyCancellationIntent: runs.companyCancellationIntent,
         id: runs.id,
         budgetState: runs.budgetState,
@@ -438,6 +442,17 @@ export async function issueOwnedPrompt(
       },
       input.payload,
     );
+    const baseLogger = input.logger ?? defaultLog;
+    const logger = binding.conversationId === null ? baseLogger : redactPrivateLogger(baseLogger);
+    if (binding.conversationId !== null)
+      await assertConversationPrompt(tx, {
+        conversationId: binding.conversationId,
+        owner,
+        key: admission.logicalOperationKey,
+        hostId: input.host.id,
+        target: input.targetSessionId,
+        payload,
+      });
     const envelope = buildEnvelope({
       commandId,
       kind: "session.prompt",
@@ -463,7 +478,7 @@ export async function issueOwnedPrompt(
       )
         throw ownedPromptConflict("logical_operation_request_changed");
 
-      (input.logger ?? defaultLog).debug(
+      logger.debug(
         {
           commandId,
           ownerKind: owner.kind,
@@ -542,7 +557,7 @@ export async function issueOwnedPrompt(
       .catch(rethrowCommandAdmissionError);
     const frozen = readPromptRequest(row, input.host.hostKey);
 
-    (input.logger ?? defaultLog).debug(
+    logger.debug(
       {
         commandId,
         ownerKind: owner.kind,

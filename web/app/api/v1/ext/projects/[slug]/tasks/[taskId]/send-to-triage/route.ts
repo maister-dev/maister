@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { getDb } from "@/lib/db/client";
 import { projects, tasks } from "@/lib/db/schema";
+import { isJsonBodyTooLargeError, readBoundedJson } from "@/lib/http/bounded-json";
 import { isMaisterError } from "@/lib/errors";
 import { sendTaskToTriageInTransaction } from "@/lib/services/triage";
 import { tokenAuditIdentity } from "@/lib/tokens/audit";
@@ -45,7 +46,7 @@ export async function POST(
       idempotency: {
         kind: "task_send_to_triage",
         target: { slug, taskId },
-        parseBody: async (request) => bodySchema.parse(await request.json()),
+        parseBody: async (request) => bodySchema.parse(await readBoundedJson(request, 4096)),
       },
       db,
     },
@@ -53,8 +54,14 @@ export async function POST(
       let body: z.infer<typeof bodySchema>;
 
       try {
-        body = bodySchema.parse(await req.json());
+        body = bodySchema.parse(await readBoundedJson(req, 4096));
       } catch (err) {
+        if (isMaisterError(err) && isJsonBodyTooLargeError(err))
+          return NextResponse.json(
+            { code: err.code, message: err.message, details: err.details },
+            { status: 413 },
+          );
+
         return NextResponse.json(
           {
             code: "CONFIG",
@@ -77,8 +84,7 @@ export async function POST(
             .innerJoin(projects, eq(projects.id, tasks.projectId))
             .where(
               and(eq(tasks.id, taskId), eq(tasks.projectId, ctx.projectId)),
-            )
-            .for("update", { of: tasks });
+            );
 
           if (rows.length === 0) {
             return null;

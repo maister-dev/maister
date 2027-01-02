@@ -10,7 +10,10 @@ import { and, eq, sql } from "drizzle-orm";
 import { agentTurns, runs, runSessions } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { lockCurrentSessionAssignment } from "@/lib/execution-host/session-binding";
-import { operationalCompletionPrompt } from "@/lib/agents/launch-contract";
+import {
+  agentTaskCompletionPrompt,
+  operationalCompletionPrompt,
+} from "@/lib/agents/launch-contract";
 
 type GenerationVariant = Extract<
   AgentTurn["variant"],
@@ -80,7 +83,10 @@ export async function admitAgentGenerationTurn(
         },
       },
     );
-  const prompt = operationalCompletionPrompt(run, input.prompt);
+  const prompt = agentTaskCompletionPrompt(
+    run,
+    operationalCompletionPrompt(run, input.prompt),
+  );
 
   if (prompt.length === 0 || prompt.length > 1_000_000)
     throw new MaisterError(

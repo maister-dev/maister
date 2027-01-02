@@ -478,6 +478,7 @@ async function projectContext(tx: Db, event: ExecutionEvent): Promise<void> {
 
 export const canonicalContextProjector: ExecutionEventProjector = {
   consumerName: CANONICAL_PROJECTION_CONSUMERS.context,
+  sharedRunOnly: true,
   prepare: (db, event, signal) =>
     event.eventType === "session.update" &&
     event.payload?.contextReplay !== true &&

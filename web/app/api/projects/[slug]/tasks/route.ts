@@ -1,18 +1,19 @@
 import "server-only";
 
 import { eq } from "drizzle-orm";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
+import { taskEditStatus } from "@/lib/api/task-mutation-status";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { projects } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { createTask } from "@/lib/services/tasks";
-
-// FIXME(any): dual drizzle-orm peer-dep variants (matches app/api/runs/route.ts).
-const { projects } = schemaModule as unknown as Record<string, any>;
+import { executionTargetSchema } from "@/lib/tasks/execution-target-schema";
 
 const log = pino({
   name: "api-project-tasks",
@@ -26,31 +27,20 @@ const postBodySchema = z
     // M34 (ADR-089): optional — simple-intent creation; the task classifies
     // as `unconfigured` until triage (or a human) fills the flow.
     flowId: z.string().min(1).optional(),
+    // ADR-255: explicit mutually exclusive execution target selector.
+    executionTarget: executionTargetSchema.optional(),
   })
   .strict();
-
-function httpStatusForCode(code: string): number {
-  switch (code) {
-    case "UNAUTHENTICATED":
-      return 401;
-    case "UNAUTHORIZED":
-    case "PASSWORD_CHANGE_REQUIRED":
-      return 403;
-    case "PRECONDITION":
-    case "CONFLICT":
-      return 409;
-    case "CONFIG":
-      return 422;
-    default:
-      return 500;
-  }
-}
 
 function errorResponse(err: unknown, slug: string): NextResponse {
   if (isMaisterError(err)) {
     return NextResponse.json(
-      { code: err.code, message: err.message },
-      { status: httpStatusForCode(err.code) },
+      {
+        code: err.code,
+        message: err.message,
+        ...(err.details !== undefined ? { details: err.details } : {}),
+      },
+      { status: taskEditStatus(err) },
     );
   }
   const message = err instanceof Error ? err.message : String(err);
@@ -78,7 +68,9 @@ export async function POST(
     // Project membership is enforced below.
     const user = await requireActiveSession();
 
-    const db = getDb() as unknown as { select: any; insert: any };
+    assertInteractiveLaunchOrigin(req);
+
+    const db = getDb();
 
     // Resolve project from the URL slug (server-state) before authz — never
     // trust a body projectId.
@@ -98,8 +90,9 @@ export async function POST(
     let body: z.infer<typeof postBodySchema>;
 
     try {
-      body = postBodySchema.parse(await req.json());
+      body = postBodySchema.parse(await readBoundedJson(req, 1_048_576));
     } catch (err) {
+      if (isMaisterError(err)) throw err;
       throw new MaisterError(
         "CONFIG",
         `invalid POST body: ${(err as Error).message}`,
@@ -111,11 +104,20 @@ export async function POST(
         title: body.title,
         prompt: body.prompt,
         flowId: body.flowId,
+        executionTarget: body.executionTarget,
       },
-      { projectId: project.id, actorUserId: user.id },
+      { projectId: project.id, sessionUserId: user.id },
     );
 
-    log.info({ slug, taskId, flowId: body.flowId }, "task created");
+    log.info(
+      {
+        slug,
+        taskId,
+        flowId: body.flowId,
+        targetKind: body.executionTarget?.kind,
+      },
+      "task created",
+    );
 
     return NextResponse.json({ taskId, number, taskKey }, { status: 201 });
   } catch (err) {

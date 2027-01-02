@@ -12,12 +12,17 @@ import type {
 import type {
   DeliveryPolicy,
   DeliveryPolicyOverride,
+  DeliveryPolicyTrigger,
   EffectivePromotionMode,
   LegacyPromotionMode,
 } from "@/lib/runs/delivery-policy";
 import type { ReviewedPromotionSource } from "@/lib/runs/promotion-operation";
 import type { SyncActor } from "@/lib/runs/sync-target";
 import type { PublishedTarget } from "@/lib/workbench-git/publication";
+import type {
+  BranchContinuationWitnessV1,
+  ExistingBranchUpdateConfirmation,
+} from "@/lib/workbench-git/branch-continuation";
 import type { deliveryHistoryStats } from "@/lib/worktree";
 
 import pino from "pino";
@@ -66,6 +71,7 @@ export type PromoteRunInput = {
   mode?: LegacyPromotionMode;
   deliveryPolicyOverride?: DeliveryPolicyOverride;
   targetBranch?: string;
+  freshBranchName?: string;
   reviewedTargetCommit?: string;
   reviewedSource?: ReviewedPromotionSource;
   allowTargetDrift?: boolean;
@@ -80,11 +86,15 @@ export type PromoteRunInput = {
   // `workspaces.promotion_lane = laneClass` (the "auto" glyph datum). Omitted by
   // every human/scratch/child caller — no behavior change for them.
   attribution?: { source: "auto_promotion"; laneClass: LaneClass };
+  // ADR-257 (P9 / T45): explicit fresh human confirmation required whenever
+  // promoting a successor workspace onto a verified predecessor's published
+  // remote branch and/or original open PR.
+  confirmExistingBranchUpdate?: ExistingBranchUpdateConfirmation;
 };
 
 export type PromoteRunContext = {
   sessionUser: { id: string; name?: string | null; email?: string | null };
-  authorize: (projectId: string) => Promise<void>;
+  authorize: (projectId: string, tx?: ExecutionDb) => Promise<void>;
   // M37 (ADR-100): WHO is promoting. Absent ⇒ the human session user (existing
   // behavior). An ORCHESTRATOR-driven promote (run_promote / as-plan
   // auto-promote) passes a non-user actor: the promotion is owner-less
@@ -126,10 +136,12 @@ export type FlowClaim = {
   promotionMode: LegacyPromotionMode | "publish_branch";
   resolvedTarget: string;
   policy: DeliveryPolicy;
+  effectiveTrigger?: DeliveryPolicyTrigger;
   baseCommit: string | null;
   autonomous?: CompletionAuthorization | null;
   recovery?: { commit: string; effectAttemptId: string } | null;
   addressedCommand?: string;
+  branchContinuation?: BranchContinuationWitnessV1 | null;
 };
 
 export type WorkspaceDelivery = {

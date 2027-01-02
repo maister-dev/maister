@@ -7,6 +7,10 @@ While an agent works in a project scratch Run, you can send a correction mid-run
 MAIster saves the message at once and either steers the active turn or queues it
 for a later turn. Reloading the page keeps queued messages intact.
 
+To ask why a project agent made a decision on a past Run, open a
+[private conversation with that agent](/guides/project-agent-conversations).
+Your question stays separate from the running session.
+
 ## Send a correction in a scratch dialog
 
 1. Open the project's scratch Run and verify its status is **Running**.

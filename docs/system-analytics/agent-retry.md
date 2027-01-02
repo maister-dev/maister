@@ -58,12 +58,20 @@ old business effects. Unsupported legacy material requires a new explicit Launch
 to the canonical intent. Its preparation and eventual dispatch reuse common
 capacity, input, package, workspace and source fences. No second
 `agent_retry_intents` allocation is created for this branch. Same-Run recovery
-remains a separate continuation operation. The [launch contract](task-launch-admission.md)
+remains a separate continuation operation, and graph crash recovery
+(`runs/recover.ts`) stays Flow-only; primary attempt selection is shared via
+`web/lib/tasks/primary-execution.ts` (ADR-255). The [launch contract](task-launch-admission.md)
 owns the full successor contract.
 
 The operational/taskless pre-work retry, qualifier reassessment and historical
 retry-intent state machine below remain separate. The batch UI does not bypass a
-fresh task-delivery decision.
+fresh task-delivery decision. Likewise, **Return for corrections** (Implemented
+— ADR-255 P8, see [`direct-agent-continuation.md`](direct-agent-continuation.md))
+is distinct from pre-work retry: it applies only to a reviewed `Done` or `Review`
+primary project-agent Run via session-only `POST /api/runs/{runId}/return-preview`
+and `POST /api/runs/{runId}/return`, transferring the single task reservation
+into a linked ordinary successor without rewriting prior results or fabricating
+a Flow HITL gate.
 
 ### Contract 9
 
@@ -197,7 +205,13 @@ called by existing `runSystemSweep` (`web/lib/scheduler/system-sweeps.ts:343`) s
 this owner. Run this recovery pass before workspace-orphan reconciliation; add no
 new timer/job kind. Before allocation, revalidate current actor grants, attachment,
 package trust/availability, runner readiness/policy, source quiescence and task
-revision against the accepted recipe. Preview-relevant drift yields a typed
+revision against the accepted recipe. For each selected skill, preview and
+admission verify the provider attachment, trusted release, enabled bundle and
+skill tree digest, including skills supplied by a separate package. Verify
+files outside the transaction. Lock and recheck the selected attachments,
+installs and imports at allocation and successor insertion. Revalidate
+retained MCP target identities against current bindings and configuration.
+Preview-relevant drift yields a typed
 `retry_context_changed` refusal requiring a fresh preview; revoked authority never
 inherits the earlier grant. No workspace/session is allocated on this refusal.
 

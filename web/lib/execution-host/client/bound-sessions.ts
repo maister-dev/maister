@@ -104,6 +104,14 @@ async function assertSteerDeliverySources(
   }
 }
 
+function deferOwnedCheckpoint(error: unknown): boolean {
+  return isMaisterError(error) &&
+    error.code === "EXECUTOR_UNAVAILABLE" &&
+    (error.details?.reason === "execution_host_lease_unavailable" ||
+      (error.details?.reason === "waiting_for_transport_capability" &&
+        error.details.operation === "checkpointSession"));
+}
+
 export function createBoundSessionMethods(
   ctx: BoundClientContext,
 ): Pick<
@@ -502,13 +510,7 @@ export function createBoundSessionMethods(
             },
             {
               targetSessionId: sessionId,
-              deferBeforeSend: (error) =>
-                isMaisterError(error) &&
-                error.code === "EXECUTOR_UNAVAILABLE" &&
-                (error.details?.reason === "execution_host_lease_unavailable" ||
-                  (error.details?.reason ===
-                    "waiting_for_transport_capability" &&
-                    error.details.operation === "checkpointSession")),
+              deferBeforeSend: deferOwnedCheckpoint,
             },
           );
         },
@@ -609,6 +611,8 @@ export function createBoundSessionMethods(
           targetSessionId: sessionId,
           assertCommit: options?.assertCommit,
           onIssued: options?.onIssued,
+          // Only a durable owner can retry this exact command after lease loss.
+          deferBeforeSend: options?.onIssued ? deferOwnedCheckpoint : undefined,
         },
       );
     },

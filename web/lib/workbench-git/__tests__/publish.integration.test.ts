@@ -5,10 +5,12 @@
 // never the push argv.
 
 import type { KnowledgeAccessRestriction } from "@/lib/company/types";
+import type { ProjectDeliveryPolicyRestrictions } from "@/lib/runs/delivery-policy";
 
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { eq } from "drizzle-orm";
 import {
@@ -23,19 +25,29 @@ import {
 } from "vitest";
 
 import { createTask } from "@/lib/services/tasks";
+import { retryDigest } from "@/lib/agents/retry-digest";
+import { publicationRepositoryDigest, pushBranch } from "@/lib/worktree/remotes";
 import { MaisterError } from "@/lib/errors";
 import {
   artifactInstances,
+  projectMembers,
   projects,
   runs,
   scratchRuns,
+  taskExternalSources,
+  tasks,
   users,
   workspaces,
 } from "@/lib/db/schema";
 import { deliverRunIfAutoReady } from "@/lib/runs/auto-delivery";
 import { promoteRun } from "@/lib/runs/promote";
+import { loadGitState } from "@/lib/workbench-git/read-model";
+import { openPullRequest } from "@/lib/workbench-git/service";
+import { poll } from "@/test-support/durable-workers-ledger";
 import { operationalContractFixture } from "@/test-support/operational-agent";
+import { expectWebPostReceipt } from "@/test-support/web-api-contract";
 import {
+  addIgnoredNestedCheckout,
   addRunWorktree,
   advanceRemoteBranch,
   commitFile,
@@ -56,18 +68,55 @@ import {
   workspaceRow,
 } from "@/test-support/workbench-git-seed";
 
+const remoteBranchHeadRef = vi.hoisted(() => ({
+  impl: null as
+    | null
+    | ((
+        ...args: Parameters<
+          typeof import("@/lib/worktree/remotes").remoteBranchHead
+        >
+      ) => ReturnType<
+        typeof import("@/lib/worktree/remotes").remoteBranchHead
+      >),
+  fn: vi.fn(
+    (
+      ...args: Parameters<
+        typeof import("@/lib/worktree/remotes").remoteBranchHead
+      >
+    ) => {
+      if (!remoteBranchHeadRef.impl) {
+        throw new Error("remoteBranchHead actual implementation not loaded");
+      }
+
+      return remoteBranchHeadRef.impl(...args);
+    },
+  ),
+}));
+
+vi.mock("@/lib/worktree/remotes", async (orig) => {
+  const actual = await orig<typeof import("@/lib/worktree/remotes")>();
+
+  remoteBranchHeadRef.impl = actual.remoteBranchHead;
+
+  return { ...actual, remoteBranchHead: remoteBranchHeadRef.fn };
+});
+
 vi.mock("@/lib/worktree", async (orig) => {
   const actual = await orig<typeof import("@/lib/worktree")>();
 
-  return { ...actual, remoteBranchHead: vi.fn(actual.remoteBranchHead) };
+  remoteBranchHeadRef.impl ??= actual.remoteBranchHead;
+
+  return { ...actual, remoteBranchHead: remoteBranchHeadRef.fn };
 });
 
 let db: StartedPostgresTestDb["db"];
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
-vi.mock("@/lib/authz", () => ({
+vi.mock("@/lib/authz", async (orig) => ({
+  ...(await orig<typeof import("@/lib/authz")>()),
   requireActiveSession: vi.fn(async () => ({ id: "user-1" })),
   requireProjectAction: vi.fn(async () => undefined),
+  requireProjectActionForUser: vi.fn(async () => undefined),
 }));
 
 const { remoteBranchHead } = await import("@/lib/worktree");
@@ -91,6 +140,15 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await clearWorkbenchGitTables(testDatabase.pool);
+  await db
+    .insert(users)
+    .values({
+      id: "user-1",
+      email: "user-1@example.invalid",
+      role: "admin",
+      mustChangePassword: false,
+    })
+    .onConflictDoNothing();
   root = await mkdtemp(join(tmpdir(), "wg-publish-"));
   repo = await initRepoWithBareRemote(root);
   vi.mocked(remoteBranchHead).mockClear();
@@ -144,15 +202,6 @@ function publish(
 }
 
 async function seedParkedScratch() {
-  await db
-    .insert(users)
-    .values({
-      id: "user-1",
-      email: "user-1@example.invalid",
-      role: "admin",
-      mustChangePassword: false,
-    })
-    .onConflictDoNothing();
   const branch = "maister/private-scratch";
   const worktree = await addRunWorktree(root, repo.parent, branch);
   const run = await seedWorkbenchRun(db, {
@@ -182,7 +231,6 @@ it("blocks Git delivery of a Scratch that retained private memory", async () => 
   const run = await seedParkedScratch();
   const lifecycle = await import("@/lib/workbench-lifecycle/service");
   const git = await import("@/lib/workbench-git/service");
-  const { loadGitState } = await import("@/lib/workbench-git/read-model");
   const { finalizeParkedPullRequest } = await import("@/lib/runs/promote");
   const ctx = {
     sessionUser: { id: "user-1" },
@@ -221,7 +269,6 @@ it("blocks Git delivery of a Scratch that retained private memory", async () => 
       finalizeParkedPullRequest({
         runId: run.runId,
         ctx,
-        sourceHead: repo.baseSha,
         db,
       }),
   ])
@@ -276,7 +323,15 @@ async function seedBranchDelivery() {
 
   await db
     .insert(users)
-    .values({ id: userId, email: `${userId}@example.invalid` });
+    .values({
+      id: userId,
+      email: `${userId}@example.invalid`,
+      accountStatus: "active",
+      mustChangePassword: false,
+    });
+  await db
+    .insert(projectMembers)
+    .values({ projectId: run.projectId, userId, role: "member" });
   await db
     .update(runs)
     .set({
@@ -307,6 +362,265 @@ async function seedBranchDelivery() {
 
 describe("publish branch delivery", () => {
   const branch = "feature/ABC-12-fix-login-redirect";
+
+  it("changes only the reviewed remote ref on creation, update and rejected lease", async () => {
+    const run = await seeded({ status: "Review" });
+    const refs = () => gitIn(repo.remote, ["for-each-ref", "--format=%(refname) %(objectname)"]);
+    const initial = await refs();
+    const head = await gitIn(run.worktree, ["rev-parse", "HEAD"]);
+    const request = {
+      projectRepoPath: repo.parent, remote: "origin", branch: run.branch, remoteBranch: "assignment",
+      repositoryDigest: await publicationRepositoryDigest(repo.parent, "origin"),
+    };
+    const expected = (commit: string) => `refs/heads/assignment ${commit}\n${initial}`;
+
+    expect(request.repositoryDigest).toBeTruthy();
+    await gitIn(repo.parent, ["config", "push.followTags", "true"]);
+    await gitIn(repo.parent, ["config", "push.recurseSubmodules", "on-demand"]);
+    await gitIn(repo.parent, ["tag", "-a", "unrelated", "-m", "not reviewed", head]);
+    await pushBranch({ ...request, sourceCommit: head, force: true, leaseSha: null });
+    expect(await refs()).toBe(expected(head));
+
+    const next = await commitFile(run.worktree, "fix.txt", "next", "correction");
+
+    await expect(pushBranch({ ...request, sourceCommit: next, requireExistingLeaseSha: repo.baseSha }))
+      .rejects.toMatchObject({ code: "CONFLICT" });
+    expect(await refs()).toBe(expected(head));
+    await pushBranch({ ...request, sourceCommit: next, requireExistingLeaseSha: head });
+    expect(await refs()).toBe(expected(next));
+  });
+
+  it.each(["with suffix", "without suffix"])(
+    "pins local Git publication %s across an origin change to another bare repository",
+    async (direction) => {
+      const unsuffixed = repo.remote.slice(0, -4);
+      const [approved, other] = direction === "with suffix"
+        ? [repo.remote, unsuffixed] : [unsuffixed, repo.remote];
+      const pointAt = (path: string) =>
+        gitIn(repo.parent, ["remote", "set-url", "origin", pathToFileURL(path).href]);
+
+      await gitIn(root, ["clone", "--bare", repo.remote, unsuffixed]);
+      const run = await seeded({ status: "Review" });
+
+      await pointAt(approved);
+      await publish(run.runId, { branchName: branch });
+      const { branchDelivery } = await workspaceRow(db, run.workspaceId);
+      const prior = branchDelivery?.publishedSource;
+
+      if (!prior) throw new Error("Missing initial publication");
+      const candidate = await commitFile(run.worktree, "next.txt", "next", "correction");
+      const update = {
+        projectRepoPath: repo.parent, remote: "origin", branch: run.branch, remoteBranch: branch,
+        sourceCommit: candidate, requireExistingLeaseSha: prior.head, repositoryDigest: prior.repositoryDigest,
+      };
+      const changed = { details: { reason: "repository_identity_mismatch" } };
+
+      await pointAt(other);
+      await gitIn(repo.parent, ["push", "origin", `${prior.head}:refs/heads/${branch}`]);
+      await expect(pushBranch(update)).rejects.toMatchObject(changed);
+      await expect(remoteBranchHead({ ...update, branch })).rejects.toMatchObject(changed);
+      expect(await remoteHead(other, branch)).toBe(prior.head);
+      expect(await remoteHead(approved, branch)).toBe(prior.head);
+
+      await pointAt(approved);
+      // Pre-fix file URL receipts represented both destinations by this same digest.
+      await expect(pushBranch({ ...update, repositoryDigest: retryDigest(unsuffixed) }))
+        .rejects.toMatchObject(changed);
+      await pushBranch(update);
+      expect(await remoteHead(approved, branch)).toBe(candidate);
+      expect(await remoteHead(other, branch)).toBe(prior.head);
+    },
+  );
+
+  it("refuses an upstream tracking main before PR promotion can push the protected ref", async () => {
+    const run = await seeded({ status: "Review" });
+
+    await commitFile(run.worktree, "work.txt", "unreviewed", "candidate");
+    await gitIn(run.worktree, ["branch", "--set-upstream-to=origin/main", run.branch]);
+    const adapters = await import("@/lib/workbench-git/pull-request");
+    const preflight = vi.spyOn(adapters, "preflightedPrAdapter").mockResolvedValue({
+      preflight: async () => undefined,
+      createOrUpdatePr: async () => { throw new Error("protected branch was pushed"); },
+    });
+
+    try {
+      await expect(
+        promoteRun(
+          run.runId,
+          { mode: "pull_request", reviewedTargetCommit: repo.baseSha },
+          { sessionUser: { id: "user-1" }, authorize: async () => undefined },
+          db,
+        ),
+      ).rejects.toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "protected_publication_target" },
+      });
+      expect(await remoteHead(repo.remote, "main")).toBe(repo.baseSha);
+      expect((await workspaceRow(db, run.workspaceId)).publishedBranch).toBeNull();
+    } finally {
+      preflight.mockRestore();
+    }
+  });
+
+  it("rejects requested, forced and inherited integration branches before Workbench publication", async () => {
+    const run = await seeded({ status: "Review" });
+
+    await commitFile(run.worktree, "unreviewed.txt", "blocked", "unreviewed");
+    const refusal = { code: "PRECONDITION", details: { reason: "protected_publication_target" } };
+
+    await expect(publish(run.runId, { branchName: "main" })).rejects.toMatchObject(refusal);
+    await expect(publish(run.runId, { branchName: "main", expectedHead: repo.baseSha })).rejects.toMatchObject(refusal);
+    await gitIn(run.worktree, ["branch", "--set-upstream-to=origin/main", run.branch]);
+    await expect(publish(run.runId)).rejects.toMatchObject(refusal);
+    expect(await remoteHead(repo.remote, "main")).toBe(repo.baseSha);
+    expect((await workspaceRow(db, run.workspaceId)).publishedBranch).toBeNull();
+  });
+
+  it("does not mistake a nested branch for the approved remote ref", async () => {
+    await gitIn(repo.parent, ["push", "origin", "main:refs/heads/team/cart"]);
+    expect(await remoteBranchHead({
+      projectRepoPath: repo.parent, remote: "origin", branch: "cart",
+    })).toBeNull();
+  });
+
+  it("refuses foreign publication requests before parsing and bounds local branch exports", async () => {
+    const run = await seeded({ status: "Review" });
+    const routes = [
+      await import("@/app/api/runs/[runId]/pr/route"),
+      await import("@/app/api/runs/[runId]/export-branch/route"),
+    ];
+
+    for (const route of routes) {
+      for (const origin of [null, "https://other.example"]) {
+        const response = await route.POST(
+          new Request(`http://localhost/api/runs/${run.runId}`, {
+            method: "POST",
+            headers: origin ? { origin } : {},
+            body: "{",
+          }),
+          { params: Promise.resolve({ runId: run.runId }) },
+        );
+
+        expect(response.status).toBe(403);
+      }
+    }
+    const origin = new URL(process.env.AUTH_URL || "http://localhost").origin;
+    const response = await routes[1].POST(
+      new Request(`${origin}/api/runs/${run.runId}/export-branch`, {
+        method: "POST",
+        headers: { origin, "content-type": "application/json" },
+        body: JSON.stringify({ commitMessage: "x".repeat(16 * 1024) }),
+      }),
+      { params: Promise.resolve({ runId: run.runId }) },
+    );
+    const body = await response.json();
+
+    expect(response.status).toBe(413);
+    expect(body).toMatchObject({ details: { reason: "json_body_too_large" } });
+    expectWebPostReceipt("/api/runs/{runId}/export-branch", response, body);
+    expect((await workspaceRow(db, run.workspaceId)).publishedBranch).toBeNull();
+  });
+
+  it("rechecks a generated closing reference after provider lookup for a retained failed Run", async () => {
+    const run = await seeded({ status: "Failed" });
+    const taskId = run.taskId;
+
+    if (!taskId) throw new Error("Expected a task-backed Run");
+    await commitFile(
+      run.worktree,
+      "retained.txt",
+      "retained",
+      "failed attempt",
+    );
+    await publish(run.runId);
+    await db
+      .update(projects)
+      .set({ provider: "github", repoUrl: "https://github.com/acme/app.git" })
+      .where(eq(projects.id, run.projectId));
+    await db.insert(taskExternalSources).values({
+      id: crypto.randomUUID(),
+      projectId: run.projectId,
+      taskId,
+      sourceKind: "github",
+      sourceInstance: "github.com",
+      scopeKey: "acme/app",
+      externalId: "42",
+      externalKey: "#42",
+      externalUrl: "https://github.com/acme/app/issues/42",
+      origin: "manual",
+      createdByActorType: "user",
+    });
+    const adapters = await import("@/lib/workbench-git/pull-request");
+    const preflight = vi
+      .spyOn(adapters, "preflightedPrAdapter")
+      .mockResolvedValue({
+        preflight: async () => undefined,
+        createOrUpdatePr: async (request) => {
+          expect(request.body).toContain("Closes acme/app#42");
+          await db
+            .update(tasks)
+            .set({ targetRevision: 1, targetSource: "explicit" })
+            .where(eq(tasks.id, taskId));
+          await request.beforeWrite?.();
+          throw new Error(
+            "A stale closing reference reached the provider write",
+          );
+        },
+      });
+
+    try {
+      await expect(
+        openPullRequest(run.runId, {}, { origin: "http://localhost" }),
+      ).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "closing_reference_changed" },
+      });
+      expect((await workspaceRow(db, run.workspaceId)).prUrl).toBeNull();
+    } finally {
+      preflight.mockRestore();
+    }
+  });
+
+  it("refuses a disallowed workbench PR target or strategy before provider preflight", async () => {
+    const { POST } = await import("@/app/api/runs/[runId]/pr/route");
+    const adapters = await import("@/lib/workbench-git/pull-request");
+    const preflight = vi.spyOn(adapters, "preflightedPrAdapter");
+    const run = await seeded({ status: "Review" });
+
+    try {
+      await commitFile(run.worktree, "pr.txt", "change", "review PR target");
+      await publish(run.runId);
+      await gitIn(repo.parent, ["branch", "release", "main"]);
+      const policies: ProjectDeliveryPolicyRestrictions[] = [
+        { allowedTargetBranches: ["main"] },
+        { allowedStrategies: ["merge"] },
+      ];
+
+      for (const restrictions of policies) {
+        await db
+          .update(projects)
+          .set({ deliveryPolicyRestrictions: restrictions })
+          .where(eq(projects.id, run.projectId));
+        const response = await POST(
+          new Request(`http://localhost/api/runs/${run.runId}/pr`, {
+            method: "POST",
+            headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
+            body: JSON.stringify({ targetBranch: "release" }),
+          }),
+          { params: Promise.resolve({ runId: run.runId }) },
+        );
+
+        expect(response.status).toBe(409);
+        expect(await response.json()).toMatchObject({
+          details: { reason: "delivery_policy_restricted" },
+        });
+      }
+      expect(preflight).not.toHaveBeenCalled();
+      expect((await workspaceRow(db, run.workspaceId)).prUrl).toBeNull();
+    } finally {
+      preflight.mockRestore();
+    }
+  });
 
   it("waits for review evidence and delivers to a Git-only remote", async () => {
     const run = await seedBranchDelivery();
@@ -563,7 +877,6 @@ describe("publish under a public branch name", () => {
         finalizeParkedPullRequest({
           runId: run.runId,
           ctx,
-          sourceHead: repo.baseSha,
           db,
         }),
       () =>
@@ -1086,5 +1399,948 @@ describe("publish under a public branch name", () => {
     expect(result.publishedBranch).toBe(
       `feature/run-${seed.runId.slice(0, 8)}`,
     );
+  });
+
+  async function preparePrContinuation() {
+    const { captureBranchContinuationWitness } =
+      await import("@/lib/tasks/launch-continuation");
+    const provider = await import("@/lib/workbench-git/pull-request");
+    const git = await import("@/lib/worktree");
+    const pred = await seeded({ status: "Review" });
+    const prior = await commitFile(pred.worktree, "cart.txt", "v1", "cart");
+    const remoteBranch = "feature/recover";
+    const prUrl = "https://github.com/acme/repo/pull/42";
+
+    await publish(pred.runId, { branchName: remoteBranch });
+    await db
+      .update(workspaces)
+      .set({ prUrl, prNumber: 42, prState: "open", targetBranch: "main" })
+      .where(eq(workspaces.id, pred.workspaceId));
+
+    const runId = crypto.randomUUID();
+    const workspaceId = crypto.randomUUID();
+    const branch = "maister/recover-successor";
+    const path = join(root, "recovery-worktree");
+
+    await gitIn(repo.parent, ["worktree", "add", "-b", branch, path, prior]);
+    const candidate = await commitFile(path, "cart.txt", "v2", "correction");
+    const witness = await captureBranchContinuationWitness(db, {
+      projectId: pred.projectId,
+      predecessorRunId: pred.runId,
+      localBranch: branch,
+      localDetached: false,
+      logicalRunId: runId,
+      targetBranch: "main",
+    });
+
+    await db.insert(runs).values({
+      id: runId,
+      projectId: pred.projectId,
+      taskId: pred.taskId,
+      runKind: "agent",
+      flowVersion: "agent",
+      status: "Review",
+      deliveryPolicySnapshot: {
+        strategy: "pull_request", push: "never", trigger: "manual", targetBranch: "main",
+      },
+    });
+    await db.insert(workspaces).values({
+      id: workspaceId,
+      runId,
+      projectId: pred.projectId,
+      branch,
+      worktreePath: path,
+      parentRepoPath: repo.parent,
+      baseBranch: "main",
+      baseCommit: prior,
+      targetBranch: "main",
+      branchDelivery: { target: null, error: null, continuationWitness: witness },
+    });
+
+    const confirmation = {
+      predecessorRunId: pred.runId,
+      remote: "origin",
+      remoteBranch,
+      expectedPriorHead: prior,
+      expectedPrNumber: 42,
+    };
+    const readReview = async () => (await loadGitState({
+      db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
+    })).branchContinuation?.reviewedSource ?? undefined;
+    const initialReview = await readReview();
+    const promote = async (strategy: "pull_request" | "publish_branch", reviewedTargetCommit = repo.baseSha) =>
+      promoteRun(
+        runId,
+        {
+          deliveryPolicyOverride: { strategy },
+          reviewedTargetCommit,
+          reviewedSource: await readReview(),
+          confirmExistingBranchUpdate: confirmation,
+        },
+        { sessionUser: { id: "user-1" }, authorize: async () => undefined },
+        db,
+      );
+    return {
+      provider,
+      git,
+      promote,
+      projectId: pred.projectId,
+      runId,
+      workspaceId,
+      prior,
+      candidate,
+      remoteBranch,
+      initialReview,
+      confirmation,
+      path,
+      prUrl,
+    };
+  }
+
+  it("refuses a continuation when delivery policy changes during the final remote target read", async () => {
+    const {
+      provider,
+      git,
+      promote,
+      projectId,
+      workspaceId,
+      prior,
+      remoteBranch,
+    } = await preparePrContinuation();
+    const push = vi.spyOn(git, "pushBranch");
+    const readPr = vi
+      .spyOn(provider, "readRecordedPullRequest")
+      .mockImplementationOnce(async () => {
+        vi.mocked(remoteBranchHead).mockImplementationOnce(async (args) => {
+          expect(args.branch).toBe("main");
+          const head = await remoteBranchHeadRef.impl!(args);
+
+          await db
+            .update(projects)
+            .set({
+              deliveryPolicyRestrictions: { allowedStrategies: ["merge"] },
+            })
+            .where(eq(projects.id, projectId));
+          return head;
+        });
+        return {
+          state: "open",
+          headSha: prior,
+          baseRef: "refs/heads/main",
+          headRef: `refs/heads/${remoteBranch}`,
+          isCrossRepository: false,
+        };
+      });
+
+    try {
+      await expect(promote("pull_request")).rejects.toMatchObject({
+        details: { reason: "delivery_policy_restricted" },
+      });
+      expect(push).not.toHaveBeenCalled();
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
+      expect(
+        (await workspaceRow(db, workspaceId)).branchDelivery
+          ?.continuationReceipt ?? null,
+      ).toBeNull();
+    } finally {
+      push.mockRestore();
+      readPr.mockRestore();
+    }
+  });
+
+  it("rechecks publication policy after waiting to record an existing-branch claim", async () => {
+    const { provider, git, promote, projectId, workspaceId, prior, remoteBranch } =
+      await preparePrContinuation();
+    const push = vi.spyOn(git, "pushBranch");
+    const holder = await testDatabase.pool.connect();
+    const readPr = vi.spyOn(provider, "readRecordedPullRequest").mockImplementationOnce(async () => {
+      vi.mocked(remoteBranchHead).mockImplementationOnce(async (args) => {
+        expect(args.branch).toBe("main");
+        const head = await remoteBranchHeadRef.impl!(args);
+
+        await holder.query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE", [workspaceId]);
+        return head;
+      });
+      return {
+        state: "open", headSha: prior, baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`, isCrossRepository: false,
+      };
+    });
+
+    try {
+      await holder.query("BEGIN");
+      const publication = Promise.allSettled([promote("pull_request")]);
+
+      try {
+        await poll(async () => {
+          await holder.query("SELECT pg_stat_clear_snapshot()");
+          const { rows } = await holder.query(
+            `SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+              AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`,
+          );
+          return rows[0];
+        }, 5000, "continuation waiting on its workspace receipt", 25);
+        await db.update(projects).set({
+          deliveryPolicyRestrictions: { allowedStrategies: ["merge"] },
+        }).where(eq(projects.id, projectId));
+      } finally {
+        await holder.query("ROLLBACK");
+        await publication;
+      }
+      expect((await publication)[0]).toMatchObject({
+        status: "rejected", reason: { details: { reason: "delivery_policy_restricted" } },
+      });
+      expect(push).not.toHaveBeenCalled();
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
+      expect((await workspaceRow(db, workspaceId)).branchDelivery?.continuationReceipt ?? null).toBeNull();
+    } finally {
+      holder.release();
+      push.mockRestore();
+      readPr.mockRestore();
+    }
+  });
+
+  it("refuses to push a continuation with ignored nested edits", async () => {
+    const { provider, git, promote, prior, remoteBranch, path } = await preparePrContinuation();
+    const leaf = await addIgnoredNestedCheckout(root, path);
+    const head = await gitIn(path, ["rev-parse", "HEAD"]);
+    const push = vi.spyOn(git, "pushBranch");
+    const pr = {
+      state: "open" as const, baseRef: "refs/heads/main",
+      headRef: `refs/heads/${remoteBranch}`, isCrossRepository: false,
+    };
+    const readPr = vi.spyOn(provider, "readRecordedPullRequest")
+      .mockResolvedValueOnce({ ...pr, headSha: prior })
+      .mockResolvedValue({ ...pr, headSha: head });
+
+    try {
+      await writeFile(join(leaf, "tracked.txt"), "unpreserved");
+      expect(await gitIn(path, ["status", "--porcelain"])).toBe("");
+      await expect(promote("pull_request")).rejects.toMatchObject({ details: { reason: "dirty_worktree" } });
+      expect(push).not.toHaveBeenCalled();
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
+      await gitIn(leaf, ["restore", "tracked.txt"]);
+      await promote("pull_request");
+      expect(push).toHaveBeenCalledOnce();
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(head);
+    } finally {
+      readPr.mockRestore();
+      push.mockRestore();
+    }
+  });
+
+  it("pins a continuation to the reviewed repository across PR verification, push and readback", async () => {
+    const { provider, git, promote, workspaceId, prior, candidate, remoteBranch } = await preparePrContinuation();
+    const other = join(root, "substituted.git");
+    const setOrigin = (url: string) => gitIn(repo.parent, ["remote", "set-url", "origin", url]);
+
+    await gitIn(root, ["clone", "--bare", repo.remote, other]);
+    const readPr = vi.spyOn(provider, "readRecordedPullRequest")
+      .mockImplementationOnce(async () => {
+        await setOrigin(other);
+        return {
+          state: "open",
+          headSha: prior,
+          baseRef: "refs/heads/main",
+          headRef: `refs/heads/${remoteBranch}`,
+          isCrossRepository: false,
+        };
+      })
+      .mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      })
+      .mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      })
+      .mockResolvedValue({
+        state: "open",
+        headSha: candidate,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      });
+    const originalPush = git.pushBranch;
+    const push = vi.spyOn(git, "pushBranch");
+    const changed = { details: { reason: "repository_identity_mismatch" } };
+
+    try {
+      await expect(promote("pull_request")).rejects.toMatchObject(changed);
+      expect(push).not.toHaveBeenCalled();
+      expect(await remoteHead(other, remoteBranch)).toBe(prior);
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
+      expect((await workspaceRow(db, workspaceId)).branchDelivery?.continuationReceipt).toBeUndefined();
+
+      // Repoint after the final target check, immediately before real Git I/O.
+      await setOrigin(repo.remote);
+      push.mockImplementationOnce(async (args) => {
+        await setOrigin(other);
+        await originalPush(args);
+      });
+      await expect(promote("pull_request")).rejects.toMatchObject(changed);
+      expect(await remoteHead(other, remoteBranch)).toBe(prior);
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
+
+      // Give the other repository the same candidate. Its successful readback
+      // must never serve as evidence about the reviewed destination.
+      await gitIn(repo.parent, ["push", "origin", `${candidate}:refs/heads/${remoteBranch}`]);
+      await setOrigin(repo.remote);
+      push.mockImplementationOnce(async (args) => {
+        await originalPush(args);
+        await setOrigin(other);
+      });
+      await expect(promote("pull_request")).rejects.toMatchObject(changed);
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(candidate);
+      expect((await workspaceRow(db, workspaceId)).branchDelivery?.continuationReceipt)
+        .toMatchObject({ state: "indeterminate", observedHead: null });
+      await setOrigin(repo.remote);
+      await promote("pull_request");
+      expect(push).toHaveBeenCalledTimes(2);
+      expect((await workspaceRow(db, workspaceId)).branchDelivery?.continuationReceipt)
+        .toMatchObject({ state: "verified", observedHead: candidate });
+    } finally {
+      readPr.mockRestore();
+      push.mockRestore();
+    }
+  });
+
+  it("reconciles a pushed continuation after PR lookup fails without pushing twice", async () => {
+    const { provider, git, promote, runId, workspaceId, prior, candidate, remoteBranch, initialReview, confirmation, path, prUrl } =
+      await preparePrContinuation();
+
+    expect(initialReview?.head).toBe(candidate);
+    await expect(promoteRun(runId, {
+      deliveryPolicyOverride: { strategy: "pull_request" },
+      reviewedTargetCommit: repo.baseSha,
+      reviewedSource: { ...initialReview!, head: prior },
+      confirmExistingBranchUpdate: confirmation,
+    }, { sessionUser: { id: "user-1" }, authorize: async () => undefined }, db)).rejects.toMatchObject({
+      details: { reason: "review_source_changed" },
+    });
+    expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
+    const push = vi.spyOn(git, "pushBranch").mockImplementationOnce(async () => {
+      vi.mocked(remoteBranchHead).mockRejectedValueOnce(new MaisterError("EXECUTOR_UNAVAILABLE", "read unavailable"));
+      throw new MaisterError("EXECUTOR_UNAVAILABLE", "transport interrupted");
+    });
+    const readPr = vi.spyOn(provider, "readRecordedPullRequest")
+      .mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      })
+      .mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      })
+      .mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      })
+      .mockRejectedValueOnce(new MaisterError("EXECUTOR_UNAVAILABLE", "provider timeout"))
+      .mockResolvedValue({
+        state: "open",
+        headSha: candidate,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: false,
+      });
+
+    try {
+      await expect(promote("pull_request")).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" });
+      const loaded = await loadGitState({
+        db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
+      });
+
+      expect(loaded.branchContinuation).toMatchObject({
+        hasConflict: false,
+        liveRemoteHead: prior,
+        receipt: { state: "indeterminate" },
+      });
+      const newBase = await commitFile(repo.parent, "new-base.txt", "new work", "advance main");
+
+      await gitIn(repo.parent, ["push", "origin", "main"]);
+      await expect(promote("pull_request")).rejects.toMatchObject({ details: { reason: "target_drift" } });
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(prior);
+      expect(push).toHaveBeenCalledTimes(1);
+      expect((await workspaceRow(db, workspaceId)).branchDelivery?.continuationReceipt?.state).toBe("indeterminate");
+
+      await expect(promote("pull_request", newBase)).rejects.toMatchObject({
+        details: { reason: "pr_verification_unconfirmed" },
+      });
+      const pending = await workspaceRow(db, workspaceId);
+
+      expect(pending.branchDelivery?.continuationReceipt).toMatchObject({
+        state: "pushed_unverified_pr",
+        observedHead: candidate,
+        promotionAttemptId: pending.promotionAttemptId,
+      });
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(candidate);
+      expect(pending.prUrl).toBeNull();
+
+      const state = await loadGitState({
+        db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
+      });
+
+      expect(state.branchContinuation).toMatchObject({
+        hasConflict: false,
+        liveRemoteHead: candidate,
+        receipt: { state: "pushed_unverified_pr" },
+      });
+
+      await expect(promote("publish_branch")).rejects.toMatchObject({
+        details: { reason: "existing_branch_strategy_invalid" },
+      });
+      // Reconstruct the crash just after the real push, before its post-read.
+      // The first takeover cannot reach Git and must preserve the landed effect.
+      await db.update(workspaces).set({
+        promotionState: "claiming",
+        promotionClaimedAt: new Date(0),
+        branchDelivery: {
+          ...pending.branchDelivery!,
+          continuationReceipt: {
+            ...pending.branchDelivery!.continuationReceipt!,
+            state: "claiming",
+            observedHead: null,
+            error: null,
+          },
+        },
+      }).where(eq(workspaces.id, workspaceId));
+      const fetch = vi.spyOn(git, "fetchRemote").mockRejectedValueOnce(
+        new MaisterError("EXECUTOR_UNAVAILABLE", "fetch unavailable"),
+      );
+
+      try {
+        await expect(promote("pull_request", newBase)).rejects.toMatchObject({
+          code: "EXECUTOR_UNAVAILABLE",
+        });
+      } finally {
+        fetch.mockRestore();
+      }
+      const takeover = await workspaceRow(db, workspaceId);
+
+      expect(takeover.promotionAttemptId).not.toBe(pending.promotionAttemptId);
+      expect(takeover.branchDelivery?.continuationReceipt).toMatchObject({
+        state: "claiming",
+        expectedNewHead: candidate,
+        promotionAttemptId: takeover.promotionAttemptId,
+      });
+      expect((await loadGitState({
+        db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
+      })).branchContinuation?.hasConflict).toBe(false);
+      const result = await promote("pull_request", newBase);
+
+      expect(result.pullRequestUrl).toBe(prUrl);
+      expect(push).toHaveBeenCalledTimes(2);
+      expect(readPr).toHaveBeenCalledTimes(5);
+      const done = await workspaceRow(db, workspaceId);
+
+      expect(done.promotionState).toBe("done");
+      expect(done.publishedBranch).toBe(remoteBranch);
+      expect(done.publishedRemote).toBe("origin");
+      expect(done.branchDelivery?.publishedSource).toMatchObject({
+        remote: "origin",
+        branch: remoteBranch,
+        head: candidate,
+      });
+      expect(done.branchDelivery?.continuationReceipt).toMatchObject({
+        promotionAttemptId: done.promotionAttemptId,
+        state: "verified",
+        confirmedPrNumber: 42,
+        observedHead: candidate,
+      });
+
+      const completedState = await loadGitState({
+        db, runId, viewerUserId: "user-1", origin: "http://localhost:3000",
+      });
+
+      expect.soft(completedState.actions).toContainEqual(expect.objectContaining({
+        id: "exportBranch", enabled: false,
+      }));
+      await commitFile(path, "cart.txt", "v3", "unreviewed follow-up");
+      await expect.soft(publish(runId, { branchName: remoteBranch })).rejects.toMatchObject({
+        details: { reason: "existing_branch_confirmation_required" },
+      });
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(candidate);
+      expect((await workspaceRow(db, workspaceId)).branchDelivery).toEqual(done.branchDelivery);
+    } finally {
+      readPr.mockRestore();
+      push.mockRestore();
+    }
+  });
+
+  // -------------------------------------------------------------------------
+  // ADR-257 / P9 / T44 / XRB-01: Four-way ref separation & attributable receipt
+  // -------------------------------------------------------------------------
+  it("IT-XRB-01: captures immutable four-ref continuation witness, detached mode, and rejects unattributable or protected destinations", async () => {
+    const { captureBranchContinuationWitness } =
+      await import("@/lib/tasks/launch-continuation");
+    const {
+      assertValidBranchContinuationWitness,
+      rebindBranchContinuationWitnessLocal,
+    } = await import("@/lib/workbench-git/branch-continuation");
+
+    const pred = await seeded({
+      taskTitle: "Cart checkout retry",
+      status: "Review",
+    });
+    const commitA = await commitFile(
+      pred.worktree,
+      "cart.ts",
+      "export const cart = 1;\n",
+      "Add cart feature",
+    );
+    const pub = await publish(pred.runId, { branchName: "feature/cart" });
+
+    expect(pub.publishedBranch).toBe("feature/cart");
+    expect(await remoteHead(repo.remote, "feature/cart")).toBe(commitA);
+
+    // Attach open PR identity to the predecessor workspace.
+    await db
+      .update(workspaces)
+      .set({
+        prUrl: "https://github.com/acme/repo/pull/42",
+        prNumber: 42,
+        prState: "open",
+        targetBranch: "main",
+      })
+      .where(eq(workspaces.id, pred.workspaceId));
+
+    // 1. Capture witness with four strictly distinct references.
+    const previewWitness = await captureBranchContinuationWitness(db, {
+      projectId: pred.projectId,
+      predecessorRunId: pred.runId,
+      localBranch: "maister/return-preview-1",
+      localDetached: false,
+      logicalRunId: pred.runId,
+      targetBranch: "main",
+    });
+
+    expect(previewWitness.version).toBe(1);
+    expect(previewWitness.preparation).toEqual({
+      remote: "origin",
+      ref: "refs/heads/feature/cart",
+      commitSha: commitA,
+    });
+    expect(previewWitness.local).toEqual({
+      branch: "maister/return-preview-1",
+      detached: false,
+      logicalRunId: pred.runId,
+    });
+    expect(previewWitness.published).toEqual({
+      remote: "origin",
+      branch: "feature/cart",
+      ref: "refs/heads/feature/cart",
+      expectedPriorHead: commitA,
+    });
+    expect(previewWitness.target).toMatchObject({
+      remote: "origin",
+      branch: "main",
+      ref: "refs/heads/main",
+      expectedTargetCommit: repo.baseSha,
+    });
+    expect(previewWitness.predecessor).toMatchObject({
+      runId: pred.runId,
+      workspaceId: pred.workspaceId,
+      publicationReceiptKind: "workspace_published",
+      publicationGeneration: null,
+      pr: {
+        url: "https://github.com/acme/repo/pull/42",
+        number: 42,
+        baseBranch: "main",
+        headBranch: "feature/cart",
+      },
+    });
+    expect(assertValidBranchContinuationWitness(previewWitness)).toEqual(
+      previewWitness,
+    );
+    await db.update(workspaces).set({ prNumber: 43 }).where(eq(workspaces.id, pred.workspaceId));
+    await expect(captureBranchContinuationWitness(db, {
+      projectId: pred.projectId,
+      predecessorRunId: pred.runId,
+      localBranch: "maister/return-preview-1",
+      localDetached: false,
+      logicalRunId: pred.runId,
+      targetBranch: "main",
+    })).rejects.toMatchObject({ details: { reason: "pr_identity_mismatch" } });
+    await db.update(workspaces).set({ prNumber: 42 }).where(eq(workspaces.id, pred.workspaceId));
+
+    // 2. Rebind to unique successor local branch and persist on successor
+    // workspace WITHOUT synthesizing `publishedBranch`, keeping baseBranch="main".
+    const succBranch = "maister/successor-run-99";
+    const succWorktree = await addRunWorktree(root, repo.parent, succBranch);
+    const succRunId = crypto.randomUUID();
+    const succWorkspaceId = crypto.randomUUID();
+    const boundLocal = rebindBranchContinuationWitnessLocal(previewWitness, {
+      localBranch: succBranch,
+      localDetached: false,
+      logicalRunId: succRunId,
+      protectedBranches: ["main"],
+    });
+
+    await db.insert(runs).values({
+      id: succRunId,
+      projectId: pred.projectId,
+      runKind: "agent",
+      flowVersion: "agent",
+      status: "Review",
+    });
+    await db.insert(workspaces).values({
+      id: succWorkspaceId,
+      runId: succRunId,
+      projectId: pred.projectId,
+      branch: succBranch,
+      worktreePath: succWorktree,
+      parentRepoPath: repo.parent,
+      baseBranch: "main",
+      baseCommit: commitA,
+      targetBranch: "main",
+      branchDelivery: {
+        target: null,
+        error: null,
+        continuationWitness: boundLocal,
+      },
+    });
+
+    const persistedSucc = await workspaceRow(db, succWorkspaceId);
+
+    expect(persistedSucc.baseBranch).toBe("main");
+    expect(persistedSucc.targetBranch).toBe("main");
+    expect(persistedSucc.branch).toBe(succBranch);
+    expect(persistedSucc.publishedBranch).toBeNull();
+    expect(persistedSucc.publishedRemote).toBeNull();
+    expect(persistedSucc.publishedAt).toBeNull();
+    expect(
+      persistedSucc.branchDelivery?.continuationWitness?.witnessDigest,
+    ).toBe(boundLocal.witnessDigest);
+    expect(
+      persistedSucc.branchDelivery?.continuationWitness?.local.logicalRunId,
+    ).toBe(succRunId);
+
+    // 3. Addressed detached checkout preserves logical Run ID with local.branch=null.
+    const boundDetached = rebindBranchContinuationWitnessLocal(previewWitness, {
+      localBranch: null,
+      localDetached: true,
+      logicalRunId: "addressed-run-100",
+      protectedBranches: ["main"],
+    });
+
+    expect(boundDetached.local).toEqual({
+      branch: null,
+      detached: true,
+      logicalRunId: "addressed-run-100",
+    });
+
+    // 4. Tampered witness digest is rejected.
+    await expect(async () =>
+      assertValidBranchContinuationWitness({
+        ...boundLocal,
+        published: { ...boundLocal.published, branch: "feature/tampered" },
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "branch_continuation_witness_invalid" },
+    });
+
+    // 5. Local branch colliding with published destination or target is refused.
+    await expect(async () =>
+      rebindBranchContinuationWitnessLocal(previewWitness, {
+        localBranch: "feature/cart",
+        localDetached: false,
+        logicalRunId: succRunId,
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "ref_separation_violated" },
+    });
+
+    // 6. Protected base/main/target destination is refused.
+    const mainPubRunId = crypto.randomUUID();
+    const mainPubWsId = crypto.randomUUID();
+    const mainPubBranch = "maister/pred-main-pub";
+
+    await db.insert(runs).values({
+      id: mainPubRunId,
+      projectId: pred.projectId,
+      runKind: "agent",
+      flowVersion: "agent",
+      status: "Review",
+    });
+    await db.insert(workspaces).values({
+      id: mainPubWsId,
+      runId: mainPubRunId,
+      projectId: pred.projectId,
+      branch: mainPubBranch,
+      worktreePath: join(root, "wt-main-pub"),
+      parentRepoPath: repo.parent,
+      baseBranch: "main",
+      baseCommit: repo.baseSha,
+      targetBranch: "main",
+      publishedBranch: "main",
+      publishedRemote: "origin",
+      publishedAt: new Date(),
+      archivedCommit: repo.baseSha,
+    });
+    await expect(
+      captureBranchContinuationWitness(db, {
+        projectId: pred.projectId,
+        predecessorRunId: mainPubRunId,
+        localBranch: "maister/succ-main-attempt",
+        localDetached: false,
+        logicalRunId: "succ-main-attempt",
+        targetBranch: "main",
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "protected_branch_forbidden" },
+    });
+
+    // 7. Unattributable legacy publication (publishedBranch set, worktree removed,
+    // no archivedCommit, no continuationReceipt, no run_publications) is refused.
+    const legacyRunId = crypto.randomUUID();
+    const legacyWsId = crypto.randomUUID();
+
+    await db.insert(runs).values({
+      id: legacyRunId,
+      projectId: pred.projectId,
+      runKind: "agent",
+      flowVersion: "agent",
+      status: "Review",
+    });
+    await db.insert(workspaces).values({
+      id: legacyWsId,
+      runId: legacyRunId,
+      projectId: pred.projectId,
+      branch: "maister/pred-legacy",
+      worktreePath: join(root, "wt-legacy-removed"),
+      parentRepoPath: repo.parent,
+      baseBranch: "main",
+      baseCommit: repo.baseSha,
+      targetBranch: "main",
+      publishedBranch: "feature/cart",
+      publishedRemote: "origin",
+      publishedAt: new Date(),
+      removedAt: new Date(),
+      removalKind: "retention_gc",
+      preservationOutcome: "not_needed",
+      archivedCommit: null,
+    });
+    await expect(
+      captureBranchContinuationWitness(db, {
+        projectId: pred.projectId,
+        predecessorRunId: legacyRunId,
+        localBranch: "maister/succ-legacy",
+        localDetached: false,
+        logicalRunId: "succ-legacy",
+        targetBranch: "main",
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "prior_publication_unattributable" },
+    });
+
+    // 8. Repository identity mismatch is refused.
+    await expect(
+      captureBranchContinuationWitness(db, {
+        projectId: pred.projectId,
+        predecessorRunId: pred.runId,
+        localBranch: "maister/succ-fork",
+        localDetached: false,
+        logicalRunId: "succ-fork",
+        targetBranch: "main",
+        observedRepositoryIdentity: "https://github.com/fork-owner/other-repo.git",
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "repository_identity_mismatch" },
+    });
+
+    // 9. Closed PR on predecessor is refused.
+    await db
+      .update(workspaces)
+      .set({ prState: "closed" })
+      .where(eq(workspaces.id, pred.workspaceId));
+    await expect(
+      captureBranchContinuationWitness(db, {
+        projectId: pred.projectId,
+        predecessorRunId: pred.runId,
+        localBranch: "maister/succ-closed-pr",
+        localDetached: false,
+        logicalRunId: "succ-closed-pr",
+        targetBranch: "main",
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "pr_not_open" },
+    });
+
+    // Reopen PR, then advance remote branch -> prior_head_changed refusal.
+    await db
+      .update(workspaces)
+      .set({ prState: "open" })
+      .where(eq(workspaces.id, pred.workspaceId));
+    const movedHead = await advanceRemoteBranch(root, repo.remote, "feature/cart");
+    await expect(
+      captureBranchContinuationWitness(db, {
+        projectId: pred.projectId,
+        predecessorRunId: pred.runId,
+        localBranch: "maister/succ-drifted",
+        localDetached: false,
+        logicalRunId: "succ-drifted",
+        targetBranch: "main",
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "prior_head_changed" },
+    });
+
+    // A checkout following the newer remote is still not proof that the Run published it.
+    await gitIn(pred.worktree, ["fetch", "origin"]);
+    await gitIn(pred.worktree, ["merge", "--ff-only", "origin/feature/cart"]);
+    await expect(
+      captureBranchContinuationWitness(db, {
+        projectId: pred.projectId,
+        predecessorRunId: pred.runId,
+        localBranch: "maister/succ-after-fast-forward",
+        localDetached: false,
+        logicalRunId: "succ-after-fast-forward",
+        targetBranch: "main",
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "prior_head_changed", expectedPriorHead: commitA, observedRemoteHead: movedHead },
+    });
+  });
+
+  it("refuses fork PRs and wrong head-branch PRs on local continuation", async () => {
+    const { provider, git, promote, prior, candidate, remoteBranch } =
+      await preparePrContinuation();
+    const push = vi.spyOn(git, "pushBranch");
+    const readPr = vi.spyOn(provider, "readRecordedPullRequest");
+
+    try {
+      readPr.mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: `refs/heads/${remoteBranch}`,
+        isCrossRepository: true,
+      });
+      await expect(promote("pull_request")).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "pr_head_mismatch" },
+      });
+      expect(push).not.toHaveBeenCalled();
+
+      readPr.mockResolvedValueOnce({
+        state: "open",
+        headSha: prior,
+        baseRef: "refs/heads/main",
+        headRef: "refs/heads/feature/wrong",
+        isCrossRepository: false,
+      });
+      await expect(promote("pull_request")).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "pr_head_mismatch" },
+      });
+      expect(push).not.toHaveBeenCalled();
+
+      // Post-push wrong head branch must withhold PR confirmation (pushed_unverified_pr).
+      readPr
+        .mockResolvedValueOnce({
+          state: "open",
+          headSha: prior,
+          baseRef: "refs/heads/main",
+          headRef: `refs/heads/${remoteBranch}`,
+          isCrossRepository: false,
+        })
+        .mockResolvedValueOnce({
+          state: "open",
+          headSha: candidate,
+          baseRef: "refs/heads/main",
+          headRef: "refs/heads/feature/wrong",
+          isCrossRepository: false,
+        });
+      await expect(promote("pull_request")).rejects.toMatchObject({
+        code: "CONFLICT",
+        details: { reason: "pr_verification_unconfirmed" },
+      });
+      expect(await remoteHead(repo.remote, remoteBranch)).toBe(candidate);
+    } finally {
+      readPr.mockRestore();
+      push.mockRestore();
+    }
+  });
+
+  it("refuses openPullRequest on branch-only cross-run continuations", async () => {
+    const { captureBranchContinuationWitness } =
+      await import("@/lib/tasks/launch-continuation");
+    const { openPullRequest } = await import("@/lib/workbench-git/service");
+    const pred = await seeded({ taskTitle: "Branch-only continuation", status: "Review" });
+
+    await commitFile(pred.worktree, "only.txt", "v1", "branch only v1");
+    await publish(pred.runId, { branchName: "feature/branch-only-openpr" });
+    const witness = await captureBranchContinuationWitness(db, {
+      projectId: pred.projectId,
+      predecessorRunId: pred.runId,
+      localBranch: "maister/branch-only-succ",
+      localDetached: false,
+      logicalRunId: "branch-only-succ",
+      targetBranch: "main",
+    });
+    const succRunId = crypto.randomUUID();
+    const succWsId = crypto.randomUUID();
+    const succWt = await addRunWorktree(root, repo.parent, "maister/branch-only-succ");
+
+    await db.insert(runs).values({
+      id: succRunId,
+      projectId: pred.projectId,
+      taskId: pred.taskId,
+      runKind: "agent",
+      flowVersion: "agent",
+      status: "Review",
+      deliveryPolicySnapshot: {
+        strategy: "publish_branch",
+        push: "never",
+        trigger: "manual",
+        targetBranch: "main",
+      },
+    });
+    await db.insert(workspaces).values({
+      id: succWsId,
+      runId: succRunId,
+      projectId: pred.projectId,
+      branch: "maister/branch-only-succ",
+      worktreePath: succWt,
+      parentRepoPath: repo.parent,
+      baseBranch: "main",
+      baseCommit: repo.baseSha,
+      targetBranch: "main",
+      publishedBranch: "feature/branch-only-openpr",
+      publishedRemote: "origin",
+      publishedAt: new Date(),
+      branchDelivery: { target: null, error: null, continuationWitness: witness },
+    });
+
+    await expect(
+      openPullRequest(succRunId, {}, { origin: "http://localhost:3000" }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "existing_branch_strategy_invalid" },
+    });
   });
 });

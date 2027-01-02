@@ -6,12 +6,14 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { createServer, type Server } from "node:http";
 
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   buildCompiledMcp,
   connectCompiledMcp,
 } from "../../test-support/compiled-client";
+import { readyQualification } from "../../test-support/qualification";
 
 import { isToolInToolset, TOOL_SPECS, toolNamesForToolset, toolSpecForToolset } from "@/tools";
 
@@ -108,7 +110,7 @@ describe("MCP stdio wire contract", () => {
   it("CT-EDGE-EXTM-02 freezes legacy and runtime catalogs across registrations", () => {
     const legacy = toolNamesForToolset(undefined);
     expect(toolNamesForToolset("")).toEqual(legacy);
-    expect(legacy).toHaveLength(123);
+    expect(legacy).toHaveLength(124);
     for (const profile of ["personal-assistant", "project-integration"]) {
       expect(toolNamesForToolset(profile)).toContain("task_list");
       expect(isToolInToolset("agent_memory_write", profile)).toBe(false);
@@ -392,6 +394,7 @@ describe("MCP stdio wire contract", () => {
       toolset?: string;
       askHumanOrigin?: string;
       askHumanVersion?: string;
+      nativeAskOwner?: "task";
       installationScopes?: readonly string[];
     }>,
   ): Promise<Client> {
@@ -421,6 +424,11 @@ describe("MCP stdio wire contract", () => {
           ? JSON.parse(Buffer.concat(chunks).toString("utf8"))
           : {},
       });
+      if (req.headers["x-maister-memory-receipt"] === "v1") {
+        res.writeHead(200, { "Content-Type": "application/json", "X-Maister-Memory-Receipt": "proof.signature" });
+        res.end(JSON.stringify({ kind: "note", content: "review deployment" }));
+        return;
+      }
       if(req.url==="/api/agents/pkg%3Aagent/event"&&req.headers["x-maister-trigger-event-id"]==="17"){
         res.writeHead(409).end(JSON.stringify({code:"CONFLICT",outcome:"duplicate",runId:"run-17",payload:"sensitive"}));
         return;
@@ -466,6 +474,28 @@ describe("MCP stdio wire contract", () => {
       if (req.url === "/api/v1/ext/runs/flow/operator-message") {
         res.writeHead(202).end(JSON.stringify({ runId: "flow", outcome: "refused_requires_rework" }));
         return;
+      }
+      if (req.headers.authorization === "Bearer mai_assigned_wire") {
+        if (req.url === "/api/v1/ext/runs/run-assigned/hitl/ask-assigned/respond") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify(r1Answer));
+          return;
+        }
+        if (req.url === "/api/v1/ext/projects/demo/agents/team%3Adev/binding/preview") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ impactDigest: "d".repeat(64), blockers: [], allowed: true }));
+          return;
+        }
+        if (req.url === "/api/v1/ext/projects/demo/agents/team%3Adev/binding" && req.method === "PATCH") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({
+            operationId: "op-agent-1",
+            status: "stored",
+            nativeKind: "agent_binding",
+            nativeId: "link-1",
+          }));
+          return;
+        }
       }
       if (req.headers.authorization === "Bearer mai_r1_wire") {
         const question = {
@@ -738,6 +768,25 @@ describe("MCP stdio wire contract", () => {
         ...toolSpecForToolset(name, undefined),
       })),
     );
+  });
+
+  it.each(["task_launch_options", "task_launch_options_v2"])("preserves the delivery policy in %s", async (name) => {
+    const deliveryPolicy = {
+      strategy: "pull_request",
+      push: "never",
+      trigger: "manual",
+      targetBranch: "release/v2",
+    };
+    const preview = await client.callTool({
+      name,
+      arguments: { taskId: "task-1", deliveryPolicy },
+    });
+
+    expect(preview.isError).not.toBe(true);
+    const requestUrl = requests.at(-1)?.url;
+    if (!requestUrl) throw new Error("Missing launch options request");
+    const url = new URL(requestUrl, "http://local");
+    expect(url.searchParams.get("deliveryPolicy")).toBe(JSON.stringify(deliveryPolicy));
   });
 
   it("routes automatic launch, status, replacement and cancellation with complete frozen settings", async () => {
@@ -1377,42 +1426,11 @@ describe("MCP stdio wire contract", () => {
   it("publishes and forwards a complete qualification without dropping a null revision", async () => {
     const { tools } = await client.listTools();
     const triage = tools.find((tool) => tool.name === "triage_set");
-    const qualification = {
-      schemaVersion: 1,
-      requestType: "feature",
-      decision: "ready",
-      checks: [
-        "goal_scope",
-        "acceptance",
-        "consistency",
-        "constraints_dependencies",
-        "duplicates",
-        "relevance",
-        "bug_evidence",
-      ].map((dimension) => ({
-        dimension,
-        state: dimension === "bug_evidence" ? "not_applicable" : "pass",
-        rationale:
-          dimension === "bug_evidence"
-            ? "This feature request does not report a bug."
-            : "The request is supported by the current repository assessment.",
-        evidenceIds: dimension === "bug_evidence" ? [] : ["repository-1"],
-      })),
-      reasonCodes: [],
-      nextActions: [],
-      evidenceRefs: [
-        {
-          id: "repository-1",
-          kind: "repository",
-          reference: "src/feature.ts@0123456789abcdef",
-        },
-      ],
-    };
     const verdict = {
       requestKey: "b486bbac-b29a-4e1d-a384-a07a4202ad48",
       expectedInputRevision: 3,
       expectedQualificationRevision: null,
-      qualification,
+      qualification: readyQualification,
       flowId: "aif-dev",
       runnerId: "claude-code",
       baseBranch: "main",
@@ -1449,6 +1467,261 @@ describe("MCP stdio wire contract", () => {
       url: "/api/v1/ext/projects/wire-project/tasks/task-1/triage",
       authorization: "Bearer mai_wire_test",
       body: verdict,
+    });
+  });
+
+  const statement = {
+    context: "Review", goal: "Record documents", acceptance: ["Documents received"],
+    constraints: [], outOfScope: [], links: [], openQuestions: [],
+  };
+
+  it.each(["personal-assistant", "project-integration"])("validates %s task writes against the compiled catalog before HTTP dispatch", async (toolset) => {
+    const peer = await connectClient({ token: "owner", toolset });
+    try {
+      const { tools } = await peer.listTools();
+      const validator = new AjvJsonSchemaValidator();
+      const validateInput = (name: string) => {
+        const tool = tools.find((entry) => entry.name === name);
+
+        if (!tool) throw new Error(`${name} is missing from the compiled catalog`);
+        return validator.getValidator(tool.inputSchema);
+      };
+      const task = { slug: "demo", title: "Task", prompt: "Implement" };
+      const executionTarget = { kind: "agent", attachmentId: "f85ec952-b854-470d-9152-36a043a74251" };
+      const before = requests.length;
+
+      for (const name of ["task_create", "task_creation_preview"]) {
+        const validate = validateInput(name);
+        const missingPrompt = { slug: task.slug, title: task.title, statement };
+        expect(validate({ ...task, flowId: "core:dev" }).valid).toBe(true);
+        expect(validate({ ...task, executionTarget }).valid).toBe(true);
+        expect(validate({ ...task, flowId: "core:dev", executionTarget }).valid).toBe(false);
+        expect(validate(missingPrompt).valid).toBe(false);
+        expect((await peer.callTool({ name, arguments: missingPrompt })).isError).toBe(true);
+      }
+      const validateUpdate = validateInput("task_update");
+      const guarded = { slug: "demo", taskId: "task", expectedTargetRevision: 0 };
+      expect(validateUpdate(guarded).valid).toBe(false);
+      expect(validateUpdate({ ...guarded, title: "Edited" }).valid).toBe(true);
+      expect(validateUpdate({ ...guarded, executionTarget }).valid).toBe(true);
+      const clear = { ...guarded, title: "Edited", executionTarget: { kind: "unassigned" } };
+      const mixed = { ...clear, flowId: "core:dev" };
+      expect(validateUpdate(mixed).valid).toBe(false);
+      expect((await peer.callTool({ name: "task_update", arguments: mixed })).isError).toBe(true);
+      const conflicting = { slug: task.slug, taskId: "task", flowId: "core:dev", executionTarget: clear.executionTarget };
+      expect(validateInput("triage_set")(conflicting).valid).toBe(false);
+      expect((await peer.callTool({ name: "triage_set", arguments: conflicting })).isError).toBe(true);
+      for (const [name, fields] of [["task_create", task], ["task_update", clear]] as const) {
+        const validate = validateInput(name);
+        for (const operationKey of ["short", "invalid key", "x".repeat(129)]) {
+          const args = { ...fields, operationKey };
+
+          expect(validate(args).valid).toBe(false);
+          expect((await peer.callTool({ name, arguments: args })).isError).toBe(true);
+        }
+        expect(validate({ ...fields, operationKey: "stable:1" }).valid).toBe(true);
+      }
+      const attach = {
+        slug: task.slug, agentId: "team:dev", installRevision: "install", enabled: true,
+        impactDigest: "a".repeat(64), expectedAbsent: true, operationKey: "attach:1",
+      };
+      const validateAttach = validateInput("agent_attach");
+      for (const toolAuthorityOverride of [
+        { allowedTools: [] }, { allowedTools: ["Read"], strictEnforcement: false },
+        { allowedMcpServers: [], strictEnforcement: false }, { strictEnforcement: true },
+      ]) {
+        const args = { ...attach, toolAuthorityOverride };
+
+        expect(validateAttach(args).valid).toBe(false);
+        expect((await peer.callTool({ name: "agent_attach", arguments: args })).isError).toBe(true);
+      }
+      expect(requests).toHaveLength(before);
+      await peer.callTool({ name: "task_update", arguments: clear });
+      expect(requests).toHaveLength(before + 1);
+      expect(requests.at(-1)).toMatchObject({
+        method: "PATCH", url: "/api/v1/ext/projects/demo/tasks/task",
+        body: { title: clear.title, expectedTargetRevision: 0, executionTarget: clear.executionTarget },
+      });
+      const toolAuthorityOverride = { allowedMcpServers: [], strictEnforcement: true };
+      const args = { ...attach, toolAuthorityOverride };
+
+      expect(validateAttach(args).valid).toBe(true);
+      await peer.callTool({ name: "agent_attach", arguments: args });
+      expect(requests.at(-1)).toMatchObject({ method: "POST", body: { toolAuthorityOverride } });
+    } finally {
+      await closeClient(peer);
+    }
+  });
+
+  it.each(["personal-assistant", "project-integration"])("enforces binding actions in compiled %s discovery and calls", async (toolset) => {
+    const peer = await connectClient({ token: "owner", toolset });
+
+    try {
+      const { tools } = await peer.listTools();
+      const validator = new AjvJsonSchemaValidator();
+      const name = "agent_binding_preview";
+      const preview = tools.find((tool) => tool.name === name);
+      const update = tools.find((tool) => tool.name === "agent_update");
+
+      if (!preview || !update) throw new Error("Missing agent binding tools");
+      const validate = validator.getValidator(preview.inputSchema);
+      const validateUpdate = validator.getValidator(update.inputSchema);
+      const target = { slug: "demo", agentId: "team:dev" };
+      const installRevision = "install";
+      const pinned = { installRevision, linkId: "link", expectedRevision: 1, schedulesRevision: 0 };
+      const attach = { installRevision, action: "attach", enabled: false };
+      const change = { ...pinned, action: "update", runnerOverrideId: null };
+      const detach = { ...pinned, action: "detach", clearAssignedTasks: true };
+      const command = { ...target, ...pinned, operationKey: "update:1", impactDigest: "a".repeat(64) };
+      const before = requests.length;
+
+      for (const body of [
+        { installRevision, action: "attach" },
+        { ...attach, runnerOverrideId: null },
+        { ...attach, linkId: "link" },
+        { ...attach, clearAssignedTasks: false },
+        { ...pinned, action: "update" },
+        { ...change, clearAssignedTasks: true },
+        { ...detach, enabled: false },
+        { ...detach, configuration: [] },
+        { ...detach, toolAuthorityOverride: null },
+        ...["linkId", "expectedRevision", "schedulesRevision"].flatMap((field) =>
+          [change, detach].map((input) => Object.fromEntries(Object.entries(input).filter(([key]) => key !== field))),
+        ),
+      ]) {
+        const args = { ...target, ...body };
+
+        expect.soft(validate(args).valid, JSON.stringify(body)).toBe(false);
+        expect.soft((await peer.callTool({ name, arguments: args })).isError, JSON.stringify(body)).toBe(true);
+      }
+      expect.soft(validateUpdate(command).valid).toBe(false);
+      expect.soft((await peer.callTool({ name: "agent_update", arguments: command })).isError).toBe(true);
+      expect(requests).toHaveLength(before);
+      expect(validateUpdate({ ...command, runnerOverrideId: null }).valid).toBe(true);
+      for (const body of [attach, change, detach]) {
+        const args = { ...target, ...body };
+
+        expect(validate(args).valid, JSON.stringify(body)).toBe(true);
+        expect((await peer.callTool({ name, arguments: args })).isError).not.toBe(true);
+        expect(requests.at(-1)).toMatchObject({
+          method: "POST", url: "/api/v1/ext/projects/demo/agents/team%3Adev/binding/preview", profile: toolset,
+        });
+        expect(requests.at(-1)?.body).toEqual(body);
+      }
+    } finally {
+      await closeClient(peer);
+    }
+  });
+
+  it("keeps statement-only creation and attach-only edits restricted to the native Librarian", async () => {
+    const native = await connectClient({ token: "native", toolset: "librarian" });
+    try {
+      const { tools } = await native.listTools();
+      const create = tools.find((tool) => tool.name === "task_create");
+      const update = tools.find((tool) => tool.name === "task_update");
+
+      if (!create) throw new Error("Native task_create is missing from the compiled catalog");
+      if (!update) throw new Error("Native task_update is missing from the compiled catalog");
+      const validator = new AjvJsonSchemaValidator();
+      const creation = { slug: "demo", title: "Task", statement, operationKey: "create" };
+      expect(validator.getValidator(create.inputSchema)(creation).valid).toBe(true);
+      await native.callTool({ name: "task_create", arguments: creation });
+      expect(requests.at(-1)).toMatchObject({ operationKey: "create", body: { statement, title: "Task" } });
+      const validate = validator.getValidator(update.inputSchema);
+      const task = { slug: "demo", taskId: "task", operationKey: "attach" };
+      const selection = {
+        turnId: "turn", selectionId: "selection", expectedRevision: 0,
+        expectedStatementRevision: null, expectedManifestDigest: "a".repeat(64),
+      };
+
+      expect(validate({ ...task, selection }).valid).toBe(true);
+      const invalid = { ...task, selection, executionTarget: { kind: "unassigned" } };
+      expect(validate(invalid).valid).toBe(false);
+      const before = requests.length;
+      expect((await native.callTool({ name: "task_update", arguments: invalid })).isError).toBe(true);
+      expect(requests).toHaveLength(before);
+    } finally {
+      await closeClient(native);
+    }
+  });
+
+  it("advertises task_target_list and forwards structured agent routing and expectedTargetRevision over stdio", async () => {
+    const { tools } = await client.listTools();
+    const targetList = tools.find((tool) => tool.name === "task_target_list");
+    const triage = tools.find((tool) => tool.name === "triage_set");
+
+    expect(targetList?.inputSchema).toMatchObject({
+      type: "object",
+      required: ["slug"],
+      properties: { slug: { type: "string", minLength: 1 } },
+    });
+    expect(triage?.inputSchema).toMatchObject({
+      properties: {
+        expectedTargetRevision: { type: "integer", minimum: 0 },
+        routing: {
+          oneOf: expect.arrayContaining([
+            expect.objectContaining({
+              required: ["targetKind", "attachmentId", "expectedLinkRevision"],
+            }),
+          ]),
+        },
+      },
+    });
+
+    const listRes = await client.callTool({
+      name: "task_target_list",
+      arguments: { slug: "wire-project" },
+    });
+    expect(listRes.isError).not.toBe(true);
+    expect(requests.at(-1)).toEqual({
+      method: "GET",
+      url: "/api/v1/ext/projects/wire-project/task-targets",
+      authorization: "Bearer mai_wire_test",
+      body: {},
+    });
+
+    const structuredBody = {
+      qualification: readyQualification,
+      requestKey: "b486bbac-b29a-4e1d-a384-a07a4202ad49",
+      expectedInputRevision: 2,
+      expectedQualificationRevision: null,
+      expectedTargetRevision: 0,
+      routing: {
+        targetKind: "agent",
+        attachmentId: "11111111-1111-4111-8111-111111111111",
+        expectedLinkRevision: 1,
+        enqueue: false,
+      },
+    };
+    if (!triage) throw new Error("triage_set is missing from the compiled catalog");
+    const validate = new AjvJsonSchemaValidator().getValidator(triage.inputSchema);
+    const target = { slug: "wire-project", taskId: "task-1" };
+
+    for (const body of [structuredBody, { priority: null }, { flag: true }, { flowId: "bugfix", enqueue: true }]) {
+      const validation = validate({ ...target, ...body });
+
+      expect(validation.valid, validation.errorMessage).toBe(true);
+    }
+    for (const body of [
+      { routing: structuredBody.routing },
+      { expectedTargetRevision: 0, confidence: 0.2 },
+      { ...structuredBody, flowId: "bugfix" },
+      { ...structuredBody, flag: true },
+      { ...structuredBody, qualification: { ...readyQualification, decision: "needs_review" } },
+      { flag: true, enqueue: true },
+    ]) {
+      expect(validate({ ...target, ...body }).valid).toBe(false);
+    }
+    const triageRes = await client.callTool({
+      name: "triage_set",
+      arguments: { ...target, ...structuredBody },
+    });
+    expect(triageRes.isError).not.toBe(true);
+    expect(requests.at(-1)).toEqual({
+      method: "POST",
+      url: "/api/v1/ext/projects/wire-project/tasks/task-1/triage",
+      authorization: "Bearer mai_wire_test",
+      body: structuredBody,
     });
   });
 
@@ -1490,6 +1763,36 @@ describe("MCP stdio wire contract", () => {
         }),
       },
     ]);
+  });
+
+  it.each([undefined, "task"] as const)("publishes assigned continuation constraints for task asks with media owner %s", async (nativeAskOwner) => {
+    const peer = await connectClient({ token: "mai_wire_test", nativeAskOwner });
+
+    try {
+      const { tools } = await peer.listTools();
+      const ask = tools.find((tool) => tool.name === "ask_human");
+
+      if (!ask) throw new Error("Missing task ask_human tool");
+      const validate = new AjvJsonSchemaValidator().getValidator(ask.inputSchema);
+      const base = {
+        slug: "demo", taskId: "task-1", question: "Which target?",
+        schema: { schemaVersion: 1, fields: [{ name: "target", type: "string", required: true }] },
+      };
+      const assigned = { ...base, continuationVersion: 1, requestKey: "turn-1" };
+
+      expect(validate({ ...base, reTriggerMode: "triage" }).valid).toBe(true);
+      expect(validate({ ...assigned, continuationDisposition: "record_only" }).valid).toBe(true);
+      for (const invalid of [
+        { ...base, continuationVersion: 1 }, { ...assigned, requestKey: "  " },
+        { ...base, continuationDisposition: "resume" },
+        { ...assigned, reTriggerMode: "triage" },
+        { ...base, requestKey: "turn", reTriggerMode: "triage", continuationDisposition: "resume" },
+        { ...base, requestKey: "turn", reTriggerMode: "triage", continuationInstruction: "Continue" },
+        { ...assigned, continuationInstruction: " \t " },
+      ]) expect(validate(invalid).valid).toBe(false);
+    } finally {
+      await closeClient(peer);
+    }
   });
 
   it("routes Scratch questions exclusively through the scoped endpoint", async () => {
@@ -1903,7 +2206,9 @@ describe("MCP stdio wire contract", () => {
     expect(vault?.inputSchema.oneOf).toHaveLength(8);
     const wanted = { command: "view", path: "/memories/index.md" };
 
-    await client.callTool({ name: "memory", arguments: wanted });
+    const reply = await client.callTool({ name: "memory", arguments: wanted });
+    expect(reply._meta).toMatchObject({ httpStatus: 200, maisterMemoryReceipt: "proof.signature" });
+    expect(reply.content).toEqual([{ type: "text", text: JSON.stringify({ kind: "note", content: "review deployment" }) }]);
     expect(requests.at(-1)).toMatchObject({
       method: "POST",
       url: "/api/v1/ext/agent/memory/commands",
@@ -1917,5 +2222,153 @@ describe("MCP stdio wire contract", () => {
 
     expect(refused.isError).toBe(true);
     expect(requests).toHaveLength(count);
+  });
+
+  it("forwards hitl_respond chosenDisposition and P6/P7 agent binding fields over compiled stdio while rejecting new_attempt locally", async () => {
+    const peer = await connectClient({
+      token: "mai_assigned_wire",
+      toolset: "personal-assistant",
+    });
+
+    try {
+      const listed = await peer.listTools();
+      const hitlRespondTool = listed.tools.find(
+        (tool) => tool.name === "hitl_respond",
+      );
+      const validateHitlRespond = new AjvJsonSchemaValidator().getValidator(
+        hitlRespondTool!.inputSchema,
+      );
+
+      expect(
+        validateHitlRespond({
+          runId: "run-assigned",
+          hitlRequestId: "ask-assigned",
+          chosenDisposition: "resume",
+        }).valid,
+      ).toBe(true);
+      expect(
+        validateHitlRespond({
+          runId: "run-assigned",
+          hitlRequestId: "ask-assigned",
+          chosenDisposition: "record_only",
+        }).valid,
+      ).toBe(true);
+      expect(
+        validateHitlRespond({
+          runId: "run-assigned",
+          hitlRequestId: "ask-assigned",
+          chosenDisposition: "new_attempt",
+        }).valid,
+      ).toBe(false);
+
+      for (const chosenDisposition of ["resume", "record_only"] as const) {
+        const reply = await peer.callTool({
+          name: "hitl_respond",
+          arguments: {
+            runId: "run-assigned",
+            hitlRequestId: "ask-assigned",
+            response: { answers: { next: chosenDisposition } },
+            chosenDisposition,
+          },
+        });
+
+        expect(reply.isError).not.toBe(true);
+        expect(requests.at(-1)).toMatchObject({
+          method: "POST",
+          url: "/api/v1/ext/runs/run-assigned/hitl/ask-assigned/respond",
+          authorization: "Bearer mai_assigned_wire",
+          body: {
+            response: { answers: { next: chosenDisposition } },
+            chosenDisposition,
+          },
+        });
+      }
+
+      const beforeInvalid = requests.length;
+      const rejected = await peer.callTool({
+        name: "hitl_respond",
+        arguments: {
+          runId: "run-assigned",
+          hitlRequestId: "ask-assigned",
+          response: { answers: { next: "restart" } },
+          chosenDisposition: "new_attempt",
+        },
+      });
+
+      expect(rejected.isError).toBe(true);
+      expect(requests).toHaveLength(beforeInvalid);
+
+      const p6p7Fields = {
+        selectedSkillPins: [
+          {
+            packageName: "team",
+            attachmentId: "att-1",
+            packageInstallId: "inst-1",
+            resolvedRevision: "rev-1",
+            bundleId: "bundle-1",
+            slug: "review-code",
+            treeDigest: "a".repeat(64),
+          },
+        ],
+        toolAuthorityOverride: {
+          allowedTools: ["Read", "Grep"],
+          strictEnforcement: true,
+        },
+        nativeSubagentPolicy: "forbidden",
+        deliveryPolicyOverride: {
+          strategy: "pull_request",
+          trigger: "manual",
+          targetBranch: "main",
+        },
+      };
+
+      const preview = await peer.callTool({
+        name: "agent_binding_preview",
+        arguments: {
+          slug: "demo",
+          agentId: "team:dev",
+          action: "update",
+          installRevision: "inst-1",
+          linkId: "link-1",
+          expectedRevision: 2,
+          schedulesRevision: 1,
+          ...p6p7Fields,
+        },
+      });
+
+      expect(preview.isError).not.toBe(true);
+      expect(requests.at(-1)).toMatchObject({
+        method: "POST",
+        url: "/api/v1/ext/projects/demo/agents/team%3Adev/binding/preview",
+        authorization: "Bearer mai_assigned_wire",
+        body: expect.objectContaining(p6p7Fields),
+      });
+
+      const updated = await peer.callTool({
+        name: "agent_update",
+        arguments: {
+          slug: "demo",
+          agentId: "team:dev",
+          installRevision: "inst-1",
+          impactDigest: "d".repeat(64),
+          operationKey: "agent-update-p6-p7-01",
+          linkId: "link-1",
+          expectedRevision: 2,
+          schedulesRevision: 1,
+          ...p6p7Fields,
+        },
+      });
+
+      expect(updated.isError).not.toBe(true);
+      expect(requests.at(-1)).toMatchObject({
+        method: "PATCH",
+        url: "/api/v1/ext/projects/demo/agents/team%3Adev/binding",
+        authorization: "Bearer mai_assigned_wire",
+        operationKey: "agent-update-p6-p7-01",
+        body: expect.objectContaining(p6p7Fields),
+      });
+    } finally {
+      await closeClient(peer);
+    }
   });
 });

@@ -142,7 +142,12 @@ erDiagram
         integer number "ADR-078 Implemented: per-project, UNIQUE (project_id, number)"
         text title
         text prompt
-        text flow_id FK "ADR-089: NULLABLE — unconfigured until triaged"
+        text flow_id FK "Mutually exclusive with assigned_agent_link_id"
+        text assigned_agent_link_id FK "Deferred same-project attachment"
+        integer target_revision "Execution target CAS"
+        text target_source
+        jsonb reassignment_consent
+        integer queue_claim_generation
         text status "Backlog|InFlight|Done|Abandoned"
         integer attempt_number "starts at 1"
         text triage_status "ADR-089: 'triaged' | NULL; += 'flagged' = held/needs-review (Implemented ADR-112; app-level text-enum widening, no DB CHECK / no migration)"
@@ -163,6 +168,10 @@ erDiagram
 
     RUNS {
         text id PK
+        text agent_link_id "Immutable capacity attribution"
+        text execution_role "primary or auxiliary"
+        integer primary_attempt_number
+        jsonb execution_witness
         text run_kind "flow|scratch|agent (DEFAULT flow; agent — ADR-089)"
         text agent_id FK "ADR-089: agents(id) SET NULL — kind=agent only"
         text trigger_source "ADR-089/ADR-139: manual|cron|domain_event|webhook|flow|scheduled"
@@ -174,7 +183,7 @@ erDiagram
         text task_id FK "nullable for scratch"
         text project_id FK "NULLABLE (0059): NULL for the project-less local-package assistant run"
         text local_package_id FK "0059: local_packages SET via CASCADE; set iff project-less (launch snapshot)"
-        text flow_id FK "nullable for scratch"
+        text flow_id FK "nullable for scratch or detached package history"
         text runner_id FK "Implemented ADR-114 (0082): moved to run_sessions.runner_id (FK+index relocated)"
         text runner_resolution_tier "Implemented ADR-114 (0082): moved to run_sessions"
         text capability_agent "Implemented ADR-114 (0082): moved to run_sessions"
@@ -1210,3 +1219,35 @@ Memory-capable Runs store the guide revision ID, the accepted prompt command ID 
 `maister_capture_scratch_message_audience` and `maister_capture_scratch_result_audience` record evidence provenance. `maister_retain_private_scratch_lesson_generation` snapshots the private lesson opt-in generation on eligible Scratch completion. The existing `project_tokens_run_origin_guard` validates the new Scratch credential origins against their bound Run and owner. A private projectless Studio Scratch has a personal-read-only origin, checked against its current assignment and accepted turn.
 
 [Workspace contract](../system-analytics/shared-knowledge-workspace.md).
+
+## Direct task assignment primary ownership (Implemented — ADR-255, migration `0553`)
+
+Main migration `0553_direct_task_assignment_ownership` adds mutually exclusive project-scoped task target columns (`tasks.assigned_agent_link_id`, `tasks.target_revision`, `tasks.target_source`) backed by `tasks_project_flow_fk` (`flows(project_id, id)`) and SQL-authored `DEFERRABLE INITIALLY DEFERRED` `tasks_project_assigned_agent_link_fk` (`agent_project_links(project_id, id)`, `NO ACTION` so direct link/agent deletion fails while project cascade succeeds; omitted from Drizzle `schema/runs-core.ts` per the migration `0344` convention). `runs` gains immutable `execution_role` (`primary | auxiliary`), `primary_attempt_number` with partial unique `runs_task_primary_attempt_uq` and latest-primary index `runs_task_primary_latest_idx`, `execution_witness`, and bidirectional `runs_agent_task_contract_check`. `task_activity_event_kind_check` adds `execution_target_changed`. See [Direct task assignment](../system-analytics/direct-task-assignment.md).
+
+Migration `0570_retain_primary_flow_history` permits a package detach or upgrade
+to clear `runs.flow_id` on a terminal primary Flow Run with a retained
+`flow_revision_id`. Both paths first lock the affected Runs and refuse live
+execution or incomplete crash archival. The Run keeps its original revision,
+attempt and `execution_witness.flowId`. Historical manifest reads use that
+identity and revision after the project enablement is removed. Migration
+`0571_recover_retained_primary_flow` checks terminal status at unlink time.
+Recovery can then resume the same pinned Run after workbench reattachment.
+New primary Flows must bind the matching launch intent and live Flow, and an
+active Run cannot lose its Flow reference.
+
+Version 2 `pending_source` reservations written before `0553` retain a null
+`execution_witness` across the request, intent and Run. The original explicit
+agent selection or agent trigger identifies an auxiliary helper. Its attachment
+digest is valid only while all previously unrecorded grants and policies keep
+their inherited defaults. The resolver checks this at preview, promotion and
+dispatch. Current witnessed reservations must match the recomputed witness.
+
+Migration `0555` stores `agent_link_id` on Runs and launch intents. Migration
+`0566` requires new witnessed assignments to match their project attachment.
+Historical null links use the [legacy capacity indexes](../database-schema.md).
+A reopened primary on the ordinary lane retains the reservation. Auxiliary
+helpers and concurrent-lane attempts cannot acquire it by reopening.
+Migration `0580_guard_hardening_and_partial_indexes` adds partial index
+`runs_project_pending_idx` on `(run_kind, project_id, launched_at, id) WHERE status = 'Pending' AND project_id IS NOT NULL`
+and enforces non-decreasing `tasks.target_revision` (`tasks_target_revision_monotonic`)
+on updates in `task_qualification_input_guard()`.

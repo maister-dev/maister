@@ -20,6 +20,10 @@ vi.mock("@/lib/authz", () => ({
   requireProjectAction: vi.fn(async () => projectAccess),
 }));
 
+vi.mock("@/lib/queries/project", () => ({
+  getProjectBySlug: vi.fn(async () => ({ id: "project-1" })),
+}));
+
 vi.mock("@/lib/social/task-lookup", () => ({
   resolveProjectTaskByNumber: vi.fn(async () => ({
     project: { id: "project-1" },
@@ -36,7 +40,7 @@ async function invokePatch(body: unknown): Promise<Response> {
   const req = new NextRequest(
     new Request("http://localhost/api/projects/demo/tasks/1", {
       method: "PATCH",
-      headers: { "content-type": "application/json" },
+      headers: { origin: "http://localhost", "content-type": "application/json" },
       body: JSON.stringify(body),
     }),
   );
@@ -51,7 +55,7 @@ async function invokePut(body: unknown): Promise<Response> {
   const req = new NextRequest(
     new Request("http://localhost/api/projects/demo/tasks/1", {
       method: "PUT",
-      headers: { "content-type": "application/json" },
+      headers: { origin: "http://localhost", "content-type": "application/json" },
       body: JSON.stringify(body),
     }),
   );
@@ -82,15 +86,42 @@ beforeEach(() => {
 describe("PATCH /api/projects/[slug]/tasks/[number]", () => {
   it("checks project authorization before body validation", async () => {
     vi.mocked(requireProjectAction).mockRejectedValueOnce(
-      new MaisterError("UNAUTHORIZED", "project access denied"),
+      new MaisterError("UNAUTHORIZED", "project access denied for project-1", { details: { projectId: "project-1" } }),
     );
 
     const res = await invokePatch("not-an-object");
 
     expect(res.status).toBe(403);
-    expect((await res.json()).code).toBe("UNAUTHORIZED");
-    expect(resolveProjectTaskByNumber).toHaveBeenCalledWith("demo", 1);
+    expect(await res.json()).toEqual({ code: "UNAUTHORIZED", message: "Project access denied" });
+    expect(resolveProjectTaskByNumber).not.toHaveBeenCalled();
     expect(requireProjectAction).toHaveBeenCalledWith("project-1", "editTask");
+    expect(updateTask).not.toHaveBeenCalled();
+  });
+
+  it("preserves launch_interactive_origin_required details for cross-origin PATCH requests", async () => {
+    const { PATCH } = await import("../route");
+    const req = new NextRequest(
+      new Request("http://localhost/api/projects/demo/tasks/1", {
+        method: "PATCH",
+        headers: {
+          origin: "https://other.example",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ title: "Updated" }),
+      }),
+    );
+
+    const res = await PATCH(req, {
+      params: Promise.resolve({ slug: "demo", number: "1" }),
+    });
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({
+      code: "UNAUTHORIZED",
+      message: "An interactive launch must use the same origin",
+      details: { reason: "launch_interactive_origin_required" },
+    });
+    expect(requireProjectAction).not.toHaveBeenCalled();
     expect(updateTask).not.toHaveBeenCalled();
   });
 
@@ -105,6 +136,7 @@ describe("PATCH /api/projects/[slug]/tasks/[number]", () => {
     expect(updateTask).toHaveBeenCalledWith("task-1", "project-1", {
       title: "Updated title",
       prompt: "Updated prompt",
+      sessionUserId: "user-1",
     });
   });
 });
@@ -129,6 +161,10 @@ describe("PUT /api/projects/[slug]/tasks/[number]", () => {
 
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ ok: true, revision: 1 });
-    expect(updateTask).toHaveBeenCalledWith("task-1", "project-1", body);
+    expect(updateTask).toHaveBeenCalledWith("task-1", "project-1", {
+      ...body,
+      sessionUserId: "user-1",
+      legacyPutPreserveAgent: true,
+    });
   });
 });

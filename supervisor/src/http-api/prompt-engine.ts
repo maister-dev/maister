@@ -16,6 +16,7 @@ import type { WorkspaceFileRoots } from "../workspace-file-root";
 import type { HttpApiContext } from "./context";
 import type { ParsedCommand } from "./types";
 
+import { conversationSafeLogFields } from "../private-log-fields";
 import { dirname } from "node:path";
 
 import { sendPromptOnConnection, steerOnConnection } from "../acp-client";
@@ -99,7 +100,7 @@ async function preparePromptContentBlocks(
 
   if (uriViolation) {
     ctx.logger.warn(
-      { sessionId: input.sessionId, status: 409 },
+      conversationSafeLogFields(entry.record.purpose, { sessionId: input.sessionId, status: 409 }),
       `${input.route} route: content-block URI confinement violation`,
     );
     throw new SupervisorError(
@@ -181,11 +182,11 @@ async function preparePromptContentBlocks(
             );
 
       ctx.logger.warn(
-        {
+        conversationSafeLogFields(entry.record.purpose, {
           sessionId: input.sessionId,
           commandId: input.commandId,
           reason: mapped.details?.reason ?? "runtime_storage_unavailable",
-        },
+        }),
         "failed to prepare turn resources",
       );
       throw mapped;
@@ -223,6 +224,7 @@ async function awaitSteerBarrier(
 function steerRefusal(
   ctx: HttpApiContext,
   args: {
+    purpose: RegistryEntry["record"]["purpose"];
     sessionId: string;
     commandId: string;
     parentCommandId: string;
@@ -233,13 +235,13 @@ function steerRefusal(
   },
 ): SupervisorError {
   ctx.logger.warn(
-    {
+    conversationSafeLogFields(args.purpose, {
       sessionId: args.sessionId,
       commandId: args.commandId,
       parentCommandId: args.parentCommandId,
       reason: args.reason,
       adapterOutcome: args.adapterOutcome ?? null,
-    },
+    }),
     "steer-refused",
   );
 
@@ -282,6 +284,7 @@ function assertSteerable(
   }
   if (!sessionSteeringSupported(entry.record)) {
     throw steerRefusal(ctx, {
+      purpose: entry.record.purpose,
       sessionId,
       commandId,
       parentCommandId,
@@ -291,6 +294,7 @@ function assertSteerable(
   }
   if (entry.record.cancelRequested || !isPromptActive(entry, parentCommandId)) {
     throw steerRefusal(ctx, {
+      purpose: entry.record.purpose,
       sessionId,
       commandId,
       parentCommandId,
@@ -316,22 +320,22 @@ async function cancelUnownedTurn(
   },
 ): Promise<void> {
   ctx.logger.warn(
-    {
+    conversationSafeLogFields(args.entry.record.purpose, {
       sessionId: args.sessionId,
       commandId: args.commandId,
       parentCommandId: args.parentCommandId,
-    },
+    }),
     "steer-started-unowned-turn",
   );
   try {
     await args.entry.connection?.cancel({ sessionId: args.acpSessionId });
   } catch (err) {
     ctx.logger.error(
-      {
+      conversationSafeLogFields(args.entry.record.purpose, {
         sessionId: args.sessionId,
         commandId: args.commandId,
         err: err instanceof Error ? err.message : String(err),
-      },
+      }),
       "steer-unowned-turn-cancel-failed",
     );
   }
@@ -428,7 +432,7 @@ export async function executeSteer(
       const latencyMs = Date.now() - startedAt;
 
       ctx.logger.info(
-        {
+        conversationSafeLogFields(entry.record.purpose, {
           sessionId,
           commandId,
           parentCommandId,
@@ -436,7 +440,7 @@ export async function executeSteer(
             JSON.stringify(parsed.payload.contentBlocks),
           ),
           latencyMs,
-        },
+        }),
         "steer-injected",
       );
 
@@ -447,10 +451,11 @@ export async function executeSteer(
     }
     if (attempt.kind === "timeout") {
       ctx.logger.warn(
-        { sessionId, commandId, parentCommandId },
+        conversationSafeLogFields(entry.record.purpose, { sessionId, commandId, parentCommandId }),
         "steer-timeout",
       );
       throw steerRefusal(ctx, {
+        purpose: entry.record.purpose,
         sessionId,
         commandId,
         parentCommandId,
@@ -468,6 +473,7 @@ export async function executeSteer(
       });
     }
     throw steerRefusal(ctx, {
+      purpose: entry.record.purpose,
       sessionId,
       commandId,
       parentCommandId,
@@ -616,11 +622,11 @@ async function settleInterruptedPromptTurn(
     throwIfFenced(entry, envelope);
     throwIfProducerOutputFailed(entry, error);
     ctx.logger.info(
-      {
+      conversationSafeLogFields(entry.record.purpose, {
         sessionId,
         commandId: envelope.command.id,
         ...error.details,
-      },
+      }),
       "prompt interrupted by intentional checkpoint",
     );
     throw error;
@@ -655,11 +661,11 @@ async function settleInterruptedPromptTurn(
       );
     }
     ctx.logger.warn(
-      {
+      conversationSafeLogFields(entry.record.purpose, {
         sessionId,
         commandId: envelope.command.id,
         terminalStatus: entry.record.status,
-      },
+      }),
       "closed-acp-prompt-terminal-settled",
     );
   }
@@ -757,7 +763,10 @@ async function reapSessionOnEndTurnIfRequested(
   entry: RegistryEntry,
   stopReason: string,
 ): Promise<void> {
-  if (!entry.record.reapOnEndTurn || stopReason !== "end_turn") return;
+  const isConversation = entry.record.purpose === "project_agent_conversation";
+
+  if (!entry.record.reapOnEndTurn || (!isConversation && stopReason !== "end_turn"))
+    return;
   entry.intentionalShutdown = true;
   const refusal = requestOwnedSessionTermination(entry, "SIGTERM", ctx.logger);
 
@@ -782,6 +791,7 @@ export async function executePromptTurn(
 ): Promise<CommandOutcome> {
   const { entry, sessionId, parsed } = input;
   const body = parsed.payload;
+  const isConversation = entry.record.purpose === "project_agent_conversation";
 
   if (
     entry.record.status !== "live" ||
@@ -792,6 +802,33 @@ export async function executePromptTurn(
   }
   if (!entry.connection || !entry.acpSessionId) {
     throw new SupervisorError("PRECONDITION", "session has no ACP connection");
+  }
+  if (isConversation) {
+    if (
+      entry.record.conversationPromptCommandId !== undefined &&
+      entry.record.conversationPromptCommandId !== parsed.envelope.command.id
+    ) {
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Conversation sessions accept only one prompt turn",
+        { details: { reason: "invalid_request" } },
+      );
+    }
+    if (body.contentBlocks && body.contentBlocks.length > 0) {
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Conversation prompts accept text only",
+        { details: { reason: "invalid_request" } },
+      );
+    }
+    if (body.readOnlyTurn === true) {
+      throw new SupervisorError(
+        "PRECONDITION",
+        "Conversation sessions do not support readOnlyTurn",
+        { details: { reason: "invalid_request" } },
+      );
+    }
+    entry.record.conversationPromptCommandId = parsed.envelope.command.id;
   }
   const contentBlocks = await preparePromptContentBlocks(ctx, {
     entry,
@@ -821,10 +858,10 @@ export async function executePromptTurn(
 
   if (mountPreamble) {
     ctx.logger.info(
-      {
+      conversationSafeLogFields(entry.record.purpose, {
         sessionId,
         mounts: entry.record.contextMounts?.map((mount) => mount.slug),
-      },
+      }),
       "context-mount preamble prepended",
     );
   }
@@ -853,6 +890,7 @@ export async function executePromptTurn(
           entry.connection,
           {
             adapter: entry.record.adapter,
+            purpose: entry.record.purpose,
             acpSessionId: entry.acpSessionId,
             stepId: body.stepId,
             prompt: body.prompt,
@@ -871,6 +909,9 @@ export async function executePromptTurn(
           ctx.logger,
         );
     awaitingAcpResponse = false;
+    if (isConversation && !entry.record.hookHalted) {
+      entry.record.recordPromptUsage?.(response);
+    }
     if (parsed.envelope.requestVersion === 2) {
       const accepted = ctx.hostState.getReceipt(parsed.envelope.command.id);
 
@@ -925,18 +966,30 @@ export async function executePromptTurn(
     // when the adapter answered before it died — it is never a success.
     throwIfParkedByPressure(entry);
     throwIfProducerOutputFailed(entry);
+    if (isConversation && entry.record.hookHalted) {
+      throw new SupervisorError(
+        "ACP_PROTOCOL",
+        "Conversation session halted by capability guard",
+        {
+          details: {
+            reason: "required_output_incomplete",
+            outputFailure: "producer_update_invalid",
+          },
+        },
+      );
+    }
     chatCapture.emitTurn();
   } finally {
     chatCapture.releaseBudget();
   }
   ctx.logger.info(
-    {
+    conversationSafeLogFields(entry.record.purpose, {
       sessionId,
       stepId: body.stepId,
       stopReason: response.stopReason,
       readOnlyTurn: body.readOnlyTurn === true,
       commandId: parsed.envelope.command.id,
-    },
+    }),
     "prompt-turn-completed",
   );
   const { reportAll, sealedRuntimeObjects, runtimeObjectOutcomes } =

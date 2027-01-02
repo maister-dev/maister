@@ -11,7 +11,7 @@ import pino from "pino";
 import { resolveTokenAgentAccess } from "./activity-access";
 import { validateInstanceConfig } from "./config";
 import { agentIdentity } from "./admin-shared";
-import { resolveEffectiveAgentDefinition } from "./effective";
+import { projectAgentDefinitionReader, type EffectiveAgentDefinition } from "./effective";
 import { getProjectAgentsView } from "./project-links";
 import { loadAgentContext, resolveRunnerForAgent } from "./launch-runtime";
 import { isAgentLaunchError } from "./launch-types";
@@ -30,6 +30,10 @@ import {
 } from "@/lib/execution-host/host-capacity";
 import { tokenHasExactScope } from "@/lib/tokens/scopes";
 import { projectRolesForActions } from "@/lib/authz";
+import {
+  evaluateProjectAttachmentsTaskEligibility,
+  type AttachmentTaskEligibility,
+} from "@/lib/tasks/execution-target";
 
 const log = pino({
   name: "agents.external",
@@ -211,11 +215,15 @@ export async function previewAgentRuntime(
 }
 
 export function agentLaunchRevision(
-  effective: Awaited<ReturnType<typeof resolveEffectiveAgentDefinition>>,
+  effective: EffectiveAgentDefinition,
   link:
     | Pick<
         AttachedAgentView,
-        "linkId" | "linkRevision" | "schedulesRevision" | "config"
+        | "linkId"
+        | "linkRevision"
+        | "schedulesRevision"
+        | "config"
+        | "taskParticipation"
       >
     | undefined,
   enabled: boolean,
@@ -228,6 +236,7 @@ export function agentLaunchRevision(
     definition: effective.parsed,
     linkId: link?.linkId,
     linkRevision: link?.linkRevision,
+    taskParticipation: link?.taskParticipation,
     enabled,
     runnerId,
     runnerDigest,
@@ -242,12 +251,10 @@ async function describeAgent(
   agentId: string,
   actor: TokenActor,
   role: Awaited<ReturnType<typeof resolveTokenAgentAccess>>["role"],
-  link?: AttachedAgentView,
+  link: AttachedAgentView | undefined,
+  taskAssignment: AttachmentTaskEligibility | undefined,
+  effective: EffectiveAgentDefinition,
 ) {
-  const effective = await resolveEffectiveAgentDefinition(
-    { projectId, agentId },
-    db,
-  );
   const definition = effective.parsed;
   const identity = agentIdentity(definition);
   const enabled =
@@ -305,6 +312,17 @@ async function describeAgent(
       linkId: link.linkId,
       linkRevision: link.linkRevision,
       schedulesRevision: link.schedulesRevision,
+      taskParticipation: link.taskParticipation,
+      maxConcurrentRuns: link.maxConcurrentRuns,
+      selectedSkillPins: link.selectedSkillPins ?? null,
+      toolAuthorityOverride: link.toolAuthorityOverride ?? null,
+      nativeSubagentPolicy: link.nativeSubagentPolicy ?? "inherited",
+      deliveryPolicyOverride: link.deliveryPolicyOverride ?? null,
+      taskAssignmentEligibility: {
+        eligible: taskAssignment?.eligible ?? false,
+        canParticipate: taskAssignment?.canParticipate ?? false,
+        blockers: taskAssignment?.blockers ?? [],
+      },
     }),
     enabled,
     ...(runnerId && { runnerId }),
@@ -329,11 +347,21 @@ export async function readAgentCatalog(
     .filter((id) => !query.agentId || id === query.agentId)
     .sort();
   const eligible = [];
+  const [assignments, readDefinition] = await Promise.all([
+    evaluateProjectAttachmentsTaskEligibility(projectId, db),
+    projectAgentDefinitionReader(db, projectId),
+  ]);
 
   for (const id of ids) {
     try {
+      const link = links.get(id);
+
       eligible.push(
-        await describeAgent(db, projectId, id, actor, role, links.get(id)),
+        await describeAgent(
+          db, projectId, id, actor, role, link,
+          link ? assignments.get(link.linkId) : undefined,
+          await readDefinition(id),
+        ),
       );
     } catch (error) {
       if (

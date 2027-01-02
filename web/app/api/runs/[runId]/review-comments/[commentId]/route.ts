@@ -2,28 +2,30 @@ import "server-only";
 
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
-import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 import { z } from "zod";
 
 import { runUnavailableTo404 } from "../../workbench-lifecycle/route-utils";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
 import { getDb } from "@/lib/db/client";
 import * as schema from "@/lib/db/schema";
 import { runs } from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { isJsonBodyTooLargeError, readBoundedJson } from "@/lib/http/bounded-json";
 import { httpStatusForCode, toCommentDto } from "@/lib/review-comments/dto";
 import { editBody, remove, setStatus } from "@/lib/review-comments/service";
 import {
   authorizeProjectScratchRun,
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 // ADR-072 review-comment item routes (PATCH edit|resolve, DELETE). Thin
-// handlers: zod parse, authz (projectId always derived from the run row),
+// handlers: authorize, validate (projectId always derived from the run row),
 // service call, MaisterError→HTTP map. The open-review-gate guard, author
 // rules, and root-only resolve live in the service; its null return is
 // not-found semantics (unknown commentId or row.run_id !== runId) → bare 404.
@@ -53,23 +55,23 @@ const patchBodySchema = z.union([editBodySchema, setStatusSchema]);
 
 function errorResponse(
   err: unknown,
-  ctx: { runId: string; commentId: string; method: "PATCH" | "DELETE" },
+  method: "PATCH" | "DELETE",
 ): NextResponse {
   const unavailable = runUnavailableTo404(err);
 
   if (unavailable) {
     log.warn(
-      { ...ctx, code: "PRECONDITION", reason: "run_unavailable", status: 404 },
+      { code: "PRECONDITION", reason: "run_unavailable", status: 404 },
       "review-comment item error",
     );
 
     return unavailable;
   }
   if (isMaisterError(err)) {
-    const status = httpStatusForCode(err.code);
+    const status = isJsonBodyTooLargeError(err) ? 413 : httpStatusForCode(err.code);
 
     log.warn(
-      { ...ctx, code: err.code, message: err.message, status },
+      { method, code: err.code, status },
       "review-comment item error",
     );
 
@@ -78,9 +80,7 @@ function errorResponse(
       { status },
     );
   }
-  const message = err instanceof Error ? err.message : String(err);
-
-  log.error({ ...ctx, err: message }, "review-comment item unhandled error");
+  log.error({ method, error: err instanceof Error ? err.name : "unknown" }, "review-comment item unhandled error");
 
   return NextResponse.json(
     { code: "CRASH", message: "internal error" },
@@ -96,7 +96,7 @@ async function loadRun(
   dbh: NodePgDatabase<typeof schema>,
   runId: string,
 ): Promise<(RunRow & { projectId: string }) | null> {
-  const rows = await dbh.select().from(runs).where(eq(runs.id, runId));
+  const rows = await dbh.select().from(runs).where(sharedRunById(runId));
   const run = rows[0];
 
   // Review comments exist only on project (flow) runs; a project-less
@@ -106,59 +106,45 @@ async function loadRun(
   return { ...run, projectId: run.projectId };
 }
 
+async function authorizeCommentEdit(req: NextRequest, runId: string) {
+  const user = await requireActiveSession();
+
+  assertInteractiveLaunchOrigin(req);
+  const dbh = db();
+  const run = await loadRun(dbh, runId);
+
+  if (!run) throw unavailableScratchRun();
+  if (run.runKind === "scratch") {
+    await authorizeProjectScratchRun(dbh, runId, user.id, "answerHitl", {
+      authMode: "session",
+    });
+  } else {
+    await requireProjectAction(run.projectId, "answerHitl");
+  }
+  const recipient = { kind: "user" as const, userId: user.id };
+
+  await assertRunKnowledgeDisclosure(dbh, recipient, runId);
+
+  return {
+    dbh,
+    recipient,
+    actor: { userId: user.id, label: user.name ?? user.email ?? user.id },
+  };
+}
+
 export async function PATCH(
   req: NextRequest,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId, commentId } = await params;
 
-  let body: z.infer<typeof patchBodySchema>;
-
   try {
-    body = patchBodySchema.parse(await req.json());
-  } catch (err) {
-    return errorResponse(
-      new MaisterError(
-        "CONFIG",
-        `invalid review-comment patch body: ${(err as Error).message}`,
-      ),
-      { runId, commentId, method: "PATCH" },
-    );
-  }
+    const { dbh, actor, recipient } = await authorizeCommentEdit(req, runId);
+    const parsed = patchBodySchema.safeParse(await readBoundedJson(req, 64 * 1024));
 
-  try {
-    // Auth-first: authenticate before any resource lookup so unauthenticated
-    // callers cannot probe run existence; project membership is enforced once
-    // projectId is derived from the run row.
-    const sessionUser = await requireActiveSession();
-
-    const dbh = db();
-    const run = await loadRun(dbh, runId);
-
-    if (!run) {
-      throw unavailableScratchRun();
-    }
-
-    if (run.runKind === "scratch") {
-      await authorizeProjectScratchRun(
-        dbh,
-        runId,
-        sessionUser.id,
-        "answerHitl",
-        { authMode: "session" },
-      );
-    } else {
-      await requireProjectAction(run.projectId, "answerHitl");
-    }
-    const recipient = { kind: "user" as const, userId: sessionUser.id };
-
-    await assertRunKnowledgeDisclosure(dbh, recipient, runId);
-
-    const actor = {
-      userId: sessionUser.id,
-      label: sessionUser.name ?? sessionUser.email ?? sessionUser.id,
-    };
-
+    if (!parsed.success)
+      throw new MaisterError("CONFIG", "Invalid review-comment patch body");
+    const body = parsed.data;
     const updated =
       "body" in body
         ? await editBody(dbh, actor, runId, commentId, body.body)
@@ -172,43 +158,18 @@ export async function PATCH(
 
     return NextResponse.json({ comment: toCommentDto(updated) });
   } catch (err) {
-    return errorResponse(err, { runId, commentId, method: "PATCH" });
+    return errorResponse(err, "PATCH");
   }
 }
 
 export async function DELETE(
-  _req: NextRequest,
+  req: NextRequest,
   { params }: RouteParams,
 ): Promise<NextResponse> {
   const { runId, commentId } = await params;
 
   try {
-    const sessionUser = await requireActiveSession();
-
-    const dbh = db();
-    const run = await loadRun(dbh, runId);
-
-    if (!run) {
-      throw unavailableScratchRun();
-    }
-
-    if (run.runKind === "scratch") {
-      await authorizeProjectScratchRun(
-        dbh,
-        runId,
-        sessionUser.id,
-        "answerHitl",
-        { authMode: "session" },
-      );
-    } else {
-      await requireProjectAction(run.projectId, "answerHitl");
-    }
-
-    const actor = {
-      userId: sessionUser.id,
-      label: sessionUser.name ?? sessionUser.email ?? sessionUser.id,
-    };
-
+    const { dbh, actor } = await authorizeCommentEdit(req, runId);
     const removed = await remove(dbh, actor, runId, commentId);
 
     if (!removed) {
@@ -217,6 +178,6 @@ export async function DELETE(
 
     return new NextResponse(null, { status: 204 });
   } catch (err) {
-    return errorResponse(err, { runId, commentId, method: "DELETE" });
+    return errorResponse(err, "DELETE");
   }
 }

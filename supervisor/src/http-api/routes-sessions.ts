@@ -4,6 +4,10 @@ import type { SessionEvent, SupervisorErrorBody } from "../types";
 import type { HttpApiContext } from "./context";
 import type { SessionCommandEvent, SessionIdParams } from "./types";
 
+import {
+  conversationSafeLogFields,
+  isPrivateConversation,
+} from "../private-log-fields";
 import { z } from "zod";
 
 import { checkpointSession } from "../checkpoint-teardown";
@@ -108,7 +112,7 @@ async function handleCancelSession(
         !entry.acpSessionId
       ) {
         ctx.logger.info(
-          { sessionId, status: entry.record.status },
+          conversationSafeLogFields(entry.record.purpose, { sessionId, status: entry.record.status }),
           "cancel endpoint idempotent ack (no live turn)",
         );
 
@@ -127,7 +131,7 @@ async function handleCancelSession(
 
       await entry.connection.cancel({ sessionId: entry.acpSessionId });
 
-      ctx.logger.info({ sessionId }, "http POST /sessions/:id/cancel");
+      ctx.logger.info(conversationSafeLogFields(entry.record.purpose, { sessionId }), "http POST /sessions/:id/cancel");
 
       return { status: 200, body: { cancelled: true, sessionId } };
     },
@@ -388,14 +392,14 @@ async function handleDeleteSession(
 
       if (termination !== "confirmed") {
         ctx.logger.error(
-          {
+          conversationSafeLogFields(entry.record.purpose, {
             reason: "session_delete_exit_unconfirmed",
             stage: termination,
             sessionId: req.params.id,
             runId: entry.record.runId,
             processGroup: entry.record.processGroup,
             killGraceMs: ctx.killGraceMs,
-          },
+          }),
           "session-delete-exit-unconfirmed",
         );
         throw new SupervisorError(
@@ -435,7 +439,7 @@ async function handleDeleteSession(
       );
 
       ctx.logger.info(
-        { sessionId: req.params.id, status: 204 },
+        conversationSafeLogFields(entry.record.purpose, { sessionId: req.params.id, status: 204 }),
         "http DELETE /sessions/:id",
       );
 
@@ -478,8 +482,10 @@ async function handleListSessions(
   reply.send(
     ctx.registry
       .list()
-      .filter(
-        (record) => !query.data.runId || record.runId === query.data.runId,
+      .filter((record) =>
+        query.data.runId
+          ? record.runId === query.data.runId
+          : !isPrivateConversation(record.purpose),
       )
       .map(toSessionListEntry),
   );
@@ -511,7 +517,7 @@ function handleSessionStream(
   });
   reply.raw.flushHeaders();
 
-  ctx.logger.debug({ sessionId, lastEventId }, "sse-connect");
+  ctx.logger.debug(conversationSafeLogFields(entry.record.purpose, { sessionId, lastEventId }), "sse-connect");
 
   let highestSent = lastEventId;
   let terminalSent = false;
@@ -535,7 +541,7 @@ function handleSessionStream(
   req.raw.on("close", () => {
     unsubscribe();
     ctx.logger.debug(
-      { sessionId, reason: "client-disconnect" },
+      conversationSafeLogFields(entry.record.purpose, { sessionId, reason: "client-disconnect" }),
       "sse-disconnect",
     );
   });
@@ -593,6 +599,13 @@ async function handleCheckpointSession(
     expectedRunId: entry.record.runId,
     entry,
     execute: async () => {
+      if (entry.record.purpose === "project_agent_conversation") {
+        throw new SupervisorError(
+          "PRECONDITION",
+          "Conversation sessions cannot be checkpointed",
+          { details: { reason: "invalid_request" } },
+        );
+      }
       const result = await checkpointSession({
         entry,
         registry: ctx.registry,
@@ -628,7 +641,7 @@ async function handleSessionInput(
 
   if (!entry) {
     ctx.logger.warn(
-      { sessionId, action: body.action, requestId: body.requestId },
+      {},
       "input route: unknown session — likely supervisor restart",
     );
     reply.status(503).send({
@@ -667,13 +680,13 @@ async function handleSessionInput(
       const latencyMs = Date.now() - startedAt;
 
       ctx.logger.info(
-        {
+        conversationSafeLogFields(entry.record.purpose, {
           sessionId,
           action: body.action,
           requestId: body.requestId,
           latencyMs,
           outcome,
-        },
+        }),
         "http POST /sessions/:id/input",
       );
 
@@ -685,11 +698,11 @@ async function handleSessionInput(
 
         if (parking && entry.record.status === "live") {
           ctx.logger.info(
-            {
+            conversationSafeLogFields(entry.record.purpose, {
               sessionId,
               requestId: body.requestId,
               killGraceMs: ctx.killGraceMs,
-            },
+            }),
             "input awaits checkpoint exit",
           );
           await waitForChildExit(entry, ctx.killGraceMs);
@@ -708,12 +721,12 @@ async function handleSessionInput(
         const ended = entry.record.status !== "live";
 
         ctx.logger.info(
-          {
+          conversationSafeLogFields(entry.record.purpose, {
             sessionId,
             requestId: body.requestId,
             sessionStatus: entry.record.status,
             reason: ended ? "session_ended" : "permission_not_pending",
-          },
+          }),
           "input route: no pending permission",
         );
         throw new SupervisorError(
@@ -747,7 +760,7 @@ async function handleSessionSteer(
 
   if (!entry) {
     ctx.logger.warn(
-      { sessionId, commandId: parsed.envelope.command.id },
+      {},
       "steer route: unknown session — likely supervisor restart",
     );
     reply.status(503).send({

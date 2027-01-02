@@ -14,6 +14,7 @@ import type {
 } from "@/lib/runs/delivery-policy";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
 import type { FlowPublicationGrant } from "@/lib/workbench-git/flow-publication-grant";
+import type { BranchContinuationWitnessV1 } from "@/lib/workbench-git/branch-continuation";
 import type { CompletionGrant } from "@/lib/auto-promotion/completion-policy";
 import type { StoredIsolationDecision } from "@/lib/db/isolation-storage-types";
 
@@ -212,6 +213,35 @@ type TaskLaunchTargetSettings =
       definitionSha256: string;
     }>;
 
+export type TaskLaunchReturnContext = Readonly<{
+  version: 1;
+  predecessorRunId: string;
+  seedKind:
+    | "retained_result"
+    | "delivered_base"
+    | "verified_head"
+    | "preserved_snapshot";
+  verifiedSeedSha: string | null;
+  preservedSnapshotRef: string | null;
+  priorResultRevision: number | null;
+  priorResultSha256: string | null;
+  feedbackReferences: ReadonlyArray<
+    Readonly<{
+      id: string;
+      kind: "review_comment" | "task_comment";
+      updatedAt: string;
+      contentSha256: string;
+    }>
+  >;
+  formattedFeedback: string;
+  instructions: string;
+  previewDigest: string;
+  /** Present for decisions accepting replay only against the full submitted body. */
+  submissionDigest?: string;
+  reopenedCompletedTask: boolean;
+  branchContinuation?: BranchContinuationWitnessV1 | null;
+}>;
+
 export type TaskLaunchSettingsV1Snapshot = TaskLaunchSettingsBase &
   TaskLaunchTargetSettings;
 export type TaskLaunchSettingsV2Snapshot = Omit<
@@ -224,6 +254,7 @@ export type TaskLaunchSettingsV2Snapshot = Omit<
     isolationWorkspaceDecision?: StoredIsolationDecision | null;
     acceptedTaskStatus?: "Backlog" | "InFlight" | "Done" | "Abandoned";
     relaunchSource?: TaskLaunchRelaunchSource | null;
+    returnContext?: TaskLaunchReturnContext | null;
     serverExecution?: TaskLaunchServerSourceSnapshot;
     agentSnapshot?: TaskAgentLaunchSnapshot;
     flowAssets?: TaskLaunchFlowAssetsSnapshot;

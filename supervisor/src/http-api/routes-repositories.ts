@@ -1,6 +1,7 @@
 import type { HttpApiContext } from "./context";
 
-import { verifyWorkspaceSourcePin } from "../prepare-owned-workspace";
+import { isRetainedArchiveRef } from "../../../runtime/workspace-prepare";
+import { verifyRetainedArchiveSource, verifyWorkspaceSourcePin } from "../prepare-owned-workspace";
 import {
   listWorkspaceSourceRefs,
   observeWorkspaceSource,
@@ -52,7 +53,7 @@ export function registerRepositoryRoutes(ctx: HttpApiContext): void {
     if (!query.success) {
       return reply.status(400).send({
         code: "PRECONDITION",
-        message: "a repository ID and exact full branch ref are required",
+        message: "a repository ID and exact branch ref or pinned archive ref are required",
         details: { reason: "invalid_request" },
       });
     }
@@ -64,9 +65,13 @@ export function registerRepositoryRoutes(ctx: HttpApiContext): void {
         message: "approved repository not found",
         details: { reason: "resource_not_found" },
       });
-    const commit = await observeWorkspaceSource(source, query.data.ref);
-
     const { repositoryId, ref, pinnedCommit: pin } = query.data;
+    if (pin && isRetainedArchiveRef(ref)) {
+      await verifyRetainedArchiveSource({ state: hostState, runtimeRoot, repositoryId, source, ref, commit: pin });
+      return reply.status(200).send({ repositoryId, ref, commit: pin, pinnedCommit: pin });
+    }
+
+    const commit = await observeWorkspaceSource(source, ref);
     const pinnedCommit = pin
       ? await verifyWorkspaceSourcePin({ runtimeRoot, source, commit, pin })
       : null;

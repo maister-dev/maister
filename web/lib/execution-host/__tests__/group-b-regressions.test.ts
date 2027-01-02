@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as lifecycle from "@/lib/server-lifecycle";
 
 import {
+  executionAssignments,
   executionCommands,
   executionHosts,
   executionHostProjectGrants,
@@ -16,6 +17,7 @@ import {
   projectConfigPushIntents,
   projectDependencySetupReceipts,
   projectHostOperations,
+  runs,
   workspaces,
   type ExecutionCommand,
   type ExecutionHost,
@@ -378,7 +380,11 @@ describe("Group B review regressions", () => {
         from: (table: unknown) => ({
           where: () => {
             const rows =
-              table === executionCommands ? [current] : [assignment];
+              table === executionCommands
+                ? [current]
+                : table === runs
+                  ? [{ conversationId: null }]
+                  : [assignment];
             const p = Promise.resolve(rows);
             return Object.assign(p, { limit: async () => rows });
           },
@@ -452,6 +458,11 @@ describe("Group B review regressions", () => {
     assignment.id = hostRejectCmd.executionAssignmentId;
     assignment.runId = hostRejectCmd.runId;
     assignment.executionHostId = hostRejectCmd.executionHostId;
+    const rejectAtHost = vi.fn(async () => {
+      throw new MaisterError("PRECONDITION", "host rejected", {
+        details: { reason: "invalid_object", httpStatus: 400 },
+      });
+    });
     await expect(
       deliverCommand({
         db: db as never,
@@ -465,17 +476,14 @@ describe("Group B review regressions", () => {
             runId: hostRejectCmd.runId,
           },
         } as never,
-        send: async () => {
-          throw new MaisterError("PRECONDITION", "host rejected", {
-            details: { reason: "invalid_object", httpStatus: 400 },
-          });
-        },
+        send: rejectAtHost,
         now: () => now,
       }),
     ).rejects.toMatchObject({
       code: "PRECONDITION",
       details: { reason: "invalid_object", httpStatus: 400 },
     });
+    expect(rejectAtHost).toHaveBeenCalledOnce();
     expect(current.state).toBe("failed");
     expect(current.transportState).toBe("acknowledged");
   });
@@ -771,32 +779,8 @@ describe("Group B review regressions", () => {
       addressedStopRequestedBy: null,
       executionWorkspaceId: "ws_1",
     };
-    const selectResults = [
-      // runs
-      [
-        {
-          id: runId,
-          projectId,
-          companyId: null,
-          executionAssignmentId: assignmentId,
-          runKind: "flow",
-          agentKind: null,
-          status: "NeedsInput",
-          taskId: null,
-        },
-      ],
-      // executionAssignments
-      [assignment],
-      // workspaces
-      [{ generation: 1 }],
-      // executionHosts
-      [{ id: hostId, hostKey: "eh_1", retiredAt: null }],
-      // executionCommands
-      [unsentCheckpoint, protectedWorkload],
-      // The ledger rechecks the live assignment before issuing a cancellation.
-      [{ ...assignment, addressedStopRequestedAt: new Date(), addressedStopRequestedBy: userId }],
-    ];
-    let selectIdx = 0;
+    let runsSelectCount = 0;
+    let assignmentsSelectCount = 0;
     const inserted: ExecutionCommand[] = [];
 
     const tx = {
@@ -814,11 +798,50 @@ describe("Group B review regressions", () => {
         }),
       }),
       select: vi.fn(() => {
-        const rows = selectResults[selectIdx++] ?? [];
-        const resolved = Promise.resolve(rows);
+        let rows: unknown[] = [];
         const chain: Record<string, unknown> = {
-          from: () => chain,
-          where: () => Object.assign(resolved, { for: async () => rows, limit: async () => rows }),
+          from: (table: unknown) => {
+            if (table === runs) {
+              rows =
+                runsSelectCount++ === 0
+                  ? [
+                      {
+                        id: runId,
+                        projectId,
+                        companyId: null,
+                        executionAssignmentId: assignmentId,
+                        runKind: "flow",
+                        agentKind: null,
+                        status: "NeedsInput",
+                        taskId: null,
+                      },
+                    ]
+                  : [{ id: runId }];
+            } else if (table === executionAssignments) {
+              rows =
+                assignmentsSelectCount++ === 0
+                  ? [assignment]
+                  : [
+                      {
+                        ...assignment,
+                        addressedStopRequestedAt: new Date(),
+                        addressedStopRequestedBy: userId,
+                      },
+                    ];
+            } else if (table === workspaces) {
+              rows = [{ generation: 1 }];
+            } else if (table === executionHosts) {
+              rows = [{ id: hostId, hostKey: "eh_1", retiredAt: null }];
+            } else if (table === executionCommands) {
+              rows = [unsentCheckpoint, protectedWorkload];
+            }
+            return chain;
+          },
+          where: () =>
+            Object.assign(Promise.resolve(rows), {
+              for: async () => rows,
+              limit: async () => rows,
+            }),
           for: async () => rows,
           limit: async () => rows,
         };

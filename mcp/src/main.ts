@@ -106,8 +106,13 @@ function buildServer(ctx: AuthContext): Server {
 
     let httpStatus: number | undefined;
     let operationId: string | undefined;
+    let maisterMemoryReceipt: string | undefined;
     const result = await dispatchTool({
-      onResponse: (status, id) => { httpStatus = status; operationId = id; },
+      onResponse: (status, id, receipt) => {
+        httpStatus = status;
+        operationId = id;
+        maisterMemoryReceipt = receipt;
+      },
       name: toolName,
       args: params.arguments ?? {},
       ctx,
@@ -139,7 +144,11 @@ function buildServer(ctx: AuthContext): Server {
       : result;
     return {
       ...(result.isError ? { isError: true } : {}),
-      ...(httpStatus !== undefined ? { _meta: { httpStatus, ...(operationId && { operationId }) } } : {}),
+      ...(httpStatus !== undefined ? { _meta: {
+        httpStatus,
+        ...(operationId && { operationId }),
+        ...(!result.isError && maisterMemoryReceipt && { maisterMemoryReceipt }),
+      } } : {}),
       content: [{ type: "text" as const, text: JSON.stringify(payload) }],
     };
   });

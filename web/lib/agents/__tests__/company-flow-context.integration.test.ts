@@ -185,7 +185,7 @@ import {
   linkSpecialistAssignmentRunInTransaction,
 } from "@/lib/specialist-assignments/store";
 import { createCompanyGrants, revokeCompanyGrant } from "@/lib/company/grants";
-import { installPackageRevision } from "@/lib/packages/attach";
+import { installHistoricalCompanyPackage } from "@/test-support/historical-company-package";
 import { resolveFlowExportContract } from "@/lib/run-results/flow-export";
 import * as engine from "@/lib/flows/engine-version";
 import { git, initRepo } from "@/test-support/git-fixture";
@@ -538,7 +538,7 @@ beforeAll(async () => {
     "-m",
     "Controlled company coordinator preflight fixture",
   );
-  const installed = await installPackageRevision({
+  const installed = await installHistoricalCompanyPackage({
     source,
     version: "rah/company-context-v1",
     db: database.db,
@@ -2242,7 +2242,7 @@ it("IT-CBS-03 cancels a Pending company Flow with current authority, one attribu
     const stop = (): Promise<Response> =>
       stopRunPost(
         new Request(`http://localhost/api/runs/${receipt.runId}/stop`, {
-          method: "POST",
+          method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
         }),
         { params: Promise.resolve({ runId: receipt.runId }) },
       );
@@ -4148,7 +4148,7 @@ it("IT-CBA-05 parks and resumes the same native company Flow node after an assig
         `http://localhost/api/runs/${runId}/hitl/${question.hitlRequestId}/respond`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { origin: "http://localhost", "content-type": "application/json" },
           body: JSON.stringify({ response: { component: "configured-web" } }),
         },
       ),
@@ -4499,7 +4499,7 @@ it("IT-CBA-05 parks and resumes the same native company Flow node after an assig
             (
               await stopRunPost(
                 new Request(`http://localhost/api/runs/${retainedRunId}/stop`, {
-                  method: "POST",
+                  method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
                 }),
                 { params: Promise.resolve({ runId: retainedRunId }) },
               )
@@ -4640,7 +4640,7 @@ it("IT-CBS-03 cancels live native graph work once without allowing its completed
     const stop = (): Promise<Response> =>
       stopRunPost(
         new Request(`http://localhost/api/runs/${receipt.runId}/stop`, {
-          method: "POST",
+          method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
         }),
         { params: Promise.resolve({ runId: receipt.runId }) },
       );
@@ -5304,7 +5304,7 @@ it("IT-CBS-03 resumes native form and human waits through the same company assig
           `http://localhost/api/runs/${receipt.runId}/hitl/${hitlRequestId}/respond`,
           {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: { origin: "http://localhost", "content-type": "application/json" },
             body: JSON.stringify({ response }),
           },
         ),
@@ -5600,7 +5600,7 @@ it("IT-CBS-03 retains native permission consent, refuses revoked replay and deli
         `http://localhost/api/runs/${receipt.runId}/hitl/${hitl.id}/respond`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { origin: "http://localhost", "content-type": "application/json" },
           body: JSON.stringify({ optionId: "allow" }),
         },
       ),
@@ -5689,7 +5689,7 @@ it("IT-CBS-03 retains native permission consent, refuses revoked replay and deli
         `http://localhost/api/runs/${receipt.runId}/hitl/${hitl.id}/respond`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: { origin: "http://localhost", "content-type": "application/json" },
           body: JSON.stringify({ optionId: "allow" }),
         },
       ),
@@ -6021,7 +6021,7 @@ it("IT-CBS-03 resumes a checkpointed native permission after retained-host resta
           `http://localhost/api/runs/${receipt.runId}/hitl/${hitl.id}/respond`,
           {
             method: "POST",
-            headers: { "content-type": "application/json" },
+            headers: { origin: "http://localhost", "content-type": "application/json" },
             body: JSON.stringify({ optionId: "allow" }),
           },
         ),
@@ -6258,7 +6258,7 @@ it("IT-CBS-03 resumes a checkpointed native permission after retained-host resta
         if (!blockerRunId) return;
         const stopped = await stopRunPost(
           new Request(`http://localhost/api/runs/${blockerRunId}/stop`, {
-            method: "POST",
+            method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
           }),
           { params: Promise.resolve({ runId: blockerRunId }) },
         );
@@ -7245,7 +7245,7 @@ it("IT-CBC-03 retains positive retry evidence when company graph admission refus
       browserUserId = requesterId;
       const stopped = await stopRunPost(
         new NextRequest(`http://localhost/api/runs/${replacement.runId}/stop`, {
-          method: "POST",
+          method: "POST", headers: { origin: new URL(process.env.AUTH_URL || "http://localhost").origin },
         }),
         { params: Promise.resolve({ runId: replacement.runId! }) },
       );

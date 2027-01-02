@@ -29,5 +29,10 @@ export function fixtureOwnedDarwinSession(
     },
   };
 
-  return createOwnedDarwinSessionProcess(transport, hostSessionId, logger);
+  return createOwnedDarwinSessionProcess(
+    transport,
+    hostSessionId,
+    logger,
+    registration.reservation.driver,
+  );
 }

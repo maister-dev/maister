@@ -16,15 +16,21 @@ import type {
 } from "./session-process";
 import type { DarwinOwnedSessionTransport } from "./session-process-transport";
 
+import { conversationLogger } from "./private-log-fields";
 import { spawn, type ChildProcess } from "node:child_process";
 import { EventEmitter, once } from "node:events";
 import { createWriteStream, type WriteStream } from "node:fs";
 import { mkdir } from "node:fs/promises";
+import os from "node:os";
 import { dirname, join } from "node:path";
 
 import { safeErrorCauseChain } from "../../runtime/safe-error-cause";
 import { claudeContextWindow } from "../../runtime/acp-context";
 import { canonicalCommandJson } from "../../runtime/command-json";
+import {
+  ConversationSessionSchema,
+  isConversationIsolation,
+} from "../../runtime/conversation-session";
 import { parseIsolationIntent } from "../../runtime/execution-isolation";
 
 import { protectWorkspaceProcess } from "./workspace-read-only-process";
@@ -116,8 +122,16 @@ export type SpawnSessionOptions = (
   producerPauseBound?: ProducerPauseBound;
   binaryOverride?: string;
   preArgs?: string[];
+  conversationLaunch?: Readonly<{
+    intent: IsolationIntent;
+    workspaceGeneration: number;
+    verify: () => Promise<void>;
+    start: () => Promise<DarwinOwnedSessionTransport>;
+  }>;
   protectedLaunch?: ProtectedCodexLaunchContext;
-  verifyProtectedLaunch?: (launch: ProtectedCodexSessionLaunch) => void | Promise<void>;
+  verifyProtectedLaunch?: (
+    launch: ProtectedCodexSessionLaunch,
+  ) => void | Promise<void>;
   startProtected?: (
     launch: ProtectedCodexSessionLaunch,
   ) => Promise<DarwinOwnedSessionTransport>;
@@ -594,7 +608,10 @@ export function spawnSession(
   },
 ): Promise<SpawnSessionResult<OwnedDarwinSessionProcess>>;
 export function spawnSession(
-  opts: SpawnSessionOptions & { startProtected?: undefined },
+  opts: SpawnSessionOptions & {
+    startProtected?: undefined;
+    conversationLaunch?: undefined;
+  },
 ): Promise<SpawnSessionResult<ChildProcess>>;
 export function spawnSession(
   opts: SpawnSessionOptions,
@@ -608,7 +625,44 @@ export async function spawnSession(
   let abandonCapture: (() => void) | undefined;
 
   try {
-    const { hostState, registry, protectedLaunch, startProtected } = opts;
+    const {
+      hostState,
+      registry,
+      protectedLaunch,
+      startProtected,
+      conversationLaunch,
+    } = opts;
+    const nativeLaunch = protectedLaunch ?? conversationLaunch;
+    const privateSession =
+      opts.request.purpose === "project_agent_conversation";
+
+    if (
+      privateSession !== Boolean(conversationLaunch) ||
+      (conversationLaunch &&
+        (os.platform() !== "linux" ||
+          !hostState ||
+          !registry ||
+          protectedLaunch ||
+          startProtected ||
+          opts.verifyProtectedLaunch ||
+          opts.binaryOverride ||
+          opts.preArgs ||
+          opts.runtimeObjectEnv ||
+          !ConversationSessionSchema.safeParse(opts.request).success ||
+          !isConversationIsolation(
+            approvedSessionIntent(conversationLaunch.intent),
+          ) ||
+          opts.workspace.executionWorkspaceId !==
+            opts.request.executionWorkspaceId ||
+          conversationLaunch.intent.target.workspace?.id !==
+            opts.workspace.executionWorkspaceId ||
+          conversationLaunch.intent.target.workspace?.generation !==
+            conversationLaunch.workspaceGeneration ||
+          opts.workspace.contextMounts?.length))
+    )
+      throw protectedLaunchUnavailable(
+        "Conversation requires its qualified private launcher",
+      );
 
     if (
       (protectedLaunch || startProtected) &&
@@ -617,10 +671,11 @@ export async function spawnSession(
       throw protectedLaunchUnavailable(
         "The protected native launcher is unavailable",
       );
-    const { sessionId, logger } = opts;
+    const { sessionId } = opts;
+    const logger = conversationLogger(opts.logger, opts.request.purpose);
     const workspace = opts.workspace;
 
-    if (protectedLaunch && hostState) {
+    if (nativeLaunch && hostState) {
       const retained = hostState.isolation.getCommand(opts.createdBy.commandId);
 
       if (retained && retained.phase !== "pending") {
@@ -658,14 +713,15 @@ export async function spawnSession(
     const protectedPreparation = protectedLaunch
       ? await prepareProtectedCodexSessionLaunch(opts, protectedLaunch)
       : null;
-    const request =
-      protectedPreparation?.request ??
-      effectiveStartSessionRequest(opts.request, {
-        readOnlyCheckout: workspace.readOnlyCheckout,
-        hasContextMounts: Boolean(workspace.contextMounts?.length),
-      });
+    const request = conversationLaunch
+      ? opts.request
+      : (protectedPreparation?.request ??
+        effectiveStartSessionRequest(opts.request, {
+          readOnlyCheckout: workspace.readOnlyCheckout,
+          hasContextMounts: Boolean(workspace.contextMounts?.length),
+        }));
     const adapterRuntime = getAdapterRuntime(request.executor.agent);
-    const binaryResolution = protectedPreparation
+    const binaryResolution = nativeLaunch
       ? null
       : resolveAdapterBinary({
           adapter: request.executor.agent,
@@ -758,21 +814,24 @@ export async function spawnSession(
       opts.hostState && ordinary ? readHostProcessContext() : undefined;
     let child: SessionProcess;
 
-    if (
-      protectedPreparation &&
-      protectedLaunch &&
-      startProtected &&
-      hostState &&
-      registry
-    ) {
+    const start =
+      conversationLaunch?.start ??
+      (startProtected && protectedPreparation
+        ? () => startProtected(protectedPreparation)
+        : undefined);
+
+    if (nativeLaunch && start && hostState && registry) {
       if (registry.get(sessionId))
         throw protectedLaunchUnavailable(
           "The protected session is already registered",
         );
       hostState.bindProducerSession(opts.createdBy.commandId, sessionId);
-      const { intent } = protectedLaunch;
+      const { intent } = nativeLaunch;
       const address = {
         state: hostState,
+        driver: conversationLaunch
+          ? ("linux_bwrap" as const)
+          : ("darwin_seatbelt" as const),
         target: intent.target,
         sessionId,
         commandId: opts.createdBy.commandId,
@@ -787,7 +846,9 @@ export async function spawnSession(
 
       // Until the native owner is handed to the driver, a refusal is a proven
       // no-start. Once the driver is entered, an uncertain outcome must hold.
-      await opts.verifyProtectedLaunch?.(protectedPreparation);
+      if (protectedPreparation)
+        await opts.verifyProtectedLaunch?.(protectedPreparation);
+      if (conversationLaunch) await conversationLaunch.verify();
       nativeScope = assertProtectedSpawnOwner(address, "pending");
       let logFailure: Error | undefined;
       const rememberLogFailure = (error: Error) => {
@@ -796,7 +857,7 @@ export async function spawnSession(
 
       logStream.on("error", rememberLogFailure);
       try {
-        const opened = await startProtected(protectedPreparation);
+        const opened = await start();
 
         if (!ownsProtectedTransport(nativeScope, opened))
           throw protectedLaunchUnavailable(
@@ -805,7 +866,12 @@ export async function spawnSession(
         ownedTransport = opened;
         assertProtectedSpawnRegistration(address, opened);
         if (logFailure) throw logFailure;
-        child = createOwnedDarwinSessionProcess(opened, sessionId, logger);
+        child = createOwnedDarwinSessionProcess(
+          opened,
+          sessionId,
+          logger,
+          address.driver,
+        );
       } finally {
         logStream.off("error", rememberLogFailure);
       }
@@ -876,11 +942,12 @@ export async function spawnSession(
       ...(opts.hostState && ordinary
         ? { processGroup: pid, processContext }
         : {}),
-      ...(protectedLaunch
+      ...(request.purpose ? { purpose: request.purpose } : {}),
+      ...(nativeLaunch
         ? ({
-            workspaceGeneration: protectedLaunch.workspaceGeneration,
+            workspaceGeneration: nativeLaunch.workspaceGeneration,
             workspaceOwnershipKind: "host_owned",
-            isolationExpiresAt: protectedLaunch.intent.expiresAt,
+            isolationExpiresAt: nativeLaunch.intent.expiresAt,
           } as const)
         : {}),
       adapter: adapterRuntime.id,
@@ -951,7 +1018,7 @@ export async function spawnSession(
     }
 
     try {
-      if (!protectedLaunch)
+      if (!nativeLaunch)
         opts.hostState?.bindProducerSession(
           record.createdByCommandId,
           sessionId,
@@ -995,10 +1062,15 @@ export async function spawnSession(
       };
       logger.error(
         {
-          sessionId,
-          runId: record.runId,
+          ...(privateSession
+            ? { purpose: request.purpose }
+            : {
+                sessionId,
+                runId: record.runId,
+                commandId:
+                  record.activePromptCommandId ?? record.createdByCommandId,
+              }),
           adapter: adapterRuntime.id,
-          commandId: record.activePromptCommandId ?? record.createdByCommandId,
           reason: error.details?.reason,
           outputFailure: error.details?.outputFailure,
           acpMethod: error.details?.acpMethod,
@@ -1053,7 +1125,7 @@ export async function spawnSession(
       // receiver before an ACP reader has been installed.
       logger.warn(
         {
-          sessionId,
+          ...(privateSession ? { purpose: request.purpose } : { sessionId }),
           error: error instanceof Error ? error.name : typeof error,
         },
         "session-bootstrap-output-failed",

@@ -15,7 +15,13 @@ import type {
 import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
 import type { AgentSpecialist } from "@/lib/agents/specialist";
 import type { KnowledgeAttribution } from "@/lib/brain/record-types";
+import type {
+  AgentSelectedSkillPin,
+  AgentToolAuthorityOverride,
+  NativeSubagentPolicy,
+} from "@/lib/agents/capability-controls-schema";
 import type { ContextRepoDecl } from "@/lib/context-mounts/types";
+import type { DeliveryPolicyOverride } from "@/lib/runs/delivery-policy";
 import type { StandInspectionAppointment } from "@/lib/stand-operations/scheduled-inspection-types";
 
 import { sql } from "drizzle-orm";
@@ -108,6 +114,9 @@ export const agents = pgTable(
     origin: text("origin", { enum: ["git", "authored"] }).notNull(),
     name: text("name").notNull(),
     description: text("description").notNull(),
+    // ADR-255 (DAR-01): optional bounded untrusted routing guidance projected
+    // from `maister-agents/<stem>.md` (SET/CLEAR symmetric).
+    routeWhen: text("route_when"),
     runnerId: text("runner_id").references(() => platformAcpRunners.id, {
       onDelete: "set null",
     }),
@@ -179,6 +188,10 @@ export const agents = pgTable(
       "agents_kind_completion_check",
       sql`((${t.kind} = 'code_delivery' AND ${t.completionContract} IS NULL) OR (${t.kind} = 'operational' AND ${t.completionContract} IN ('{"contract":"operational_v1"}'::jsonb,'{"contract":"operational_evidence_v2"}'::jsonb) AND ${t.mode} = 'session' AND ${t.flowRef} IS NULL)) IS TRUE`,
     ),
+    routeWhenCheck: check(
+      "agents_route_when_check",
+      sql`${t.routeWhen} IS NULL OR (char_length(${t.routeWhen}) <= 2000 AND char_length(btrim(${t.routeWhen})) >= 1)`,
+    ),
   }),
 );
 
@@ -235,6 +248,43 @@ export const agentProjectLinks = pgTable(
     // declared (the honest meaning for every pre-0124 row).
     contextRepos: jsonb("context_repos").$type<ContextRepoDecl[]>(),
     promptOverride: text("prompt_override"),
+    // ADR-255: explicit opt-in for direct task assignment. Default 'off'.
+    // P5 widens DB CHECK to ('off', 'manual', 'automatic'); 'automatic' also
+    // requires projects.task_queue_settings.allowAgentAutoLaunch = true.
+    taskParticipation: text("task_participation", {
+      enum: ["off", "manual", "automatic"],
+    })
+      .notNull()
+      .default("off"),
+    // ADR-255 (P2): optional positive integer cap on concurrent project
+    // standalone sessions attributed to this attachment; null inherits pool cap.
+    maxConcurrentRuns: integer("max_concurrent_runs"),
+    // ADR-255 (P4/DAR-01): nullable per-project routing guidance replacement;
+    // explicit null restores the effective package definition's `route_when`.
+    routeWhenOverride: text("route_when_override"),
+    // ADR-255 (P6/DAD-04): sparse explicit package skill pins; null inherits
+    // provider skills (preserving omitted=all vs explicit []).
+    selectedSkillPins: jsonb("selected_skill_pins").$type<
+      AgentSelectedSkillPin[]
+    >(),
+    // ADR-255 (P6/DAD-06): sparse per-attachment MCP/tool authority tightening
+    // within current ceilings; null inherits declared defaults.
+    toolAuthorityOverride: jsonb(
+      "tool_authority_override",
+    ).$type<AgentToolAuthorityOverride>(),
+    // ADR-255 (P6/EDGE-DAD-01): native runner subagent control policy;
+    // 'forbidden' requires fresh verified runtime evidence before launch/resume.
+    nativeSubagentPolicy: text("native_subagent_policy", {
+      enum: ["inherited", "allowed", "forbidden"],
+    })
+      .$type<NativeSubagentPolicy>()
+      .notNull()
+      .default("inherited"),
+    // ADR-255 (P7/DAD-07): sparse per-attachment delivery policy override;
+    // null inherits project delivery defaults within mandatory restrictions.
+    deliveryPolicyOverride: jsonb(
+      "delivery_policy_override",
+    ).$type<DeliveryPolicyOverride | null>(),
     // ADR-140: fences full-replacement binding saves so a stale editor cannot
     // erase telemetry or bindings added after it loaded the attachment.
     schedulesRevision: integer("schedules_revision").notNull().default(1),
@@ -254,6 +304,38 @@ export const agentProjectLinks = pgTable(
     linkRevisionCheck: check(
       "agent_project_links_revision_check",
       sql`${t.linkRevision} >= 1`,
+    ),
+    taskParticipationCheck: check(
+      "agent_project_links_task_participation_check",
+      sql`${t.taskParticipation} IN ('off', 'manual', 'automatic')`,
+    ),
+    maxConcurrentRunsCheck: check(
+      "agent_project_links_max_concurrent_runs_check",
+      sql`${t.maxConcurrentRuns} IS NULL OR ${t.maxConcurrentRuns} >= 1`,
+    ),
+    routeWhenOverrideCheck: check(
+      "agent_project_links_route_when_override_check",
+      sql`${t.routeWhenOverride} IS NULL OR (char_length(${t.routeWhenOverride}) <= 2000 AND char_length(btrim(${t.routeWhenOverride})) >= 1)`,
+    ),
+    selectedSkillPinsCheck: check(
+      "agent_project_links_selected_skill_pins_check",
+      sql`${t.selectedSkillPins} IS NULL OR jsonb_typeof(${t.selectedSkillPins}) = 'array'`,
+    ),
+    toolAuthorityCheck: check(
+      "agent_project_links_tool_authority_check",
+      sql`${t.toolAuthorityOverride} IS NULL OR jsonb_typeof(${t.toolAuthorityOverride}) = 'object'`,
+    ),
+    nativeSubagentPolicyCheck: check(
+      "agent_project_links_native_subagent_policy_check",
+      sql`${t.nativeSubagentPolicy} IN ('inherited', 'allowed', 'forbidden')`,
+    ),
+    deliveryPolicyOverrideCheck: check(
+      "agent_project_links_delivery_policy_override_check",
+      sql`${t.deliveryPolicyOverride} IS NULL OR jsonb_typeof(${t.deliveryPolicyOverride}) = 'object'`,
+    ),
+    uniqProjectId: unique("agent_project_links_project_id_uq").on(
+      t.projectId,
+      t.id,
     ),
     uniqAgentProject: unique("agent_project_links_agent_project_uq").on(
       t.agentId,

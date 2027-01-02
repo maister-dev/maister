@@ -12,6 +12,7 @@ import { z } from "zod";
 import { assertPrivateBoundSessionNames } from "@/lib/capabilities/package-delivery";
 import { parseAgentDefinition, qualifyAgentId } from "@/lib/agents/definition";
 import {
+  AGENT_ROUTE_WHEN_ENGINE_MIN,
   TASK_QUALIFICATION_ENGINE_MIN,
   OPERATIONAL_EVIDENCE_CONTRACT,
   OPERATIONAL_EVIDENCE_ENGINE_MIN,
@@ -26,6 +27,25 @@ export function assertOperationalAgentCompatibility(
   definition: ParsedAgentDefinition,
   compat: MaisterPackageManifest["compat"],
 ): void {
+  if (definition.routeWhen !== null) {
+    if (
+      !compat?.engine_min ||
+      !semverGte(compat.engine_min, AGENT_ROUTE_WHEN_ENGINE_MIN)
+    ) {
+      throw new MaisterError(
+        "CONFIG",
+        `agent ${definition.id}: route_when requires package compat.engine_min >= ${AGENT_ROUTE_WHEN_ENGINE_MIN}`,
+      );
+    }
+    const routeRange = isEngineCompatible(compat.engine_min, compat.engine_max);
+
+    if (!routeRange.compatible) {
+      throw new MaisterError(
+        "CONFIG",
+        `agent ${definition.id}: incompatible package: ${routeRange.reason}`,
+      );
+    }
+  }
   if (definition.kind !== "operational") return;
   const contract = definition.completion?.contract;
   const minimum =
@@ -126,6 +146,7 @@ export async function assertPackageOperationalContracts(
       (split.frontmatter.kind === undefined &&
         split.frontmatter.completion === undefined &&
         split.frontmatter.specialist === undefined &&
+        split.frontmatter.route_when === undefined &&
         !manifest.delivery &&
         !(
           typeof split.frontmatter.capability_profile === "object" &&

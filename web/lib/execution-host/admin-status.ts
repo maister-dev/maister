@@ -27,6 +27,7 @@ import { requireGlobalRole } from "@/lib/authz";
 import { isRunKnowledgeUnavailable } from "@/lib/brain/knowledge-run-disclosure";
 import { authorizeCompanyUserAction } from "@/lib/company/authority";
 import { getDb } from "@/lib/db/client";
+import { queryErrorDiagnostics } from "@/lib/db/pg-error";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { collectExecutionEventLag } from "@/lib/execution-host/events/lag-read-model";
 import { parseExecutionObservability } from "@/lib/execution-host/events/lag-observation";
@@ -239,7 +240,7 @@ export type AdminExecutionHostStatus = Readonly<{
   activeSlots?: readonly AdminActiveSlot[] | AdminPanelFailure;
   workers: Readonly<Record<string, DurableWorkerState>>;
   schedulerClock: SchedulerClockStatus;
-  poisonCursor: Readonly<{ runId: string; consumerName: string }> | null;
+  poisonCursor: true | null;
   hostNextCursor?: string | null;
   hostPageCursor?: string | null;
   hostTotal?: number;
@@ -548,7 +549,7 @@ async function settlePanel<T>(
   try {
     return await read();
   } catch (error) {
-    logger.warn({ panel, err: error }, "admin-execution-host-panel-failed");
+    logger.warn({ panel, ...queryErrorDiagnostics(error) }, "admin-execution-host-panel-failed");
 
     return { unavailable: true };
   }
@@ -674,6 +675,7 @@ async function listActiveSlots(
     LEFT JOIN run_cost_rollups rcr ON rcr.run_id = r.id
     WHERE r.status IN (${statusList})
       AND r.run_kind IN (${kindList})
+      AND r.agent_conversation_id IS NULL
     ORDER BY r.started_at DESC, r.id DESC
     LIMIT ${ACTIVE_SLOT_LIMIT}
   `);
@@ -831,7 +833,8 @@ export async function getAdminExecutionHostStatus(
     activeSlots,
     workers: durableWorkersHealth(),
     schedulerClock: getSchedulerClockStatus(),
-    poisonCursor: input.poisonAfter ?? null,
+    // The pager needs only the presence of a cursor. Never echo caller IDs.
+    poisonCursor: input.poisonAfter ? true : null,
   };
 }
 

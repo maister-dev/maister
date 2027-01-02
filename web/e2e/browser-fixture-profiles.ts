@@ -133,6 +133,11 @@ const profiles = {
     reads: ["board", "scratch"],
   },
   "authed/platform-agents-activity.spec.ts": { seed: "base", reads: [] },
+  "authed/platform-agents-conversations.spec.ts": { seed: "base", reads: [] },
+  "authed/platform-agents-conversations-changes.spec.ts": {
+    seed: "base",
+    reads: [],
+  },
   "authed/platform-agents-binding.spec.ts": {
     seed: "selected",
     reads: ["platformAgents"],
@@ -152,6 +157,7 @@ const profiles = {
     seed: "base",
     reads: [],
   },
+  "authed/platform-agents-team.spec.ts": { seed: "base", reads: [] },
   "authed/portfolio-board.spec.ts": { seed: "selected", reads: ["board"] },
   "authed/pr-reopen.spec.ts": { seed: "selected", reads: ["prReopen"] },
   "authed/product-artifact-review.spec.ts": {
@@ -221,7 +227,9 @@ const profiles = {
     seed: "selected",
     reads: ["board"],
   },
+  "authed/task-launch-assigned-pins.spec.ts": { seed: "base", reads: [] },
   "authed/task-launch-gating.spec.ts": { seed: "base", reads: [] },
+  "authed/task-launch-routing-queue.spec.ts": { seed: "base", reads: [] },
   "authed/work-table.spec.ts": { seed: "selected", reads: ["workTable"] },
   "authed/workbench-git.spec.ts": { seed: "selected", reads: ["workbenchGit"] },
   "chromium/auth-lifecycle.spec.ts": { seed: "base", reads: [] },
@@ -231,6 +239,14 @@ const profiles = {
   "execution-ab/execution-ab-content.spec.ts": {
     seed: "selected",
     reads: ["scratch", "m11a"],
+  },
+  "execution-ab/execution-ab-agent-conversations.spec.ts": {
+    seed: "base",
+    reads: [],
+  },
+  "execution-ab/execution-ab-agent-reflection.spec.ts": {
+    seed: "base",
+    reads: [],
   },
   "execution-ab/execution-ab-workspace-integrity.spec.ts": {
     seed: "base",

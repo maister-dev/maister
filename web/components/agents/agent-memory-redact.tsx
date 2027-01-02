@@ -3,7 +3,11 @@
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 
-import { vaultRequest } from "./agent-memory-requests";
+import {
+  displayIssue,
+  memoryAccessDenied,
+  vaultRequest,
+} from "./agent-memory-requests";
 
 import { ModalSurface } from "@/components/ui/modal";
 import { TextField } from "@/components/ui/text-field";
@@ -12,7 +16,9 @@ import { Button } from "@/components/ui/button";
 export function AgentMemoryRedact({
   revisionId,
   onRedacted,
+  onUnavailable,
 }: {
+  onUnavailable: () => void;
   revisionId: string;
   onRedacted: () => void;
 }) {
@@ -37,7 +43,9 @@ export function AgentMemoryRedact({
       );
       setRequestKey(null);
       onRedacted();
-    } catch {
+    } catch (error) {
+      const issue = displayIssue(error);
+      if (memoryAccessDenied(issue)) return onUnavailable();
       setFailed(true);
     } finally {
       setBusy(false);

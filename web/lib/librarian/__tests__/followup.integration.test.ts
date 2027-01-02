@@ -117,7 +117,7 @@ describe("IT-LOP-11 IT-LOP-12 IT-CLR-06: domain event follow-up", () => {
     expect(visibleMessage.update?.eventKind).toBe(
       "task.clarification_answered",
     );
-    const runId = await seedRun(db, { projectId, status: "Done" });
+    const runId = await seedRun(db, { projectId, runKind: "flow", status: "Done" });
 
     await db.execute(
       sql`UPDATE runs SET task_id = ${taskId}, started_at = now() WHERE id = ${runId}`,

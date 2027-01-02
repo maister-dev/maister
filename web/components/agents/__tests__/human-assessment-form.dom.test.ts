@@ -246,10 +246,9 @@ it("LA11 opens optional authoring only on request and recovers the exact held su
       rationale,
       "Reviewed the request; an acceptance example is missing.",
     );
-  await change(
-    rationales[7],
-    "Provide one concrete input and expected output.",
-  );
+  await change(rationales[7], "Provide one concrete input.\n");
+  expect(rationales[7].value).toBe("Provide one concrete input.\n");
+  await change(rationales[7], rationales[7].value + "List the expected output.\n");
   await click("save");
 
   expect(document.querySelector('[role="alert"]')?.textContent).toContain(
@@ -265,6 +264,7 @@ it("LA11 opens optional authoring only on request and recovers the exact held su
   expect(posts).toHaveLength(2);
   expect(posts[1]).toBe(posts[0]);
   expect(JSON.parse(posts[0])).toMatchObject({
+    nextActions: ["Provide one concrete input.", "List the expected output."],
     evidence: [{ kind: "task", taskId: "task-1" }],
     decision: "needs_review",
     checks: Array.from({ length: 7 }, () =>
@@ -347,4 +347,49 @@ it("LA11 explains missing repository relevance and browses tracked files with a 
   expect(calls).toContain(
     `/api/projects/example/files?ref=${"c".repeat(40)}&path=`,
   );
+});
+
+it("displays proposed, applied, and stale routing targets on TaskQualificationControl without leaking hidden counts", () => {
+  render(
+    createElement(TaskQualificationControl, {
+      taskId: "task-1",
+      slug: "example",
+      canAct: false,
+      summary: {
+        required: true,
+        mode: "required",
+        inputRevision: 2,
+        qualificationRevision: 1,
+        qualificationId: "q-1",
+        decision: "ready",
+        publicationState: "accepted",
+        freshness: "current",
+        blockedReason: null,
+        nextActions: [],
+        candidate: null,
+        routingStatus: "stale",
+        proposedRouting: {
+          targetKind: "agent",
+          flowId: null,
+          flowLabel: null,
+          attachmentId: "11111111-1111-4111-8111-111111111111",
+          agentLabel: "Project Developer",
+          expectedLinkRevision: 1,
+          runnerId: null,
+          baseBranch: null,
+          enqueue: false,
+          routeDigest: "a".repeat(64),
+          staleReason: "target_ineligible",
+        },
+      },
+    }),
+  );
+
+  const routing = document.querySelector(
+    '[data-testid="task-qualification-routing"]',
+  );
+  expect(routing).not.toBeNull();
+  expect(routing?.textContent).toContain("routing.status.stale");
+  expect(routing?.textContent).toContain("Project Developer");
+  expect(routing?.textContent).toContain("routing.stale.target_ineligible");
 });

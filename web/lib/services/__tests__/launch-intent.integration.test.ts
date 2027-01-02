@@ -12,7 +12,7 @@ import {
   applyTriageVerdict,
   sendTaskToTriageInTransaction,
 } from "@/lib/services/triage";
-import { seedActiveUser } from "@/test-support/librarian-seed";
+import { addProjectMember, seedActiveUser } from "@/test-support/librarian-seed";
 import { seedProject } from "@/test-support/execution-host-seed";
 import {
   startMainPostgresTestDb,
@@ -24,7 +24,7 @@ const schema = schemaModule as unknown as Record<string, any>;
 type Intent = null | "none" | "triage_only" | "triage_then_launch";
 
 let database: StartedPostgresTestDb;
-let db: NodePgDatabase;
+let db: NodePgDatabase<typeof schemaModule>;
 let projectId: string;
 let flowId: string;
 let userId: string;
@@ -35,8 +35,9 @@ vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
 beforeAll(async () => {
   database = await startMainPostgresTestDb({ databaseName: "launch_intent" });
   db = database.db;
-  projectId = await seedProject(db);
-  userId = await seedActiveUser(db);
+  projectId = await seedProject(database.db);
+  userId = await seedActiveUser(database.db);
+  await addProjectMember(database.db, { projectId, userId, role: "member" });
   flowId = randomUUID();
   await db.insert(schema.flows).values({
     id: flowId,

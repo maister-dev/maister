@@ -414,6 +414,7 @@ describe("librarian statement cards", () => {
     const owner = await fixture();
     const runId = await seedRun(db as unknown as NodePgDatabase, {
       projectId: owner.projectId,
+      runKind: "flow",
       status: "Pending",
     });
     const [conversation] = await db

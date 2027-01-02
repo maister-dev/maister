@@ -1,15 +1,32 @@
 import "server-only";
 
+import type { Db } from "../db";
+
 import { EventEmitter } from "node:events";
+
+type PendingPromotionHandler = (
+  db: Db,
+  pool: "agent" | "flow",
+) => Promise<unknown>;
 
 // Wakeups are deliberately advisory. Every reader replays PostgreSQL after a
 // wake (and after its bounded timeout), so an event emitted by another web
 // process or lost during a restart cannot lose durable stream history.
 class RunEventWakeBus {
   private readonly emitter = new EventEmitter();
+  private pendingPromotionHandler: PendingPromotionHandler | null = null;
 
   constructor() {
     this.emitter.setMaxListeners(0);
+  }
+
+  registerPendingPromotionHandler(handler: PendingPromotionHandler): void {
+    this.pendingPromotionHandler = handler;
+  }
+
+  async promotePending(db: Db, pool: "agent" | "flow"): Promise<void> {
+    if (!this.pendingPromotionHandler) return;
+    await this.pendingPromotionHandler(db, pool);
   }
 
   wake(runId: string): void {

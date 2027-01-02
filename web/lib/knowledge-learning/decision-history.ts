@@ -359,11 +359,14 @@ export async function readTaskRunDecisionHistory(
   return [...groups].map(([key, evidence]) => ({ key, evidence }));
 }
 
-export async function readExactTaskRunEvidence(
+export type TaskDecisionSource = z.infer<typeof sourceSchema> & { href: string };
+
+/** Keep the typed witness available before rendering the clipped inspector text. */
+export async function readExactTaskDecisionSources(
   tx: SqlTransaction,
   runId: string,
   evidenceIds: readonly string[],
-): Promise<DecisionEpisode["evidence"]> {
+): Promise<TaskDecisionSource[]> {
   if (!evidenceIds.length) return [];
   const { rows } = await tx.execute(sql`
     ${taskRunEvidence(runId)}
@@ -372,5 +375,19 @@ export async function readExactTaskRunEvidence(
     ORDER BY occurred_at,source_id,kind,group_id
   `);
 
-  return rows.map((row) => projectEvidence(runId, sourceSchema.parse(row)));
+  return rows.map((row) => {
+    const item = sourceSchema.parse(row);
+
+    return { ...item, href: evidenceHref(runId, item) };
+  });
+}
+
+export async function readExactTaskRunEvidence(
+  tx: SqlTransaction,
+  runId: string,
+  evidenceIds: readonly string[],
+): Promise<DecisionEpisode["evidence"]> {
+  const rows = await readExactTaskDecisionSources(tx, runId, evidenceIds);
+
+  return rows.map((row) => projectEvidence(runId, row));
 }

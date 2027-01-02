@@ -42,6 +42,8 @@ const platformAgents = z.object({
   }),
   helperAgentId: z.string().min(1),
   auditorAgentId: z.string().min(1),
+  coderAgentId: z.string().min(1),
+  coderLinkId: z.string().uuid(),
   manualTaskId: z.string().uuid(),
   manualTaskNumber: z.number().int().positive(),
   boundTaskId: z.string().uuid(),

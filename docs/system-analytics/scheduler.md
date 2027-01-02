@@ -84,19 +84,18 @@ They preserve this domain's existing code-delivery behavior.
   terminal give-up CAS-sets `runs.promotion_hold` + posts exactly one system
   comment; a transient failure retries next tick. Gated by the
   `MAISTER_AUTO_PROMOTION` env kill switch AND the project master toggle.
-- **`auto_launch_triaged` job kind** (Implemented, ADR-112) — singleton
+- **`auto_launch_triaged` job kind** (Implemented, ADR-112; extended for direct project agents in [ADR-255](../decisions/adr-255.md) P5) — singleton
   triaged-task launcher (one `auto_launch_triaged.default` job, 60s cadence,
   budget `autoLaunchTriaged: 1`) whose handler each tick sweeps tasks that are
-  `triage_status='triaged'` AND `launch_mode='auto'` AND have a `flow_id` AND
-  classify launchable (no live run, dependency blockers cleared), then launches
-  each through the standard `launchRun` path (global cap → `Pending` if full).
+  `triage_status='triaged'` AND `launch_mode='auto'` AND have either a `flow_id` OR an explicitly authorized automatic direct-agent attachment (`projects.task_queue_settings.allowAgentAutoLaunch = true` AND enabled `agent_project_links.task_participation = 'automatic'`) AND
+  classify launchable (no live primary run, dependency blockers cleared, `resolveEdgeDrain` enabled for fresh C2 in production), then admits each through the unified `enqueueQualifiedAutomaticTaskLaunch` path (binding `queue_admitted_at` without setting `runs.launch_mode = 'auto'`).
   `systemManaged`, not user-creatable — `createSchedulerJobSchema` rejects it
   (`run_schedule` precedent). Its predicate is **disjoint** from the orchestrator
   `auto_launch_run_plan` domain-event consumer (ADR-098), which fires only on
   `parent_of`-under-orchestrator tasks carrying a `delegation_spec` (agent or
-  flow target, ADR-163) and dispatches on its kind — this kind launches ordinary
-  triaged FLOW tasks. See
-  [triage.md](triage.md).
+  Flow target, ADR-163) and dispatches on its kind. Ordinary triaged tasks
+  follow [triage.md](triage.md) and the
+  [automatic routing contract](direct-agent-routing-automation.md).
 - **Scheduler admin** (`/admin/scheduler` page +
   `/api/admin/scheduler-jobs[/{jobId}]` + `/api/admin/run-schedules*`,
   Implemented; amended by [ADR-241](../decisions.md#adr-241-cron-and-timezone-scheduling-for-engine-jobs-unified-admin-scheduler-view-and-global-admin-schedule-management)) —
@@ -473,6 +472,16 @@ and [migration 0488 integration coverage](../../web/lib/db/__tests__/migration-0
 exercise filtered counts, ordering, latest attempts, cron/tz advancement, and
 page clamping.
 
+### Private project agent conversations
+
+C1 reserves an empty workspace while a private Run is Pending. Recheck host and attachment limits before Running. Filter expired or revoked turns before applying candidate limits. Idle threads consume no capacity. The private owner handles stops without parking in C3 or emitting task events. See the [turn lifecycle](project-agent-conversations.md#state-machine) and [ADR-258](../decisions/adr-258.md).
+
+Under [PAC-03](project-agent-conversations.md#expectations), a claim-time refusal
+or locked private Run leaves the next C1 window open to eligible private and
+ordinary peers. Exclude the refused IDs for this promotion only. Probe at most
+three windows outside the scheduler lock and preserve a final ordinary-only
+selection when the private budget is exhausted.
+
 ## Expectations
 
 - **C17:** The Engine Jobs page must report the filtered count and render the corresponding slice from the same snapshot, including jobs past the legacy API cap and the effective last page after a mutation.
@@ -664,17 +673,17 @@ only after the current terminal-result CAS succeeds. The sampled summary log is
 pre-persistence evidence and includes attempt ID; the persisted JSON and
 post-CAS transition are authoritative. Telemetry timeouts remain diagnostic and
 must not enter `bundleErrors` or disable the scheduler job.
-- (ADR-121, Implemented) `promoteNextPending` is the unified priority-ordered
+- (ADR-121 / [ADR-255](../decisions/adr-255.md) P5, Implemented) `promoteNextPending` is the unified priority-ordered
   admission gate. On a freed slot it admits the single most-critical eligible unit
   across THREE sources — C1 Pending runs, C3 answered-idle resumables
   (`NeedsInputIdle` + `resume_requested_at`), and C2 eligible fresh Backlog tasks
-  (flow pool only, via the `tasks.queue_claimed_at` two-phase claim) — strictly by
+  (both `flow` and `agent` pools via pool-scoped `tasks.queue_claimed_at` + `tasks.queue_claim_generation` two-phase claims) — strictly by
   (`weightOf` weight DESC, classRank, FIFO), NOT a blind `started_at` FIFO. The cap
   invariant is unchanged (one admission per call). The 60s `auto_launch_triaged`
   poll is the C2 BACKSTOP (shares `lib/scheduler/c2-eligibility` with the gate), and
   resume is cap-safe (the D2 bypass is removed) — see [`task-queue.md`](task-queue.md).
-  Both apply the `MAISTER_TASK_QUEUE_AUTO_RESERVE` / per-project `maxInFlightAuto`
-  capacity guards to C2. C1 and C3 candidates are read `FOR UPDATE ... SKIP
+  Both apply the Flow-only `MAISTER_TASK_QUEUE_AUTO_RESERVE` (Flow pool only) and the shared Flow+Agent per-project `maxInFlightAuto`
+  capacity guards to C2, and wake the matching target pool (`flow` or `agent`) after admission or operational finalization. Delayed `clearC2Claim` and `sweepStaleQueueClaims` compare claim generation and arm/target identity before clearing so an expired cleanup can never erase a replacement claim for the same task ID. C1 and C3 candidates are read `FOR UPDATE ... SKIP
   LOCKED`; a locked row is left for the next eligible sweep or slot-free edge.
   An answered idle run also has the operator's retry, whose own claim admits it
   when the pool is under cap.
@@ -760,6 +769,36 @@ One due job scans bounded batches by due instant and ID. Persist retry dispositi
 Only the CI scanner schedules recurring provider reads. It uses bounded attempts, a durable cursor and backoff. PR observations come from the existing PR scanner.
 
 See [the governing contract](waits.md).
+
+## Per-attachment capacity and cross-pool fairness (Implemented — ADR-255 P2)
+
+Project standalone agent attachments may carry an optional positive integer
+`max_concurrent_runs` ceiling (`agent_project_links.max_concurrent_runs`),
+enforced alongside the global `agent` pool cap and execution-host capacity
+under the shared scheduler advisory lock (`web/lib/scheduler/attachment-capacity.ts`).
+Count a standalone Pending Run that already reserves a host slot against
+its attachment limit. Count that owner only once when the Run goes live.
+For [DTA-12](direct-task-assignment.md#expectations), a released C3 resume
+accounts for a higher-priority reserved Pending owner against the global pool
+without debiting the same attachment or host again. Before automatic acceptance,
+preview the fresh C2 task's project placement policy and effective attachment
+runner against current host readiness and available slots. A higher-priority
+task that needs the last compatible host slot takes precedence even when two
+global slots remain. The preview acquires no reservation and starts no work.
+The same limit includes live slot-holding Runs plus `preparing` and
+uncommitted `run_bound` `Pending` preparations attributed to `agent_link_id`
+(plus conservative legacy unstamped attribution by `(project_id, agent_id)`
+without relabeling), subtracting `ownDebit` once on transitions. Candidate
+selection (`promotion-candidates.ts`), per-pool queue reconciliation
+(`reconcileTaskLaunchIntents`), `readPoolWork`, `system_sweep` queue drain,
+and released idle resumes (`agent-resume-gate.ts`) filter saturated attachments
+before bounded limits so blocked rows in one attachment or pool never starve
+eligible peers or the `flow` pool. Savepoint-wrapped host reservation checks
+roll back cleanly on full-host refusal without burning epochs or leaking debits,
+and slot release or limit increases wake waiting queues via `runEventWakeBus`.
+Precise `launch_attachment_capacity_wait` blockers are projected in launch
+receipts, `listSchedulerTaskLaunchQueueRows` (`web/lib/queries/scheduler.ts`),
+and `/work` (`web/lib/queries/work-table.ts`).
 
 ## Linked artifacts
 

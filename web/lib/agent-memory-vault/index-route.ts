@@ -5,7 +5,12 @@ import type { PrepareVaultAccess } from "./store";
 
 import { z } from "zod";
 
-import { vaultErrorResponse } from "./http";
+import { privateJson } from "@/lib/api/private-json";
+import { getDb } from "@/lib/db/client";
+import { MaisterError } from "@/lib/errors";
+import { handleOwnedExt } from "@/lib/tokens/owned-ext-handler";
+
+import { executionMemoryRead, vaultErrorResponse } from "./http";
 import { listMemoryBacklinks, listMemoryTags } from "./index-queries";
 import { prepareInstallationExecutionVault } from "./installation-access";
 import { MAX_PAGE_ENTRIES } from "./limits";
@@ -14,11 +19,6 @@ import { prepareProjectExecutionVault } from "./project-access";
 import { withProjectVault } from "./project-route";
 import { searchMemory } from "./search";
 import { memoryLookupKey } from "./structure";
-
-import { privateJson } from "@/lib/api/private-json";
-import { getDb } from "@/lib/db/client";
-import { MaisterError } from "@/lib/errors";
-import { handleOwnedExt } from "@/lib/tokens/owned-ext-handler";
 
 const paging = {
   cursor: z.string().min(1).max(2048).optional(),
@@ -133,6 +133,11 @@ export function executionMemoryIndex(resource: VaultIndexResource) {
               actor.projectId!,
               "agent_memory:read",
             );
+
+        if (resource === "search")
+          return executionMemoryRead(getDb(), request, actor, "search", () =>
+            memoryIndexReaders.search(request, prepare),
+          );
 
         return privateJson(
           await memoryIndexReaders[resource](request, prepare),

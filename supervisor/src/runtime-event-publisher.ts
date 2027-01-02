@@ -17,6 +17,7 @@ import type {
   SessionTextFrameEvents,
 } from "./types";
 
+import { conversationSafeLogFields } from "./private-log-fields";
 import { acpContextUpdateType } from "../../runtime/acp-context";
 
 import { commandReceiptPayloadV2 } from "./command-event";
@@ -213,13 +214,13 @@ export class RuntimeEventPublisher {
       this.contentReferences.set(event, contentRef);
       if (this.logger.isLevelEnabled("debug")) {
         this.logger.debug(
-          {
+          conversationSafeLogFields(record.purpose, {
             runId: record.runId,
             hostSessionId: record.sessionId,
             eventType: event.type,
             objectId: metadata.objectId,
             sizeBytes: metadata.sizeBytes,
-          },
+          }),
           "runtime-event-payload-offloaded",
         );
       }
@@ -460,14 +461,14 @@ export class RuntimeEventPublisher {
 
     if (this.logger.isLevelEnabled("debug"))
       this.logger.debug(
-        {
+        conversationSafeLogFields(record.purpose, {
           runId: record.runId,
           hostSessionId: record.sessionId,
           firstSequence: persisted[0]!.sequence,
           lastSequence: persisted[persisted.length - 1]!.sequence,
           rows: persisted.length,
           frames: frames.length,
-        },
+        }),
         "runtime-text-frame-appended",
       );
   }
@@ -489,7 +490,7 @@ export class RuntimeEventPublisher {
 
     if (this.logger.isLevelEnabled("debug"))
       this.logger.debug(
-        {
+        conversationSafeLogFields(record.purpose, {
           runId: record.runId,
           hostSessionId: record.sessionId,
           eventId: persisted.eventId,
@@ -497,7 +498,7 @@ export class RuntimeEventPublisher {
           eventType: event.type,
           bytes: persisted.encodedBytes,
           queueDepth: this.state.runtimeEventOutboxStats().unacknowledgedCount,
-        },
+        }),
         "runtime-event-appended",
       );
     const reference = input.draft.payload.contentRef;
@@ -531,12 +532,12 @@ export class RuntimeEventPublisher {
     });
 
     this.logger.info(
-      {
+      conversationSafeLogFields(record.purpose, {
         runId: record.runId,
         hostSessionId: record.sessionId,
         eventId: persisted.eventId,
         sequence: persisted.sequence,
-      },
+      }),
       "runtime-session-created-appended",
     );
   }
@@ -570,13 +571,13 @@ export class RuntimeEventPublisher {
     });
 
     this.logger.debug(
-      {
-        runId: record.runId,
-        hostSessionId: record.sessionId,
-        eventId: persisted.eventId,
-        sequence: persisted.sequence,
-        bytes: persisted.encodedBytes,
-      },
+      conversationSafeLogFields(record.purpose, {
+            runId: record.runId,
+            hostSessionId: record.sessionId,
+            eventId: persisted.eventId,
+            sequence: persisted.sequence,
+            bytes: persisted.encodedBytes,
+          }),
       "runtime-usage-recorded-appended",
     );
   }

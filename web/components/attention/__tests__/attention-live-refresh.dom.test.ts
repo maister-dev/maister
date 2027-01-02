@@ -768,4 +768,44 @@ describe("app attention refresh", () => {
 
     expect(AttentionEventSource.sources).toHaveLength(1);
   });
+
+  it("matches AttentionPageScope pathnames across %3A and literal colon encodings", async () => {
+    const previous = window.location.href;
+
+    try {
+      window.history.replaceState(
+        null,
+        "",
+        "/projects/one/agents/fixture:developer",
+      );
+      act(() => root.unmount());
+      root = createRoot(container);
+      act(() =>
+        root.render(
+          createElement(
+            AttentionStreamProvider,
+            null,
+            createElement(AttentionLiveRefresh, { labels }),
+            createElement(AttentionPageScope, {
+              pathname: "/projects/one/agents/fixture%3Adeveloper",
+              surface: "agent",
+              projectIds: ["project-a"],
+            }),
+          ),
+        ),
+      );
+      const source = AttentionEventSource.sources.at(-1)!;
+
+      await act(async () =>
+        source.tick(["work", "activity"], {
+          scope: "projects",
+          projectIds: ["project-b"],
+        }),
+      );
+      expect(refreshChrome).toHaveBeenCalledOnce();
+      expect(router.refresh).not.toHaveBeenCalled();
+    } finally {
+      window.history.replaceState(null, "", previous);
+    }
+  });
 });

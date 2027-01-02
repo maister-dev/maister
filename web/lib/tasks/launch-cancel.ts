@@ -24,6 +24,7 @@ import {
 } from "./launch-intent";
 import { assertTaskLaunchTokenAuthentication } from "./launch-token";
 import {
+  lockTaskLaunchProject,
   lockTaskLaunchReservation,
   lockTaskLaunchBoundRun,
 } from "./launch-locks";
@@ -96,6 +97,8 @@ export async function cancelLockedTaskLaunch(
     .returning();
 
   if (!cancelled) throw launchRefusal("launch_state_changed");
+  // The cancelled receipt retires the automatic arm. Editing the reviewed
+  // task here would invalidate a replacement in this same transaction.
   if (!intent.runId && (intent.preparationIdentity?.version === 3 || intent.preparationIdentity?.version === 4))
     await releaseUnboundTaskLaunchReservation(db, intent.id);
   await emitTaskLaunchChanged(db, cancelled, decision.actor);
@@ -181,6 +184,7 @@ async function cancelTaskLaunch(
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(1818326382, hashtext(${`${authority.principalKind}:${authority.principalId}:${initial.projectId}:cancel:${requestKey}`}))`,
     );
+    await lockTaskLaunchProject(tx, initial.projectId);
     await lockTaskLaunchReservation(tx, initial.taskId);
     await authority.assert(tx, initial.projectId, actions);
     await lockTaskLaunchBoundRun(tx, intentId);

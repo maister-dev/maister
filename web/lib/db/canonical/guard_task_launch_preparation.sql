@@ -5,6 +5,12 @@ AS $function$
 DECLARE phases text[]:=ARRAY['reserved','checkout_ready','materializing','materialized','run_bound'];
 BEGIN
   IF TG_OP='INSERT' THEN
+    IF NEW.reservation_lane='concurrent'
+      AND NEW.settings_snapshot->>'kind'='agent'
+      AND NEW.execution_witness->>'role'='primary' THEN
+      RAISE EXCEPTION 'Primary assigned agent execution cannot use the concurrent reservation lane'
+        USING ERRCODE='23514',CONSTRAINT='task_launch_concurrent_primary_agent_forbidden';
+    END IF;
     IF NEW.reservation_lane='concurrent' AND NOT (
       NEW.principal_kind='session_user' AND NEW.basis->>'kind'='manual'
       OR NEW.principal_kind='system' AND NEW.basis->>'kind'='automatic'

@@ -49,6 +49,18 @@ const PUBLIC_LAUNCH_MESSAGES: Readonly<Record<string, string>> = {
     "The selected Flow manifest is invalid. Repair or republish its package before launching.",
   flow_engine_incompatible:
     "The selected Flow requires a different MAIster engine. Choose a compatible revision.",
+  target_ineligible:
+    "The assigned project agent is not eligible for direct task execution.",
+  assignment_changed:
+    "The task execution target changed; refresh launch options and try again.",
+  concurrent_primary_agent_forbidden:
+    "An assigned project agent cannot be launched on a concurrent lane.",
+  delivery_policy_inconsistent:
+    "Automatic agent delivery requires branch publication or a pull request under the project delivery policy.",
+  automatic_participation_unavailable:
+    "Automatic launch requires both project opt-in and automatic participation by the assigned agent.",
+  continuation_unsupported:
+    "Session continuation is not supported for this launch.",
 };
 
 const runnerSlotSchema = z
@@ -244,7 +256,15 @@ export function taskLaunchErrorResponse(error: unknown): NextResponse {
       : originalReason;
     const code = invalidEnforcement ? "CONFIG" : error.code;
     const status =
-      reason === "launch_not_found" ? 404 : httpStatusForCode(code);
+      reason === "launch_not_found"
+        ? 404
+        : code === "PRECONDITION" &&
+            (reason === "target_ineligible" ||
+              reason === "delivery_policy_inconsistent" ||
+              reason === "automatic_participation_unavailable" ||
+              reason === "continuation_unsupported")
+          ? 422
+          : httpStatusForCode(code);
     const conflict =
       reason === "launch_already_reserved"
         ? taskLaunchConflictReferenceSchema.safeParse(error.details?.existing)

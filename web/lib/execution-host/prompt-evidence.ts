@@ -9,6 +9,8 @@ import { createHash } from "node:crypto";
 import { and, count, eq, gte, inArray, lte, sql } from "drizzle-orm";
 import pino from "pino";
 
+import { runLogger } from "./run-logger";
+
 import {
   canonicalCommandJson,
   CommandJsonError,
@@ -241,7 +243,7 @@ async function quarantine(
     .where(eq(executionCommands.id, command.id))
     .returning();
 
-  log.error(
+  (await runLogger(tx, command.runId, log)).error(
     { commandId: command.id, invariant },
     "prompt-evidence-quarantined",
   );
@@ -526,7 +528,7 @@ async function reducePromptEvidence(
     .where(eq(executionCommands.id, command.id))
     .returning();
 
-  log.debug(
+  (await runLogger(tx, command.runId, log)).debug(
     {
       commandId: row.id,
       eventId: event.id,
@@ -562,7 +564,7 @@ export async function recordPromptEvent(
       state: "accepted",
       acceptedAt: command.acceptedAt ?? event.occurredAt,
       transportState: "acknowledged",
-    });
+    }, { logger: await runLogger(tx, command.runId, log) });
 
     return {
       disposition: "waiting",
@@ -626,7 +628,9 @@ async function confirmHostSpanSettlement(
     reduced.disposition === "quarantined"
   )
     return;
-  log.info(
+  const commandLog = await runLogger(tx, command.runId, log);
+
+  commandLog.info(
     { commandId: command.id, eventId: event.id },
     "prompt-host-span-confirmed",
   );
@@ -638,7 +642,7 @@ async function confirmHostSpanSettlement(
     });
 
     if (rows > 0)
-      log.info(
+      commandLog.info(
         {
           runId: command.runId,
           commandId: command.id,
@@ -749,7 +753,7 @@ export async function depositPromptReceipt(
         state: "accepted",
         acceptedAt: command.acceptedAt ?? new Date(),
         transportState: "acknowledged",
-      });
+      }, { logger: await runLogger(tx, command.runId, log) });
 
       return {
         disposition: "waiting" as const,
@@ -821,7 +825,7 @@ export async function reconcileStoredPromptEvidence(
       const bound = await bindTerminalEvent(tx, locked, prepared);
 
       if ("refused" in bound) return bound.refused;
-      log.info(
+      (await runLogger(tx, locked.runId, log)).info(
         { commandId, eventId: prepared.id },
         "prompt-terminal-bound-directly",
       );

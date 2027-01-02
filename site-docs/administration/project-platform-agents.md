@@ -67,6 +67,20 @@ server declared in the package stays active. Edits take effect on future Runs.
 If someone else saves first or the project adopts a new package revision,
 reload the definition before saving.
 
+You can also review a change from a
+[private conversation with the agent](/guides/project-agent-conversations).
+After the agent replies, click **Propose an improvement** and choose
+**Replace project instructions**. Select supporting sources, explain why the
+instructions should change, and click **Preview change**.
+Compare the proposed full text with the current
+instructions and the package version. Earlier instructions appear only when
+MAIster can verify what the selected Run received.
+
+Confirm the replacement or restore the package prompt, then reopen
+**Definition** to verify the result. Confirmation updates this project's
+agent for future Runs. The package and previous Runs stay unchanged.
+If the preview expires or the binding changes, review a fresh comparison.
+
 ### Read and edit an agent's memory
 
 After the operator has
@@ -84,6 +98,11 @@ attachment has memory enabled. Private notes stay with the agent across package
 upgrades. Edits coming from webhook-triggered Runs and tasks from external
 sources go to review even under the automatic write policy. Sharing a note with
 Project Brain requires a proposal.
+
+To ask about a specific version, open the note or a saved revision and click
+**Discuss this revision**. A note you propose from a private conversation
+always goes to review.
+See [how to review and share a lesson](/concepts/project-brain-and-agents#review-a-lesson-from-a-private-conversation).
 
 ## 3. Configure triggers
 
@@ -155,6 +174,45 @@ project administrator must inspect and release it.
 Verify the execution host in the Run and confirm which workspace the agent requested. After a successful turn, a delivery agent with `none` or `repo_read` can finish as **Done**. Work in a writable worktree follows the project's review process. For a shared workspace, inspect the parent Run's changes. Check the result and Git delivery separately before relying on a commit or pull request.
 
 This workflow covers project delivery agents. Operational agents (`kind: operational`) also execute on authorized remote execution hosts according to their declared workspace profile (`none`, explicit-ref `repo_read`, or dedicated `worktree`) with supervisor-owned integrity checks; see [operational agents](/guides/operational-agents) and [execution hosts](/operations/execution-hosts).
+
+## Assign an agent directly to tasks
+
+Use a trusted package attached to this project. The enabled agent must
+declare `kind: code_delivery`, run in `session` mode and support manual
+launch. A Flow-bound agent, qualifier, specialist or agent with destructive
+risk cannot be the execution target.
+
+1. In **Project → Agents**, edit the attachment. For **Direct task assignment**
+   choose **Manual** to make the agent available in the task editor.
+   **Automatic** also requires the project queue setting for automatic
+   agent launches and a fresh, ready qualification before work can start.
+   **Off** keeps the agent out of the target picker.
+2. Check the runner and optional concurrent Run limit. A task waits when
+   the attachment or project pool has no free slot. Add routing guidance
+   to describe the tasks this agent handles. The guidance helps the
+   qualifier choose among agents and grants no permissions.
+3. Check **Selected skills** and the MCP and tool permissions. After a
+   package upgrade, remap missing skills or restore inheritance. Connect
+   required servers before launching. Strict native-subagent prohibition stays
+   unavailable until adapter verification evidence is available for the
+   selected [runtime](/reference/agent-runtimes) and permission mode; reset any
+   blocked attachment back to the inherited policy before launching.
+4. For writable work, open **Delivery policy override** to check the
+   effective strategy, target, push and trigger. Project restrictions
+   still apply. A branch-only publication requires automatic push and
+   trigger. Direct agents cannot merge automatically.
+5. Save, then create or edit a task. In **Execution target** select the
+   project agent, review the launch preview and start a primary attempt.
+   See [Tasks and Runs](/product-tour/tasks-and-runs) for status and
+   [Review and promote](/guides/review-and-promote) for acceptance.
+
+Each attachment keeps its own settings and private memory. Under the review
+policy, a proposed lesson becomes available to later tasks for that attachment
+only after approval. Approval does not publish the note to Project Brain.
+
+Before detaching, check the affected task count. Finish or settle active work
+first. Confirming removal clears the assigned target and returns affected
+tasks to manual launch. Select another target before launching them again.
 
 ## Deliverable kind
 

@@ -91,6 +91,14 @@ const scratchInputDeliveryGroup = COVERAGE_GROUPS["scratch-input-delivery"];
 
 const ANALYTICS_GROUPS = [
   {
+    ...COVERAGE_GROUPS["project-agent-conversations"],
+    traceabilityFile: basename(COVERAGE_GROUPS["project-agent-conversations"].matrixPath),
+  },
+  {
+    ...COVERAGE_GROUPS["direct-task-assignment"],
+    traceabilityFile: basename(COVERAGE_GROUPS["direct-task-assignment"].matrixPath),
+  },
+  {
     ...COVERAGE_GROUPS["execution-isolation"],
     traceabilityFile: basename(COVERAGE_GROUPS["execution-isolation"].matrixPath),
   },

@@ -100,6 +100,12 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
             title: item.prompt,
             createdAt: item.createdAt,
             answerState: item.answerState,
+            ...(personalHitlReader(ctx.actor) && item.assignedContinuation
+              ? {
+                  assignedQuestionVersion: item.assignedContinuation.version,
+                  requestedDisposition: item.assignedContinuation.requestedDisposition,
+                }
+              : {}),
             ...(await externalHitlDetails(db, ctx.actor, {
               runId: item.runId,
               projectId: item.projectId,

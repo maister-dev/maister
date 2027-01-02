@@ -96,7 +96,7 @@ function BoardLaunchTrigger({
       {...props}
       buttonRef={opener}
       disabled={
-        !isClient || intent.busy || (Boolean(props.disabledReason) && !tracking)
+        !isClient || intent.busy || (Boolean(props.disabledReason) && !props.trackingOnly && !tracking)
       }
       onOpen={() =>
         open({

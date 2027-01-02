@@ -2,6 +2,7 @@ import type { PendingPermissionRegistry } from "./pending-permissions";
 import type { RegistryEntry, SessionRegistry } from "./registry";
 import type { Logger } from "pino";
 
+import { conversationSafeLogFields } from "./private-log-fields";
 import { terminateSessionProcess } from "./execution-fence";
 import { SupervisorError } from "./types";
 
@@ -58,12 +59,12 @@ export async function checkpointSession(
     : permissions.requestIds(sessionId);
 
   log.info(
-    {
+    conversationSafeLogFields(entry.record.purpose, {
       sessionId,
       pendingPermissionCount: requestIds.length,
       alreadyCheckpointed,
       cause,
-    },
+    }),
     "checkpoint requested",
   );
 
@@ -91,13 +92,13 @@ export async function checkpointSession(
     );
 
   log.info(
-    {
+    conversationSafeLogFields(entry.record.purpose, {
       sessionId,
       latencyMs: Date.now() - startedAt,
       pendingPermissionCount: requestIds.length,
       alreadyCheckpointed,
       cause,
-    },
+    }),
     "checkpoint complete",
   );
 
@@ -142,11 +143,11 @@ export function installPermissionCapTeardown(deps: {
       // Host-internal: there is no caller to return this to, and the web
       // sweeper's own `client.checkpoint` is the retry.
       deps.logger.error(
-        {
+        conversationSafeLogFields(entry.record.purpose, {
           sessionId,
           requestId,
           err: err instanceof Error ? err.message : String(err),
-        },
+        }),
         "checkpoint-cap-escalated",
       );
     });

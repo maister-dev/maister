@@ -1024,6 +1024,8 @@ and offers retry. See [agent memory](system-analytics/agent-memory.md#human-cata
 
 `PRECONDITION / agent_continuation_settlement_pending` declines create or prompt admission when the Run already has a retained continuation failure. `CONFLICT / agent_continuation_attention_stale` means an operator's settlement recheck observation is no longer current. Refresh the Run and inspect its latest diagnosis before rechecking again.
 
+`CONFLICT / operational_revision_stale` means the attention reason or revision changed before acknowledgement or cleanup retry. Refresh the Run and review the latest revision before acting again.
+
 ## Flow wait and autonomous delivery reasons (Designed)
 
 | Code | Reasons | Meaning |
@@ -1404,3 +1406,179 @@ Allowlisted `details.reason` tokens emitted across Human Gate rework preview/res
 | 409 | `PRECONDITION` | `workspace_checkpoint_unknown` | Keep the current workspace (`keep`) or wait until a verified checkpoint is recorded on the execution host. |
 | 409 | `PRECONDITION` | `workspace_root_unverified` | Re-adopt or migrate the pre-v29 supervisor workspace so `file_roots` is recorded before AI file verification. |
 | 409 | `PRECONDITION` | `workspace_host_owned_required` | Run Flows declaring AI `output.produces[].path` on a `host_owned` execution workspace. |
+
+## Direct task assignment and continuation (Implemented)
+
+[Assignment](system-analytics/direct-task-assignment.md),
+[human continuation](system-analytics/direct-agent-continuation.md) and
+[existing-branch delivery](system-analytics/cross-run-branch-continuation.md)
+use the existing error codes with the following `details.reason` values.
+The [task launch response mapper](../web/lib/tasks/launch-http.ts) maps
+four `PRECONDITION` reasons to HTTP 422. Task mutation, agent administration
+and the [external error mapper](../web/lib/tokens/ext-handler.ts) apply the
+422 override to the first two only. Other preconditions normally use 409.
+
+| Launch reason (422) | How to proceed |
+| --- | --- |
+| `target_ineligible` | Refresh the target and resolve the reported attachment or placement blockers. |
+| `continuation_unsupported` | Choose a continuation supported by the selected execution target. |
+| `delivery_policy_inconsistent` | Review the effective workspace, strategy and push settings together. |
+| `automatic_participation_unavailable` | Check project automatic launch and the attachment's automatic participation setting. |
+
+| Code | Reason | How to proceed |
+| --- | --- | --- |
+| `CONFIG` | `execution_target_alias_conflict`, `execution_target_invalid`, `execution_target_runner_forbidden` | Supply one valid target selector. Omit Flow runner settings for an agent. |
+| `CONFLICT` | `assignment_changed`, `primary_owner_active`, `concurrent_primary_agent_forbidden` | Reload the target revision and settle the current primary owner before replacing it. |
+| `CONFLICT` | `agent_detach_active_owner`, `agent_detach_assigned_tasks_exist` | Resolve active work and review the remaining assignments before detaching. |
+| `CONFIG` | `invalid_task_participation`, `invalid_max_concurrent_runs`, `invalid_route_when` | Supply a valid task participation mode (`off`, `manual`, `automatic`), a positive integer concurrency cap (or `null`), and bounded non-empty routing guidance (`1..2000` chars). |
+| `CONFIG` | `invalid_selected_skill_pins`, `selected_skill_unsafe_content` | Supply valid unique pinned skill references containing only safe regular files and directories (no symlinks, special files, empty directories, or forbidden entries). |
+| `CONFIG` or `CONFLICT` | `selected_skill_collision` | Resolve colliding skill slugs across bundles, repository skills, or existing session destinations before saving or launching. |
+| `PRECONDITION` | `selected_skill_missing`, `selected_skill_setup_incomplete`, `selected_skill_pin_drift`, `selected_skill_untrusted` | Ensure each selected skill exists in a trusted, attached, catalog-ready package release and remap or restore drifted pins before launching or resuming. |
+| `CONFIG` | `flow_agent_capability_override_unsupported`, `empty_tools_allowlist`, `missing_authority_allowlist`, `strict_enforcement_conflict`, `cannot_withhold_required_mcp` | Omit standalone capability overrides on Flow-backed agents, provide a non-empty tool or MCP allowlist for strict enforcement without conflicting `strictEnforcement: false`, and keep required declared MCP servers enabled. |
+| `CONFIG` or `PRECONDITION` | `tool_authority_exceeds_ceiling` | Restrict `allowedTools` and `allowedMcpServers` to tools and external MCP servers permitted by the project attachment and active isolation ceiling. |
+| `PRECONDITION` | `required_mcp_binding_missing` | Connect and authorize every required declared MCP server in project settings before launching or resuming. |
+| `EXECUTOR_UNAVAILABLE` | `native_subagent_prohibition_unsupported`, `native_subagent_prohibition_unproven` | Native subagent prohibition requires verified runtime enforcement and fresh host/adapter/mode/policy-digest evidence (and cannot run under `dangerously_skip_permissions`); switch to `inherited` or a verified configuration before launching or resuming. |
+| `PRECONDITION` | `delivery_policy_restricted` | Adjust the delivery strategy, push setting, trigger, or integration target branch to satisfy mandatory project delivery restrictions. |
+| `PRECONDITION` | `cannot_downgrade_delivery_obligation` | Keep the required writable workspace for a code delivery. |
+| `PRECONDITION` | `run_has_no_task`, `auxiliary_run_cannot_resolve_task`, `task_resolution_unavailable` | Configure task resolution only on a primary task Run with a recorded code-delivery policy. |
+| `CONFLICT` | `superseded_attempt_cannot_resolve_task`, `delivery_already_started` | Only the latest primary attempt can update `resolvesTask` or cancel auto-delivery, and only before promotion or PR delivery starts. |
+| `CONFIG` | `continuation_requires_assigned_primary` | Only an assigned primary agent can request an answer disposition or a continuation. Omit continuation fields for other callers. |
+| `CONFIG` | `unsupported_continuation_version`, `request_key_required`, `contradictory_triage_mode`, `continuation_instruction_invalid` | Use the [task human ask contract](system-analytics/external-operations.md#agent-clarification-request-implemented--adr-136) with a stable per-turn key. |
+| `CONFLICT` | `agent_question_conflict` | Replay the original open ask with its exact key and payload. |
+| `CONFLICT` | `budget_checkpoint_pending` | A budget checkpoint owns the prompt. No question was created. Resolve the budget decision before asking from a resumed turn. |
+| `NEEDS_INPUT` | `chosen_disposition_required` | Select a disposition for a `human_choice` ask. |
+| `CONFIG` | `invalid_chosen_disposition`, `disposition_escalation_forbidden` | Choose a permitted response, including `record_only` when further work should wait. |
+| `UNAUTHORIZED` | `new_attempt_requires_session_launch_authority`, `continuation_authority_required`, `stop_authority_required`, `launch_recovery_authority_required` | Use the signed-in project action or authorized recovery credential with the required current grant. |
+| `CONFLICT` | `stale_checkpoint_question`, `checkpoint_already_consumed`, `checkpoint_no_longer_paused`, `transfer_already_committed` | Reload the Run and inspect the current question or committed successor. |
+| `PRECONDITION` | `agent_question_checkpoint_unproven`, `writable_adapter_resume_unsupported`, `resumed_session_mismatch`, `resumed_workspace_generation_changed` | Verify the original checkpoint, session and workspace generation on the owning host. |
+| `PRECONDITION` | `resumed_link_revoked`, `resumed_task_owner_changed`, `resumed_task_paused` | Inspect current permissions, task ownership and pause state before retrying Resume. |
+| `PRECONDITION` | `writable_resume_snapshot_limit` | The retained checkout exceeded a capture bound. Record the answer, preserve work for a new attempt or end the attempt. |
+| `PRECONDITION` | `resumed_capability_evidence_unavailable` | Restore the required adapter enforcement evidence and retry the parked continuation. |
+| `CONFLICT` | `task_queue_settings_changed` | Load the latest overrides and reapply the intended queue change. |
+| `PRECONDITION` | `resumed_worktree_missing`, `resumed_worktree_commit_changed`, `resumed_worktree_dirty_bytes_changed` | Inspect and preserve local work. Resume requires the retained checkout, exact branch, HEAD and dirty bytes. |
+| `EXECUTOR_UNAVAILABLE` | `resumed_worktree_missing` | During checkpoint capture an unverifiable checkout defers activation. Restore access to the retained checkout and retry. |
+| `PRECONDITION` | `unpreserved_workspace_changes`, `worktree_seed_unavailable`, `seed_unpreserved` | Preserve and verify the successor's seed before confirming a new attempt or return. |
+| `CONFIG` | `return_submit_invalid`, `feedback_too_large` | Fix invalid return request fields or shorten instructions/selected comments to fit within the 16 KiB UTF-8 formatted feedback cap. |
+| `CONFLICT` | `return_preview_changed`, `not_latest_primary_run`, `feedback_source_unavailable` | Review the latest primary Run, refresh available comments, and generate a fresh correction preview. |
+| `CONFLICT` | `reopen_superseded_by_newer_attempt`, `target_revision_changed`, `task_abandoned` | Only an active (non-abandoned) task's latest primary attempt matching the current `target_revision` can be reopened. |
+| `PRECONDITION` | `reopen_confirmation_required`, `non_code_acceptance_requires_session` | Confirm reopening a completed task or accept the reviewed report in a signed-in session, as applicable. |
+| `PRECONDITION` | `predecessor_unavailable`, `prior_publication_unattributable`, `repository_identity_mismatch`, `branch_continuation_witness_missing`, `manual_confirmation_required`, `existing_branch_confirmation_required`, `allow_target_drift_forbidden`, `protected_branch_forbidden`, `existing_branch_strategy_invalid`, `workspace_git_identity_invalid` | Verify attributable predecessor publication on the matching repository, keep the Run branch checked out on a non-protected branch with the required strategy, and explicitly confirm the reviewed update manually without target-drift bypass. |
+| `CONFIG` | `existing_branch_confirmation_invalid` | Supply a well-formed `confirmExistingBranchUpdate` payload matching the continuation witness schema. |
+| `EXECUTOR_UNAVAILABLE` | `workspace_branch_update_unsupported` | Upgrade or reconnect the owning execution host so it advertises `workspace.retained.branch-update.v1` with fresh evidence, or deliver to a fresh branch. |
+| `PRECONDITION` | `protected_publication_target` | Choose a feature branch distinct from the main, base and target branches. |
+| `CONFLICT` | `fresh_branch_required` | Choose an unused branch for a fresh correction. Force does not grant permission to reuse the predecessor's branch. |
+| `CONFLICT` | `closing_reference_changed` | Refresh the PR form and confirm whether the current issue should close. |
+| `CONFLICT` | `existing_branch_confirmation_mismatch`, `prior_head_changed`, `review_source_changed`, `target_branch_changed`, `target_ref_changed`, `target_ref_missing`, `target_drift`, `stale_lease`, `non_fast_forward` | Refresh the source and remote refs before reviewing another update. Never force a stale write. |
+| `CONFLICT` | `pr_identity_mismatch`, `pr_not_open`, `pr_base_mismatch` | Check the original pull request, its state and base branch. |
+| `CONFLICT` or `EXECUTOR_UNAVAILABLE` | `pr_verification_unconfirmed` | The branch may already have advanced. Reconcile the original pull request before claiming completion. |
+
+### Additional direct-assignment, qualification, delivery and runtime reasons (Implemented)
+
+The following `details.reason` tokens cover wire-facing refusals across task completion, qualification, triage consent, direct launch/skills, return-for-corrections, assigned questions, writable-resume integrity, cross-Run branch continuation, auto-delivery, and runtime/visibility guards:
+
+| Domain | Code (HTTP) | `details.reason` | Recovery / meaning |
+| --- | --- | --- | --- |
+| Task completion & acceptance | `PRECONDITION` (409) | `code_delivery_required`, `non_code_acceptance_required`, `run_not_done`, `delivery_not_done`, `pull_request_not_merged`, `result_not_complete` | Finish the primary Run with a complete `agent_task` result and either verified Git/PR delivery (for code delivery) or explicit human acceptance (for frozen non-code reports). |
+| Task completion & acceptance | `CONFLICT` (409) | `competing_reservation`, `superseded_by_newer_attempt`, `evidence_changed` | Refresh the task and complete only against the current primary attempt and matching result/delivery evidence without a competing reservation. |
+| Task completion & acceptance | `UNAUTHORIZED` (403) | `human_acceptance_required`, `evidence_inaccessible` | Use an authorized signed-in user with current repository and evidence access to accept a non-code report or complete the task. |
+| Task completion & acceptance | `CONFIG` (422) | `invalid_non_code_acceptance` | Supply valid `nonCodeAcceptance` fields (`resultRevision`, `resultSha256`, optional bounded `artifactVersion` up to 512 chars). |
+| Qualification & qualifier authority | `UNAUTHORIZED` (403) | `qualifier_token_required`, `exact_triage_scope_required`, `qualification_author_revoked` | Authenticate with an active user session or a project-bound qualifier token carrying exact `tasks:triage` and live author authority. |
+| Qualification & qualifier authority | `CONFIG` (400/422) or `PRECONDITION` (409) | `qualification_author_scope`, `qualification_input_limit`, `qualification_routing_unavailable`, `task_terminal` | Submit within the author's permitted qualification scope and input bounds for an open task whose routing target is eligible. |
+| Qualification & qualifier authority | `CONFLICT` (409) | `assignment_link_stale`, `qualification_routing_changed` | Reload the current task target and attachment link revisions before publishing a qualification assessment. |
+| Triage & reassignment consent | `CONFLICT` (409) | `launch_already_reserved`, `reassignment_idempotency_conflict` | Wait for or cancel the competing launch reservation, or replay reassignment consent with its exact original payload and key. |
+| Triage & reassignment consent | `PRECONDITION` (409) | `project_archived` | Unarchive the project before submitting triage or reassignment mutations. |
+| Triage & reassignment consent | `CONFIG` (422) / `UNAUTHORIZED` (403) | `reassignment_consent_idempotency_required`, `reassignment_consent_revision_required`, `reassignment_consent_user_required` | Submit protected reassignment consent from an authenticated user session with `expectedRevision`, `expectedTargetRevision`, and an `Idempotency-Key`. |
+| Direct task launch, contracts & skills | `CONFIG` (400/422) | `agent_task_contract_invalid`, `launch_request_upgrade_required` | Refresh launch options and submit a valid v2 launch request with a supported `agent_task` contract snapshot and `Idempotency-Key`. |
+| Direct task launch, contracts & skills | `UNAUTHORIZED` (403) | `explicit_target_unauthorized` | Use a user-backed credential with exact `tasks:create` or `tasks:update` scope and live project authority for explicit target writes. |
+| Direct task launch, contracts & skills | `PRECONDITION` (409) | `launch_agent_package_changed`, `launch_automation_not_armed`, `package_run_pinned` | Refresh preview after package updates, arm automatic launch with a ready qualification, or settle pinned live Runs before removing package members. |
+| Direct task launch, contracts & skills | `CONFLICT` (409) or `PRECONDITION` (409) | `agent_task_contract_changed`, `launch_state_changed`, `launch_attachment_capacity_wait`, `selected_skill_integrity_failed`, `task_reservation_busy` | Reload task/launch state and retry once capacity, reservation locks, or skill-home integrity checks clear. |
+| Return-for-corrections & seed | `CONFIG` (422) | `return_preview_invalid` | Submit a valid return-for-corrections preview payload within comment and instruction bounds. |
+| Return-for-corrections & seed | `PRECONDITION` (404/409) | `task_not_found`, `target_unassigned`, `return_requires_primary_agent`, `run_status_ineligible` | Return only an existing task's latest primary assigned-agent Run that is in `Review` or `Done` with an eligible target. |
+| Return-for-corrections & seed | `CONFLICT` (409) or `PRECONDITION` (409) | `promotion_in_progress`, `retained_result_changed`, `seed_preservation_unavailable` | Wait for active promotion to settle, refresh the retained result, or preserve a verified workspace seed before returning work. |
+| Assigned-question actions & token auth | `PRECONDITION` (409) | `assigned_question_source_missing`, `new_attempt_disposition_required`, `seed_unavailable` | Ensure the checkpointed prompt source, required `new_attempt` disposition, and preserved seed exist before confirming successor transfer. |
+| Assigned-question actions & token auth | `CONFLICT` (409) | `transfer_precondition_changed` | Refresh the paused question and task state; ownership or launch preconditions changed before transfer committed. |
+| Assigned-question actions & token auth | `PRECONDITION` (409) / `UNAUTHORIZED` (403) / `UNAUTHENTICATED` (401) | `successor_answer_source_invalid`, `successor_answer_unauthorized`, `token_revoked` | Verify the approved successor answer source, original responder authority, and active bearer token before resuming or asking. |
+| Writable-resume checkpoint integrity | `PRECONDITION` (409) | `unsupported_checkout`, `writable_resume_snapshot_race`, `writable_resume_special_file`, `writable_resume_symlink_race` | Stop concurrent checkout mutations and remove unsupported nested `.git` links, symlinks, or special files before capturing or verifying a writable resume checkpoint. |
+| Cross-Run branch continuation & Git/PR | `PRECONDITION` (409) or `CONFLICT` (409) | `branch_continuation_witness_invalid`, `duplicate_pr_forbidden`, `force_push_forbidden`, `pr_head_mismatch`, `prior_head_mismatch`, `ref_separation_violated`, `reviewed_target_required` | Refresh the continuation witness, target commit, and remote branch/PR heads; keep source, remote, base, and target refs distinct and never force-push or open a duplicate PR. |
+| Auto-delivery & promotion | `PRECONDITION` (404/409) / `UNAUTHORIZED` (403) | `project_not_found`, `promote_unauthorized` | Verify the project exists and the durable actor retains `promoteRun` authority before auto-delivery or promotion. |
+| Auto-delivery & promotion | `CONFLICT` (409) | `promotion_hold_active`, `run_not_in_review`, `switched_to_manual` | Clear any promotion hold and inspect the current Run status and delivery mode before retrying automatic delivery. |
+| Budget, execution-host, conversation & visibility | `CONFLICT` (409) or `PRECONDITION` (409) | `budget_export_rejected`, `budget_termination_pending`, `conversation_command_forbidden`, `memory_consultation_conflict`, `operational_revision_stale`, `workspace_preparation_changed` | Reconcile pending budget termination/export, use only allowed private conversation commands, avoid conflicting memory consultation replays, or refresh stale operational/preparation revisions. |
+| Budget, execution-host, conversation & visibility | `EXECUTOR_UNAVAILABLE` (503) or `PRECONDITION` (409) | `capability_enforcement_unproven`, `host_channel_unavailable` | Reconnect the execution host transport or capture fresh capability-enforcement smoke evidence before retrying. |
+| Budget, execution-host, conversation & visibility | `PRECONDITION` (404/409) | `resource_unavailable`, `run_unavailable` | Target Run or media resource is absent, private, or inaccessible under current grants (mapped to generic `404` on concealed routes). |
+
+### Internal / defensive invariant reasons
+
+These `details.reason` tokens represent internal fail-closed invariant guards and worker/projection diagnostics. HTTP routes either map them to generic failure envelopes (`500 CRASH` / `409` / `403`) or reconcile them internally without exposing internal causes to end users:
+
+| `details.reason` | Code | Guard site / invariant |
+| --- | --- | --- |
+| `execution_target_invariant_violation` | `CONFLICT` | Persisted `tasks` row violates mutual exclusion between `flow_id` and `assigned_agent_link_id`. |
+| `launch_queue_wake_failed` | `CRASH` | Post-commit task-launch queue wake or scheduler notification failed unexpectedly. |
+| `unsupported_run_kind` | `PRECONDITION` | Scheduler admission received an unrecognized or unsupported `run_kind`. |
+| `return_actor_missing` | `UNAUTHORIZED` | Return-for-corrections prompt assembly could not resolve the durable initiating actor. |
+| `return_context_missing` | `PRECONDITION` | Return-for-corrections prompt assembly lacked its required persisted handoff context. |
+| `writable_resume_invalid_path` | `PRECONDITION` | Writable checkpoint walker encountered a non-relative, traversal (`..`), backslash, or NUL path. |
+| `writable_resume_root_invalid` | `PRECONDITION` | Writable resume snapshot root failed canonical directory validation before walking. |
+| `missing_durable_actor` | `UNAUTHORIZED` | Automatic delivery could not load the durable actor attribution required to execute promotion. |
+| `project_missing` | `PRECONDITION` | Automatic delivery could not resolve the owning project row under lock. |
+| `budget_checkpoint_owner_changed` | `CONFLICT` | Keep-alive sweeper observed another owner claim or mutate the budget pause checkpoint before commit. |
+| `cost_projection_poisoned` | `CONFLICT` | Cost rollup or task-flow cost query encountered a poisoned cost projection row requiring reconciliation. |
+| `prompt_command_missing` | `PRECONDITION` | Prompt deliverer or evidence loader could not locate the durable `execution_commands` row for an owned prompt. |
+
+## Project agent conversations and work history (ADR-258)
+
+The [session API](api/web.openapi.yaml) uses a closed reason set for
+[private conversations](decisions/adr-258.md), their sources, Work and
+reviewed changes. Resolve current authority before replay or conflict
+details. For a concealed or missing resource return exactly the same
+`ProjectAgentConversationNotFound` body and headers. All JSON responses
+use `Cache-Control: private, no-store` and `Vary: Cookie, Authorization`.
+Public messages come from a fixed allowlist. Omit submitted values, raw
+errors, source identifiers and internal causes. After the
+[stream](api/async/project-agent-conversations.asyncapi.yaml) opens,
+close on access loss without an error frame. Existing task, Run,
+administration and native review routes retain their own refusal contracts.
+For both `POST /api/runs/{runId}/return-preview` and `POST /api/runs/{runId}/return`,
+missing and private conversation Runs produce the same HTTP 404 body
+`{"code":"PRECONDITION","message":"Run not found"}` before payload validation.
+
+| HTTP | MaisterError.code | details.reason | Recovery |
+| --- | --- | --- | --- |
+| 400 | `CONFIG` | `invalid_body` | Submit a valid UTF-8 JSON body matching the operation schema. |
+| 400 | `CONFIG` | `invalid_query` | Use the documented query keys and value types. |
+| 400 | `CONFIG` | `duplicate_query_param` | Supply each key at most once. |
+| 400 | `CONFIG` | `unknown_field` | Remove extra properties from the request. |
+| 400 | `CONFIG` | `invalid_cursor` | Reload the initial page or reconnect with a canonical decimal event cursor. |
+| 400 | `CONFIG` | `missing_idempotency_key` | Supply an Idempotency-Key for the accepted operation. |
+| 400 | `CONFIG` | `invalid_idempotency_key` | Use the documented ASCII key format and length. |
+| 401 | `UNAUTHENTICATED` | `session_required` | Sign in again. |
+| 403 | `ACCOUNT_INACTIVE` | `account_inactive` | Restore the account before continuing. |
+| 403 | `PASSWORD_CHANGE_REQUIRED` | `password_change_required` | Change the password and refresh the session. |
+| 403 | `UNAUTHORIZED` | `invalid_origin` | Submit the operation from the application's own origin. |
+| 403 | `UNAUTHORIZED` | `forbidden_action` | Verify the required permission for this visible resource. |
+| 404 | `PRECONDITION` | `conversation_resource_not_found` | Clear retained context and refresh the authorized view. Missing, mismatched, inaccessible and revoked dependencies share this response. |
+| 409 | `PRECONDITION` | `preview_expired` | Obtain a fresh preview and use a new key for the new submission. |
+| 409 | `CONFLICT` | `preview_mismatch` | Review the effective inputs again before confirming. |
+| 409 | `CONFLICT` | `version_conflict` | Refresh the thread and review the latest version. |
+| 409 | `CONFLICT` | `idempotency_payload_mismatch` | Replay the exact original request or preview the changed intent with a new key. |
+| 409 | `CONFLICT` | `active_turn_exists` | Wait for the open turn to release before sending another message. |
+| 409 | `PRECONDITION` | `conversation_archived` | Explicitly reopen the thread before sending a question. |
+| 409 | `PRECONDITION` | `conversation_not_archived` | Refresh the current thread state. |
+| 409 | `PRECONDITION` | `turn_not_active` | Inspect the addressed turn and its settlement. |
+| 409 | `PRECONDITION` | `turn_not_retryable` | Retry only a released unsuccessful turn in this thread. |
+| 409 | `CONFLICT` | `attachment_changed` | Check the current attachment and start a fresh thread if it replaced the original. |
+| 409 | `CONFLICT` | `base_revision_stale` | Review a new diff against the current destination revision. |
+| 409 | `CONFLICT` | `binding_changed` | Review the current binding and authorize a new preview. |
+| 413 | `CONFIG` | `payload_too_large` | Reduce the entire UTF-8 request body to at most 65,536 bytes. |
+| 422 | `CONFIG` | `unsupported_scope` | Choose an available scope with matching references. |
+| 422 | `PRECONDITION` | `profile_unqualified` | Review the effective agent settings and runner capability. |
+| 422 | `PRECONDITION` | `purpose_isolation_unavailable` | Qualify the isolated conversation profile on the selected host. |
+| 422 | `CONFIG` | `selection_limit_exceeded` | Select at most 10 tasks, 20 Runs and 90 days. |
+| 422 | `CONFIG` | `context_budget_exceeded` | Narrow the question or evidence selection. |
+| 422 | `PRECONDITION` | `thread_limit_exceeded` | Open a new conversation. |
+| 422 | `PRECONDITION` | `source_not_exportable` | Keep the source private and review the permitted destination and audience. |
+| 422 | `CONFIG` | `unsupported_agent_kind` | Select an eligible project agent. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `execution_host_unavailable` | Restore the selected host before admission. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `host_pressured` | Wait for the selected host to recover before resubmitting. |
+| 503 | `EXECUTOR_UNAVAILABLE` | `native_subagent_prohibition_unproven` | Verify a fresh purpose-specific denial probe for the actual runner and installation. |
+| 500 | `CRASH` | `internal_error` | Report only the opaque correlation ID. Recover a lost response with the same request and key. |

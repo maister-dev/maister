@@ -23,6 +23,7 @@ export type SessionEnforcementProfile = {
   allowedToolApproval?: "execution_policy";
   tools?: { allow: string[] };
   mcps?: { allowServers: string[] };
+  forbidNativeSubagents?: boolean;
   enforcedClasses: Array<"tools" | "mcps">;
   escalationThreshold: number;
 };
@@ -131,6 +132,35 @@ export function admitFacadeServer(
   return {
     ...profile,
     mcps: { allowServers: [...profile.mcps.allowServers, facadeName] },
+  };
+}
+
+/** A bound persona can only narrow the node's approved tools and delivered servers. */
+export function intersectSessionGuards(
+  node: SessionEnforcementProfile | undefined,
+  persona: SessionEnforcementProfile | undefined,
+  delivered: readonly string[],
+): SessionEnforcementProfile | undefined {
+  if (!persona) return node;
+  const personaTools = persona.tools?.allow;
+  const toolNames = node?.tools && personaTools
+    ? node.tools.allow.filter((name) => personaTools.includes(name))
+    : node?.tools?.allow ?? personaTools;
+  if (toolNames?.length === 0)
+    throw new MaisterError("CONFIG", "The Flow node and agent allow no common tools");
+
+  const servers = node?.mcps || persona.mcps
+    ? delivered.filter((name) =>
+        (!node?.mcps || node.mcps.allowServers.includes(name)) &&
+        (!persona.mcps || persona.mcps.allowServers.includes(name)),
+      )
+    : undefined;
+  return {
+    ...persona,
+    ...(toolNames ? { tools: { allow: toolNames } } : {}),
+    ...(servers ? { mcps: { allowServers: servers } } : {}),
+    enforcedClasses: [...new Set([...(node?.enforcedClasses ?? []), ...persona.enforcedClasses])],
+    escalationThreshold: Math.min(node?.escalationThreshold ?? Infinity, persona.escalationThreshold),
   };
 }
 

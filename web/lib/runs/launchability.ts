@@ -8,6 +8,12 @@ import { and, desc, eq } from "drizzle-orm";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isManualTriageHold } from "@/lib/tasks/manual-launch-hold";
+export {
+  getLatestPrimaryRun,
+  getLatestPrimaryRunsByTaskIds,
+  isPrimaryExecutionRun,
+  type PrimaryExecutionRun,
+} from "@/lib/tasks/primary-execution";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { runs, workspaces } = schemaModule as unknown as Record<string, any>;
@@ -28,9 +34,9 @@ export type TaskLaunchability =
 
 // ADR-078 D5: open relation blockers (X blocks T / T depends_on Y with the
 // counterpart in Backlog|InFlight), computed by getOpenRelationBlockers.
-export type RelationGate = {
-  openBlockers: Array<{ key: string; number: number }>;
-};
+export type RelationGate =
+  | { openBlockers: Array<{ key: string; number: number }> }
+  | { relationBlocked: boolean };
 
 export type ClarificationGate = { openBlocking: number };
 
@@ -74,6 +80,7 @@ export function classifyTaskLaunchability(
   task: {
     status: TaskStatus;
     flowId: string | null;
+    assignedAgentLinkId?: string | null;
     triageStatus: "triaged" | "flagged" | null;
   },
   latestRun: { status: RunStatus; workspaceRemoved?: boolean } | null,
@@ -109,11 +116,11 @@ export function classifyTaskLaunchability(
       return "clarification_pending";
     }
 
-    if ((relationGate?.openBlockers.length ?? 0) > 0) {
+    if (hasOpenBlockers(relationGate)) {
       return "blocked";
     }
 
-    if (task.flowId === null) {
+    if (task.flowId === null && !task.assignedAgentLinkId) {
       return "unconfigured";
     }
   }
@@ -122,7 +129,11 @@ export function classifyTaskLaunchability(
 }
 
 function hasOpenBlockers(relationGate?: RelationGate): boolean {
-  return (relationGate?.openBlockers.length ?? 0) > 0;
+  if (!relationGate) return false;
+
+  return "relationBlocked" in relationGate
+    ? relationGate.relationBlocked
+    : relationGate.openBlockers.length > 0;
 }
 
 export function classifyManualTaskLaunchability(
@@ -132,7 +143,10 @@ export function classifyManualTaskLaunchability(
     triageFlagOrigin?: TriageFlagOrigin | null;
     queuePaused?: boolean;
   },
-  latestRun: { status: RunStatus } | null,
+  latestRun: {
+    status: RunStatus;
+    workspacePromotionState?: string | null;
+  } | null,
   relationGate: RelationGate | undefined,
   clarificationGate: ClarificationGate,
 ): TaskLaunchability {
@@ -141,7 +155,10 @@ export function classifyManualTaskLaunchability(
       ? task.status === "InFlight"
         ? "busy"
         : "launchable"
-      : MANUAL_RUN_STATUS_LAUNCHABILITY[latestRun.status];
+      : latestRun.status === "Review" &&
+          latestRun.workspacePromotionState === "reopened"
+        ? "busy"
+        : MANUAL_RUN_STATUS_LAUNCHABILITY[latestRun.status];
 
   // Qualification findings advise manual launch. Independent and historical
   // holds remain effective until a separate authorized decision resolves them.

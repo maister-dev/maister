@@ -11,6 +11,7 @@ import {
   projectLessonSelection,
   submitTaskRunLessons,
 } from "@/lib/knowledge-learning/project-lessons";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 
 export async function POST(
   request: NextRequest,
@@ -18,6 +19,7 @@ export async function POST(
 ): Promise<NextResponse> {
   try {
     const user = await requireActiveSession();
+    assertInteractiveLaunchOrigin(request);
     const input = projectLessonSelection.safeParse(
       await readKnowledgeJson(request),
     );

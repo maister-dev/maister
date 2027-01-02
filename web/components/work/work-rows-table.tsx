@@ -10,6 +10,7 @@
 
 import type { WorkStageLabels } from "@/components/work/work-stage-chip";
 import type { WorkTableRow } from "@/lib/queries/work-table";
+import type { TaskLaunchStatusCode } from "@/lib/tasks/task-next-action";
 import type { WorkGroupBy, WorkTableGroup } from "@/lib/work/work-table-view";
 import type { KeyboardEvent, MouseEvent, ReactElement, ReactNode } from "react";
 
@@ -44,6 +45,7 @@ export interface WorkRowsLabels {
   waitingOn: Record<"you" | "anyone" | "since", string>;
   readiness: Record<string, string>;
   nextAction: Record<string, string>;
+  launchStatus: Record<TaskLaunchStatusCode, string>;
   stage: WorkStageLabels;
   openTask: string;
   openRun: string;
@@ -235,7 +237,7 @@ function WorkTableRowView({
   columnCount: number;
 }): ReactElement {
   const taskHref = `/projects/${row.projectSlug}/tasks/${row.number}`;
-  const nextAction = workNextAction(row.stage);
+  const nextAction = workNextAction(row.stage, row.launchStatus);
   // Open state gates RENDERING, so it lives in `useState` — a ref read during
   // render is a silent no-re-render bug this project has already paid for.
   const [open, setOpen] = useState(false);
@@ -296,9 +298,28 @@ function WorkTableRowView({
             {row.keyRef}
           </Link>
         </td>
-        {/* Absorbs the leftover width and ellipsises — see the DROP_* note. */}
-        <td className={clsx(CELL, "w-full max-w-0 truncate text-ink")}>
-          {row.title}
+        <td className={clsx(CELL, "w-full max-w-0 text-ink")}>
+          <span className="block truncate" title={row.title}>
+            {row.title}
+          </span>
+          <span className="flex flex-wrap gap-1 empty:hidden">
+            {row.assignedAgentName ? (
+              <span
+                className="mt-1 inline-block max-w-full whitespace-normal break-words rounded-full border border-line bg-ivory px-1.5 py-0.5 font-mono text-[10px] text-ink-2"
+                data-testid="work-row-assigned-agent"
+              >
+                {row.assignedAgentName}
+              </span>
+            ) : null}
+            {row.launchStatus ? (
+              <span
+                className="mt-1 inline-block max-w-full whitespace-normal break-words rounded-full border border-line bg-paper px-1.5 py-0.5 font-mono text-[10px] text-mute"
+                data-testid="work-row-launch-status"
+              >
+                {labels.launchStatus[row.launchStatus]}
+              </span>
+            ) : null}
+          </span>
         </td>
         {showProject ? (
           <td className={clsx(CELL, DROP_XS)}>

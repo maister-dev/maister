@@ -22,6 +22,7 @@ export type {
   PromoteRunResult,
 } from "./promote/types";
 export {
+  assertCurrentDeliveryPolicy,
   resolvePromotionTarget,
   scratchPromotionTarget,
 } from "./promote/queries";
@@ -35,6 +36,9 @@ export async function promoteRun(
 ): Promise<PromoteRunResult> {
   const executionDb = asExecutionDb(db);
   const run = await loadRun(executionDb, runId);
+
+  if (input.freshBranchName !== undefined && (run.runKind === "scratch" || !run.executionWitness?.predecessorHandoff))
+    throw new MaisterError("PRECONDITION", "A fresh publication name requires a correction Run");
 
   if (
     autonomousCompletionFromSnapshot(run.executionPolicy) ===

@@ -20,8 +20,11 @@ vi.mock("next-intl", () => ({
   useLocale: () => "en",
   useTranslations:
     (namespace: string) =>
-    (key: string): string =>
-      `${namespace}.${key}`,
+    (
+      key: string,
+      params?: { summary?: string; runner?: string; value?: string },
+    ): string =>
+      `${namespace}.${key}${params?.summary ? " " + params.summary : ""}${params?.runner ? " " + params.runner : ""}${params?.value ? " " + params.value : ""}`,
 }));
 
 import { AttachEditModal } from "@/components/board/panels/agents-attach-edit-modal";
@@ -104,7 +107,7 @@ function render(row: AttachedAgentRow): { container: HTMLDivElement } {
       createElement(AttachEditModal, {
         slug: "proj",
         row,
-        runners: [],
+        runners: [{ id: "unverified", label: "Unverified" }, { id: "verified", label: "Verified" }],
         eventKinds: [],
         onClose() {},
         onSaved() {},
@@ -206,6 +209,88 @@ afterEach(() => {
 });
 
 describe("AttachEditModal configuration section (ADR-111)", () => {
+  const projectDelivery = {
+    mainBranch: "main", strategy: "merge", push: "never", trigger: "auto_on_ready",
+    targetBranch: null, allowedStrategies: null, allowAutoPush: true, allowAutoTrigger: true,
+  } as const;
+
+  it.each(["none", "repo_read"])("shows manual report acceptance for %s and clears historical Git overrides", async (workspace) => {
+    const row = buildRow();
+    render({
+      ...row, agent: { ...row.agent, kind: "code_delivery", workspace },
+      projectDelivery, deliveryPolicyOverride: { strategy: "merge" },
+    });
+    expect(findByTestId("agent-delivery-policy-preview").textContent).toBe("agentsAttach.deliveryPolicyReport");
+    expect(document.querySelector('[data-testid="agent-delivery-strategy-select"]')).toBeNull();
+    expect(document.querySelector('[data-testid="agent-delivery-target-branch-input"]')).toBeNull();
+    expect(findButton("agentsAttach.save").disabled).toBe(false);
+    await click(findByTestId("agent-delivery-policy-reset-btn"));
+    expect(document.querySelector('[data-testid="agent-delivery-policy-reset-btn"]')).toBeNull();
+    expect(findByTestId("agent-delivery-policy-preview").textContent).toBe("agentsAttach.deliveryPolicyReport");
+  });
+
+  it.each(["auto_on_ready", "manual"] as const)("derives an inherited %s PR target from the edited base until the target is explicit", async (trigger) => {
+    const row = buildRow();
+    render({
+      ...row, agent: { ...row.agent, kind: "code_delivery", workspace: "worktree" },
+      projectDelivery: { ...projectDelivery, strategy: "pull_request", trigger },
+    });
+    const base = inputByTestId("agent-branch-base");
+    const target = inputByTestId("agent-delivery-target-branch-input");
+    const preview = findByTestId("agent-delivery-policy-preview");
+    await setValue(base, "review-release");
+    expect(preview.textContent).toContain("review-release");
+    expect(target.placeholder).toBe("review-release");
+    await setValue(target, "main");
+    expect(preview.textContent).toContain("main");
+    await setValue(target, "");
+    expect(preview.textContent).toContain("review-release");
+  });
+
+  it("requires repair of stored incompatible delivery and proof for the proposed runner", async () => {
+    render({
+      ...buildRow(),
+      runnerOverrideId: "verified",
+      nativeSubagentPolicy: "forbidden",
+      nativeSubagentProhibitionAvailable: true,
+      nativeSubagentProhibitionByRunner: { verified: true, unverified: false },
+      deliveryPolicyOverride: { strategy: "merge" },
+      projectDelivery: {
+        mainBranch: "main",
+        strategy: "pull_request",
+        push: "never",
+        trigger: "auto_on_ready",
+        targetBranch: "main",
+        allowedStrategies: ["pull_request"],
+        allowAutoPush: true,
+        allowAutoTrigger: true,
+      },
+    });
+    const save = findButton("agentsAttach.save");
+
+    expect(save.disabled).toBe(true);
+    await click(findByTestId("agent-delivery-policy-reset-btn"));
+    expect(findByTestId("agent-delivery-policy-preview").textContent).toContain("agentsAttach.deliveryPolicyEffectivePreview");
+    expect(save.disabled).toBe(false);
+
+    async function chooseRunner(id: string): Promise<void> {
+      const trigger = document.querySelector<HTMLButtonElement>(
+        '[data-testid="agent-runner-override"] button[aria-haspopup="listbox"]',
+      )!;
+
+      await act(async () => trigger.click());
+      await act(async () => document.querySelector<HTMLElement>(
+        `[role="option"][data-key="v:${id}"]`,
+      )!.click());
+    }
+
+    await chooseRunner("unverified");
+    expect(save.disabled).toBe(true);
+    expect(findByTestId("agent-native-subagent-policy-control").textContent).toContain("nativeSubagentForbiddenUnavailable");
+    await chooseRunner("verified");
+    expect(save.disabled).toBe(false);
+  });
+
   it.each([
     { reviewed: false, expected: true },
     { reviewed: true, expected: undefined },
@@ -440,7 +525,7 @@ describe("AttachEditModal configuration section (ADR-111)", () => {
 
     // Exactly one PATCH to the agent endpoint (single aggregating call).
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(calls[0].url).toBe("/api/projects/proj/agents/core:triager");
+    expect(calls[0].url).toBe("/api/projects/proj/agents/core%3Atriager");
     expect(calls[0].body.configValues).toEqual({
       detect_duplicates: false,
       auto_enqueue: "when_confident",
@@ -606,5 +691,179 @@ describe("AttachEditModal (M39 instance policy controls)", () => {
       await Promise.resolve();
     });
     expect(onSaved).toHaveBeenCalledOnce();
+  });
+
+  it("A2: unblocks Save after tool edits under forbidden via one-click reset button", async () => {
+    render({
+      ...buildRow({ configSchema: null }),
+      runnerOverrideId: "verified",
+      nativeSubagentPolicy: "forbidden",
+      nativeSubagentProhibitionAvailable: true,
+      nativeSubagentProhibitionByRunner: { verified: true },
+    });
+
+    const save = findButton("agentsAttach.save");
+
+    expect(save.disabled).toBe(false);
+    await setValue(inputByTestId("agent-allowed-tools-input"), "Read");
+    expect(save.disabled).toBe(true);
+
+    const policySection = findByTestId("agent-native-subagent-policy-control");
+    const alert = policySection.querySelector('[role="alert"]');
+
+    expect(alert?.textContent).toContain("agentsAttach.nativeSubagentRecheck");
+
+    const resetBtn = findByTestId<HTMLButtonElement>(
+      "agent-native-subagent-reset-btn",
+    );
+
+    await click(resetBtn);
+    expect(save.disabled).toBe(false);
+    expect(policySection.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  it("A2: shows partial-attach hint and calls onSaved when closing after POST succeeded and PATCH failed", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FetchLike>((_input, init) => {
+        if ((init?.method ?? "GET") === "POST") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                review: { fingerprint: "fp-created", source: "package" },
+              }),
+              { status: 201, headers: { "content-type": "application/json" } },
+            ),
+          );
+        }
+
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ code: "CONFLICT", message: "patch failed" }),
+            { status: 409, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }),
+    );
+
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    document.body.appendChild(container);
+    roots.push(root);
+    const onSaved = vi.fn();
+    const onClose = vi.fn();
+
+    act(() => {
+      root.render(
+        createElement(AttachEditModal, {
+          slug: "proj",
+          row: buildRow({ configSchema: null }),
+          runners: [],
+          eventKinds: [],
+          attachAgentId: "core:triager",
+          onClose,
+          onSaved,
+        }),
+      );
+    });
+
+    expect(
+      document.body.querySelector("#attach-edit-title")?.textContent,
+    ).toBe("agentsAttach.attachTitle");
+
+    await click(findButton("agentsAttach.save"));
+    await flush();
+
+    expect(
+      findByTestId("attach-partial-failure-hint").textContent,
+    ).toContain("agentsAttach.attachPartialFailureHint");
+    expect(onSaved).not.toHaveBeenCalled();
+
+    await click(findButton("agentsAttach.cancel"));
+    expect(onSaved).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("shows recommended runner on Inherit option and preserves an unknown persisted runnerOverrideId", async () => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+
+    document.body.appendChild(container);
+    roots.push(root);
+
+    const baseRow = buildRow({ configSchema: null });
+
+    act(() => {
+      root.render(
+        createElement(AttachEditModal, {
+          slug: "proj",
+          row: {
+            ...baseRow,
+            runnerOverrideId: "deleted-runner-99",
+            agent: {
+              ...baseRow.agent,
+              recommended: { runner: "runner-rec" },
+            },
+          },
+          runners: [{ id: "runner-rec", label: "Claude Sonnet" }],
+          eventKinds: [],
+          onClose: vi.fn(),
+          onSaved: vi.fn(),
+        }),
+      );
+    });
+
+    const trigger = document.querySelector<HTMLButtonElement>(
+      '[data-testid="agent-runner-override"] button[aria-haspopup="listbox"]',
+    )!;
+
+    expect(trigger.textContent).toContain("deleted-runner-99");
+    await act(async () => trigger.click());
+    const inheritOpt = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="__maister_select_empty__"]',
+    )!;
+    const unknownOpt = document.querySelector<HTMLElement>(
+      '[role="option"][data-key="v:deleted-runner-99"]',
+    )!;
+
+    expect(inheritOpt.textContent).toContain(
+      "agentsAttach.runnerInherit Claude Sonnet",
+    );
+    expect(unknownOpt.textContent).toContain("deleted-runner-99");
+    expect(unknownOpt.textContent).toContain(
+      "agentsAttach.blockerReason_runner_unavailable",
+    );
+  });
+
+  it("localizes recommended autoApply and onBudgetBreach inherit option labels instead of interpolating raw enum keys", async () => {
+    const baseRow = buildRow({ configSchema: null });
+
+    render({
+      ...baseRow,
+      agent: {
+        ...baseRow.agent,
+        recommended: {
+          executionPolicy: {
+            autoApply: "permissions",
+            onBudgetBreach: "terminate_restorable",
+          },
+        },
+      },
+    });
+
+    const autoApplyLabels = await selectLabels("agentsAttach.autoApply");
+
+    expect(autoApplyLabels).toContain(
+      "agentsAttach.autoApplyInherit (agentsAttach.autoApplyPermissions)",
+    );
+    expect(autoApplyLabels.join(" ")).not.toContain("(permissions)");
+
+    const budgetLabels = await selectLabels("agentsAttach.onBudgetBreach");
+
+    expect(budgetLabels).toContain(
+      "agentsAttach.budgetInherit (agentsAttach.budgetTerminateRestorable)",
+    );
+    expect(budgetLabels.join(" ")).not.toContain("terminate_restorable");
   });
 });

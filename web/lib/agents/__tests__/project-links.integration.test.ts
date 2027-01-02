@@ -3,13 +3,18 @@
 // event kinds taxonomy-checked), detach with token revocation (the ADR-089
 // rotation guarantee).
 
-import { randomUUID } from "node:crypto";
+import type { Db } from "@/lib/execution-host/db";
+import type {
+  PromptChange,
+  ChangeContext,
+} from "@/lib/agent-conversations/change-contract";
+
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, writeFile, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
 import { eq } from "drizzle-orm";
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import {
   afterAll,
@@ -22,6 +27,7 @@ import {
   vi,
 } from "vitest";
 
+import { insertAssignedTask } from "@/test-support/assigned-task";
 import {
   seedActiveUser,
   addProjectMember,
@@ -29,6 +35,11 @@ import {
 import { seedProjectRow } from "@/test-support/execution-host-seed";
 import { seedAgentTokenRunOwner } from "@/test-support/seed-token-run-owner";
 import { renderAgentDefinition } from "@/lib/agents/definition";
+import { getAgentDefinitionView } from "@/lib/agents/activity-access";
+import { loadProjectAgentsPanelData } from "@/lib/agents/project-agents-view";
+import { inspectBinding } from "@/lib/agents/external-binding";
+import { readBindingImpact } from "@/lib/agents/binding-review";
+import { packEvidence } from "@/lib/agent-conversations/packet";
 import { ProjectAgentsPanel } from "@/components/agents/project-agents-panel";
 import {
   attachAgent,
@@ -38,6 +49,7 @@ import {
 } from "@/lib/agents/project-links";
 import { issueAgentRunToken } from "@/lib/agents/tokens";
 import {
+  assertAgentResumeAuthority,
   captureProjectAgentProfile,
   connectedAgentMcpRefs,
 } from "@/lib/agents/project-instance-profile";
@@ -45,19 +57,151 @@ import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { resolveAgentProfileMcpServers } from "@/lib/agents/launch";
 import * as schema from "@/lib/db/schema";
 import { connectPlatform } from "@/lib/mcp/binding-service";
+import { capturePackageDelivery } from "@/lib/capabilities/capture-package-delivery";
+import { resolvePackageSession } from "@/lib/capabilities/package-delivery";
 import {
   startMainPostgresTestDbTemplate,
   type PostgresTestDbTemplate,
+  type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
 
 let template: PostgresTestDbTemplate;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: StartedPostgresTestDb["db"];
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
+vi.mock("@/auth", () => ({
+  auth: async () => ({ user: { id: operator } }),
+}));
+vi.mock("next-intl/server", () => ({
+  getTranslations: async () => (key: string) => key,
+}));
 
 const fx = { projectId: "", agentId: "test-pkg:platform-helper" };
 let operator: string;
+
+function readDefinition(canEditSettings: boolean) {
+  return getAgentDefinitionView({
+    ...fx,
+    db,
+    actor: {
+      id: operator,
+      role: "admin",
+      accountStatus: "active",
+      mustChangePassword: false,
+    },
+    displayName: "Platform Helper",
+    attachmentState: "attached",
+    canReadDefinition: true,
+    canEditSettings,
+    canRetry: true,
+    canDiscuss: true,
+  });
+}
+
+it("keeps withheld additions editable and rejects a disconnected grant during binding preview", async () => {
+  const effective = await resolveEffectiveAgentDefinition(fx, db);
+  const { linkId } = await attachAgent(fx, db);
+  const recordId = randomUUID();
+
+  await db.insert(schema.capabilityRecords).values({
+    id: recordId,
+    projectId: fx.projectId,
+    capabilityRefId: "design",
+    kind: "mcp",
+    source: "project",
+    label: "Design",
+    agents: ["claude"],
+    enforceability: "enforced",
+    material: { transport: "http", url: "https://example.test/mcp" },
+  });
+  await updateAgentLink(
+    {
+      ...fx,
+      actorUserId: operator,
+      patch: {
+        expectedInstallId: effective.packageInstallId,
+        schedulesRevision: 1,
+        additionalMcpRefs: ["design"],
+      },
+    },
+    db,
+  );
+  const retained = await db.transaction((tx) =>
+    captureProjectAgentProfile(tx, {
+      ...fx,
+      packageName: effective.packageName,
+      packageInstallId: effective.packageInstallId,
+      definition: effective.parsed,
+    }),
+  );
+  const checkResume = async () => {
+    const [current] = await db
+      .select()
+      .from(schema.agentProjectLinks)
+      .where(eq(schema.agentProjectLinks.id, linkId));
+
+    await assertAgentResumeAuthority(db, current, retained);
+  };
+
+  await checkResume();
+  await updateAgentLink({
+    ...fx,
+    patch: { toolAuthorityOverride: { allowedMcpServers: [] } },
+  }, db);
+  await expect(checkResume()).rejects.toMatchObject({
+    details: { reason: "resumed_link_revoked" },
+  });
+  await updateAgentLink(
+    {
+      ...fx,
+      patch: { toolAuthorityOverride: { withheldOptionalMcps: ["design"] } },
+    },
+    db,
+  );
+  await expect(checkResume()).rejects.toMatchObject({
+    details: { reason: "resumed_link_revoked" },
+  });
+  const view = await readDefinition(true);
+
+  expect(view.instance).toMatchObject({
+    additionalMcpRefs: ["design"],
+    inactiveAdditionalMcpRefs: ["design"],
+  });
+  const panel = await loadProjectAgentsPanelData({
+    ...fx,
+    userId: operator,
+    canReadRepoFiles: true,
+    mcpRequirements: [{ refId: "design", declaredBy: [`agent:${fx.agentId}`], classification: "ready" }],
+  }, db);
+  expect(panel.attached[0]).toMatchObject({
+    requiredMcpRefs: [], optionalMcpRefs: ["design"], effectiveMcpRefs: [],
+    nativeSubagentProhibitionAvailable: false,
+  });
+  await updateAgentLink({ ...fx, patch: { toolAuthorityOverride: null } }, db);
+  expect((await readDefinition(false)).instance?.additionalMcpRefs).toEqual(["design"]);
+  await db
+    .update(schema.capabilityRecords)
+    .set({ disabledAt: new Date() })
+    .where(eq(schema.capabilityRecords.id, recordId));
+  expect((await readDefinition(false)).instance).toMatchObject({
+    additionalMcpRefs: [], connectedMcpRefs: [],
+  });
+  const { guard } = await readBindingImpact(db, fx);
+  const client: Db = db;
+  const preview = await client.transaction((tx) =>
+    inspectBinding(tx, fx, "test-token", {
+      action: "update",
+      linkId,
+      expectedRevision: guard.expectedRevision!,
+      schedulesRevision: guard.schedulesRevision!,
+      installRevision: effective.packageInstallId,
+      toolAuthorityOverride: { allowedMcpServers: ["design"] },
+    }),
+  );
+
+  expect(preview.blockers).toContain("tool_authority_exceeds_ceiling");
+});
 
 it("saves and materializes a package MCP requirement bound to a live platform target", async () => {
   const ref = "instance-bound-requirement";
@@ -120,6 +264,35 @@ it("saves and materializes a package MCP requirement bound to a live platform ta
     expect(await resolveAgentProfileMcpServers(dispatch)).toMatchObject([
       { name: ref, url: "https://example.test/bound-instance" },
     ]);
+    await pool.query(
+      `UPDATE package_installs SET manifest='{
+        "spec":{"schemaVersion":1,"name":"test-pkg"},
+        "inventory":{"skills":[],"agents":[],"platformAgents":["platform-helper"]}
+      }' WHERE id=$1`,
+      [effective.packageInstallId],
+    );
+    const boundSession = async () => {
+      const delivery = await capturePackageDelivery(db, {
+        projectId: fx.projectId,
+        flowPackageInstallId: effective.packageInstallId,
+        flowManifest: {
+          nodes: [{ id: "bound", type: "ai_coding", settings: { agent: fx.agentId } }],
+        },
+        nonPackageMcpRefs: [ref],
+      });
+
+      return (requested?: string[]) => resolvePackageSession(delivery!, "bound", requested);
+    };
+    const before = await boundSession();
+    expect(before().mcps).toContain(ref);
+    await updateAgentLink({
+      ...fx,
+      patch: { toolAuthorityOverride: { withheldOptionalMcps: [ref] } },
+    }, db);
+    const after = await boundSession();
+    expect(after().mcps).not.toContain(ref);
+    expect(after([ref]).mcps).not.toContain(ref);
+    expect(before().mcps).toContain(ref);
     await db.insert(schema.capabilityRecords).values({
       id: randomUUID(),
       projectId: fx.projectId,
@@ -309,6 +482,489 @@ beforeEach(async () => {
 afterAll(async () => {
   await template?.stop();
 });
+
+it.each([
+  { flow: "pinned-flow", catalog: null },
+  { flow: null, catalog: "newer-flow" },
+])("uses the pinned Flow binding ($flow) in both editors and on save despite catalog drift", async ({ flow, catalog }) => {
+  await db.update(schema.agents)
+    .set({ versionLabel: "v2.0.0", flowRef: catalog })
+    .where(eq(schema.agents.id, fx.agentId));
+  if (flow) {
+    const { sourcePath } = await resolveEffectiveAgentDefinition(fx, db);
+    const source = await readFile(sourcePath, "utf8");
+
+    await writeFile(sourcePath, source.replace(/^---\n/, `---\nflow: ${flow}\n`));
+  }
+  const panel = () => loadProjectAgentsPanelData({
+    projectId: fx.projectId, userId: operator, canReadRepoFiles: true, mcpRequirements: [],
+  }, db);
+
+  expect((await panel()).available[0].flowRef).toBe(flow);
+  await attachAgent(fx, db);
+  const row = (await panel()).attached[0];
+
+  expect(row.agent.flowRef).toBe(flow);
+  expect(row.agent.configSchema?.map(({ key }) => key)).toContain("intake_mode");
+  const editor = (await readDefinition(true)).instance;
+
+  expect(editor).toBeDefined();
+  expect(editor?.nativeSubagentPolicy).toBe(flow ? undefined : "inherited");
+  const patch = { toolAuthorityOverride: { allowedMcpServers: [] } };
+
+  if (flow) {
+    for (const change of [patch, { nativeSubagentPolicy: "forbidden" as const }]) {
+      await expect(updateAgentLink({ ...fx, patch: change }, db)).rejects.toMatchObject({
+        details: { reason: "flow_agent_capability_override_unsupported" },
+      });
+    }
+  } else {
+    await updateAgentLink({ ...fx, patch }, db);
+    expect((await panel()).attached[0].toolAuthorityOverride).toEqual(patch.toolAuthorityOverride);
+  }
+});
+
+it("preserves mandatory MCPs from attach through edits and rejects empty dispatch after filtering", async () => {
+  const effective = await resolveEffectiveAgentDefinition(fx, db);
+  const file = path.join(
+    effective.installedPath,
+    "maister-agents",
+    "platform-helper.md",
+  );
+  const original = await readFile(file, "utf8");
+
+  await writeFile(
+    file,
+    original.replace(
+      /^---\n/,
+      "---\ncapability_profile: {mcps: [github-review]}\n",
+    ),
+  );
+  const toolAuthorityOverride = { allowedMcpServers: [] };
+  const refusal = { details: { reason: "cannot_withhold_required_mcp" } };
+
+  await expect(
+    attachAgent(
+      { ...fx, toolAuthorityOverride: { strictEnforcement: true } },
+      db,
+    ),
+  ).rejects.toMatchObject({
+    details: { reason: "missing_authority_allowlist" },
+  });
+  await expect(
+    attachAgent({ ...fx, toolAuthorityOverride }, db),
+  ).rejects.toMatchObject(refusal);
+  await attachAgent(fx, db);
+  await expect(
+    updateAgentLink({ ...fx, patch: { toolAuthorityOverride } }, db),
+  ).rejects.toMatchObject(refusal);
+  await expect(
+    resolveAgentProfileMcpServers({
+      db,
+      projectId: fx.projectId,
+      capabilityProfile: { mcps: [] },
+      requiredMcpRefs: ["github-review"],
+      capabilityAgent: "claude",
+      execTrust: "trusted",
+      runId: randomUUID(),
+    }),
+  ).rejects.toMatchObject({
+    details: { reason: "agent_mcp_target_unavailable" },
+  });
+});
+
+it("refuses to remove the qualifier procedure or substitute another package with the same skill name", async () => {
+  const effective = await resolveEffectiveAgentDefinition(fx, db);
+  const file = path.join(
+    effective.installedPath,
+    "maister-agents",
+    "platform-helper.md",
+  );
+
+  await writeFile(
+    file,
+    renderAgentDefinition({
+      id: fx.agentId,
+      name: "Qualification",
+      description: "Review a task.",
+      kind: "operational",
+      completion: { contract: "operational_v1" },
+      taskQualification: { contract: "v1", role: "qualifier" },
+      workspace: "repo_read",
+      workspaceRef: "task_target",
+      mode: "session",
+      triggers: ["manual"],
+      riskTier: "read_only",
+      prompt: "Qualify this task.",
+    }),
+  );
+  await db
+    .update(schema.projects)
+    .set({ taskQualificationOverride: "required" })
+    .where(eq(schema.projects.id, fx.projectId));
+  await pool.query(
+    `UPDATE package_installs SET manifest = '{"spec":{"compat":{"engine_min":"3.19.0"}}}' WHERE id = $1`,
+    [effective.packageInstallId],
+  );
+  const refused = { details: { reason: "package_skill_view_integrity" } };
+
+  await expect(
+    attachAgent({ ...fx, selectedSkillPins: [] }, db),
+  ).rejects.toMatchObject(refused);
+  await attachAgent(fx, db);
+  await expect(
+    updateAgentLink(
+      {
+        ...fx,
+        patch: {
+          selectedSkillPins: [
+            {
+              packageName: "other",
+              attachmentId: randomUUID(),
+              packageInstallId: randomUUID(),
+              resolvedRevision: "v1",
+              bundleId: "other-skills",
+              slug: "task-qualification",
+              treeDigest: "a".repeat(64),
+            },
+          ],
+        },
+      },
+      db,
+    ),
+  ).rejects.toMatchObject(refused);
+});
+
+async function promptChangeCase() {
+  const { previewPromptChange, applyPromptChange } =
+    await import("@/lib/agent-conversations/prompt-change");
+  await attachAgent(fx, db);
+  await updateAgentLink(
+    {
+      ...fx,
+      patch: {
+        canWriteBrain: true,
+        crossProjectReach: true,
+        schedulesRevision: 1,
+        schedules: [{ triggerType: "mention" }],
+        nativeSubagentPolicy: "forbidden",
+      },
+    },
+    db,
+  );
+  const capture = async () => {
+    const effective = await resolveEffectiveAgentDefinition(fx, db);
+    return db.transaction((tx) =>
+      captureProjectAgentProfile(tx, {
+        ...fx,
+        packageName: effective.packageName,
+        packageInstallId: effective.packageInstallId,
+        definition: effective.parsed,
+      }),
+    );
+  };
+  const original = await capture();
+  const { guard } = await readBindingImpact(db, fx);
+  if (!guard.linkId) throw new Error("Missing reviewed attachment");
+  const linkId = guard.linkId;
+  const runId = randomUUID();
+  await db.insert(schema.runs).values({
+    id: runId,
+    runKind: "agent",
+    projectId: fx.projectId,
+    agentId: fx.agentId,
+    sourceAgentId: fx.agentId,
+    agentLinkId: linkId,
+    agentKind: "code_delivery",
+    agentWorkspace: "none",
+    status: "Done",
+    flowVersion: "agent",
+    flowRevision: "manual",
+    launchedAt: new Date(),
+    activitySortAt: new Date(),
+    activityTimestampProvenance: "launch",
+    projectAgentProfile: original,
+  });
+  const { sources } = packEvidence(
+    { taskId: randomUUID(), runId },
+    [
+      {
+        kind: "instructions",
+        sourceId: runId,
+        revision: original.promptSha256,
+        label: "persona",
+        recordedAt: null,
+        provenance: "retained_persona",
+        excerpt: original.prompt,
+      },
+    ],
+    [],
+  );
+  const context: ChangeContext = {
+    ...fx,
+    userId: operator,
+    slug: "agent-links",
+    agentLinkId: linkId,
+    conversationId: randomUUID(),
+    turnId: randomUUID(),
+    sources,
+    restrictions: [],
+  };
+  const intent = async (prompt: string | null): Promise<PromptChange> => {
+    const { guard } = await readBindingImpact(db, fx);
+    const {
+      rows: [row],
+    } = await pool.query<{ prompt: string | null }>(
+      "SELECT prompt_override AS prompt FROM agent_project_links WHERE id=$1",
+      [linkId],
+    );
+    if (
+      !guard.installRevision ||
+      !guard.linkId ||
+      !guard.expectedRevision ||
+      guard.schedulesRevision === null
+    )
+      throw new Error("Incomplete review");
+    const common = {
+      rationale: "Prefer one visible behavior",
+      sourceHandles: ["E1"],
+      base: {
+        installRevision: guard.installRevision,
+        linkId: guard.linkId,
+        expectedRevision: guard.expectedRevision,
+        schedulesRevision: guard.schedulesRevision,
+        impactDigest: guard.impactDigest,
+        priorPromptSha256:
+          row.prompt === null
+            ? null
+            : createHash("sha256").update(row.prompt).digest("hex"),
+      },
+    };
+    return prompt === null
+      ? { ...common, action: "prompt_restore", prompt }
+      : { ...common, action: "prompt_replace", prompt };
+  };
+  const changeDb: Db = db;
+  const preview = (request: PromptChange, ctx: ChangeContext = context) =>
+    changeDb.transaction((tx) => previewPromptChange(tx, ctx, request));
+  const apply = (request: PromptChange) =>
+    changeDb.transaction((tx) =>
+      applyPromptChange(tx, context, request, randomUUID()),
+    );
+  const upgrade = async () => {
+    const {
+      rows: [pin],
+    } = await pool.query<{ installed_path: string }>(
+      "SELECT installed_path FROM package_installs WHERE id=$1",
+      [original.packageInstallId],
+    );
+    const root = await mkdtemp(
+      path.join(os.tmpdir(), "agent-confirm-upgrade-"),
+    );
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const persona = "maister-agents/platform-helper.md";
+    await mkdir(path.join(root, "maister-agents"));
+    const markdown = await readFile(
+      path.join(pin.installed_path, persona),
+      "utf8",
+    );
+    await writeFile(
+      path.join(root, persona),
+      markdown.replace(
+        original.prompt.trim(),
+        "Upgraded package instructions.",
+      ),
+      "utf8",
+    );
+    const installId = randomUUID();
+    await pool.query(
+      `INSERT INTO package_installs(id,source_url,name,version_label,resolved_revision,manifest,manifest_digest,installed_path,package_status,trust_status)
+      SELECT $1,source_url,name,'v2.0.0','newest',manifest,'next',$2,package_status,trust_status FROM package_installs WHERE id=$3`,
+      [installId, root, original.packageInstallId],
+    );
+    return installId;
+  };
+  return {
+    original,
+    runId,
+    linkId,
+    context,
+    intent,
+    preview,
+    apply,
+    capture,
+    upgrade,
+  };
+}
+
+it("IT-PAI-04 compares only verified historical instructions after a package upgrade and withholds unknown or secret evidence", async () => {
+  const { original, context, intent, preview, upgrade, capture } =
+    await promptChangeCase();
+  const upgraded = await upgrade();
+  await pool.query(
+    "UPDATE project_package_attachments SET package_install_id=$1 WHERE project_id=$2",
+    [upgraded, fx.projectId],
+  );
+  const current = await capture();
+  const request = await intent("Review the existing module first.");
+  expect(current.prompt).not.toBe(original.prompt);
+  await expect(preview(request)).resolves.toMatchObject({
+    before: current.prompt,
+    after: request.prompt,
+    instructions: {
+      inherited: current.prompt,
+      currentOrigin: "package",
+      historicalOrigin: "package",
+      historical: original.prompt,
+      historicalSha256: original.promptSha256,
+      currentSha256: current.promptSha256,
+    },
+  });
+  await expect(
+    preview(request, {
+      ...context,
+      sources: context.sources.map((source) => ({
+        ...source,
+        revision: null,
+        excerpt: null,
+        sha256: null,
+      })),
+    }),
+  ).resolves.toMatchObject({
+    instructions: {
+      historical: null,
+      historicalOrigin: "unavailable",
+      historicalSha256: null,
+    },
+  });
+  await expect(
+    preview(await intent("Use https://person:pass@host.test/api")),
+  ).rejects.toMatchObject({ details: { reason: "source_not_exportable" } });
+  expect(await capture()).toEqual(current);
+});
+
+it("IT-EDGE-PAI-02 reviews full replacements and resets while preserving unrelated fields, another project, the package and previous Run", async () => {
+  const { original, runId, linkId, intent, preview, apply, capture } =
+    await promptChangeCase();
+  const sibling = await seedProjectRow(db);
+  await pool.query(
+    "INSERT INTO project_package_attachments(id,project_id,package_install_id,package_name) VALUES($1,$2,$3,'test-pkg')",
+    [randomUUID(), sibling.id, original.packageInstallId],
+  );
+  await attachAgent({ projectId: sibling.id, agentId: fx.agentId }, db);
+  const controls = async () =>
+    (
+      await pool.query(
+        `SELECT
+    (SELECT to_jsonb(l)-ARRAY['prompt_override','link_revision','schedules_revision','updated_at']::text[] FROM agent_project_links l WHERE l.id=$1) AS fields,
+    (SELECT jsonb_agg(to_jsonb(s)) FROM agent_schedules s WHERE s.project_id=$2) AS schedules,
+    (SELECT to_jsonb(l) FROM agent_project_links l WHERE l.project_id=$3) AS sibling,
+    (SELECT project_agent_profile FROM runs r WHERE r.id=$4) AS previous`,
+        [linkId, fx.projectId, sibling.id, runId],
+      )
+    ).rows[0];
+  const before = await controls();
+  const first = await intent(
+    "Prefer the existing helper.\r\nReview all changes.",
+  );
+  const accepted = await apply(first);
+  expect(accepted).toMatchObject({
+    destination: "project_instructions",
+    id: linkId,
+    state: "applied",
+    revision: String(first.base.expectedRevision + 1),
+  });
+  const applied = await capture();
+  expect(applied).toMatchObject({
+    prompt: "Prefer the existing helper.\nReview all changes.",
+    promptOrigin: "project",
+  });
+  const restore = await intent(null);
+  await expect(preview(restore)).resolves.toMatchObject({
+    before: applied.prompt,
+    after: original.prompt,
+    instructions: { currentOrigin: "project", inherited: original.prompt },
+  });
+  await expect(
+    apply({ ...restore, base: { ...restore.base, priorPromptSha256: null } }),
+  ).rejects.toMatchObject({ details: { reason: "base_revision_stale" } });
+  await apply(restore);
+  expect(await capture()).toMatchObject({
+    prompt: original.prompt,
+    promptOrigin: "package",
+  });
+  await apply(await intent("Recheck the selected module."));
+  expect(await capture()).toMatchObject({
+    prompt: "Recheck the selected module.",
+    promptOrigin: "project",
+  });
+  expect(await controls()).toEqual(before);
+  expect((await resolveEffectiveAgentDefinition(fx, db)).parsed.prompt).toBe(
+    original.prompt,
+  );
+});
+
+it.each(["upgrade", "editor", "detach"] as const)(
+  "IT-EDGE-PAI-02 refuses a stale prompt review after concurrent %s",
+  async (mode) => {
+    const { linkId, intent, preview, apply, upgrade } =
+      await promptChangeCase();
+    const request = await intent("Never apply stale content.");
+    await preview(request);
+    const writer = await pool.connect();
+    try {
+      const {
+        rows: [{ pid }],
+      } = await writer.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      await writer.query("BEGIN");
+      if (mode === "upgrade")
+        await writer.query(
+          "UPDATE project_package_attachments SET package_install_id=$1 WHERE project_id=$2",
+          [await upgrade(), fx.projectId],
+        );
+      else if (mode === "editor")
+        await writer.query(
+          "UPDATE agent_project_links SET prompt_override='Newer editor',schedules_revision=schedules_revision+1 WHERE id=$1",
+          [linkId],
+        );
+      else
+        await writer.query("DELETE FROM agent_project_links WHERE id=$1", [
+          linkId,
+        ]);
+      const result = apply(request).then(
+        (value) => ({ value }),
+        (error) => ({ error }),
+      );
+      await expect
+        .poll(
+          async () =>
+            (
+              await pool.query(
+                "SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))",
+                [pid],
+              )
+            ).rows.length,
+          { timeout: 10_000, interval: 20 },
+        )
+        .toBeGreaterThan(0);
+      await writer.query("COMMIT");
+      await expect(result).resolves.toMatchObject({
+        error: { code: "CONFLICT", details: { reason: "binding_changed" } },
+      });
+      expect(
+        (
+          await pool.query(
+            "SELECT 1 FROM agent_project_links WHERE prompt_override=$1",
+            [request.prompt],
+          )
+        ).rows,
+      ).toEqual([]);
+    } finally {
+      await writer.query("ROLLBACK");
+      writer.release();
+    }
+  },
+);
 
 it("IT-CAP-05 fences link capability edits to the adopted package revision and restores package defaults", async () => {
   const {
@@ -1803,5 +2459,313 @@ describe("project agent links (attach panel service)", () => {
     } finally {
       await writeFile(sourcePath, original);
     }
+  });
+
+  it("IT-DTA-10: configures per-attachment maxConcurrentRuns without preemption, counts legacy unstamped rows conservatively without relabeling, and wakes on cap increase", async () => {
+    const { linkId } = await attachAgent(
+      { ...fx, maxConcurrentRuns: 3 },
+      db,
+    );
+
+    const initialView = (await getProjectAgentsView(fx.projectId, db))
+      .attached[0];
+    expect(initialView.linkId).toBe(linkId);
+    expect(initialView.maxConcurrentRuns).toBe(3);
+
+    // Invalid caps (zero, negative, non-integer) are refused with CONFIG.
+    for (const bad of [0, -1, 1.5, Number.NaN]) {
+      await expect(
+        updateAgentLink(
+          {
+            ...fx,
+            patch: { maxConcurrentRuns: bad },
+          },
+          db,
+        ),
+      ).rejects.toMatchObject({
+        code: "CONFIG",
+        details: { reason: "invalid_max_concurrent_runs" },
+      });
+    }
+
+    // DB CHECK refuses <= 0 and writer fence blocks v3-only writers.
+    await expect(
+      pool.query(
+        `UPDATE agent_project_links SET max_concurrent_runs = 0 WHERE id = $1`,
+        [linkId],
+      ),
+    ).rejects.toMatchObject({
+      code: "23514",
+      constraint: "agent_project_links_max_concurrent_runs_check",
+    });
+
+    const v3Client = await pool.connect();
+    try {
+      await v3Client.query("BEGIN");
+      await v3Client.query(
+        `SELECT set_config('maister.direct_task_assignment_writer', '', true)`,
+      );
+      await expect(
+        v3Client.query(
+          `UPDATE agent_project_links SET max_concurrent_runs = 2 WHERE id = $1`,
+          [linkId],
+        ),
+      ).rejects.toMatchObject({
+        code: "23514",
+        constraint: "direct_task_assignment_writer_required",
+      });
+      await v3Client.query("ROLLBACK");
+    } finally {
+      v3Client.release();
+    }
+
+    // Seed:
+    //  - 1 legacy unstamped live standalone agent run (agent_link_id IS NULL)
+    //  - 1 stamped live standalone agent run (agent_link_id = linkId)
+    //  - 1 graph flow run in the same project (excluded)
+    //  - 1 live standalone agent run with the SAME agentId in a DIFFERENT project (excluded)
+    //  - 1 terminal Done run for this link (excluded)
+    const legacyRunId = randomUUID();
+    const stampedRunId = randomUUID();
+    const flowRunId = randomUUID();
+    const otherProjectId = randomUUID();
+    const otherProjectRunId = randomUUID();
+    const doneRunId = randomUUID();
+
+    await seedProjectRow(db, {
+      id: otherProjectId,
+      slug: "other-project-cap",
+      name: "Other Project Cap",
+      repoPath: "/tmp/other-project-cap",
+      taskKey: "OPC",
+    });
+
+    await db.insert(schema.runs).values([
+      {
+        id: legacyRunId,
+        runKind: "agent",
+        projectId: fx.projectId,
+        agentId: fx.agentId,
+        sourceAgentId: fx.agentId,
+        agentLinkId: null,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        status: "Running",
+        flowVersion: "agent",
+        flowRevision: "manual",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+      },
+      {
+        id: stampedRunId,
+        runKind: "agent",
+        projectId: fx.projectId,
+        agentId: fx.agentId,
+        sourceAgentId: fx.agentId,
+        agentLinkId: linkId,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        status: "Running",
+        flowVersion: "agent",
+        flowRevision: "manual",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+      },
+      {
+        id: flowRunId,
+        runKind: "flow",
+        projectId: fx.projectId,
+        status: "Running",
+        flowVersion: "1.0.0",
+        flowRevision: "rev-1",
+      },
+      {
+        id: otherProjectRunId,
+        runKind: "agent",
+        projectId: otherProjectId,
+        agentId: fx.agentId,
+        sourceAgentId: fx.agentId,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        status: "Running",
+        flowVersion: "agent",
+        flowRevision: "manual",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+      },
+      {
+        id: doneRunId,
+        runKind: "agent",
+        projectId: fx.projectId,
+        agentId: fx.agentId,
+        sourceAgentId: fx.agentId,
+        agentLinkId: linkId,
+        agentKind: "code_delivery",
+        agentWorkspace: "none",
+        status: "Done",
+        flowVersion: "agent",
+        flowRevision: "manual",
+        launchedAt: new Date(),
+        activitySortAt: new Date(),
+        activityTimestampProvenance: "launch",
+      },
+    ]);
+
+    const { checkAttachmentCapacityForLink } = await import(
+      "@/lib/scheduler/attachment-capacity"
+    );
+
+    const atCap3 = await checkAttachmentCapacityForLink(db, {
+      id: linkId,
+      projectId: fx.projectId,
+      agentId: fx.agentId,
+      maxConcurrentRuns: 3,
+    });
+    // Only the 2 live project standalone runs (1 legacy unstamped + 1 stamped) count.
+    expect(atCap3.used).toBe(2);
+    expect(atCap3.limit).toBe(3);
+    expect(atCap3.available).toBe(true);
+
+    // Legacy unstamped run must NOT be relabeled and immutability trigger blocks relabeling.
+    const legacyAfterCheck = await pool.query(
+      `SELECT agent_link_id, status FROM runs WHERE id = $1`,
+      [legacyRunId],
+    );
+    expect(legacyAfterCheck.rows[0].agent_link_id).toBeNull();
+    await expect(
+      pool.query(`UPDATE runs SET agent_link_id = $1 WHERE id = $2`, [
+        linkId,
+        legacyRunId,
+      ]),
+    ).rejects.toMatchObject({
+      code: "23514",
+      constraint: "runs_agent_link_immutable",
+    });
+
+    // Lowering cap from 3 -> 1 stops new claims WITHOUT preempting the 2 running sessions.
+    const revBeforeLower = (await getProjectAgentsView(fx.projectId, db))
+      .attached[0].linkRevision;
+    await updateAgentLink(
+      {
+        ...fx,
+        patch: { maxConcurrentRuns: 1 },
+      },
+      db,
+    );
+    const afterLowerView = (await getProjectAgentsView(fx.projectId, db))
+      .attached[0];
+    expect(afterLowerView.linkRevision).toBe(revBeforeLower + 1);
+    expect(afterLowerView.maxConcurrentRuns).toBe(1);
+
+    const statusesAfterLower = await pool.query(
+      `SELECT id, status FROM runs WHERE id = ANY($1::text[])`,
+      [[legacyRunId, stampedRunId]],
+    );
+    expect(statusesAfterLower.rows.every((r) => r.status === "Running")).toBe(
+      true,
+    );
+
+    const atCap1 = await checkAttachmentCapacityForLink(db, {
+      id: linkId,
+      projectId: fx.projectId,
+      agentId: fx.agentId,
+      maxConcurrentRuns: 1,
+    });
+    expect(atCap1.used).toBe(2);
+    expect(atCap1.available).toBe(false);
+
+    // Clearing cap to null restores unlimited attachment ceiling (bounded by agent pool)
+    // and wakes the launch projection bus.
+    const { runEventWakeBus } = await import(
+      "@/lib/execution-host/events/run-wake"
+    );
+    const wakeSpy = vi.spyOn(runEventWakeBus, "wakeProjection");
+    try {
+      await updateAgentLink(
+        {
+          ...fx,
+          patch: { maxConcurrentRuns: null },
+        },
+        db,
+      );
+      expect(wakeSpy).toHaveBeenCalled();
+    } finally {
+      wakeSpy.mockRestore();
+    }
+
+    const afterClearView = (await getProjectAgentsView(fx.projectId, db))
+      .attached[0];
+    expect(afterClearView.maxConcurrentRuns).toBeNull();
+    const afterClearCap = await checkAttachmentCapacityForLink(db, {
+      id: linkId,
+      projectId: fx.projectId,
+      agentId: fx.agentId,
+      maxConcurrentRuns: null,
+    });
+    expect(afterClearCap.limit).toBeNull();
+    expect(afterClearCap.available).toBe(true);
+  });
+
+  it("inspectBinding evaluates update eligibility, disabled skip, and detach task blockers against Postgres (R17)", async () => {
+    const { linkId } = await attachAgent(fx, db);
+    const { guard } = await readBindingImpact(db, fx);
+    const installRevision = guard.installRevision!;
+    const client: Db = db;
+
+    // Disabling an attachment skips task eligibility evaluation cleanly.
+    const disablePreview = await client.transaction((tx) =>
+      inspectBinding(tx, fx, "preview-token", {
+        action: "update",
+        linkId,
+        expectedRevision: guard.expectedRevision!,
+        schedulesRevision: guard.schedulesRevision!,
+        installRevision,
+        enabled: false,
+      }),
+    );
+
+    expect(disablePreview.blockers).toEqual([]);
+
+    // Detach preview blocks when an assigned task exists and clears when clearAssignedTasks=true.
+    const taskId = randomUUID();
+
+    await insertAssignedTask(db, {
+      id: taskId,
+      projectId: fx.projectId,
+      number: 9991,
+      title: "Preview detach blocker task",
+      prompt: "Check detach blockers",
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+    });
+
+    const detachBlocked = await client.transaction((tx) =>
+      inspectBinding(tx, fx, "preview-token", {
+        action: "detach",
+        linkId,
+        expectedRevision: guard.expectedRevision!,
+        schedulesRevision: guard.schedulesRevision!,
+        installRevision,
+      }),
+    );
+
+    expect(detachBlocked.blockers).toEqual(["agent_detach_assigned_tasks_exist"]);
+
+    const detachCleared = await client.transaction((tx) =>
+      inspectBinding(tx, fx, "preview-token", {
+        action: "detach",
+        linkId,
+        expectedRevision: guard.expectedRevision!,
+        schedulesRevision: guard.schedulesRevision!,
+        installRevision,
+        clearAssignedTasks: true,
+      }),
+    );
+
+    expect(detachCleared.blockers).toEqual([]);
   });
 });

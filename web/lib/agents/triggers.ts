@@ -46,6 +46,7 @@ import * as schemaModule from "@/lib/db/schema";
 import { flowEventRefs } from "@/lib/flows/package-flow-ref";
 import { readProjectFlowReferences } from "@/lib/flows/resolve-flow-ref";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { nextFireAt } from "@/lib/run-schedules/cron";
 import { promoteNextPending } from "@/lib/scheduler";
 import { recordTaskActivityOnce } from "@/lib/social/activity";
@@ -291,6 +292,9 @@ export async function dispatchDueAgentSchedules(
   const promoted = await promoteNextPending({ db: _db, pool: "agent" });
 
   summary.promotedPending = promoted.promotedRunId;
+  if (promoted.promotedRunId || promoted.taskLaunchProgress) {
+    runEventWakeBus.wakeProjection();
+  }
 
   log.info(summary, "[agent_tick.dispatcher] summary");
 
@@ -488,7 +492,12 @@ function clarificationAnswerTarget(
 
   const payload = event.payload as Record<string, unknown>;
 
-  if (payload.originKind === "user" || payload.reTriggerMode === "triage")
+  if (
+    payload.originKind === "user" ||
+    payload.reTriggerMode === "triage" ||
+    payload.assignedPrimaryQuestion === true ||
+    typeof payload.chosenDisposition === "string"
+  )
     return null;
 
   const clarificationId = payload.clarificationId;
@@ -842,8 +851,12 @@ export function buildAgentTriggersConsumer(
           if (
             event.payload &&
             typeof event.payload === "object" &&
-            "continuesSourceRun" in event.payload &&
-            event.payload.continuesSourceRun === true
+            (("continuesSourceRun" in event.payload &&
+              event.payload.continuesSourceRun === true) ||
+              ("assignedPrimaryQuestion" in event.payload &&
+                event.payload.assignedPrimaryQuestion === true) ||
+              ("chosenDisposition" in event.payload &&
+                typeof event.payload.chosenDisposition === "string"))
           )
             continue;
           const target = clarificationAnswerTarget(event);

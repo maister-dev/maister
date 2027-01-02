@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   CAPABILITY_ENFORCEMENT_SMOKE_PROBE_VERSION,
+  NATIVE_SUBAGENT_PROHIBITION_SMOKE_PROBE_VERSION,
   READ_ONLY_SMOKE_PROBE_VERSION,
   invalidateAdapterReadOnlySmokeCache,
   readAdapterSmokeCache,
@@ -16,10 +17,33 @@ import {
   writeAdapterSmokeCache,
   type AdapterSmokeCacheRead,
 } from "../adapter-smoke-cache";
-import { withSqliteFileLock as withAdapterSmokeCacheLock } from "../sqlite-file-lock";
+import {
+  SqliteFileLockTimeoutError,
+  withSqliteFileLock as withAdapterSmokeCacheLock,
+} from "../sqlite-file-lock";
 
 const checkedAt = "2026-07-07T09:00:00.000Z";
 const evaluatedAt = new Date("2026-07-11T09:00:00.000Z");
+
+it("preserves independent native prohibition evidence without refreshing its age on smoke writes", async () => {
+  const root = await mkdtemp(join(tmpdir(), "native-prohibition-cache-"));
+  const cachePath = join(root, "cache.json");
+  try {
+    const evidence = {
+      status: "ok", checkedAt, resumeVerified: true,
+      probeVersion: NATIVE_SUBAGENT_PROHIBITION_SMOKE_PROBE_VERSION,
+    };
+    await writeFile(cachePath, JSON.stringify({
+      version: 2, adapters: { gemini: { status: "ok", checkedAt, nativeSubagentProhibition: evidence } },
+    }));
+    await writeAdapterSmokeCache(cachePath, [{ adapter: "gemini", status: "ok" }]);
+    const cache = await readAdapterSmokeCache(cachePath);
+    expect(smokeDiagnosticForAdapter("gemini", cache, new Date(checkedAt)).nativeSubagentProhibition)
+      .toMatchObject(evidence);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 const here = dirname(fileURLToPath(import.meta.url));
 const supervisorRoot = resolve(here, "../..");
 const lockHolderFixture = join(
@@ -64,6 +88,26 @@ async function waitForLockHolder(
 }
 
 describe("adapter smoke diagnostics", () => {
+  it("preserves the independent native-subagent refusal across named and generic writes", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "maister-smoke-cache-"));
+    const cachePath = join(directory, "adapter-smoke-cache.json");
+    const refusal = { status: "error", checkedAt, reason: "unverified" };
+
+    try {
+      await writeFile(cachePath, JSON.stringify({
+        version: 2,
+        adapters: { claude: { status: "ok", checkedAt, nativeSubagentProhibition: refusal } },
+      }));
+      for (const entry of [{ runnerProfileDigest: "1".repeat(64) }, {}]) {
+        await writeAdapterSmokeCache(cachePath, [{ adapter: "claude", status: "ok", ...entry }]);
+        const cache = await readAdapterSmokeCache(cachePath);
+        expect(smokeDiagnosticForAdapter("claude", cache).nativeSubagentProhibition).toMatchObject(refusal);
+      }
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it("releases the cache mutex when a holder process is killed", async () => {
     const directory = await mkdtemp(join(tmpdir(), "maister-smoke-cache-"));
     const cachePath = join(directory, "adapter-smoke-cache.json");
@@ -136,7 +180,9 @@ describe("adapter smoke diagnostics", () => {
       ]);
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 75));
+    await expect(
+      withAdapterSmokeCacheLock(cachePath, async () => "contended", 0),
+    ).rejects.toBeInstanceOf(SqliteFileLockTimeoutError);
     expect(genericSmokeEntered).toBe(false);
 
     releaseFirst?.();

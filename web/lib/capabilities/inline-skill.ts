@@ -28,7 +28,9 @@ export function capturedQualificationSkill(input: {
   skills: readonly AddressedPackageSkill[];
   files: readonly WorkspaceInputFile[];
 }): string {
-  const selected = input.skills.find(({ slug }) => slug === QUALIFICATION_SKILL);
+  const selected = input.skills.find(
+    ({ slug }) => slug === QUALIFICATION_SKILL,
+  );
   const entries = input.files.filter(({ path }) =>
     /^bundles\/\d+\/skills\/task-qualification\/SKILL\.md$/.test(path),
   );
@@ -42,9 +44,12 @@ export function capturedQualificationSkill(input: {
   const bytes = Buffer.from(entries[0].bytes);
 
   if (!selected.projection) return inlineSkillText(bytes);
+  const owner = selected.projection.packageName;
   const names = new Map(
     input.skills.flatMap(({ slug, projection }) =>
-      projection ? [[slug, projection.alias] as const] : [],
+      projection?.packageName === owner
+        ? [[slug, projection.alias] as const]
+        : [],
     ),
   );
 

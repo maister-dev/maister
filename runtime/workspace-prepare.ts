@@ -33,6 +33,7 @@ export type WorkspacePrepareInput =
       commit: string;
       inputDigest: string;
       branch?: WorkspaceOperationalBranch;
+      retainedRef?: string;
     }>
   | Readonly<{
       mode: "readOnlyCheckout";
@@ -107,7 +108,7 @@ export type WorkspaceChangeSummaryQuery = Readonly<{
   generation: number;
   base?: string;
   checkpointId?: string;
-  fingerprint?: "review" | "restart" | "current";
+  fingerprint?: "review" | "restart" | "current" | "writable";
 }>;
 export type WorkspaceChangeSummary = Readonly<{
   handle: string;
@@ -116,14 +117,22 @@ export type WorkspaceChangeSummary = Readonly<{
   baseCommit: string;
   checkpointId?: string;
   sha256?: string;
+  /** Only current advertises support for a separate bounded writable read. */
+  writableFingerprintVersion?: 1;
   restart?: WorkspaceRestartState;
   files: WorkspaceGitReviewFile[];
 }>;
 export type WorkspaceRestartState = Readonly<{
   checkpointHead: string;
   head: string;
+  /** Current symbolic branch or HEAD for a detached checkout. Older hosts omit it. */
+  headRef?: string;
   tree: string;
   indexDigest: string;
+  /** Legacy nested-only evidence. Never sufficient for writable resume. */
+  nestedDigest?: string | null;
+  /** Raw dirty bytes and nested checkouts, only for a writable fingerprint. */
+  writableDigest?: string;
 }>;
 export type WorkspaceReviewFingerprint = Readonly<{
   generation: number;
@@ -345,6 +354,20 @@ export type WorkspaceSyncResult = Readonly<{
   }>;
 }>;
 
+export type WorkspaceExistingBranchUpdate = Readonly<{
+  mode: "existing_only";
+  predecessorRunId: string;
+  expectedPriorHead: string;
+  // Optional only for reading historical commands and reconciling prior effects.
+  baseRef?: string;
+  baseCommit?: string;
+  pullRequest?: Readonly<{
+    number: number;
+    url: string;
+    baseRef: string;
+  }>;
+}>;
+
 export type WorkspacePublishRequest = Readonly<{
   workspaceProtocol: 1;
   command: Readonly<{ id: string; kind: "workspace.publish"; issuedAt: string }>;
@@ -363,6 +386,7 @@ export type WorkspacePublishRequest = Readonly<{
       body: string;
       draft: boolean;
     }>;
+    updateExisting?: WorkspaceExistingBranchUpdate;
   }>;
 }>;
 
@@ -775,13 +799,75 @@ function isRetainedSync(payload: Record<string, unknown>): boolean {
   });
 }
 
+/** Retained commands and read probes must address the same credential-free PR URL. */
+export function isWorkspacePullRequestUrl(url: string, number: number): boolean {
+  const target = URL.parse(url);
+  return !!target && target.protocol === "https:" && !target.username && !target.password &&
+    target.origin + target.pathname === url && target.pathname.endsWith("/" + number);
+}
+
+function isExistingBranchUpdate(
+  value: unknown,
+  expected: Record<string, unknown>,
+): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const body = value as Record<string, unknown>;
+  if (
+    !exactPayload(
+      body,
+      ["mode", "predecessorRunId", "expectedPriorHead"],
+      ["pullRequest", "baseRef", "baseCommit"],
+    )
+  )
+    return false;
+  if (
+    body.mode !== "existing_only" ||
+    !matches(body.predecessorRunId, RUN_ID) ||
+    !matches(body.expectedPriorHead, GIT_OBJECT_ID) ||
+    typeof expected.priorTarget !== "string" ||
+    expected.priorTarget.toLowerCase() !==
+      (body.expectedPriorHead as string).toLowerCase()
+  )
+    return false;
+  if (body.baseRef !== undefined || body.baseCommit !== undefined) {
+    if (
+      typeof body.baseRef !== "string" ||
+      !isWorkspaceSourceRef(body.baseRef) ||
+      body.baseRef === expected.targetRef ||
+      !matches(body.baseCommit, GIT_OBJECT_ID)
+    ) return false;
+  }
+  if (body.pullRequest === undefined) return true;
+  const pr = body.pullRequest;
+  if (!exactRecord(pr, ["number", "url", "baseRef"])) return false;
+  return (
+    typeof pr.number === "number" &&
+    Number.isSafeInteger(pr.number) &&
+    pr.number > 0 &&
+    typeof pr.url === "string" &&
+    pr.url.length > 0 &&
+    pr.url.length <= 2048 &&
+    isWorkspacePullRequestUrl(pr.url, pr.number) &&
+    typeof pr.baseRef === "string" &&
+    isWorkspaceSourceRef(pr.baseRef) &&
+    (body.baseRef === undefined || body.baseRef === pr.baseRef) &&
+    pr.baseRef !== expected.targetRef
+  );
+}
+
 function isRetainedPublication(payload: Record<string, unknown>, expected: Record<string, unknown>): boolean {
-  const { pullRequest, publication, integration } = payload;
+  const { pullRequest, publication, integration, updateExisting } = payload;
   if (
     !exactPayload(
       payload,
       ["generation", "expected", "publication"],
-      ["pullRequest", "integration", "reviewDigest", "grantRevision"],
+      [
+        "pullRequest",
+        "integration",
+        "reviewDigest",
+        "grantRevision",
+        "updateExisting",
+      ],
     )
   )
     return false;
@@ -793,6 +879,16 @@ function isRetainedPublication(payload: Record<string, unknown>, expected: Recor
       !payload.reviewDigest)
   )
     return false;
+  if (updateExisting !== undefined) {
+    if (
+      publication !== "push" ||
+      integration !== undefined ||
+      pullRequest !== undefined ||
+      !isExistingBranchUpdate(updateExisting, expected)
+    )
+      return false;
+    return true;
+  }
   if (publication === "openPullRequest")
     return integration === undefined && exactRecord(pullRequest, ["baseRef", "baseCommit", "title", "body", "draft"]) &&
       typeof pullRequest.baseRef === "string" && isWorkspaceSourceRef(pullRequest.baseRef) &&
@@ -1059,4 +1155,20 @@ export function isWorkspaceSourceRef(value: string): boolean {
   return value.length <= 256 &&
     value.startsWith(prefix) &&
     branchNameViolation(value.slice(prefix.length)) === undefined;
+}
+
+/** Private, generation-bound archive refs are never advertised as source branches. */
+export function parseRetainedArchiveRef(value: string): Readonly<{
+  handle: string;
+  generation: number;
+  dispositionId: string;
+}> | null {
+  const match = /^refs\/maister\/retained-archives\/(ws_[a-f0-9]{32})\/([1-9][0-9]{0,15})\/([^/]+)$/u.exec(value);
+  if (!match || !UUID.test(match[3]) || !Number.isSafeInteger(Number(match[2]))) return null;
+
+  return { handle: match[1], generation: Number(match[2]), dispositionId: match[3] };
+}
+
+export function isRetainedArchiveRef(value: string): boolean {
+  return parseRetainedArchiveRef(value) !== null;
 }

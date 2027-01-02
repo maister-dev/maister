@@ -11,12 +11,14 @@ import type { ExecutionHosts } from "@/lib/execution-host";
 import type { BudgetExport } from "@/lib/execution-host/budget-park-authority";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { PreserveResult } from "@/lib/gc/preserve";
+import type { TaskLaunchExecutionWitness } from "@/lib/tasks/execution-witness-types";
 import type { RunResultContract } from "@/lib/run-results/types";
 import type { WorkbenchGitFacts } from "@/lib/workbench-git/facts";
 import type {
   PublishNameSource,
   RecordPublishedInput,
 } from "@/lib/workbench-git/publication";
+import type { WorkspaceBranchDeliveryRecord } from "@/lib/workbench-git/branch-continuation";
 import type { WorkbenchRunStatus } from "@/lib/workbench-lifecycle/policy";
 import type { BranchUpstream, PushBranchArgs } from "@/lib/worktree";
 import type { QueryDb } from "./db";
@@ -74,6 +76,7 @@ export type LifecycleProject = {
 };
 
 export type LifecycleRun = {
+  executionWitness?: TaskLaunchExecutionWitness | null;
   agentKind?: AgentKind | null;
   resultContract?: RunResultContract | null;
   knowledgeAccess?: KnowledgeAccessCapture | null;
@@ -126,6 +129,7 @@ export type LifecycleWorkspace = {
   lifecycleOperationName?: string | null;
   lifecycleOperationClaimedAt?: Date | null;
   lifecycleOperationLeaseExpiresAt?: Date | null;
+  branchDelivery?: WorkspaceBranchDeliveryRecord | null;
 };
 
 export type LifecycleContext = {
@@ -328,6 +332,9 @@ export type ExportWorkbenchBranchInput = {
   remote: string;
   // ADR-181 D4: the public name, when no upstream fixes it yet; null → template.
   branchName?: string | null;
+  publicationReview?: string;
+  /** Explicit re-review of a prior create-only attempt against the live candidate. */
+  reviewedCreation?: { attemptId: string; head: string };
   snapshotDirty: boolean;
   commitMessage: string | null;
 } & (

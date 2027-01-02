@@ -54,13 +54,16 @@ the ADR-155 cross-project rules. (Implemented, incl. cross-project relations)
   `event_kind ∈ {task_created, comment_added, task_mentioned,
   relation_added, relation_removed, run_launched, triage_set,
   triage_requeued, agent_quarantined, experiment_concluded,
-  run_pr_merged, evaluation_decided, agent_summon_suppressed}` and a jsonb
+  run_pr_merged, evaluation_decided, agent_summon_suppressed,
+  execution_target_changed}` and a jsonb
   `payload`
   (`triage_set`/`triage_requeued`/`agent_quarantined` added by ADR-089
   platform agents; `experiment_concluded` by ADR-124; `run_pr_merged` added by
   ADR-140/141's `pr_state_scan` merged edge; `evaluation_decided` by
   ADR-142's human verdict mirror; `agent_summon_suppressed` by ADR-151's
-  mention branch — see [`agent-mentions.md`](agent-mentions.md)). Written
+  mention branch — see [`agent-mentions.md`](agent-mentions.md);
+  `execution_target_changed` by ADR-255 when an exclusive task execution target
+  changes, emitting a project-scoped attention invalidation tick). Written
   only by the domain layer (`web/lib/social/*` via `recordTaskActivity` plus
   the named service write-sites).
 - **Subscriber** — `task_subscribers` row: `(task_id, subscriber_type,

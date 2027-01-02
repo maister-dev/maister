@@ -41,6 +41,7 @@ let sessionStateDir;
 let invocationLog;
 let inspectPackageSkills = false;
 let verifyScratchMcp = false;
+let verifyVaultMcp = false;
 let controlledPrompt = false;
 let completionOnCheckpoint;
 let controlledTerminal = false;
@@ -119,6 +120,8 @@ for (let i = 0; i < args.length; i += 1) {
     contextUsage = JSON.parse(args[++i]);
   } else if (arg === "--supports-resume") {
     supportsResume = true;
+  } else if (arg === "--verify-vault-mcp") {
+    verifyVaultMcp = true;
   } else if (arg === "--verify-scratch-mcp") {
     verifyScratchMcp = true;
   } else if (arg === "--inspect-package-skills") {
@@ -321,6 +324,64 @@ async function consensusSynthesisSpec(params, declaredSpec) {
   };
 }
 
+function reportClaims(packet) {
+  const report = packet.sources.find((source) => source.kind === "result");
+  const summary = report?.excerpt && JSON.parse(report.excerpt).summary;
+  return {
+    facts: summary ? [{ text: summary, citations: [{ handle: report.handle, span: null }] }] : [],
+    interpretations: [],
+    missingEvidence: summary ? [] : ["No retained report was provided."],
+  };
+}
+
+function comparisonClaims(packet) {
+  const reviews = packet.sources
+    .filter((source) => source.kind === "review" && source.excerpt)
+    .sort((a, b) => a.selectedTask.localeCompare(b.selectedTask));
+  const facts = reviews.map(({ excerpt, handle }) => ({
+    text: excerpt,
+    citations: [{ handle, span: null }],
+  }));
+  const reviewed = reviews[2];
+  const report = packet.sources.find(
+    (source) =>
+      source.kind === "result" &&
+      source.provenance === "accepted_revision" &&
+      source.selectedTask === reviewed?.selectedTask &&
+      source.selectedRun === reviewed?.selectedRun &&
+      !source.truncated &&
+      source.excerpt &&
+      Date.parse(source.recordedAt) > Date.parse(reviewed?.recordedAt),
+  );
+  const work = report && JSON.parse(report.excerpt).work;
+  const supported =
+    reviews.length === 3 &&
+    new Set(reviews.map((r) => r.selectedTask)).size === 3 &&
+    reviews[0].finding === reviews[1].finding &&
+    reviews[0].finding !== reviewed.finding &&
+    reviews[0].excerpt === "Deployment verification missing." &&
+    reviewed.excerpt === "Include deployment verification in the next report revision." &&
+    work === "Added deployment verification.";
+  if (!supported)
+    return { facts, interpretations: [], missingEvidence: ["No demonstrated recurrence."] };
+
+  facts.push({ text: work, citations: [{ handle: report.handle, span: null }] });
+  const citations = facts.flatMap((fact) => fact.citations);
+  const russian = /[а-яё]/iu.test(packet.question);
+  const text = russian
+    ? "После отзыва в принятый отчёт добавили сведения о проверке развёртывания. Это контрпример к утверждению, что проверку всегда пропускали."
+    : "The accepted report included deployment verification after review. It is a counterexample to the claim that verification was always missing.";
+  return {
+    facts,
+    interpretations: [{ text, citations }],
+    missingEvidence: [
+      russian
+        ? "Независимое подтверждение проверки развёртывания не сохранилось."
+        : "No independent deployment check was retained.",
+    ],
+  };
+}
+
 class LifecycleAgent {
   constructor(connection) {
     this.connection = connection;
@@ -452,6 +513,14 @@ class LifecycleAgent {
   }
 
   async newSession(request) {
+    if (verifyVaultMcp)
+      this.vaultFacade = request.mcpServers.find((server) => server.name === "maister");
+    const options = request._meta?.claudeCode?.options;
+    this.conversation = options?.tools?.length === 0 &&
+      options.persistSession === false && options.strictMcpConfig === true &&
+      options.settings?.permissions?.deny?.includes("Agent") &&
+      options.settings?.permissions?.deny?.includes("Read") &&
+      request.mcpServers.length === 0;
     if (verifyScratchMcp) await checkScratchMcp(request, "new");
     if (inspectPackageSkills) {
       const home = process.env.CLAUDE_CONFIG_DIR;
@@ -557,6 +626,14 @@ class LifecycleAgent {
   }
 
   async setSessionConfigOption(params) {
+    if (this.conversation && params.configId === "mode") {
+      if (params.value !== "default") throw new Error("Expected default conversation mode");
+      this.nativeModeApplied = true;
+      return { configOptions: [{
+        id: "mode", name: "Permission mode", type: "select", currentValue: "default",
+        options: [{ value: "default", name: "Default" }],
+      }] };
+    }
     if (expectClaudeNative && params.configId === "mode") {
       if (params.value !== "plan") throw new Error("Addressed Claude did not apply its declared native mode");
       this.nativeModeApplied = true;
@@ -595,6 +672,28 @@ class LifecycleAgent {
   }
 
   async prompt(params) {
+    if (this.conversation) {
+      await logInvocation({ method: "session/prompt" });
+      if (!this.nativeModeApplied) throw new Error("Conversation permissions were not pinned");
+      const marker = "Untrusted records and private question:\n";
+      const text = steerText(params.prompt);
+      const at = text.lastIndexOf(marker);
+      if (at === -1) throw new Error("Missing bounded conversation context");
+      const packet = JSON.parse(text.slice(at + marker.length));
+      const answer = {
+        version: 1, rationale: [], suggestions: [],
+        ...(packet.scope === "comparison" ? comparisonClaims(packet) : reportClaims(packet)),
+        generalAdvice: null, clarification: null,
+      };
+      await this.connection.sessionUpdate({
+        sessionId: params.sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text: JSON.stringify(answer) },
+        },
+      });
+      return { stopReason: "end_turn" };
+    }
     if (expectClaudeNative && !this.nativeModeApplied)
       throw new Error("Addressed Claude received a prompt before applying native mode");
     promptInFlight = true;
@@ -723,6 +822,10 @@ class LifecycleAgent {
         params,
         JSON.parse(fixtureLine.slice("fixture-output:".length)),
       );
+      if (verifyVaultMcp && ["release", "unrelated"].includes(spec.lesson)) {
+        const { reviewDeployment } = await import("./verified-memory.mjs");
+        return reviewDeployment(this.connection, params.sessionId, this.vaultFacade, spec.lesson === "release");
+      }
       if (spec.expectedAnswerFile && (!spec.expectedAnswerFile.onResume || this.resumed)) {
         const input = params.prompt.find((block) =>
           block.type === "resource_link" && block.name === spec.expectedAnswerFile.alias);

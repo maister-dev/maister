@@ -8,6 +8,11 @@ export const TOKEN_SCOPES = [
   // Deliberately absent from agent/librarian grants: completing a task releases
   // downstream work and remains an owner/member decision.
   "tasks:complete",
+  // Triage and scoped execution target discovery (ADR-112, ADR-255):
+  // `GET /api/v1/ext/projects/{slug}/task-targets` requires exact `tasks:triage`
+  // (never wildcard `*` alone) plus current project authority, and for `agent`
+  // tokens additionally verifies an active project-bound operational qualifier
+  // Run without granting global `agents:read`.
   "tasks:triage",
   "runs:launch",
   "runs:read",

@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { AgentKind } from "@/lib/agents/kind";
+import type { WorkspaceBranchDeliveryRecord } from "@/lib/workbench-git/branch-continuation";
 import type { WorkbenchGitPolicyInput } from "@/lib/workbench-git/policy";
 
 import { sql } from "drizzle-orm";
@@ -56,6 +57,7 @@ export type WorkbenchGitFactsWorkspace = {
   promotionClaimedAt?: Date | null;
   prUrl?: string | null;
   prState?: string | null;
+  branchDelivery?: WorkspaceBranchDeliveryRecord | null;
   publishedBranch?: string | null;
   publishedRemote?: string | null;
   handoffBranch?: string | null;
@@ -279,6 +281,7 @@ export async function loadWorkbenchGitFacts(args: {
       worktreePresent: workspace ? worktreePresent : null,
       busy: busy !== null || hasLiveSharedSibling,
       promotionState: workspace?.promotionState ?? null,
+      hasBranchContinuation: Boolean(workspace?.branchDelivery?.continuationWitness),
       publishedBranch: workspace?.publishedBranch ?? null,
       hasRemote: remotes === null ? null : remotes.length > 0,
       prUrl: workspace?.prUrl ?? null,

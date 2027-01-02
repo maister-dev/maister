@@ -1,0 +1,26 @@
+{
+  "fixture": "project-team-prototype-v0",
+  "files": [
+    {
+      "path": "README.md",
+      "bytes": 2584,
+      "sha256": "a8a4ba153ea7fbc4506dbcd54cad11ea205e55469cfa5e07ec0b4ee6d4779322"
+    },
+    {
+      "path": "maister-agents/developer.md",
+      "bytes": 3228,
+      "sha256": "9a946f282f88dc20a770ef2c9c92b14f6491d7903f98d923c141335cec0ad1aa"
+    },
+    {
+      "path": "maister-agents/github-feedback.md",
+      "bytes": 2574,
+      "sha256": "9a56ad3c0d837f5a69ee9b20c86c33e59c29ec2c3532a5b33c624a8af736b7a0"
+    },
+    {
+      "path": "maister-package.yaml",
+      "bytes": 236,
+      "sha256": "b209218d0aa9da76fe64458d3acfadc32faa3d105aead6c03a2752355dbad2c7"
+    }
+  ],
+  "treeSha256": "c57f3e0f0557d724c888d56133b541c34af4d083a4d995c79ec0accddc504fea"
+}

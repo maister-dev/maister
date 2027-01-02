@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { storedDeliveryPolicySchema } from "@/lib/runs/delivery-policy";
 import { parseIsolationApplied, parseIsolationIntent, parseIsolationRetirement } from "../../../runtime/execution-isolation";
 import { IsolationPolicyError } from "../../../runtime/isolation-access-policy";
 
@@ -25,6 +26,8 @@ import {
   isWorkspaceGenerationTarget,
   isWorkspaceCancelTarget,
   isWorkspaceOperationOwner,
+  isRetainedArchiveRef,
+  isWorkspacePullRequestUrl,
   isWorkspaceSourceRef,
   isWorkspaceSyncConflictPolicyValid,
   WORKSPACE_SYNC_CONFLICT_MAX_BYTES,
@@ -36,6 +39,8 @@ import {
   WORKSPACE_MAX_ARTIFACTS,
   type WorkspaceCancelTarget,
   type WorkspaceAssignmentOwner,
+  type WorkspaceChangeSummary,
+  type WorkspaceChangeSummaryQuery,
   type WorkspaceGenerationTarget,
   type WorkspaceOperationOwner,
 } from "../../../runtime/workspace-prepare";
@@ -46,6 +51,7 @@ const opaqueId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/);
 const generation = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
 const gitObject = z.string().regex(GIT_OBJECT_ID);
 const sourceRef = z.string().refine(isWorkspaceSourceRef);
+const retainedRef = z.string().refine(isRetainedArchiveRef);
 export const WorkspaceSourceRefPageSchema = z.strictObject({
   refs: z.array(sourceRef).max(100),
   defaultRef: sourceRef.nullable(),
@@ -53,10 +59,10 @@ export const WorkspaceSourceRefPageSchema = z.strictObject({
 });
 export const WorkspaceRevisionObservationSchema = z.strictObject({
   repositoryId: opaqueId,
-  ref: sourceRef,
+  ref: z.union([sourceRef, retainedRef]),
   commit: gitObject,
   pinnedCommit: gitObject.optional(),
-});
+}).refine((value) => !isRetainedArchiveRef(value.ref) || value.pinnedCommit === value.commit);
 const changePath = z
   .string()
   .refine(isLiteralRepositoryPath)
@@ -103,6 +109,22 @@ export const WorkspacePublishedPullRequestSchema = z.strictObject({
   number: z.int().positive(),
   reused: z.boolean(),
 });
+export const WorkspaceExistingBranchUpdateSchema = z.strictObject({
+  mode: z.literal("existing_only"),
+  predecessorRunId: opaqueId,
+  expectedPriorHead: gitObject,
+  baseRef: z.string().refine(isWorkspaceSourceRef).optional(),
+  baseCommit: gitObject.optional(),
+  pullRequest: z
+    .strictObject({
+      number: z.int().positive(),
+      url: z.string().max(2048),
+      baseRef: z.string().refine(isWorkspaceSourceRef),
+    })
+    .refine(({ url, number }) => isWorkspacePullRequestUrl(url, number))
+    .optional(),
+});
+
 export const WorkspacePublishPayloadSchema = z
   .object({
     generation,
@@ -117,6 +139,7 @@ export const WorkspacePublishPayloadSchema = z
     publication: z.enum(["push", "promote", "openPullRequest"]),
     integration: z.enum(["merge", "rebase"]).optional(),
     pullRequest: pullRequestPayload.optional(),
+    updateExisting: WorkspaceExistingBranchUpdateSchema.optional(),
   })
   .strict();
 const publicationEvidence = {
@@ -150,10 +173,35 @@ const RetainedWorkspacePublishFields = WorkspacePublishPayloadSchema.extend({
     .regex(/^[1-9][0-9]{0,18}$/)
     .optional(),
 });
-export const RetainedWorkspacePublishSchema = RetainedWorkspacePublishFields.refine(
-  ({ publication, expected, integration, pullRequest }) => publication === "openPullRequest"
-    ? !!pullRequest && !integration && pullRequest.baseRef !== expected.targetRef
-    : !pullRequest && (!integration || (publication === "promote" && expected.priorTarget !== null)),
+export const RetainedWorkspacePublishSchema = RetainedWorkspacePublishFields.extend({
+  // Web-only authority for new effects. Older commands and budget exports
+  // predate Review's policy capture and still have readable receipts.
+  deliveryPolicy: storedDeliveryPolicySchema.extend({ targetBranch: z.string().min(1) }).optional(),
+  repositoryDigest: digest.nullable().optional(),
+}).refine(
+  ({ publication, expected, integration, pullRequest, updateExisting }) => {
+    if (updateExisting !== undefined) {
+      return (
+        publication === "push" &&
+        !integration &&
+        !pullRequest &&
+        expected.priorTarget !== null &&
+        expected.priorTarget.toLowerCase() ===
+          updateExisting.expectedPriorHead.toLowerCase() &&
+        (updateExisting.baseRef === undefined) === (updateExisting.baseCommit === undefined) &&
+        updateExisting.baseRef !== expected.targetRef &&
+        (!updateExisting.pullRequest ||
+          (updateExisting.pullRequest.baseRef !== expected.targetRef &&
+            (!updateExisting.baseRef || updateExisting.baseRef === updateExisting.pullRequest.baseRef)))
+      );
+    }
+
+    return publication === "openPullRequest"
+      ? !!pullRequest && !integration && pullRequest.baseRef !== expected.targetRef
+      : !pullRequest &&
+          (!integration ||
+            (publication === "promote" && expected.priorTarget !== null));
+  },
 );
 export const RetainedWorkspaceSyncSchema = RetainedWorkspacePublishFields.omit({
   reviewDigest: true,
@@ -299,16 +347,37 @@ export const WorkspaceChangeSummarySchema = z.strictObject({
   baseCommit: gitObject,
   checkpointId: z.uuid().optional(),
   sha256: digest.optional(),
+  writableFingerprintVersion: z.literal(1).optional(),
   restart: z
     .strictObject({
       checkpointHead: gitObject,
       head: gitObject,
+      headRef: z.string().max(1024).regex(/^(?:HEAD|refs\/heads\/[^\s\0]+)$/u).optional(),
       tree: gitObject,
       indexDigest: digest,
+      nestedDigest: digest.nullable().optional(),
+      writableDigest: digest.optional(),
     })
     .optional(),
   files: z.array(WorkspaceGitReviewFileSchema),
 });
+
+export function matchesWorkspaceSummaryRange(
+  summary: WorkspaceChangeSummary,
+  query: WorkspaceChangeSummaryQuery,
+): boolean {
+  const { fingerprint } = query;
+  const needsState = fingerprint === "restart" || fingerprint === "current" || fingerprint === "writable";
+
+  return summary.generation === query.generation &&
+    summary.checkpointId === query.checkpointId &&
+    (query.base === undefined || summary.baseCommit === query.base) &&
+    (summary.restart !== undefined) === needsState &&
+    (summary.sha256 !== undefined) === (fingerprint === "review") &&
+    (summary.writableFingerprintVersion === undefined || fingerprint === "current") &&
+    (summary.restart?.writableDigest === undefined || fingerprint === "writable");
+}
+
 export const WorkspaceReviewFingerprintSchema = z.object({ generation, baseCommit: gitObject, sha256: digest }).strict();
 const mode = z.enum([
   "ownWorktree",
@@ -361,6 +430,7 @@ export const WorkspacePreparePayloadSchema = z.union([
       commit: gitObject,
       inputDigest: digest,
       branch: operationalBranch.optional(),
+      retainedRef: retainedRef.optional(),
     })
     .strict(),
   z
@@ -730,8 +800,14 @@ export const WorkspaceCommandReceiptSchema = z.union([
       publication: z.enum(["push", "promote", "openPullRequest"]),
       git: z.object({ generation, head: gitObject, priorTarget: gitObject.nullable(), observedTarget: gitObject }).strict(),
       pullRequest: WorkspacePublishedPullRequestSchema.optional(),
-    }).strict().refine(({ publication, pullRequest }) =>
-      (publication === "openPullRequest") === !!pullRequest),
+    }).strict().refine(({ publication, pullRequest, git }) => {
+      if (publication === "openPullRequest") return !!pullRequest;
+      if (!pullRequest) return true;
+      // The command-specific check also requires the exact retained update witness.
+      return publication === "push" && pullRequest.reused &&
+        git.priorTarget !== null && git.observedTarget === git.head &&
+        isWorkspacePullRequestUrl(pullRequest.url, pullRequest.number);
+    }),
     workspaceOperationOwner,
   ),
   commandResultReceipt(

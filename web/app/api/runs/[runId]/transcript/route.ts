@@ -1,10 +1,10 @@
 import "server-only";
 
-import { eq } from "drizzle-orm";
 import { NextRequest, NextResponse } from "next/server";
 import pino from "pino";
 
 import { runUnavailableTo404 } from "@/app/api/runs/[runId]/workbench-lifecycle/route-utils";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { peekQuery, peekResponse, parsePeekRunId } from "@/lib/runs/peek-http";
 import { authorizePeekRun } from "@/lib/runs/peek-read-model";
 import { readTranscriptPage } from "@/lib/runs/transcript-page";
@@ -195,7 +195,7 @@ export async function GET(
           companyId: runs.companyId,
         })
         .from(runs)
-        .where(eq(runs.id, runId))
+        .where(sharedRunById(runId))
         .limit(1);
 
       if (

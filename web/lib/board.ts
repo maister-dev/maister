@@ -61,6 +61,7 @@ export interface DeriveStageInput {
   taskStage: TaskStage;
   runStatus: RunStatus | null;
   workspaceRemoved: boolean;
+  nonCodeReport?: boolean;
 }
 
 const TERMINAL_FAILED_STATUSES: ReadonlySet<RunStatus> = new Set([
@@ -117,6 +118,8 @@ export function deriveStage(input: DeriveStageInput): BoardColumn {
     }
 
     if (runStatus === "Done") {
+      // A human accepts a report without waiting for worktree cleanup.
+      if (input.nonCodeReport) return taskStatus === "Done" ? "Done" : "InDelivery";
       // Worktree still present → shipping window (InDelivery approximation).
       // Worktree removed → fully delivered.
       return workspaceRemoved ? "Done" : "InDelivery";

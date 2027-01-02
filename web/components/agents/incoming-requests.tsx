@@ -77,6 +77,33 @@ export async function IncomingRequests({
                   )}
                 </p>
               ) : null}
+              {item.qualification.proposedRouting ? (
+                <p
+                  className="text-xs text-mute"
+                  data-testid="incoming-request-routing"
+                >
+                  {t(
+                    `routing.status.${item.qualification.routingStatus ?? "proposed"}`,
+                  )}{" "}
+                  ·{" "}
+                  {t(
+                    `routing.targetKind.${item.qualification.proposedRouting.targetKind}`,
+                  )}
+                  :{" "}
+                  <span className="font-mono">
+                    {item.qualification.proposedRouting.targetKind === "agent"
+                      ? (item.qualification.proposedRouting.agentLabel ??
+                        item.qualification.proposedRouting.attachmentId ??
+                        "—")
+                      : (item.qualification.proposedRouting.flowLabel ??
+                        item.qualification.proposedRouting.flowId ??
+                        "—")}
+                  </span>
+                  {item.qualification.proposedRouting.staleReason
+                    ? ` · ${t(`routing.stale.${item.qualification.proposedRouting.staleReason}`)}`
+                    : ""}
+                </p>
+              ) : null}
               {item.qualification.nextActions.length ? (
                 <ul className="list-disc pl-5 text-sm">
                   {item.qualification.nextActions.map((action, index) => (

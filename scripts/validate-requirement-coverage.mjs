@@ -23,7 +23,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -31,6 +31,42 @@ export const repoRoot = resolve(here, "..");
 const analyticsRoot = join(repoRoot, "docs", "system-analytics");
 
 export const COVERAGE_GROUPS = {
+  "direct-task-assignment": {
+    label: "Direct task assignment",
+    validateInventory: directAssignmentInventory,
+    requireRunnableCases: true,
+    planPath: ".ai-factory/plans/feature-direct-task-assignment-to-project-agents.md",
+    documents: [
+      "direct-task-assignment.md",
+      "direct-agent-continuation.md",
+      "direct-agent-routing-automation.md",
+      "direct-agent-config-delivery.md",
+      "cross-run-branch-continuation.md",
+    ],
+    prefixes: ["DTA", "DAC", "DAR", "DAD", "XRB"],
+    matrixPath: "docs/system-analytics/direct-agent-assignment-traceability.md",
+    implementationPhases: /^T(?!01[a-c]$)\d+[a-z]?$/,
+    requireCheckedTasks: true,
+    testRoots: ["web", "mcp", "supervisor", "runtime", "scripts"],
+  },
+  "project-agent-conversations": {
+    requireRunnableCases: true,
+    allowMultipleCases: true,
+    label: "Project agent conversations and work history",
+    planPath: ".ai-factory/plans/feature-project-agent-conversations-and-work-history.md",
+    documents: [
+      "project-agent-work-history.md",
+      "project-agent-conversations.md",
+      "project-agent-retrospectives.md",
+      "project-agent-improvement.md",
+    ],
+    prefixes: ["AWH", "PAC", "PAE", "PAR", "PAI"],
+    matrixPath: "docs/system-analytics/project-agent-conversations-traceability.md",
+    implementationPhases: /^T(?:0[4-9]|[12]\d|3\d)[a-z]?$/,
+    requireCheckedTasks: true,
+    testRoots: ["web", "supervisor", "runtime", "mcp", "scripts"],
+    validateInventory: projectAgentConversationInventory,
+  },
   "execution-isolation": {
     label: "Execution isolation",
     planPath: ".ai-factory/plans/codex-multihost-agent-isolation.md",
@@ -413,7 +449,25 @@ export function testIdsInSource(src, prefixes, file = "suite.ts") {
   return found;
 }
 
-function suiteTestIds(roots, prefixes) {
+export function assignmentCaseFailures(cases, { allowMultipleCases = false } = {}) {
+  const locations = new Map();
+  const failures = [];
+
+  for (const { id, file } of cases) {
+    const path = file.split(sep).join("/");
+    const suite = id.startsWith("E2E-")
+      ? /^web\/e2e\/.+\.spec\.ts$/
+      : /^(web|mcp|supervisor|runtime)\/.+\.integration\.test\.ts$/;
+
+    if (!/^(IT|E2E)-/.test(id) || !suite.test(path)) failures.push(`${id}: wrong test tier in ${path}`);
+    if (!allowMultipleCases && locations.has(id)) failures.push(`${id}: duplicate case in ${locations.get(id)} and ${path}`);
+    locations.set(id, path);
+  }
+  return failures;
+}
+
+function suiteTestIds(roots, prefixes, requireRunnableCases) {
+  const cases = [];
   const found = new Set();
   const walk = (dir) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -435,7 +489,16 @@ function suiteTestIds(roots, prefixes) {
         (dir === join(repoRoot, "web", "test-support", "darwin-isolation") &&
           entry.name.endsWith(".native.mts"))
       ) {
-        for (const id of testIdsInSource(readFileSync(full, "utf8"), prefixes, full)) {
+        const source = readFileSync(full, "utf8");
+
+        if (source.search(testIdPattern(prefixes)) < 0) continue;
+        const ids = requireRunnableCases
+          ? runnableTestIds(webRequire("typescript"), full, source, prefixes, (id) => {
+              cases.push({ id, file: relative(repoRoot, full) });
+            })
+          : testIdsInSource(source, prefixes, full);
+
+        for (const id of ids) {
           found.add(id);
         }
       }
@@ -445,7 +508,7 @@ function suiteTestIds(roots, prefixes) {
     const dir = join(repoRoot, root);
     if (existsSync(dir)) walk(dir);
   }
-  return found;
+  return { suiteIds: found, cases };
 }
 
 // Task definitions only — the bold header that opens a task body. Prose
@@ -557,7 +620,75 @@ export function evaluateCoverage({
   return failures;
 }
 
+// Pin the reviewed mapping independently of the editable plan and matrix.
+// Entries within each series follow its two-digit requirement ordinal.
+function projectAgentConversationInventory(ids, rows, tasks) {
+  const owners = {
+    AWH: ["T04", "T05", "T06", "T07", "T24"],
+    "EDGE-AWH": ["T25"],
+    PAC: ["T08", "T12", "T14", "T15", "T18", "T19", "T20", "T21", "T23", "T17a"],
+    "EDGE-PAC": ["T09", "T13 T13a", "T16", "T17", "T22", "T08a", "T14a"],
+    PAE: ["T10", "T11", "T26", "T27"],
+    PAR: ["T36", "T37", "T39"],
+    "EDGE-PAR": ["T38"],
+    PAI: ["T28", "T29", "T31", "T32", "T34", "T35"],
+    "EDGE-PAI": ["T30", "T33", "T29a"],
+  };
+  const journeys = new Set(["AWH-04", "PAC-05", "PAC-09", "PAE-04", "PAR-03", "PAI-03", "PAI-06"]);
+  const failures = [];
+  const expected = new Set();
+  for (const [prefix, series] of Object.entries(owners)) {
+    for (const [index, owner] of series.entries()) {
+      const id = prefix + "-" + String(index + 1).padStart(2, "0");
+      expected.add(id);
+      if (!ids.includes(id)) failures.push(`${id}: missing declaration`);
+      for (const task of owner.split(" ")) {
+        if (!tasks.includes(task)) failures.push(`${task}: missing plan task`);
+      }
+      const row = rows.get(id);
+      if (!row) continue;
+      if (!row.contract) failures.push(`${id}: missing contract`);
+      if (row.tasks.toSorted().join(" ") !== owner) {
+        failures.push(`${id}: wrong enforcing tasks, expected ${owner}`);
+      }
+      const title = `${journeys.has(id) ? "E2E" : "IT"}-${id}`;
+      if (row.primaryTest !== title && row.primaryTest !== "`" + title + "`") {
+        failures.push(`${id}: wrong primary test, expected ${title}`);
+      }
+      if (row.status !== "Planned" && row.status !== "Implemented") {
+        failures.push(`${id}: unsupported status ${row.status}`);
+      }
+    }
+  }
+  for (const id of ids) {
+    if (!expected.has(id)) failures.push(`${id}: unexpected declaration`);
+  }
+  return failures;
+}
+
 // Freeze both inventories so deleting an owner or requirement on both sides still fails.
+function directAssignmentInventory(ids, rows, tasks) {
+  const sequence = (prefix, length) => Array.from({ length }, (_, i) => prefix + String(i + 1).padStart(2, "0"));
+  const contracts = [["DTA", 12, 4], ["DAC", 12, 3], ["DAR", 10, 3], ["DAD", 12, 3], ["XRB", 5, 2]];
+  const required = contracts.flatMap(([prefix, count, edges]) => [
+    ...sequence(prefix + "-", count), ...sequence("EDGE-" + prefix + "-", edges),
+  ]);
+  const browser = new Set(["DTA-08", "DAC-06", "DAC-10", "DAC-12", "DAR-01", "DAR-09", "DAD-10", "XRB-05"]);
+  const owners = [...sequence("T", 52).slice(1), "T01a", "T01b", "T01c", "T09a", "T18a", "T45a"];
+
+  return [
+    ...[...rows].flatMap(([id, row]) => {
+      const expected = (browser.has(id) ? "E2E-" : "IT-") + id;
+
+      return row.primaryTest === "`" + expected + "`" ? [] : [id + ": wrong primary test, expected " + expected];
+    }),
+    ...required.filter((id) => !ids.includes(id)).map((id) => id + ": missing declaration"),
+    ...ids.filter((id) => !required.includes(id)).map((id) => id + ": unexpected declaration"),
+    ...owners.filter((id) => !tasks.includes(id)).map((id) => id + ": missing plan task"),
+    ...tasks.filter((id) => !owners.includes(id)).map((id) => id + ": unexpected plan task"),
+  ];
+}
+
 function executionIsolationInventory(ids, rows, tasks) {
   const failures = [];
   const sequence = (length) => Array.from({ length }, (_, i) => String(i + 1).padStart(2, "0"));
@@ -655,9 +786,9 @@ const UI_TEST_SUITES = new Set([
   "test.describe.parallel",
 ]);
 
-function runnableUiTestIds(ts, file, source) {
+export function runnableTestIds(ts, file, source, prefixes, onCase) {
   const ids = new Set();
-  const idPattern = testIdPattern(["UIB"]);
+  const idPattern = testIdPattern(prefixes);
   const sourceFile = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
 
   function directCall(statement) {
@@ -680,6 +811,12 @@ function runnableUiTestIds(ts, file, source) {
     if (statements.some(disablesBlock)) return;
 
     for (const statement of statements) {
+      if (ts.isForOfStatement(statement) || ts.isForStatement(statement)) {
+        const loop = statement.statement;
+
+        visit(ts.isBlock(loop) ? loop.statements : [loop]);
+        continue;
+      }
       const call = directCall(statement);
 
       if (!call) continue;
@@ -690,7 +827,7 @@ function runnableUiTestIds(ts, file, source) {
         ts.isArrowFunction(argument) || ts.isFunctionExpression(argument),
       );
 
-      if (!title || !ts.isStringLiteralLike(title) || !body) {
+      if (!title || !(ts.isStringLiteralLike(title) || ts.isTemplateExpression(title)) || !body) {
         continue;
       }
 
@@ -700,7 +837,14 @@ function runnableUiTestIds(ts, file, source) {
       if (UI_TEST_SUITES.has(name)) {
         visit(bodyStatements);
       } else if ((name === "it" || name === "test") && !bodyStatements.some(disablesBlock)) {
-        for (const id of title.text.matchAll(idPattern)) ids.add(id[0]);
+        const parts = ts.isTemplateExpression(title)
+          ? [title.head.text, ...title.templateSpans.map((span) => span.literal.text)]
+          : [title.text];
+
+        for (const id of new Set(parts.flatMap((text) => text.match(idPattern) ?? []))) {
+          onCase?.(id);
+          ids.add(id);
+        }
       }
     }
   }
@@ -745,7 +889,7 @@ export function evaluateUiComplianceCoverage(matrix, plan, readEvidence) {
         failures.push(`${id}: unresolved primary test evidence ${entry || "(empty)"}`);
         continue;
       }
-      const testIds = runnableUiTestIds(ts, file, source);
+      const testIds = runnableTestIds(ts, file, source, ["UIB"]);
 
       if (![...testIds].some((testId) => testId.endsWith(`-${id}`))) {
         failures.push(`${id}: ${file} has no runnable test with a matching requirement ID`);
@@ -812,7 +956,9 @@ export function checkGroupCoverage(group) {
   const planSource = readFileSync(planFile, "utf8");
   const tasks = planTaskIds(planSource);
   const taskStates = group.requireCheckedTasks ? planTaskStates(planSource) : undefined;
-  const suiteIds = suiteTestIds(group.testRoots, group.prefixes);
+  const { suiteIds, cases } = suiteTestIds(group.testRoots, group.prefixes, group.requireRunnableCases);
+
+  if (group.requireRunnableCases) failures.push(...assignmentCaseFailures(cases, group));
   if (group === COVERAGE_GROUPS["remote-project-execution"]) {
     failures.push(...evaluateRemoteProjectCoverage(ids, rows));
   }

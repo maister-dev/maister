@@ -68,7 +68,18 @@ export type RunResultContract =
       schema: FormSchema;
       sourceFlowRevisionId: string;
     }
-  | OperationalRunResultContract;
+  | OperationalRunResultContract
+  | AgentTaskRunResultContract;
+
+export type AgentTaskRunResultContract = {
+  kind: "agent_task";
+  schemaRef: `maister:agent_task@${string}`;
+  schemaVersion: 1;
+  sha256: string;
+  required: true;
+  schema: FormSchema;
+  promptAppendix: string;
+};
 
 type OperationalRunResultContract = {
   kind: "agent_operational";

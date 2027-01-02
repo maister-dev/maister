@@ -13,8 +13,11 @@ import type {
 import { and, eq } from "drizzle-orm";
 
 import {
+  authorizePromotionEffect,
   loadProject,
   markPromotionFailed,
+  rejectFreshBranchPromotion,
+  assertDedicatedPublicBranch,
   publicBranchForPromotion,
 } from "./queries";
 import { log, syncActorForPromotion } from "./types";
@@ -26,17 +29,25 @@ import { requireLegacyWorkspacePaths } from "@/lib/execution-host/legacy-workspa
 import { RetainedWorkspacePublishSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { commitsFromSnapshot } from "@/lib/runs/execution-policy";
 import { syncRunTarget } from "@/lib/runs/sync-target";
-import { defaultPublicationRemote } from "@/lib/workbench-git/publication";
+import {
+  createFreshPublication,
+  defaultPublicationRemote,
+  requiresNewPublication,
+  updateCorrectionPublication,
+  verifyPublishedSource,
+} from "@/lib/workbench-git/publication";
 import {
   deliveryHistoryStats,
   listRemotes,
   promoteLocalMerge,
   promoteRebaseMerge,
   pushBranch,
+  remoteBranchHead,
   resolveBaseCommit,
   squashRunBranch,
   statusPorcelain,
 } from "@/lib/worktree";
+import { GitPushRejectedError } from "@/lib/worktree/remotes";
 import { readWorktreeProvenanceForPromotion } from "@/lib/worktree-provenance";
 
 // Whether the run's commit policy collapses base..HEAD pre-promotion (C2). This
@@ -47,6 +58,7 @@ import { readWorktreeProvenanceForPromotion } from "@/lib/worktree-provenance";
 // force decision would drop to a non-forced push and hit a non-fast-forward
 // against the un-updated remote. The policy predicate keeps the reclaim forcing.
 export function squashesRunHistory(claim: FlowClaim): boolean {
+  if (claim.branchContinuation) return false;
   if (claim.run.runKind !== "flow" || !claim.baseCommit) return false;
   const commitPolicy = commitsFromSnapshot(claim.run.executionPolicy);
 
@@ -166,12 +178,14 @@ export async function maybePushTargetBranch(args: {
   db: ExecutionDb;
   claim: FlowClaim;
   commit: string;
+  ctx: PromoteRunContext;
 }): Promise<void> {
   if (args.claim.policy.push !== "on_success") return;
 
   const workspace = requireLegacyWorkspacePaths(args.claim.workspace);
 
   try {
+    await authorizePromotionEffect(args.db, args.claim, args.ctx);
     await pushBranch({
       projectRepoPath: workspace.parentRepoPath,
       remote: "origin",
@@ -294,12 +308,31 @@ export async function delegateRebaseConflictToSync(args: {
   };
 }
 
+function verifiedCorrectionPublication(claim: FlowClaim) {
+  const { workspace } = claim;
+  const delivery = workspace.branchDelivery;
+  const source = delivery?.publishedSource;
+
+  return claim.run.executionWitness?.predecessorHandoff && !delivery?.pendingCreation &&
+      source && source.remote === workspace.publishedRemote && source.branch === workspace.publishedBranch
+    ? source
+    : null;
+}
+
 export async function branchDeliveryTarget(
   db: ExecutionDb,
   claim: FlowClaim,
 ): Promise<PublishedTarget> {
   const workspace = requireLegacyWorkspacePaths(claim.workspace);
-  const pinned = workspace.branchDelivery?.target;
+  // Read back a pending create at the exact reviewed destination, even if
+  // an earlier promotion retained a different target. The create-only path
+  // still requires the original receipt and a matching remote head.
+  const correction = claim.run.executionWitness?.predecessorHandoff
+    ? workspace.branchDelivery?.pendingCreation ?? verifiedCorrectionPublication(claim)
+    : null;
+  const pinned = correction
+    ? { remote: correction.remote, remoteBranch: correction.branch }
+    : workspace.branchDelivery?.target;
 
   const project = await loadProject(db, claim.run.projectId);
   const remote =
@@ -320,16 +353,7 @@ export async function branchDeliveryTarget(
     pinned?.remoteBranch ??
     (await publicBranchForPromotion(db, claim, project, remote));
 
-  if (
-    [project?.mainBranch, workspace.baseBranch, claim.resolvedTarget].includes(
-      remoteBranch,
-    )
-  ) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `public branch ${remote}/${remoteBranch} is a base or target branch; configure a dedicated public branch name`,
-    );
-  }
+  assertDedicatedPublicBranch(remoteBranch, project?.mainBranch, workspace.baseBranch, claim.resolvedTarget);
 
   return { remote, remoteBranch };
 }
@@ -338,8 +362,9 @@ export async function publishWorkspaceDelivery(args: {
   runId: string;
   db: ExecutionDb;
   claim: FlowClaim;
+  ctx: PromoteRunContext;
 }): Promise<WorkspaceDelivery> {
-  const { db, claim, runId } = args;
+  const { db, claim, runId, ctx } = args;
   const workspace = requireLegacyWorkspacePaths(claim.workspace);
   let target = workspace.branchDelivery?.target ?? null;
 
@@ -372,7 +397,7 @@ export async function publishWorkspaceDelivery(args: {
     const [saved] = await db
       .update(workspaces)
       .set({
-        branchDelivery: { target: publication, error: null },
+        branchDelivery: { ...workspace.branchDelivery, target: publication, error: null },
         promotionClaimedAt: new Date(),
       })
       .where(
@@ -392,24 +417,53 @@ export async function publishWorkspaceDelivery(args: {
     }
     target = publication;
 
-    // A normal push is idempotent at the same SHA and refuses to overwrite
-    // commits added to the public branch while the delivery was interrupted.
-    await pushBranch({
-      projectRepoPath: workspace.parentRepoPath,
-      remote: publication.remote,
-      branch: workspace.branch,
-      remoteBranch: publication.remoteBranch,
-      setUpstream: true,
-    });
+    // Revalidate live authority immediately before the external Git push
+    // (ADR-255 EDGE-DAD-02: concurrent cancel/hold/revocation must halt before effect).
+    const { remote, remoteBranch } = publication;
+    const projectRepoPath = workspace.parentRepoPath;
 
-    return { commit, diffStat, publication };
+    if (requiresNewPublication(claim.run, workspace, remote, remoteBranch)) {
+      await createFreshPublication({
+        database: db, workspaceId: workspace.id,
+        fence: { kind: "promotion", attemptId: claim.attemptId },
+        projectRepoPath, remote, branch: remoteBranch, localBranch: workspace.branch, head: commit,
+        observedHead: await remoteBranchHead({ projectRepoPath, remote, branch: remoteBranch }),
+        authorize: () => authorizePromotionEffect(db, claim, ctx),
+        push: pushBranch,
+      });
+    } else if (claim.run.executionWitness?.predecessorHandoff) {
+      const source = await updateCorrectionPublication({
+        database: db, workspaceId: workspace.id,
+        fence: { kind: "promotion", attemptId: claim.attemptId },
+        projectRepoPath, remote, branch: remoteBranch, localBranch: workspace.branch,
+        head: commit, prior: verifiedCorrectionPublication(claim) ?? undefined,
+        authorize: () => authorizePromotionEffect(db, claim, ctx), push: pushBranch,
+      });
+
+      return { commit, diffStat, publication: { ...publication, source } };
+    } else {
+      await authorizePromotionEffect(db, claim, ctx);
+      await pushBranch({ projectRepoPath, remote, branch: workspace.branch, remoteBranch, setUpstream: true });
+    }
+
+    const source = await verifyPublishedSource(
+      workspace.parentRepoPath, publication.remote, publication.remoteBranch, commit,
+    );
+    return { commit, diffStat, publication: { ...publication, source } };
   } catch (error) {
+    if (target && error instanceof GitPushRejectedError &&
+        requiresNewPublication(claim.run, workspace, target.remote, target.remoteBranch))
+      return rejectFreshBranchPromotion(db, claim, error);
+
     const message = isMaisterError(error)
       ? error.message
       : "Branch delivery failed";
 
+    const occupied = isMaisterError(error) && error.details?.reason === "fresh_branch_required" &&
+      !workspace.branchDelivery?.pendingCreation;
+
     await markPromotionFailed(db, workspace.id, claim.attemptId, {
-      target,
+      target: occupied ? null : target,
       error: message,
     });
     throw error;

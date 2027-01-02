@@ -70,6 +70,12 @@ const KNOWN_REASONS = new Set([
   "native_publication_source_policy",
   "scratch_personal_memory_protected",
   "public_name_fixed",
+  "protected_publication_target",
+  "fresh_branch_required",
+  "repository_identity_mismatch",
+  "prior_head_changed",
+  "closing_reference_changed",
+  "review_source_changed",
   "public_branch_template_invalid",
   "clean_worktree",
   "dirty_worktree",
@@ -107,6 +113,14 @@ const KNOWN_REASONS = new Set([
   "workspace_git_identity_invalid",
   "workspace_preservation_failed",
   "publication_diverged",
+  "existing_branch_confirmation_required",
+  "manual_confirmation_required",
+  "target_ref_missing",
+  "pr_not_open",
+  "duplicate_pr_forbidden",
+  "workspace_branch_update_unsupported",
+  "pr_verification_unconfirmed",
+  "non_fast_forward",
 ]);
 
 // D3: the sub-reads `git-state` names when they degraded; a token without copy
@@ -311,8 +325,14 @@ export function WorkbenchGitPanel({
 
       if (!res.ok) {
         const failure = (await readJson<ErrorBody>(res)) ?? {};
+        const reviewChanged =
+          (failure.details?.reason ?? failure.reason) === "review_source_changed";
 
         setError(errorText(failure));
+        if (
+          (path === "promote" && state?.branchContinuation) ||
+          (path === "export-branch" && reviewChanged)
+        ) await load();
 
         return failure;
       }
@@ -437,7 +457,7 @@ export function WorkbenchGitPanel({
         ) : null}
         {state?.busy ? (
           <span
-            className="rounded-full border border-amber-line bg-amber-soft px-2 py-px font-mono text-[10px] text-amber"
+            className="rounded-full border border-attention/40 bg-attention-soft px-2 py-px font-mono text-[10px] text-attention"
             data-testid="git-panel-busy"
           >
             {t("busy", { name: state.busy.name })}
@@ -449,7 +469,7 @@ export function WorkbenchGitPanel({
 
       {state && state.warnings.length > 0 ? (
         <p
-          className="m-0 font-mono text-[10px] text-amber"
+          className="m-0 font-mono text-[10px] text-attention"
           data-testid="git-panel-warnings"
           role="status"
         >
@@ -481,7 +501,7 @@ export function WorkbenchGitPanel({
         </p>
       ) : null}
       {loadFailed ? (
-        <p className="font-mono text-[10px] text-amber" role="alert">
+        <p className="font-mono text-[10px] text-danger" role="alert">
           {t("loadFailed")}
         </p>
       ) : null}
@@ -500,10 +520,10 @@ export function WorkbenchGitPanel({
       ) : null}
 
       {sectionProps && usable && !addressed ? (
-        <>
-          <GitTreeSection {...sectionProps} />
-          <GitPublishSection {...sectionProps} runId={runId} />
-        </>
+        <GitTreeSection {...sectionProps} />
+      ) : null}
+      {sectionProps && usable && (!addressed || sectionProps.state.branchContinuation) ? (
+        <GitPublishSection {...sectionProps} runId={runId} />
       ) : null}
       {sectionProps && usable && (!addressed || sectionProps.state.pr) ? (
         <GitPrSection {...sectionProps} />
@@ -526,7 +546,7 @@ export function WorkbenchGitPanel({
       {error ? (
         <p
           aria-live="assertive"
-          className="m-0 font-mono text-[10px] font-semibold text-amber"
+          className="m-0 font-mono text-[10px] font-semibold text-danger"
           data-testid="git-panel-error"
           role="alert"
         >

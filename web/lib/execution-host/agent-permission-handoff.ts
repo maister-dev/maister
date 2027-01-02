@@ -11,7 +11,7 @@ import type {
 
 import { createHash } from "node:crypto";
 
-import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
@@ -40,8 +40,12 @@ import {
   runSessionIncarnations,
   runs,
 } from "@/lib/db/schema";
-import { OWNED_TURN_VARIANTS } from "@/lib/agents/turn-variants";
-import { operationalHumanAnswerPrompt } from "@/lib/agents/launch-contract";
+import { readParkedAgentTurn } from "@/lib/agents/resume";
+import {
+  assignedAgentHumanAnswerPrompt,
+  operationalHumanAnswerPrompt,
+} from "@/lib/agents/launch-contract";
+import { isAssignedQuestionResumable } from "@/lib/services/hitl/assigned-question-state";
 
 const id = z.string().min(1);
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
@@ -96,6 +100,7 @@ export type Source = Readonly<{
 }>;
 export type Readiness =
   | Readonly<{ kind: "pending"; reason: string }>
+  | Readonly<{ kind: "suppressed"; reason: string }>
   | Readonly<{ kind: "ready"; source: Source }>
   | null;
 
@@ -162,6 +167,20 @@ export async function readCheckpointSource(
 
   if (!response || typeof choice !== "string")
     return { kind: "pending", reason: "choice_missing" };
+
+  if (
+    source.kind === "agent_question" &&
+    hitl.assignedQuestionVersion !== null &&
+    !isAssignedQuestionResumable(hitl)
+  ) {
+    return {
+      kind: "suppressed",
+      reason:
+        hitl.chosenDisposition === "new_attempt"
+          ? "disposition_new_attempt"
+          : "disposition_record_only",
+    };
+  }
 
   const isPause = source.kind !== "permission";
 
@@ -312,7 +331,7 @@ export async function readCheckpointSource(
     : undefined;
   let input: ExecutionCommand | null = null;
 
-  if (response._delivery !== undefined) {
+  if (source.kind !== "agent_question" && response._delivery !== undefined) {
     if (source.kind !== "permission")
       throw new PromptOwnerInvariantError("agent_pause_unexpected_input");
     const delivery = response._delivery as Record<string, unknown>;
@@ -445,36 +464,9 @@ export async function assertAgentResumeTurn(
     );
 
   if (grants.length === 0) {
-    // ADR-182: the repeated input is the previous OWNED turn — a steer between
-    // it and this resume rode that turn and is never a source.
-    const [previous] = await db
-      .select()
-      .from(agentTurns)
-      .where(
-        and(
-          eq(agentTurns.runId, turn.runId),
-          lt(agentTurns.ordinal, turn.ordinal),
-          inArray(agentTurns.variant, [...OWNED_TURN_VARIANTS]),
-        ),
-      )
-      .orderBy(desc(agentTurns.ordinal))
-      .limit(1);
-    const [prior] = previous?.executionAssignmentId
-      ? await db
-          .select()
-          .from(executionAssignments)
-          .where(eq(executionAssignments.id, previous.executionAssignmentId))
-      : [];
-
     if (
-      !previous ||
-      previous.state !== "applied" ||
-      previous.prompt !== turn.prompt ||
-      !prior ||
-      prior.state !== "released" ||
-      prior.releasedReason !== "parked" ||
-      prior.executionHostId !== assignment.executionHostId ||
-      prior.epoch >= assignment.epoch
+      turn.runId !== assignment.runId ||
+      !(await readParkedAgentTurn(db, assignment, turn))
     )
       throw new PromptOwnerInvariantError(
         "agent_resume_original_source_missing",
@@ -500,11 +492,17 @@ export async function assertAgentResumeTurn(
     : [];
   const expected =
     question && run
-      ? operationalHumanAnswerPrompt(
-          run,
-          question.turn.prompt,
-          question.hitl.response,
-        )
+      ? question.hitl.assignedQuestionVersion !== null
+        ? assignedAgentHumanAnswerPrompt(
+            run,
+            question.turn.prompt,
+            question.hitl,
+          )
+        : operationalHumanAnswerPrompt(
+            run,
+            question.turn.prompt,
+            question.hitl.response,
+          )
       : sources[0].turn.prompt;
 
   for (const source of sources) {

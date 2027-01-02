@@ -8,6 +8,7 @@ import type {
   OperationalProbeContext,
   WorkspaceIntegrityLimit,
 } from "@/lib/agents/operational-diagnostics";
+import type { WorktreeIgnoreWrite } from "@/lib/capabilities/materialize-bundle";
 import type { Db } from "@/lib/execution-host/db";
 
 import pino from "pino";
@@ -105,13 +106,30 @@ export async function captureOperationalGeneration(
   cwd: string,
   baseline: OperationalIntegrityBaseline,
   ownedPaths: readonly string[],
-  limits: ProbeOptions = {},
+  limits: ProbeOptions & { gitignoreWrite?: WorktreeIgnoreWrite } = {},
 ): Promise<OperationalIntegrityBaseline> {
   const coreLimits = await loadCoreLimits(db);
 
+  // The adapter checked the preimage. Require its exact output in the same
+  // scan as the leased files. The repository file is never a cleanup lease.
+  const write = limits.gitignoreWrite;
+
   return captureOperationalGenerationCore({
     cwd,
-    baseline,
+    baseline: write
+      ? {
+          ...baseline,
+          platform: [
+            ...baseline.platform,
+            {
+              path: ".gitignore",
+              type: "file",
+              sha256: write.sha256,
+              mode: write.mode,
+            },
+          ],
+        }
+      : baseline,
     ownedPaths,
     limits: coreLimits,
     fs: createNodeOperationalIntegrityFs(),

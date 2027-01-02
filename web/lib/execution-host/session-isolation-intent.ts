@@ -10,12 +10,6 @@ import type { CreateSessionPayload } from "./contracts";
 import type { SessionCreateOwner } from "./create-owner-contract";
 import type { CommandEnvelope, CommandFence } from "./types";
 
-import { canonicalCommandJson } from "../../../runtime/command-json";
-import { parseIsolationIntent } from "../../../runtime/execution-isolation";
-
-import { createIntentError } from "./create-intent-contract";
-import { isolationCreateUnavailable } from "./session-isolation-predecessor";
-
 import {
   runnerExecutorInput,
   runnerSupervisorInput,
@@ -28,6 +22,17 @@ import {
 } from "@/lib/execution-isolation/project-facade";
 import { BOUND_PACKAGE_SLOT_PATTERN } from "@/lib/execution-isolation/flow-authority";
 
+import { canonicalCommandJson } from "../../../runtime/command-json";
+import {
+  CONVERSATION_PROVIDER_DESTINATION,
+  ConversationSessionSchema,
+  isConversationIsolation,
+} from "../../../runtime/conversation-session";
+import { parseIsolationIntent } from "../../../runtime/execution-isolation";
+
+import { createIntentError } from "./create-intent-contract";
+import { isolationCreateUnavailable } from "./session-isolation-predecessor";
+
 export type OfflineAdmission = Readonly<{
   webOrigin?: string;
   agentId?: string;
@@ -39,6 +44,11 @@ export type OfflineAdmission = Readonly<{
   }>;
   source:
     | { kind: "agent"; operational?: "none" | "repo_read" | "worktree" }
+    | {
+        kind: "project_agent_conversation";
+        conversationId: string;
+        turnRunId: string;
+      }
     | { kind: "flow"; stepId: string };
   slot: StoredIsolationDecision;
   runner: RunnerSnapshot;
@@ -56,21 +66,72 @@ export function assertOfflineCreateOwner(
   source: OfflineAdmission["source"],
   owner: SessionCreateOwner,
 ): void {
+  if (source.kind === "project_agent_conversation") {
+    if (
+      owner.variant !== source.kind ||
+      owner.turnRunId !== source.turnRunId ||
+      owner.conversationId !== source.conversationId ||
+      owner.promptOrdinal !== 0
+    )
+      isolationCreateUnavailable();
+
+    return;
+  }
   if (owner.variant !== (source.kind === "agent" ? "agent" : "node"))
     isolationCreateUnavailable();
 }
 
+type SessionIntentInput = OfflineAdmission &
+  Readonly<{
+    owner: SessionCreateOwner;
+    commandId: string;
+    issuedAt: Date;
+    request: CreateSessionPayload;
+  }>;
+
+function conversationIntent(input: SessionIntentInput): IsolationIntent {
+  const { slot, source, fence, target, authorityDigest, request } = input;
+  // A replay already carries the prior intent. The caller compares it with
+  // this independently reconstructed intent before contacting the host.
+  const { isolationIntent: _prior, ...payload } = request;
+  const parsed = ConversationSessionSchema.safeParse(payload);
+
+  if (
+    !parsed.success ||
+    parsed.data.stepId !== "agent" ||
+    source.kind !== "project_agent_conversation" ||
+    source.turnRunId !== fence.runId ||
+    !slot.required ||
+    slot.runnerId !== parsed.data.runner.runnerId ||
+    slot.sourceRevisions.authorityDigest !== authorityDigest ||
+    target.hostKey !== fence.hostKey ||
+    target.workspace?.id !== parsed.data.executionWorkspaceId ||
+    !input.allowedEgress?.destinationIds?.includes(
+      CONVERSATION_PROVIDER_DESTINATION,
+    ) ||
+    canonicalCommandJson(parsed.data.runner) !==
+      canonicalCommandJson(runnerSupervisorInput({ snapshot: input.runner })) ||
+    canonicalCommandJson(parsed.data.executor) !==
+      canonicalCommandJson(runnerExecutorInput(input.runner))
+  )
+    isolationCreateUnavailable();
+  const intent = createIsolationIntent(input);
+
+  if (!isConversationIsolation(intent)) isolationCreateUnavailable();
+
+  return intent;
+}
+
 export function buildOfflineSessionIntent(
-  input: OfflineAdmission &
-    Readonly<{
-      owner: SessionCreateOwner;
-      commandId: string;
-      issuedAt: Date;
-      request: CreateSessionPayload;
-    }>,
+  input: SessionIntentInput,
 ): IsolationIntent {
-  const { request, slot, issuedAt, authorityDigest, target, fence } = input;
-  const { policy, policyDigest } = slot;
+  const { request, slot, authorityDigest, target, fence } = input;
+  const { policy } = slot;
+
+  assertOfflineCreateOwner(input.source, input.owner);
+  if (input.source.kind === "project_agent_conversation")
+    return conversationIntent(input);
+  if (request.purpose !== undefined) isolationCreateUnavailable();
   const operational =
     input.source.kind === "agent" ? input.source.operational : undefined;
   const requiresReadOnly =
@@ -100,7 +161,6 @@ export function buildOfflineSessionIntent(
     capabilityInstructionsObjectId: instructions,
   } = request;
 
-  assertOfflineCreateOwner(input.source, input.owner);
   const servers = request.mcpServers ?? [];
   const facadeServers = servers.filter(
     (server) => server.platformOrigin === "maister_facade",
@@ -185,6 +245,7 @@ export function buildOfflineSessionIntent(
     slot.slot === "default" ||
     (input.source.kind === "flow" &&
       BOUND_PACKAGE_SLOT_PATTERN.test(slot.slot));
+
   if (
     !slot.required ||
     !validSlotName ||
@@ -226,6 +287,13 @@ export function buildOfflineSessionIntent(
     ].some((items) => items.length)
   )
     isolationCreateUnavailable();
+
+  return createIsolationIntent(input);
+}
+
+function createIsolationIntent(input: SessionIntentInput): IsolationIntent {
+  const { slot, issuedAt, authorityDigest, target, fence } = input;
+  const { policy, policyDigest } = slot;
 
   return parseIsolationIntent({
     version: 1,

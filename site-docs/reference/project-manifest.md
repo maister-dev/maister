@@ -97,9 +97,9 @@ you created the project. Existing projects and tasks stay on `legacy` until an
 administrator opts in; new projects default to `required`.
 
 Changing this setting requires project configuration permission. Holds on
-`required` tasks remain in effect after a policy change. Qualification-capable
-core packages require engine `3.10.0` and the `required` project policy before
-activation.
+`required` tasks remain in effect after a policy change. Before activating a core package that qualifies tasks, set the project policy
+to `required`. The current package supports agent routing and requires engine
+`3.19.0` or later. The previous Flow-only version requires `3.10.0` or later.
 
 This setting controls qualification policy alone and grants no transferable
 launch permission. Automatic task execution requires a current accepted `Ready`

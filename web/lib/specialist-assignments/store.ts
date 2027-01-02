@@ -23,7 +23,7 @@ import { join } from "node:path";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
-import { authorizeAssignment } from "./access";
+import { authorizeAssignment, authorizeProjectAssignmentInputs } from "./access";
 import { assertAssignmentAppointment } from "./appointment";
 import { validateAssignmentDestination } from "./destination";
 import {
@@ -422,24 +422,8 @@ export async function isReadableAssignmentRun(
     if (owner === "company") {
       await assertCompanyRunReadAccessInTransaction(tx, userId, runId);
     } else {
-      const [input] = (
-        await tx.execute(sql`
-        SELECT link.assignment_id,link.input_revision,input.digest
-        FROM specialist_run_links link JOIN specialist_input_revisions input
-          ON input.assignment_id=link.assignment_id AND input.revision=link.input_revision
-        WHERE link.run_id=${runId}
-      `)
-      ).rows;
-
-      if (!input) return false;
-      await authorizeSourceRestrictions(tx, { kind: "user", userId }, [
-        {
-          kind: "assignment_input",
-          assignmentId: String(input.assignment_id),
-          inputRevision: Number(input.input_revision),
-          inputSha256: String(input.digest),
-        },
-      ]);
+      if (!(await authorizeProjectAssignmentInputs(tx, userId, [runId])).length)
+        return false;
       await authorizeRunKnowledgeDisclosure(
         tx,
         { kind: "user", userId },

@@ -1,119 +1,72 @@
 import type { TaskLaunchReceipt } from "@/lib/tasks/launch-types";
-import type { Locator, Page } from "@playwright/test";
+import type { Locator } from "@playwright/test";
 
-import { writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 
-import { test, expect } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 
-import { chooseSelectOption } from "./_seed/select-field";
 import { withE2EDb } from "./_seed/db";
 import { readFakeGhState } from "./_seed/fake-gh";
 import {
-  seedManualTaskLaunchFixture,
-  holdManualTaskLaunchRepository,
+  bindManualLaunchProvider,
   holdBusyManualLaunch,
+  holdManualTaskLaunchRepository,
   MANUAL_QUALIFICATION_MARKER,
   MANUAL_REVIEW_MARKER,
+  seedManualTaskLaunchFixture,
   type ManualTaskLaunchFixture,
 } from "./_seed/manual-task-launch";
-import { STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
+import { chooseSelectOption } from "./_seed/select-field";
 import { readStubSessionRecords } from "./_seed/session-records";
+import { STUB_SESSIONS_DIR } from "./_seed/stub-supervisor";
+import {
+  cleanupManualTaskLaunchFixture,
+  createTaskLaunchGatingHelpers,
+  type Task,
+} from "./_helpers/task-launch-gating-helpers";
 
-import { qualificationFixture } from "@/test-support/task-qualification";
 import { git } from "@/test-support/git-fixture";
 import { submitInstalledRun } from "@/test-support/submit-installed-run";
+import { qualificationFixture } from "@/test-support/task-qualification";
 
-type Task = Readonly<{ taskId: string; number: number; title: string }>;
 let fixture: ManualTaskLaunchFixture;
+const {
+  chooseLaunchOption,
+  completeQualifier,
+  createTask,
+  editPrompt,
+  enableAutomaticPlacement,
+  launchControl,
+  launchRows,
+  openLaunch,
+  schedulerJob,
+  selectManualPrWithAutomaticPromotion,
+  startQualifier,
+  tickScheduler,
+} = createTaskLaunchGatingHelpers(() => fixture);
 
 test.describe("Manual task admission through the real browser and controlled provider boundaries", () => {
-  test.describe.configure({ mode: "serial", timeout: 120_000 });
+  test.describe.configure({ mode: "default", timeout: 120_000 });
   test.beforeEach(async () => {
     fixture = await seedManualTaskLaunchFixture();
   });
   test.afterEach(async ({ request, baseURL }) => {
-    const intents = await withE2EDb(
-      async (pool) =>
-        (
-          await pool.query<{ id: string; state_version: number }>(
-            "SELECT id,state_version FROM task_launch_intents WHERE project_id=$1 AND state IN ('queued','preparing','held','run_bound') AND dispatch_committed_at IS NULL",
-            [fixture.projectId],
-          )
-        ).rows,
-    );
-
-    for (const intent of intents) {
-      const cancelled = await request.post(
-        `/api/task-launch-intents/${intent.id}/cancel`,
-        {
-          headers: {
-            Origin: new URL(baseURL!).origin,
-            "Idempotency-Key": randomUUID(),
-          },
-          data: { expectedStateVersion: intent.state_version },
-        },
-      );
-
-      expect([200, 409], await cancelled.text()).toContain(cancelled.status());
-    }
-    const active = await withE2EDb(
-      async (pool) =>
-        (
-          await pool.query<{ id: string }>(
-            "SELECT id FROM runs WHERE project_id=$1 AND status IN ('Pending','Running','NeedsInput','NeedsInputIdle','HumanWorking','WaitingOnChildren')",
-            [fixture.projectId],
-          )
-        ).rows,
-    );
-
-    for (const run of active) {
-      const response = await request.post(`/api/runs/${run.id}/abandon`, {
-        data: {},
-      });
-
-      expect([200, 409], await response.text()).toContain(response.status());
-    }
+    await cleanupManualTaskLaunchFixture(fixture, request, baseURL!);
   });
 
   test("rediscovers and replaces an Auto source-pending launch after a lost reply", async ({
     page,
+    baseURL,
     browser,
   }) => {
     const selected = await createTask(
       page,
+      baseURL!,
       "Wait for a supervisor",
       "Verify the repository before placing this Run",
     );
 
-    await page.goto(`/projects/${fixture.slug}?tab=settings`);
-    const settingsPath = `/api/projects/${fixture.slug}/settings/execution-host/v2`;
-    const savePlacement = async () => {
-      await page.getByRole("button", { name: "Default placement" }).click();
-      await page
-        .getByRole("option", { name: "Any eligible supervisor" })
-        .click();
-      const committed = page.waitForResponse(
-        (response) =>
-          response.request().method() === "PATCH" &&
-          new URL(response.url()).pathname === settingsPath,
-      );
-
-      await page.getByRole("button", { name: "Save placement" }).click();
-
-      return committed;
-    };
-    let placement = await savePlacement();
-
-    if (placement.status() === 409) {
-      // The admin inventory suite can enroll an instance host between the GET and PATCH.
-      expect(await placement.json()).toMatchObject({
-        details: { reason: "settings_revision_mismatch" },
-      });
-      await page.reload();
-      placement = await savePlacement();
-    }
-    expect(placement.status()).toBe(200);
+    await enableAutomaticPlacement(page);
 
     // Task admission remains usable when the optional configuration banner cannot load.
     const workflow = (url: URL): boolean =>
@@ -213,9 +166,11 @@ test.describe("Manual task admission through the real browser and controlled pro
 
   test("C21 replaces qualification evidence in place and guards a pending Older request", async ({
     page,
+    baseURL,
   }) => {
     const path = `/api/projects/${fixture.slug}/tasks`;
     const created = await page.request.post(path, {
+      headers: { Origin: new URL(baseURL!).origin },
       data: {
         title: "Paged qualification evidence",
         prompt: "Review retained evidence",
@@ -230,6 +185,7 @@ test.describe("Manual task admission through the real browser and controlled pro
       const assessed = await page.request.post(
         `${path}/${task.taskId}/qualification`,
         {
+          headers: { Origin: new URL(baseURL!).origin },
           data: {
             requestKey: randomUUID(),
             expectedInputRevision: 1,
@@ -292,11 +248,13 @@ test.describe("Manual task admission through the real browser and controlled pro
   ] as const) {
     test(`manually admits ${decision} and launches its first Flow from task detail`, async ({
       page,
+      baseURL,
     }) => {
       const title = "Manually accept unresolved bug evidence";
       const created = await page.request.post(
         `/api/projects/${fixture.slug}/tasks`,
         {
+          headers: { Origin: new URL(baseURL!).origin },
           data: {
             title,
             prompt:
@@ -312,6 +270,7 @@ test.describe("Manual task admission through the real browser and controlled pro
       const held = await page.request.post(
         `/api/projects/${fixture.slug}/tasks/${task.taskId}/qualification`,
         {
+          headers: { Origin: new URL(baseURL!).origin },
           data: {
             requestKey: randomUUID(),
             expectedInputRevision: 1,
@@ -401,9 +360,11 @@ test.describe("Manual task admission through the real browser and controlled pro
 
   test("E2E-UIB-14 L1 keeps one-run drafts independent of project Save and Clear", async ({
     page,
+    baseURL,
   }) => {
     const task = await createTask(
       page,
+      baseURL!,
       "One-run runner draft",
       "Keep the configured runner on this task",
     );
@@ -579,10 +540,12 @@ test.describe("Manual task admission through the real browser and controlled pro
     await context.addCookies([
       { name: "NEXT_LOCALE", value: "en", url: baseURL! },
     ]);
+    await bindManualLaunchProvider(fixture);
     await tickScheduler(page, "auto_promote");
     const settings = await page.request.patch(
       `/api/projects/${fixture.slug}/settings`,
       {
+        headers: { Origin: new URL(baseURL!).origin },
         data: {
           autoPromotion: {
             enabled: true,
@@ -599,7 +562,7 @@ test.describe("Manual task admission through the real browser and controlled pro
       },
     );
 
-    expect(settings.status()).toBe(200);
+    expect(settings.status(), await settings.text()).toBe(200);
     const title = `Controlled manual PR ${fixture.taskKey}`;
 
     await page.goto(`/projects/${fixture.slug}`);
@@ -649,12 +612,13 @@ test.describe("Manual task admission through the real browser and controlled pro
       /Runner \/ Model/,
       new RegExp(fixture.runnerId),
     );
-    const advanced = dialog.getByTestId("launch-advanced-options");
-
-    await advanced.locator("> summary").click();
-    await chooseLaunchOption(page, dialog, /Strategy/, /^Pull request$/);
-    await chooseLaunchOption(page, dialog, /^.*Push$/, /^On success$/);
-    await chooseLaunchOption(page, dialog, /Trigger/, /^Auto when ready$/);
+    await selectManualPrWithAutomaticPromotion(dialog);
+    await expect(dialog.getByRole("button", { name: /^.*Push$/ })).toHaveCount(0);
+    await expect(dialog).toContainText("Lifting the hold lets the execution policy automatically push the source branch");
+    await chooseSelectOption(dialog, /Trigger/, { value: "auto_on_ready" });
+    await expect(dialog).toContainText(
+      "Automatically pushes the source branch when ready, then opens or updates the pull request.",
+    );
     const before = await launchRows(task.taskId);
 
     expect(before).toEqual([]);
@@ -823,7 +787,7 @@ test.describe("Manual task admission through the real browser and controlled pro
       .toMatchObject({
         status: "Done",
         pr_url: expect.stringMatching(
-          /^https:\/\/github\.com\/maister-e2e\/workbench-git\/pull\/\d+$/,
+          new RegExp(`^https://workbench\\.invalid/maister-e2e/${fixture.slug}/pull/\\d+$`),
         ),
         published_branch: expect.any(String),
       });
@@ -849,6 +813,7 @@ test.describe("Manual task admission through the real browser and controlled pro
 
     expect(ownPr).toEqual([
       expect.objectContaining({
+        repository: `workbench.invalid/maister-e2e/${fixture.slug}`,
         head: delivered.published_branch,
         base: "main",
         title: `MAIster: promote ${delivered.branch} → main`,
@@ -899,16 +864,19 @@ test.describe("Manual task admission through the real browser and controlled pro
     ]);
     const failed = await createTask(
       page,
+      baseURL!,
       "Failed Triager manual decision",
       MANUAL_QUALIFICATION_MARKER,
     );
     const negative = await createTask(
       page,
+      baseURL!,
       "Negative Triager manual decision",
       `${MANUAL_QUALIFICATION_MARKER} ${MANUAL_REVIEW_MARKER}: acceptance criteria are explicitly unresolved.`,
     );
     const stale = await createTask(
       page,
+      baseURL!,
       "Stale Triager manual decision",
       `${MANUAL_QUALIFICATION_MARKER}: exact current behavior and acceptance are specified.`,
     );
@@ -938,6 +906,7 @@ test.describe("Manual task admission through the real browser and controlled pro
     await completeQualifier(page, stale, baseURL!);
     await editPrompt(
       page,
+      baseURL!,
       stale,
       `${MANUAL_QUALIFICATION_MARKER}: change the accepted input; the previous assessment must remain stale.`,
     );
@@ -1016,6 +985,10 @@ test.describe("Manual task admission through the real browser and controlled pro
         } else dialog = await openLaunch(page, task.title);
 
         await expect(dialog).toContainText(copy);
+        if (task === negative) {
+          await selectManualPrWithAutomaticPromotion(dialog);
+          await expect(dialog).toContainText("После снятия паузы политика выполнения разрешает автоматически отправить исходную ветку");
+        }
         await expect(page.getByTestId("task-qualification-dialog")).toHaveCount(
           0,
         );
@@ -1046,6 +1019,15 @@ test.describe("Manual task admission through the real browser and controlled pro
           "Разрешён один ручной запуск этой редакции.",
         );
         expect(receipt.basis).toBe("manual");
+        if (task === negative) {
+          expect(receipt.snapshot).toMatchObject({
+            autoPromote: false,
+            deliveryPolicy: { strategy: "pull_request", push: "never", trigger: "manual" },
+          });
+          expect(response.request().postDataJSON()).toMatchObject({
+            executionPolicy: { overrides: { promotion: "auto_on_ready" } },
+          });
+        }
         await expect(
           dialog.getByRole("status").filter({
             hasText:
@@ -1055,6 +1037,7 @@ test.describe("Manual task admission through the real browser and controlled pro
         if (task === stale) {
           await editPrompt(
             page,
+            baseURL!,
             task,
             `${MANUAL_QUALIFICATION_MARKER}: this edit happened while the manual request was queued.`,
           );
@@ -1236,182 +1219,3 @@ test.describe("Manual task admission through the real browser and controlled pro
     ).toEqual(findings);
   });
 });
-
-function launchControl(page: Page, title: string): Locator {
-  const card = page
-    .getByRole("region", { name: "Task board", exact: true })
-    .getByText(title, { exact: true })
-    .locator("xpath=ancestor::article");
-
-  return card
-    .getByRole("button", {
-      name: /^(Launch|Run again|Запустить|Запустить снова)$/,
-    })
-    .first();
-}
-
-async function openLaunch(page: Page, title: string): Promise<Locator> {
-  await launchControl(page, title).click();
-  const dialog = page.getByTestId("task-launch-dialog");
-
-  await expect(dialog).toBeVisible();
-
-  return dialog;
-}
-
-async function chooseLaunchOption(
-  page: Page,
-  dialog: Locator,
-  label: RegExp,
-  option: RegExp,
-): Promise<void> {
-  await dialog.getByRole("button", { name: label }).first().click();
-  await page.getByRole("option", { name: option }).click();
-}
-
-async function createTask(
-  page: Page,
-  title: string,
-  prompt: string,
-): Promise<Task> {
-  const response = await page.request.post(
-    `/api/projects/${fixture.slug}/tasks`,
-    { data: { title, prompt, flowId: fixture.flowId } },
-  );
-
-  expect(response.status()).toBe(201);
-  const task = (await response.json()) as Omit<Task, "title">;
-  const configured = await page.request.patch(
-    `/api/projects/${fixture.slug}/tasks/${task.number}`,
-    { data: { runnerId: fixture.runnerId, expectedRevision: 0 } },
-  );
-
-  expect(configured.status()).toBe(200);
-
-  return { ...task, title };
-}
-
-async function editPrompt(
-  page: Page,
-  task: Task,
-  prompt: string,
-): Promise<void> {
-  const response = await page.request.get(
-    `/api/runs/launch-options?taskId=${task.taskId}`,
-  );
-
-  expect(response.status()).toBe(200);
-  const preview = (await response.json()) as { task: { revision: number } };
-  const edited = await page.request.patch(
-    `/api/projects/${fixture.slug}/tasks/${task.number}`,
-    { data: { prompt, expectedRevision: preview.task.revision } },
-  );
-
-  expect(edited.status()).toBe(200);
-}
-
-async function startQualifier(
-  page: Page,
-  task: Task,
-  baseURL: string,
-  runnerId?: string,
-): Promise<string> {
-  const response = await page.request.post(
-    `/api/projects/${fixture.slug}/agents/${encodeURIComponent(fixture.qualifierId)}/launch`,
-    {
-      // DB waits between launches can outlive an idle socket. Never replay a launch.
-      headers: { Origin: new URL(baseURL).origin, Connection: "close" },
-      data: { taskId: task.taskId, ...(runnerId ? { runnerId } : {}) },
-    },
-  );
-
-  expect(response.status()).toBe(202);
-  const { runId } = (await response.json()) as { runId: string };
-
-  return runId;
-}
-
-async function completeQualifier(
-  page: Page,
-  task: Task,
-  baseURL: string,
-): Promise<void> {
-  const runId = await startQualifier(page, task, baseURL);
-
-  await expect
-    .poll(
-      () =>
-        withE2EDb(
-          async (pool) =>
-            (
-              await pool.query(
-                "SELECT count(*)::int n FROM task_qualifications WHERE author_run_id=$1 AND publication_state='candidate'",
-                [runId],
-              )
-            ).rows[0].n,
-        ),
-      { timeout: 20_000 },
-    )
-    .toBe(1);
-  await writeFile(
-    `${STUB_SESSIONS_DIR}/${runId}.qualification-release`,
-    "release",
-  );
-  await expect
-    .poll(
-      () =>
-        withE2EDb(
-          async (pool) =>
-            (await pool.query("SELECT status FROM runs WHERE id=$1", [runId]))
-              .rows[0].status,
-        ),
-      { timeout: 20_000 },
-    )
-    .toBe("Done");
-}
-
-async function launchRows(taskId: string): Promise<
-  Array<{
-    id: string;
-    basis: string;
-    state: string;
-    reason: string | null;
-    run_id: string | null;
-  }>
-> {
-  return withE2EDb(
-    async (pool) =>
-      (
-        await pool.query<{
-          id: string;
-          basis: string;
-          state: string;
-          reason: string | null;
-          run_id: string | null;
-        }>(
-          "SELECT id,basis->>'kind' AS basis,state,reason,run_id FROM task_launch_intents WHERE task_id=$1 ORDER BY accepted_at",
-          [taskId],
-        )
-      ).rows,
-  );
-}
-
-async function schedulerJob(page: Page, kind: "auto_promote"): Promise<void> {
-  const due = await page.request.patch(
-    `/api/admin/scheduler-jobs/${kind}.default`,
-    { data: { nextRunAt: new Date(0).toISOString(), enabled: true } },
-  );
-
-  expect(due.status(), await due.text()).toBe(200);
-  await tickScheduler(page, kind);
-}
-
-async function tickScheduler(page: Page, kind: "auto_promote"): Promise<void> {
-  const tick = await page.request.post(`/api/cron/tick?jobKind=${kind}`, {
-    headers: {
-      Authorization: `Bearer ${process.env.MAISTER_CRON_TOKEN ?? "e2e-cron-token-change-me"}`,
-    },
-  });
-
-  expect(tick.ok(), await tick.text()).toBe(true);
-}

@@ -33,4 +33,22 @@ describe("public HITL refusal details", () => {
       publicHitlRespondDetails({ reason: "internal_only" }),
     ).toBeUndefined();
   });
+
+  it("R20: preserves assigned-action and disposition refusal reasons through publicHitlRespondDetails", () => {
+    for (const reason of [
+      "chosen_disposition_required",
+      "invalid_chosen_disposition",
+      "disposition_escalation_forbidden",
+      "checkpoint_already_consumed",
+      "stale_checkpoint_question",
+      "seed_unavailable",
+      "seed_preservation_unavailable",
+      "worktree_seed_unavailable",
+      "new_attempt_disposition_required",
+      "launch_request_key_conflict",
+      "transfer_precondition_changed",
+    ]) {
+      expect(publicHitlRespondDetails({ reason })).toEqual({ reason });
+    }
+  });
 });

@@ -6,12 +6,7 @@ import type {
 
 export type DarwinOwnedScopeRegistration = Readonly<{
   reservation: IsolationReservation;
-  registration: Omit<IsolationRegistration, "witness"> & {
-    witness: Extract<
-      IsolationRegistration["witness"],
-      { driver: "darwin_seatbelt" }
-    >;
-  };
+  registration: IsolationRegistration;
   workerPid: number;
 }>;
 

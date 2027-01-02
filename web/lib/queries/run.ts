@@ -1,5 +1,7 @@
 import "server-only";
 
+import { reportDeliveryStateSql, type ReportDeliveryState } from "./report-delivery";
+
 import type { CapabilityAgent } from "@/lib/config.schema";
 import type {
   Assignment,
@@ -24,6 +26,10 @@ import type {
   HitlAnswerState,
   HitlStoredResponse,
 } from "@/lib/hitl-response-contract";
+import {
+  projectAssignedQuestionContinuationView,
+  type AssignedQuestionContinuationView,
+} from "@/lib/hitl-assigned-question-view";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { RunnerResolutionWarning } from "@/lib/acp-runners/resolve";
 import type {
@@ -43,11 +49,13 @@ import {
   isNotNull,
   isNull,
   notInArray,
+  or,
   sql,
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { cache } from "react";
 import pino from "pino";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { ownsStructuredAskFileDelivery } from "@/lib/hitl-response-contract";
 import { publicCapabilitySet } from "@/lib/capabilities/package-delivery";
 import {
@@ -81,6 +89,7 @@ import {
   requireRunProjectId,
   withProjectRunKind,
 } from "@/lib/runs/run-kind-invariants";
+import { completedAgentTaskSql } from "@/lib/agents/work-outcome-sources";
 import * as schema from "@/lib/db/schema";
 import {
   isReworkClaimDecision,
@@ -118,6 +127,7 @@ import { buildSettingsView } from "@/lib/flows/settings-view";
 import { gcAgeDays, gcWarningDays } from "@/lib/instance-config";
 import {
   extractOptions,
+  openOrRecoverableHitl,
   projectQuestionForm,
   visibleFlowNodeQuestion,
 } from "@/lib/queries/hitl";
@@ -210,6 +220,7 @@ export interface RunPendingHitl {
   // visit (null until chosen). Drives the persistent dirty badge after
   // "proceed" and hides the banner actions once a choice is recorded.
   dirtyResolution: "commit" | "discard" | "proceed" | null;
+  assignedContinuation?: AssignedQuestionContinuationView | null;
 }
 
 async function pendingGateLinks(
@@ -304,6 +315,7 @@ export interface RunDetail {
   projectId: string;
   projectSlug: string;
   // ADR-078: KEY-N back-reference to the launching task (null for scratch).
+  taskId?: string | null;
   taskNumber: number | null;
   taskRef: string | null;
   // ADR-078: task identity for the run-detail header (null for scratch runs).
@@ -326,6 +338,8 @@ export interface RunDetail {
   // Run kind drives the Review surface: flow and worktree-agent runs use the
   // ReviewPanel; scratch runs keep their own promote affordance.
   agentKind: "code_delivery" | "operational" | null;
+  executionRole?: "primary" | "auxiliary" | null;
+  completedTask?: boolean;
   runKind: "flow" | "scratch" | "agent";
   // M18: the parent repo path + workspace branch/promotion ledger (nullable on
   // pre-M18 rows; the run-detail page derives safe fallbacks, see §3.6).
@@ -346,6 +360,7 @@ export interface RunDetail {
   syncStrategyDefault: "rebase" | "merge";
   syncRunnerId: string | null;
   deliveryPolicySnapshot: DeliveryPolicy | null;
+  reportDeliveryState?: ReportDeliveryState | null;
   branchDelivery: {
     error: string | null;
     attempted: boolean;
@@ -833,6 +848,8 @@ export const getRunDetail = cache(async function getRunDetail(
       startedAt: runs.startedAt,
       runKind: runs.runKind,
       agentKind: runs.agentKind,
+      executionRole: runs.executionRole,
+      completedTask: completedAgentTaskSql(runs.id),
       // ADR-160: eligibility terms the continuation block gates on. Without
       // them the derivation reads `null` and would offer a claim on an
       // orchestrator child or a shared-tree run.
@@ -846,6 +863,7 @@ export const getRunDetail = cache(async function getRunDetail(
       flowRevisionId: runs.flowRevisionId,
       projectSlug: projects.slug,
       projectTaskKey: projects.taskKey,
+      taskId: tasks.id,
       taskNumber: tasks.number,
       taskTitle: tasks.title,
       taskPrompt: tasks.prompt,
@@ -872,6 +890,7 @@ export const getRunDetail = cache(async function getRunDetail(
       syncStrategyDefault: projects.syncStrategyDefault,
       syncRunnerId: projects.syncRunnerId,
       deliveryPolicySnapshot: runs.deliveryPolicySnapshot,
+      reportDeliveryState: reportDeliveryStateSql(),
       executionPolicy: runs.executionPolicy,
       resultContract: runs.resultContract,
       budgetState: runs.budgetState,
@@ -912,7 +931,7 @@ export const getRunDetail = cache(async function getRunDetail(
     .leftJoin(executionHosts, eq(executionHosts.id, workspaces.executionHostId))
     .leftJoin(tasks, eq(tasks.id, runs.taskId))
     .leftJoin(flows, eq(flows.id, runs.flowId))
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
 
   if (!rows[0]) return null;
   const row = withProjectRunKind(rows[0]);
@@ -1029,12 +1048,19 @@ export const getRunDetail = cache(async function getRunDetail(
       humanConfidence: hitlRequests.humanConfidence,
       criticality: hitlRequests.criticality,
       dirtyResolution: hitlRequests.dirtyResolution,
+      assignedQuestionVersion: hitlRequests.assignedQuestionVersion,
+      requestedDisposition: hitlRequests.requestedDisposition,
+      chosenDisposition: hitlRequests.chosenDisposition,
+      continuationOutcome: hitlRequests.continuationOutcome,
+      continuationReason: hitlRequests.continuationReason,
+      successorRunId: hitlRequests.successorRunId,
+      respondedAt: hitlRequests.respondedAt,
     })
     .from(hitlRequests)
     .where(
       and(
         eq(hitlRequests.runId, runId),
-        isNull(hitlRequests.respondedAt),
+        openOrRecoverableHitl(row.status),
         visibleFlowNodeQuestion(),
       ),
     )
@@ -1108,6 +1134,19 @@ export const getRunDetail = cache(async function getRunDetail(
     const budgetContext =
       pendingBudgetContextByHitlRequestId.get(pending.id) ?? null;
 
+    const assignedContinuation = projectAssignedQuestionContinuationView({
+      schema: pending.rawSchema,
+      assignedQuestionVersion: pending.assignedQuestionVersion,
+      requestedDisposition: pending.requestedDisposition,
+      chosenDisposition: pending.chosenDisposition,
+      continuationOutcome: pending.continuationOutcome,
+      continuationReason: pending.continuationReason,
+      successorRunId: pending.successorRunId,
+      respondedAt: pending.respondedAt,
+      runStatus: row.status,
+      adapter: row.runnerSnapshot?.adapter ?? row.capabilityAgent,
+    });
+
     return {
       hitlRequestId: pending.id,
       verificationGateRowId: verifiedGateRows.get(pending.id),
@@ -1127,6 +1166,7 @@ export const getRunDetail = cache(async function getRunDetail(
         answerAttribution: pending.answerAttribution,
         additionalNote: pending.additionalNote,
       }),
+      ...(assignedContinuation ? { assignedContinuation } : {}),
       assignmentId: assignment?.id ?? null,
       assignmentStatus: assignment?.status ?? null,
       assignmentActionKind: assignment?.actionKind ?? null,
@@ -1246,6 +1286,7 @@ export const getRunDetail = cache(async function getRunDetail(
             promotionClaimedAt: row.promotionClaimedAt,
             prUrl: row.prUrl,
             prState: row.prState,
+            branchDelivery: row.branchDelivery,
             publishedBranch: row.publishedBranch,
             publishedRemote: row.publishedRemote,
           }
@@ -1294,6 +1335,7 @@ export const getRunDetail = cache(async function getRunDetail(
     // null above, so this narrowing never throws on a real row.
     projectId: requireRunProjectId(row.projectId, row.runId),
     projectSlug: row.projectSlug,
+    taskId: row.taskId,
     taskNumber: row.taskNumber,
     taskRef:
       row.taskNumber !== null
@@ -1309,6 +1351,8 @@ export const getRunDetail = cache(async function getRunDetail(
     runKind: row.runKind,
     currentStepId: row.currentStepId,
     agentKind: row.agentKind,
+    executionRole: row.executionRole,
+    completedTask: row.completedTask,
     branch,
     worktreePath,
     ...(row.workspaceOwnership === "host_owned" &&
@@ -1335,6 +1379,7 @@ export const getRunDetail = cache(async function getRunDetail(
     syncStrategyDefault: row.syncStrategyDefault ?? "rebase",
     syncRunnerId: row.syncRunnerId ?? null,
     deliveryPolicySnapshot: row.deliveryPolicySnapshot ?? null,
+    reportDeliveryState: row.reportDeliveryState,
     branchDelivery:
       row.deliveryPolicySnapshot?.strategy === "publish_branch"
         ? {
@@ -1470,7 +1515,7 @@ export async function getChildRuns(
     .from(runs)
     .innerJoin(projects, eq(projects.id, runs.projectId))
     .leftJoin(tasks, eq(tasks.id, runs.taskId))
-    .where(eq(runs.parentRunId, parentRunId))
+    .where(and(eq(runs.parentRunId, parentRunId), isNull(runs.agentConversationId)))
     .orderBy(asc(runs.startedAt));
 
   return rows.map((row) => ({
@@ -1539,7 +1584,7 @@ export async function getRunSubtreeIds(
     const childRows = await client
       .select({ id: runs.id, parentRunId: runs.parentRunId })
       .from(runs)
-      .where(inArray(runs.parentRunId, frontier));
+      .where(and(inArray(runs.parentRunId, frontier), isNull(runs.agentConversationId)));
 
     const next: string[] = [];
 
@@ -1716,7 +1761,7 @@ export async function getRunTreeCostSummary(
   const runRows = await client
     .select({ parentRunId: runs.parentRunId })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const row = runRows[0];
 
   // A tree ROOT is a run with no PARENT. It is not `root_run_id === id`:
@@ -1727,7 +1772,7 @@ export async function getRunTreeCostSummary(
   const childRows = await client
     .select({ n: sql<number>`count(*)::int` })
     .from(runs)
-    .where(eq(runs.parentRunId, runId));
+    .where(and(eq(runs.parentRunId, runId), isNull(runs.agentConversationId)));
 
   if (Number(childRows[0]?.n ?? 0) === 0) return null;
 
@@ -2086,7 +2131,7 @@ export async function getRunSettings(
       runnerSnapshot: activeSessionRunnerSnapshot(runs.id),
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const row = rows[0];
 
   if (!row) return null;
@@ -2184,7 +2229,7 @@ export async function getRunResolvedCapabilitySet(
       withheld: runs.withheldMcps,
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const row = rows[0];
 
   if (!row?.resolved) return null;
@@ -2208,7 +2253,7 @@ export async function getRunCapabilityProfiles(
   const runRows = await client
     .select({ projectId: runs.projectId })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const run = runRows[0];
 
   if (!run) return null;

@@ -1,8 +1,10 @@
 "use client";
 
 import type { ReactElement } from "react";
+import type { NonCodeResultAcceptance } from "@/lib/run-results/retained-result-digest";
 
 import { CheckIcon } from "@heroicons/react/24/outline";
+import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
@@ -19,14 +21,17 @@ export function TaskCompleteAction({
   slug,
   taskNumber,
   expectedRevision,
+  nonCodeAcceptance,
   labels,
 }: {
   slug: string;
   taskNumber: number;
   expectedRevision: number;
+  nonCodeAcceptance?: NonCodeResultAcceptance;
   labels: TaskCompleteActionLabels;
 }): ReactElement {
   const router = useRouter();
+  const tApiErrors = useTranslations("apiErrors");
   const [busy, setBusy] = useState(false);
   const [, startTransition] = useTransition();
   const [error, setError] = useState<string | null>(null);
@@ -41,12 +46,15 @@ export function TaskCompleteAction({
         {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ expectedRevision }),
+          body: JSON.stringify({
+            expectedRevision,
+            ...(nonCodeAcceptance ? { nonCodeAcceptance } : {}),
+          }),
         },
       );
 
       if (!response.ok) {
-        setError(await readApiError(response, () => labels.error));
+        setError(await readApiError(response, tApiErrors));
 
         return;
       }

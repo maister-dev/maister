@@ -57,6 +57,7 @@ import {
 import { canonicalCommandJson } from "../../../runtime/command-json";
 import { objectDigest, objectEtag } from "../../../runtime/object-integrity";
 
+import { appendStubSessionPrompt, writeStubSessionRecord } from "./session-records";
 import { e2eSupervisorDiagnostics } from "./supervisor-diagnostics";
 import {
   E2E_EXECUTION_HOST_SLUG,
@@ -846,14 +847,7 @@ export async function startTestSupervisor(
   ): void => {
     if (!opts.stubCompat) return;
     mkdirSync(opts.stubCompat.sessionsDir, { recursive: true });
-    writeFileSync(
-      stubFile(sessionId),
-      JSON.stringify(
-        { sessionId, acpSessionId, request, prompts: [] },
-        null,
-        2,
-      ),
-    );
+    writeStubSessionRecord(stubFile(sessionId), { sessionId, acpSessionId, request, prompts: [] });
   };
 
   const stubAppendPrompt = (
@@ -861,14 +855,7 @@ export async function startTestSupervisor(
     body: Record<string, unknown>,
   ): void => {
     if (!opts.stubCompat) return;
-    try {
-      const record = JSON.parse(readFileSync(stubFile(sessionId), "utf8"));
-
-      record.prompts.push(body);
-      writeFileSync(stubFile(sessionId), JSON.stringify(record, null, 2));
-    } catch {
-      // Unknown session — the spec asserts on the file, still answers.
-    }
+    appendStubSessionPrompt(stubFile(sessionId), body);
   };
 
   const stubHoldStream = (
@@ -929,10 +916,10 @@ export async function startTestSupervisor(
     return (rows.rows[0]?.flow_ref_id as string | undefined) ?? null;
   }
 
-  /** True when the run carries a result contract (an RAH agent grandchild). */
+  /** True when the run carries a non-agent_task result contract (an RAH agent grandchild or operational agent). */
   async function hasResultContract(runId: string): Promise<boolean> {
     const rows = await opts.pool.query(
-      `SELECT result_contract IS NOT NULL AS has FROM runs WHERE id = $1`,
+      `SELECT result_contract IS NOT NULL AND COALESCE(result_contract->>'kind', '') <> 'agent_task' AS has FROM runs WHERE id = $1`,
       [runId],
     );
 
@@ -2676,11 +2663,39 @@ export async function startTestSupervisor(
               }
               if (!released) return;
               endHold(hold);
+              const messagePath = path.join(
+                opts.stubCompat!.sessionsDir,
+                `${rec.sessionId}.message.txt`,
+              );
+
+              if (existsSync(messagePath)) {
+                observe({
+                  sessionUpdate: "agent_message_chunk",
+                  content: {
+                    type: "text",
+                    text: readFileSync(messagePath, "utf8"),
+                  },
+                });
+              }
               complete(out);
               armExit();
             });
 
             return;
+          }
+          const messagePath = path.join(
+            opts.stubCompat!.sessionsDir,
+            `${rec.sessionId}.message.txt`,
+          );
+
+          if (existsSync(messagePath)) {
+            observe({
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "text",
+                text: readFileSync(messagePath, "utf8"),
+              },
+            });
           }
           complete(out);
           armExit();

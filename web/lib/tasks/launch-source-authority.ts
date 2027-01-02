@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
+import type { tasks } from "@/lib/db/schema";
 import type { TaskLaunchPlacementPolicy } from "./launch-schema";
 
 import { sql, eq } from "drizzle-orm";
@@ -16,10 +17,23 @@ export type LaunchSourceHost = Readonly<{
   binding: null | Readonly<{ grantRevision: string; digest: string; sessionId: string; generation: string }>;
 }>;
 
+export type DirectHostResolver = typeof eligibleDirectHostIds;
+
 type SourceHostOptions = Readonly<{
   requiresRepositorySource?: boolean;
-  directHostIds?: typeof eligibleDirectHostIds;
+  directHostIds?: DirectHostResolver;
 }>;
+
+/** A manual NONE launch still needs a current host binding. Only an automatic
+ * root additionally needs a repository revision for qualification evidence. */
+export function launchRequiresRepositorySource(
+  workspace: "none" | "repo_read" | "worktree",
+  basis: "manual" | "automatic" | "execution_child",
+  qualificationMode?: typeof tasks.$inferSelect.qualificationMode,
+): boolean {
+  return workspace !== "none" ||
+    (basis === "automatic" && qualificationMode !== "execution_child");
+}
 
 export async function launchSourceHostIds(
   db: Db,
@@ -81,8 +95,11 @@ export async function readLaunchSourceHost(
   }
 }
 
-export async function assertLaunchSourceHostCurrent(db: Db, projectId: string, source: LaunchSourceHost): Promise<void> {
-  const { binding } = await readLaunchSourceHost(db, projectId, source.hostId);
+export async function assertLaunchSourceHostCurrent(
+  db: Db, projectId: string, source: LaunchSourceHost,
+  options?: Pick<SourceHostOptions, "requiresRepositorySource">,
+): Promise<void> {
+  const { binding } = await readLaunchSourceHost(db, projectId, source.hostId, options);
   if (binding?.grantRevision !== source.binding?.grantRevision ||
     binding?.digest !== source.binding?.digest || binding?.generation !== source.binding?.generation ||
     binding?.sessionId !== source.binding?.sessionId) throw sourceUnavailable();

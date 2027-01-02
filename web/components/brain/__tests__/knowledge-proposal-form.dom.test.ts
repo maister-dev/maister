@@ -201,6 +201,7 @@ it("requires a current promotion target and submits the original note witness", 
 
   document.body.append(host);
   const root = createRoot(host);
+  const onUnavailable = vi.fn();
   const note = {
     kind: "note",
     noteId: "note-1",
@@ -216,6 +217,7 @@ it("requires a current promotion target and submits the original note witness", 
       root.render(
         createElement(AgentMemoryPromotion, {
           api: "/api/memory-fixture",
+          onUnavailable,
           note,
           targets: [
             {
@@ -238,7 +240,9 @@ it("requires a current promotion target and submits the original note witness", 
 
     expectFieldError(field, "choosePromotionTarget");
     await choose(field, "knowledge:company:fixture-company");
+    request.mockResolvedValueOnce(new Response(null, { status: 403 }));
     await submit(host);
+    expect(onUnavailable).toHaveBeenCalledOnce();
 
     expect(request).toHaveBeenCalledOnce();
     const [url, options] = request.mock.calls[0]!;

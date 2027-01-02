@@ -88,21 +88,42 @@ flowchart TD
 A configured task exposes **Launch** even when its qualification is absent, stale,
 negative or failed at its source. The assessment remains visible and governs
 automatic execution. Explicit holds, open blockers, unavailable targets and
-current authorization still apply; `board-task-gate.ts` and the server admission
-service enforce those independent gates.
+current authorization still apply. The Board and server admission service
+enforce those independent gates.
 
-Selecting a Flow or runner only changes configuration/preview. The explicit
-Launch action records one immutable task revision and settings selection. The
-dialog retains its accepted receipt and shows queued, preparing, waiting, held or
-running state; attention SSE refreshes it without polling. A changed queued
-request is held and can be replaced only by a new explicit action. Ordinary
-competing launches identify the existing reservation; intentional concurrent
-launch uses its separate session operation and still respects global capacity.
+*(Implemented — ADR-255)* Tasks may target either a launchable Flow or an
+eligible project agent attachment (mutually exclusive) from **New task** and
+**Edit task**. When agents are available, a single **Execution target** picker
+offers a Flow, a project agent or no target. It does not change the human
+assignee. Cards show the selected agent. The [Launch dialog](../chrome/launch-dialog.md)
+confirms the agent, resolved runner and applicable delivery settings. Target edits refresh authorized
+Board views through project-scoped attention ticks. A completed non-code
+report stays in **InDelivery** until human acceptance moves the task to
+**Done**, including when the Run has no workspace.
+
+Selecting a Flow or runner updates the preview. Changing the supervisor
+refreshes untouched branches, delivery settings and execution defaults while
+preserving the operator’s edits. The explicit Launch action records one
+immutable task revision and settings selection. The dialog retains its
+accepted receipt and shows queued, preparing, waiting, held or running state.
+Attention SSE refreshes it without polling. A changed queued
+request is held and can be replaced only by a new explicit action. When the
+queue is paused, **Review existing launch status** opens a primary reservation
+for tracking or cancellation. A conflicting helper reservation is identified
+without offering its actions. A stale cancellation requires another decision
+on the current receipt. A new hold rechecks replacement eligibility on the
+original placement. A stale replacement requires a new confirmation against
+the current request version. For an assigned agent, an inherited target derived
+from the base follows edits to the base. Explicitly selecting a target pins
+it, including when choosing the original default. A fixed read-only source
+cannot be changed in the dialog. Intentional concurrent launch uses its separate
+session operation and still respects global capacity.
 See [the launch surface](../chrome/launch-dialog.md) and
 [the admission contract](../../system-analytics/task-launch-admission.md).
 
-Task-bound code-delivery agent actions open an inline preview with the actual
-agent/workspace and runner/model, then a separate Launch action. A Flow-driving
+Task-bound code-delivery agent actions open a portaled modal preview
+(`ModalSurface`) with the actual agent/workspace and runner/model, then a
+separate Launch action so narrow menus never clip the controls. A Flow-driving
 agent shows its declared Flow and omits a standalone workspace override.
 Operational agent actions retain their own operational launch contract.
 
@@ -140,15 +161,27 @@ The board is a horizontally scrollable set of columns:
   usual confirmations. A failed attempt's work is therefore reachable from the
   board, and Launch still starts attempt N+1. The card derives this from the
   latest run's workspace facts, never from `tasks.status`.
-- **Full card editor** opens from the card edit icon. It follows an issue-detail
-  layout: title and description on the left; persisted first-level task
-  properties on the right (`flowId`, `runnerId`, `baseBranch`,
-  `targetBranch`, `promotionMode`, `executionPolicy`) plus editable relations.
-  Flow options come from launch-options: launchable Flows are selectable, while
-  non-launchable Flows remain disabled with a short reason. The full save uses
-  `PUT /api/projects/{slug}/tasks/{number}`. Before first dispatch, permitted
-  edits hold any accepted request whose input/settings changed; dispatched Run
-  snapshots remain frozen. Relation targets are picked with a compact search
+- **Full card editor** opens from the card edit icon. It shows the title and
+  description on the left and the execution target, applicable properties and
+  relations on the right. Launch options identify unavailable Flows and
+  explain why they are disabled. A Flow or unassigned task uses
+  `PUT /api/projects/{slug}/tasks/{number}` with the displayed task revision.
+  For a project agent, the editor hides the Flow runner, delivery mode and
+  execution preset controls. Its `PATCH` clears the Flow runner and preserves
+  dormant Flow policy defaults. Selecting a target refreshes inherited values
+  for that draft. A fixed workspace reference, project attachment base or
+  recommended agent branch takes precedence over the task base. The editor
+  shows that branch and its source in place of the task base input. Switching
+  back to a Flow restores the task field and loads that Flow's inherited
+  runner, delivery and execution settings. Workspace-free agents have no Git
+  inputs. Review saved settings in **Launch** before starting a Run.
+  **Retry** and **Reload latest** each fetch fresh launch options.
+  Changing the target also sends the displayed target revision. When a failed
+  or abandoned primary returns an InFlight task to Backlog without an editable
+  launch, the shared Board and task-detail editor enables only the target
+  controls. It sends a `PATCH` with the target and both revisions. Before first
+  dispatch, permitted edits hold any accepted request whose input or settings
+  changed. Dispatched Run snapshots remain frozen. Relation targets use a compact search
   field that matches
   task number, title, and prompt text; the relation-kind select stays narrow so
   the target search has the primary width. Description editing here uses a rich
@@ -302,6 +335,12 @@ The board is a horizontally scrollable set of columns:
 Configuration status appears below the HITL inbox and task board. A late checkout result leaves both assignment and launch controls under the pointer during a click.
 
 Board action buttons, HITL response fields, and configuration review controls use the shared primitives. New-task and project-token dialogs use a scrollable body with their actions in a separate footer. The new-task dialog focuses the title field and preserves the draft when a request fails.
+
+The editor keeps drafts and the task and target revisions captured on open
+when a live refresh updates relations. A changed revision triggers a warning
+banner with an inline **Reload latest** action that reloads the committed task
+into the open dialog without closing it. A target-only edit explains why the
+other fields are read-only.
 
 ## States
 

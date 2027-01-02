@@ -17,7 +17,7 @@ import { isDeepStrictEqual } from "node:util";
 import pino from "pino";
 
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
-import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
+import { parseRetainedArchiveRef, workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
 import {
   SqliteFileLockTimeoutError,
@@ -794,6 +794,53 @@ export async function withRepositoryCache<T>(
   });
 }
 
+type RetainedArchiveSource = Readonly<{
+  state: HostState;
+  repositoryId: string;
+  ref: string;
+}>;
+
+async function assertRetainedArchiveLocked(
+  archive: RetainedArchiveSource,
+  repositoryPath: string,
+  commit: string,
+): Promise<void> {
+  const identity = parseRetainedArchiveRef(archive.ref);
+  const workspace = identity && archive.state.getWorkspace(identity.handle);
+  const unavailable = new SupervisorError(
+    "PRECONDITION",
+    "The retained archive does not match the released workspace or its pinned revision",
+    { details: { reason: "source_commit_unavailable" } },
+  );
+  if (
+    !identity || !workspace?.releasedAt ||
+    workspace.projectSlug !== archive.repositoryId ||
+    workspace.repoPath !== repositoryPath ||
+    archive.state.getWorkspaceExecutionState(identity.handle)?.generation !== identity.generation ||
+    !GIT_OBJECT_ID.test(commit)
+  ) throw unavailable;
+
+  const observed = await executeWorkspaceGit([
+    ...repositoryGitPolicy(), "--no-replace-objects", "-C", repositoryPath,
+    "for-each-ref", "--format=%(refname) %(objectname) %(objecttype) %(symref)", archive.ref,
+  ]);
+  if (observed !== `${archive.ref} ${commit} commit`) throw unavailable;
+}
+
+/** Only the owning host can prove a released snapshot in its private repository cache. */
+export async function verifyRetainedArchiveSource(
+  input: RetainedArchiveSource & Readonly<{ runtimeRoot: string; source: string; commit: string }>,
+): Promise<void> {
+  const managedRoot = await privateDirectory(
+    await privateDirectory(await realpath(input.runtimeRoot), ".maister"),
+    "managed-workspaces",
+  );
+
+  return withRepositoryCache(input.source, managedRoot, (repositoryPath) =>
+    assertRetainedArchiveLocked(input, repositoryPath, input.commit),
+  );
+}
+
 async function fetchWorkspaceCommit(
   repositoryPath: string,
   source: string,
@@ -926,6 +973,7 @@ async function prepareGitWorktreeLocked(args: {
   repositoryPath: string;
   workspacePath: string;
   commit: string;
+  archive?: RetainedArchiveSource;
   branchName?: string;
   assertOwner: () => void;
   assertMayCreate?: () => void;
@@ -944,6 +992,7 @@ async function prepareGitWorktreeLocked(args: {
 
   await ensureRepositoryCacheLocked(source, repositoryPath, assertOwner, logger);
   assertOwner();
+  if (args.archive) await assertRetainedArchiveLocked(args.archive, repositoryPath, commit);
 
   let createdCheckout = false;
   let createdBranchRef: string | null = null;
@@ -951,7 +1000,7 @@ async function prepareGitWorktreeLocked(args: {
   try {
     if (!(await realDirectory(workspacePath))) {
       args.assertMayCreate?.();
-      await fetchWorkspaceCommit(repositoryPath, source, commit);
+      if (!args.archive) await fetchWorkspaceCommit(repositoryPath, source, commit);
       const kind = await executeWorkspaceGit([
         ...policy,
         "-C",
@@ -1278,6 +1327,9 @@ export async function prepareOwnedWorkspace(args: {
           repositoryPath,
           workspacePath,
           commit: payload.commit,
+          ...(payload.mode === "ownWorktree" && payload.retainedRef ? {
+            archive: { state, repositoryId: payload.repositoryId, ref: payload.retainedRef },
+          } : {}),
           branchName,
           assertOwner,
           assertMayCreate: args.assertMayCreate,

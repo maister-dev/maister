@@ -311,3 +311,47 @@ it.each([
     }
   },
 );
+
+it.each([401, 403, 404])(
+  "removes memory contents, navigation and open drafts on %i from an index read",
+  async (status) => {
+    const tags = Promise.withResolvers<Response>();
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("/tags") ? tags.promise : Response.json(folderView),
+    );
+    await render();
+    await click("rename");
+    expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+    expect(container.textContent).toContain("archive");
+    await act(async () => tags.resolve(new Response(null, { status })));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(container.querySelector("nav")).toBeNull();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "forbidden",
+    );
+    expect(container.textContent).not.toContain("archive");
+  },
+);
+
+it("discards an open draft after a refused note read even if the old route is restored", async () => {
+  const previous = search.get("memoryPath");
+  fakeVault(() => false);
+  await render();
+  await click("rename");
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  try {
+    vi.stubGlobal("fetch", async () => new Response(null, { status: 403 }));
+    search.set("memoryPath", "/memories/no-longer-available.md");
+    await render();
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      "forbidden",
+    );
+  } finally {
+    if (previous === null) search.delete("memoryPath");
+    else search.set("memoryPath", previous);
+  }
+  fakeVault(() => false);
+  await render();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(container.querySelector("nav")).toBeNull();
+});

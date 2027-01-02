@@ -7,6 +7,7 @@ import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 
 import { and, eq, gt, inArray, notExists, sql } from "drizzle-orm";
 
+import { runIdVisibleToViewerSql } from "@/lib/scratch-runs/visibility-sql";
 import {
   hitlQuestionRevision,
   librarianCardProposalSchema,
@@ -68,7 +69,7 @@ export async function readLibrarianProjectAccess(db: Db, ownerId: string) {
 
 type Access = Awaited<ReturnType<typeof readLibrarianProjectAccess>>;
 
-async function pendingCandidates(db: Db, conversationId: string) {
+async function pendingCandidates(db: Db, conversationId: string, ownerId: string) {
   const cards = librarianCards;
 
   return db
@@ -96,7 +97,13 @@ async function pendingCandidates(db: Db, conversationId: string) {
     })
     .from(cards)
     .leftJoin(tasks, eq(tasks.id, sql`${cards.target}->>'taskId'`))
-    .leftJoin(runs, eq(runs.id, sql`${cards.target}->>'runId'`))
+    .leftJoin(
+      runs,
+      and(
+        eq(runs.id, sql`${cards.target}->>'runId'`),
+        runIdVisibleToViewerSql(runs.id, ownerId),
+      ),
+    )
     .leftJoin(
       hitlRequests,
       and(
@@ -240,7 +247,7 @@ export async function readEligibleConfirmations(
   owner: ConfirmationOwner,
   access?: Access,
 ): Promise<EligibleConfirmationsResult> {
-  const candidates = (await pendingCandidates(db, owner.id)).flatMap((card) => {
+  const candidates = (await pendingCandidates(db, owner.id, owner.userId)).flatMap((card) => {
     const proposal = librarianCardProposalSchema.safeParse(card.payload);
 
     return proposal.success ? [{ card, proposal: proposal.data }] : [];

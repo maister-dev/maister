@@ -1,7 +1,8 @@
 import type { EventEmitter } from "node:events";
 import type { Logger } from "pino";
-import type { SessionEvent } from "./types";
+import type { SessionEvent, SessionRecord } from "./types";
 
+import { conversationSafeLogFields } from "./private-log-fields";
 import { SESSION_EVENT_CHANNEL } from "./registry";
 
 const MAX_TRAVERSAL_DEPTH = 8;
@@ -38,6 +39,7 @@ export type CostAttributionContext = {
 };
 
 export type AttachCostOptions = {
+  purpose?: SessionRecord["purpose"];
   sessionId: string;
   sessionName?: string;
   projectSlug: string;
@@ -57,6 +59,7 @@ export type AttachCostOptions = {
 
 export type CostHandle = {
   detach: () => Promise<void>;
+  recordResultUsage: (result: unknown) => void;
 };
 
 export async function attachCost(opts: AttachCostOptions): Promise<CostHandle> {
@@ -66,7 +69,7 @@ export async function attachCost(opts: AttachCostOptions): Promise<CostHandle> {
 
     opts.onRecorded?.(record);
     opts.logger.debug(
-      {
+      conversationSafeLogFields(opts.purpose, {
         sessionId: opts.sessionId,
         runId: record.runId,
         stepId: record.stepId,
@@ -75,22 +78,26 @@ export async function attachCost(opts: AttachCostOptions): Promise<CostHandle> {
         input: record.input_tokens,
         output: record.output_tokens,
         resumed,
-      },
+      }),
       "cost-append",
     );
+  });
+  const resolveContext = (): CostAttributionContext => ({
+    sessionName: opts.sessionName,
+    projectSlug: opts.projectSlug,
+    runId: opts.runId,
+    stepId: opts.stepId,
+    nodeAttemptId: opts.nodeAttemptId,
+    ...(opts.getContext?.() ?? {}),
   });
   const onEvent = (event: SessionEvent) => {
     if (event.type !== "session.line") return;
 
-    const dynamicContext = opts.getContext?.() ?? {};
-    const extracted = extractCostWithSource(event.line, opts.sessionId, {
-      sessionName: opts.sessionName,
-      projectSlug: opts.projectSlug,
-      runId: opts.runId,
-      stepId: opts.stepId,
-      nodeAttemptId: opts.nodeAttemptId,
-      ...dynamicContext,
-    });
+    const extracted = extractCostWithSource(
+      event.line,
+      opts.sessionId,
+      resolveContext(),
+    );
 
     if (!extracted) return;
 
@@ -105,6 +112,15 @@ export async function attachCost(opts: AttachCostOptions): Promise<CostHandle> {
       // Flush a streaming-only turn (one that never emitted a canonical
       // result.usage) before closing — otherwise its spend would be lost.
       recorder.flush();
+    },
+    recordResultUsage: (result: unknown) => {
+      const record = extractCostFromPromptResult(
+        result,
+        opts.sessionId,
+        resolveContext(),
+      );
+
+      if (record) recorder.offer(record, "result");
     },
   };
 }
@@ -127,6 +143,16 @@ export function extractCost(
   return extractCostWithSource(line, sessionId, context)?.record ?? null;
 }
 
+export function extractCostFromPromptResult(
+  result: unknown,
+  sessionId: string,
+  context: CostAttributionContext = {},
+): CostRecord | null {
+  const extracted = extractCostFromParsed({ result }, sessionId, context);
+
+  return extracted?.source === "result" ? extracted.record : null;
+}
+
 export function extractCostWithSource(
   line: string,
   sessionId: string,
@@ -142,6 +168,14 @@ export function extractCostWithSource(
     return null;
   }
 
+  return extractCostFromParsed(parsed, sessionId, context);
+}
+
+function extractCostFromParsed(
+  parsed: unknown,
+  sessionId: string,
+  context: CostAttributionContext = {},
+): { record: CostRecord; source: UsageSource } | null {
   const located = locateUsage(parsed);
 
   if (!located) return null;

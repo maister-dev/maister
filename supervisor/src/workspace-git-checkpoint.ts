@@ -12,7 +12,13 @@ import type { HostState, WorkspaceRow } from "./host-state";
 
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
+import path from "node:path";
 
+import { isMaisterError } from "../../runtime/maister-error";
+import {
+  digestWritableEntries,
+  writableCheckpointPaths,
+} from "../../runtime/writable-checkpoint";
 import { overwritesIgnoredPath } from "../../runtime/workspace-restart";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
 import {
@@ -163,7 +169,7 @@ export async function inspectOwnedRestart(
     "--verify",
     snapshot + "^",
   ]);
-  return inspectOwnedGitState(owned, checkpointHead, snapshot);
+  return inspectRestartTrees(owned, checkpointHead, snapshot);
 }
 
 async function readIndexDigest(git: readonly string[]): Promise<string> {
@@ -175,6 +181,89 @@ async function readIndexDigest(git: readonly string[]): Promise<string> {
 }
 
 export async function inspectOwnedGitState(
+  owned: Pick<OwnedGit, "workspace" | "git">,
+  checkpointHead: string,
+  snapshot: string,
+  startedAt = performance.now(),
+): Promise<WorkspaceRestartState> {
+  const state = await inspectRestartTrees(owned, checkpointHead, snapshot);
+  // Git clean filters can collapse distinct bytes into the same tree. Discover
+  // ordinary dirty paths without asking Git to walk nested checkouts. The
+  // captured tree includes gitlinks for untracked embedded repositories too.
+  const [listing, status] = await Promise.all([
+    executeWorkspaceGitBytes(
+      [...owned.git, "ls-tree", "-r", "-z", state.tree],
+      { maxBuffer: GIT_LISTING_MAX_BUFFER },
+    ),
+    executeWorkspaceGitBytes(
+      [...owned.git, "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z",
+        "--untracked-files=all", "--ignore-submodules=all"],
+      { maxBuffer: GIT_LISTING_MAX_BUFFER },
+    ),
+  ]);
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+  try {
+    const porcelain = decoder.decode(status);
+    const paths = writableCheckpointPaths(porcelain, decoder.decode(listing));
+    const gitDirsRaw = decoder
+      .decode(
+        await executeWorkspaceGitBytes(
+          [...owned.git, "rev-parse", "--git-dir", "--git-common-dir"],
+          { maxBuffer: GIT_LISTING_MAX_BUFFER, ignoreGlobalConfig: true },
+        ),
+      )
+      .trim()
+      .split(/\r?\n/u);
+    const [rawGitDir, rawCommonGitDir] = gitDirsRaw;
+
+    if (!rawGitDir || !rawCommonGitDir) return state;
+    const gitDirReal = await realpath(
+      path.resolve(owned.workspace.realPath, rawGitDir),
+    );
+    const commonGitDirReal = await realpath(
+      path.resolve(owned.workspace.realPath, rawCommonGitDir),
+    );
+    const allowedNestedGitRoots = Array.from(
+      new Set([
+        owned.workspace.realPath,
+        path.join(commonGitDirReal, "modules"),
+        path.join(gitDirReal, "modules"),
+      ]),
+    );
+    const allowedCommonGitDirs = Array.from(
+      new Set([owned.workspace.realPath, commonGitDirReal]),
+    );
+
+    const writableDigest = await digestWritableEntries({
+      rootReal: owned.workspace.realPath,
+      paths,
+      prefix: ["writable-checkout-v1\0", porcelain],
+      startedAt,
+      allowedNestedGitRoots,
+      allowedCommonGitDirs,
+      readNestedGit: async (cwd, args) =>
+        decoder.decode(
+          await executeWorkspaceGitBytes(
+            ["--no-optional-locks", "--no-replace-objects", "-C", cwd, ...args],
+            { maxBuffer: GIT_LISTING_MAX_BUFFER, ignoreGlobalConfig: true },
+          ),
+        ),
+    });
+
+    return { ...state, writableDigest };
+  } catch (error) {
+    // An unrepresentable tree can still support non-resuming dispositions.
+    if ((error as NodeJS.ErrnoException).code === "ERR_ENCODING_INVALID_ENCODED_DATA" ||
+      (isMaisterError(error) && (
+        error.details?.reason === "unsupported_checkout" ||
+        error.details?.reason === "writable_resume_invalid_path" ||
+        error.details?.reason === "writable_resume_special_file"
+      ))) return state;
+    throw error;
+  }
+}
+
+export async function inspectRestartTrees(
   owned: Pick<OwnedGit, "workspace" | "git">,
   checkpointHead: string,
   snapshot: string,
@@ -215,6 +304,7 @@ export async function inspectOwnedGitState(
   return {
     checkpointHead,
     head: head.commit,
+    headRef: head.ref,
     tree,
     indexDigest,
   };
@@ -401,7 +491,7 @@ async function resolveOwnedDirt(
     choice === "commit" && expectedTree !== result.baseTree
       ? snapshot
       : expectedHead;
-  const state = await inspectOwnedGitState(owned, expectedHead, expectedHead);
+  const state = await inspectRestartTrees(owned, expectedHead, expectedHead);
   const clean = async () =>
     (await executeWorkspaceGit([
       ...git,
@@ -735,7 +825,7 @@ export async function restoreOwnedWorkspace(
   }
   if (restart) await preserveRestart(input, owned, request, snapshot);
   const chatState = chat
-    ? await inspectOwnedGitState(owned, base, snapshot)
+    ? await inspectRestartTrees(owned, base, snapshot)
     : null;
   input.assertOwner();
   try {

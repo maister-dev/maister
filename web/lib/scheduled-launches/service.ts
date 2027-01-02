@@ -183,6 +183,7 @@ type ClaimableScheduledLaunchRow = {
   requestHash: string;
   revision: number;
   scheduledForAt: Date | string;
+  taskAssignedAgentLinkId: string | null;
   taskId: string | null;
 };
 
@@ -227,14 +228,27 @@ async function recordScheduledLaunchEvent(
   });
 }
 
+function agentAssignedScheduleRefusal(): MaisterError {
+  return new MaisterError(
+    "PRECONDITION",
+    "Scheduled task launches are only supported for Flow-targeted tasks",
+    { details: { reason: "assignment_changed" } },
+  );
+}
+
 async function failUnavailableClaim(
   db: ScheduledLaunchDb,
   input: {
     scheduledLaunchId: string;
     errorCode: "PRECONDITION";
+    eventErrorCode?: string;
+    errorMessage?: string;
     now: Date;
   },
 ): Promise<void> {
+  const message =
+    input.errorMessage ?? "Scheduled target is no longer available";
+
   await db
     .update(scheduledTaskLaunches)
     .set({
@@ -242,7 +256,7 @@ async function failUnavailableClaim(
       nextAttemptAt: null,
       latestOutcome: "failed",
       errorCode: input.errorCode,
-      errorMessage: "Scheduled target is no longer available",
+      errorMessage: message,
       updatedAt: input.now,
     })
     .where(eq(scheduledTaskLaunches.id, input.scheduledLaunchId));
@@ -250,8 +264,8 @@ async function failUnavailableClaim(
     scheduledLaunchId: input.scheduledLaunchId,
     kind: "failed",
     actorType: "system",
-    errorCode: input.errorCode,
-    message: "Scheduled target is no longer available",
+    errorCode: input.eventErrorCode ?? input.errorCode,
+    message,
     now: input.now,
   });
 }
@@ -305,6 +319,7 @@ export async function createScheduledLaunch(input: {
         number: tasks.number,
         projectArchivedAt: projects.archivedAt,
         title: tasks.title,
+        assignedAgentLinkId: tasks.assignedAgentLinkId,
       })
       .from(tasks)
       .innerJoin(projects, eq(projects.id, tasks.projectId))
@@ -318,6 +333,9 @@ export async function createScheduledLaunch(input: {
         "PRECONDITION",
         "scheduled launch task is not available in an active project",
       );
+    }
+    if (task.assignedAgentLinkId !== null) {
+      throw agentAssignedScheduleRefusal();
     }
 
     const [inserted] = await tx
@@ -441,6 +459,26 @@ export async function rearmScheduledLaunch(input: {
   });
 
   return db.transaction(async (tx) => {
+    const [task] = await tx
+      .select({
+        id: tasks.id,
+        assignedAgentLinkId: tasks.assignedAgentLinkId,
+        projectArchivedAt: projects.archivedAt,
+      })
+      .from(tasks)
+      .innerJoin(projects, eq(projects.id, tasks.projectId))
+      .where(and(eq(tasks.id, taskId), eq(tasks.projectId, input.projectId)));
+
+    if (!task || task.projectArchivedAt !== null) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "scheduled launch target is no longer available",
+      );
+    }
+    if (task.assignedAgentLinkId !== null) {
+      throw agentAssignedScheduleRefusal();
+    }
+
     const updated = await tx
       .update(scheduledTaskLaunches)
       .set({
@@ -567,7 +605,19 @@ export async function claimScheduledLaunch(input: {
   const now = input.now ?? new Date();
   const claimId = randomUUID();
 
-  return db.transaction(async (tx) => {
+  type ClaimOutcome =
+    | {
+        kind: "claimed";
+        value: {
+          claimId: string;
+          claimFence: number;
+          reservation: ScheduledLaunchReservation;
+          scheduledForAt: Date;
+        };
+      }
+    | { kind: "failed"; error: MaisterError };
+
+  const outcome = await db.transaction(async (tx): Promise<ClaimOutcome> => {
     const duePredicate =
       input.source === "tick" ? sql`l.next_attempt_at <= ${now}` : sql`true`;
     const revisionPredicate =
@@ -587,9 +637,11 @@ export async function claimScheduledLaunch(input: {
         p.slug AS "projectSlug",
         p.branch_prefix AS "projectBranchPrefix",
         p.task_key AS "projectTaskKey",
-        p.archived_at AS "projectArchivedAt"
+        p.archived_at AS "projectArchivedAt",
+        t.assigned_agent_link_id AS "taskAssignedAgentLinkId"
       FROM scheduled_task_launches l
       INNER JOIN projects p ON p.id = l.project_id
+      LEFT JOIN tasks t ON t.id = l.task_id AND t.project_id = l.project_id
       WHERE l.id = ${input.scheduledLaunchId}
         AND l.project_id = ${input.projectId}
         AND l.state IN ('Scheduled', 'RetryWaiting')
@@ -611,10 +663,29 @@ export async function claimScheduledLaunch(input: {
         errorCode: "PRECONDITION",
         now,
       });
-      throw new MaisterError(
-        "PRECONDITION",
-        "scheduled launch target is no longer available",
-      );
+
+      return {
+        kind: "failed",
+        error: new MaisterError(
+          "PRECONDITION",
+          "scheduled launch target is no longer available",
+        ),
+      };
+    }
+    if (launch.taskAssignedAgentLinkId !== null) {
+      await failUnavailableClaim(tx, {
+        scheduledLaunchId: launch.id,
+        errorCode: "PRECONDITION",
+        eventErrorCode: "assignment_changed",
+        errorMessage:
+          "Scheduled task launch failed because the task is assigned to an agent",
+        now,
+      });
+
+      return {
+        kind: "failed",
+        error: agentAssignedScheduleRefusal(),
+      };
     }
     if (launch.attemptCount >= launch.maxAttempts) {
       await failUnavailableClaim(tx, {
@@ -622,10 +693,14 @@ export async function claimScheduledLaunch(input: {
         errorCode: "PRECONDITION",
         now,
       });
-      throw new MaisterError(
-        "PRECONDITION",
-        "scheduled launch retry budget is exhausted",
-      );
+
+      return {
+        kind: "failed",
+        error: new MaisterError(
+          "PRECONDITION",
+          "scheduled launch retry budget is exhausted",
+        ),
+      };
     }
 
     const reservations = await tx
@@ -699,12 +774,19 @@ export async function claimScheduledLaunch(input: {
     });
 
     return {
-      claimId,
-      claimFence,
-      reservation,
-      scheduledForAt: parseScheduledTimestamp(launch.scheduledForAt),
+      kind: "claimed",
+      value: {
+        claimId,
+        claimFence,
+        reservation,
+        scheduledForAt: parseScheduledTimestamp(launch.scheduledForAt),
+      },
     };
   });
+
+  if (outcome.kind === "failed") throw outcome.error;
+
+  return outcome.value;
 }
 
 async function allocateScheduledLaunchReservation(input: {
@@ -1088,6 +1170,21 @@ async function dispatchAcceptedScheduledLaunch(
     });
     const [project] = await db.select().from(projects).where(eq(projects.id, input.projectId));
     if (!project) throw new MaisterError("PRECONDITION", "Scheduled project is unavailable");
+    const [taskTarget] = await db
+      .select({ assignedAgentLinkId: tasks.assignedAgentLinkId })
+      .from(tasks)
+      .where(
+        and(eq(tasks.id, claimed.taskId), eq(tasks.projectId, input.projectId)),
+      );
+    if (!taskTarget) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "scheduled launch target is no longer available",
+      );
+    }
+    if (taskTarget.assignedAgentLinkId !== null) {
+      throw agentAssignedScheduleRefusal();
+    }
     const setupChoices = Object.fromEntries(
       Object.entries(claimed.launchRequest.packageVersions ?? {}).filter(
         ([, choice]) => choice === "adopt" || choice === "cut_and_adopt",
@@ -1219,6 +1316,23 @@ export async function dispatchClaimedScheduledLaunch(input: {
       });
 
       return { state: "Launched", runId: existingRunId };
+    }
+
+    const [taskTarget] = await db
+      .select({ assignedAgentLinkId: tasks.assignedAgentLinkId })
+      .from(tasks)
+      .where(
+        and(eq(tasks.id, claimed.taskId), eq(tasks.projectId, input.projectId)),
+      );
+
+    if (!taskTarget) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "scheduled launch target is no longer available",
+      );
+    }
+    if (taskTarget.assignedAgentLinkId !== null) {
+      throw agentAssignedScheduleRefusal();
     }
 
     if (launch) {

@@ -89,18 +89,6 @@ vi.mock("@/lib/flows/runner", () => ({
   runFlow: (id: string) => runFlowSpy(id),
 }));
 
-// The scratch terminate arm lazy-imports @/lib/scratch-runs/service, which
-// statically imports @/lib/authz → next-auth → next/server (unresolvable in the
-// vitest node env). markScratchCrashed never calls these — stub them inert so
-// the module loads (the standard integration-test pattern).
-vi.mock("@/lib/authz", () => ({
-  requireActiveSession: vi.fn(async () => ({
-    id: "wd-user",
-    email: "wd@test",
-  })),
-  requireProjectAction: vi.fn(async () => undefined),
-}));
-
 let runSweepTick: (opts?: {
   db?: unknown;
   executionHosts?: ExecutionHosts;
@@ -3118,7 +3106,7 @@ describe("budget stop terminal ownership", () => {
             applyAgentPark(
               tx as never,
               runId,
-              mode === "host_pressure" ? { cause: "host_pressure" } : {},
+              mode === "host_pressure" ? { cause: "host_pressure" } : undefined,
             ),
           )
         ).parked;

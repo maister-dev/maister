@@ -9,13 +9,13 @@ import { and, asc, eq } from "drizzle-orm";
 
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
 import { assertTaskLaunchUserAuthority } from "./launch-authority";
-import { taskLaunchSettingsToken } from "./launch-resolution";
 import { taskLaunchBodySchema } from "./launch-schema";
 import {
   loadTaskSemanticInput,
   taskLaunchEffectivePrompt,
 } from "./launch-input";
-import { prepareInteractiveTaskLaunchHandoff } from "./launch-intent";
+import { prepareInteractiveTaskLaunchHandoff } from "./launch-intent-prepare";
+import { taskLaunchHandoffSettingsToken } from "./launch-intent-settings";
 
 import {
   flows,
@@ -29,6 +29,7 @@ import {
   flowRevisions,
   packageInstalls,
 } from "@/lib/db/schema";
+import { deliveryPolicyForRequest } from "@/lib/runs/delivery-policy";
 import { MaisterError } from "@/lib/errors";
 
 export function budgetRestartDecisionRequired(): MaisterError {
@@ -120,7 +121,10 @@ export async function previewBudgetRestart(
     (source.runKind === "agent" && !agent) ||
     !session?.runnerSnapshot ||
     !session.runnerId ||
-    (source.agentWorkspace !== "none" && (!workspace || workspace.removedAt))
+    ((source.runKind === "flow" ||
+      source.agentWorkspace === "worktree" ||
+      workspace?.ownershipKind === "host_owned") &&
+      (!workspace || workspace.removedAt))
   )
     throw budgetRestartDecisionRequired();
   if (
@@ -151,7 +155,7 @@ export async function previewBudgetRestart(
       : {}),
     executionPolicy: source.executionPolicy,
     ...(source.deliveryPolicySnapshot
-      ? { deliveryPolicy: source.deliveryPolicySnapshot }
+      ? { deliveryPolicy: deliveryPolicyForRequest(source.deliveryPolicySnapshot) }
       : {}),
     brainContext: source.brainContext,
     autoPromote:
@@ -162,10 +166,12 @@ export async function previewBudgetRestart(
     ...selection,
     taskId: task.id,
     expectedTaskRevision: task.revision,
-    expectedSettingsToken: await taskLaunchSettingsToken(
+    expectedSettingsToken: await taskLaunchHandoffSettingsToken(
       db,
       task.id,
       selection,
+      undefined,
+      { helperAuxiliary: source.executionRole === "auxiliary" },
     ),
   });
   const semantic = await loadTaskSemanticInput(db, source.projectId, task.id);
@@ -210,7 +216,7 @@ export async function previewBudgetRestart(
     targetRevision: revision.label,
     settings: {
       executionPolicy: selected.executionPolicy,
-      deliveryPolicy: selected.deliveryPolicy,
+      deliveryPolicy: deliveryPolicyForRequest(selected.deliveryPolicy),
       autoPromote: selected.autoPromote,
       brainContext: selected.brainContext ?? null,
       targetBranch: selected.targetBranch,

@@ -11,6 +11,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 
 import { canonicalCommandJson } from "../../../runtime/command-json";
+import { ConversationSessionSchema, isConversationIsolation } from "../../../runtime/conversation-session";
 import { parseIsolationIntent } from "../../../runtime/execution-isolation";
 import { IsolationPolicyError } from "../../../runtime/isolation-access-policy";
 
@@ -75,6 +76,23 @@ function assertIsolationRequest(
 ): void {
   const protection = intent.isolationIntent;
   const wire = envelope.payload?.isolationIntent;
+  if (intent.owner.variant === "project_agent_conversation") {
+    if (
+      !protection ||
+      !wire ||
+      !isConversationIsolation(protection) ||
+      intent.generation !== 0 ||
+      intent.sessionFallback ||
+      intent.supersedesCommandId !== null ||
+      envelope.payload.stepId !== "agent"
+    )
+      throw createIntentError("create_isolation_binding");
+    const { isolationIntent: _isolation, ...payload } = envelope.payload;
+    if (!ConversationSessionSchema.safeParse(payload).success)
+      throw createIntentError("create_isolation_binding");
+  } else if (envelope.payload?.purpose !== undefined) {
+    throw createIntentError("create_request_binding");
+  }
   if (!protection && wire === undefined) return;
   if (
     !protection || !wire ||
@@ -117,10 +135,20 @@ export function createOperationKey(owner: SessionCreateOwner): string {
     return `librarian-create:${owner.turnId}:${owner.promptOrdinal}`;
   if (owner.variant === "space_discussion")
     return `space-discussion-create:${owner.turnId}:${owner.promptOrdinal}`;
+  if (owner.variant === "project_agent_conversation")
+    return `project-agent-conversation-create:${owner.turnRunId}:${owner.promptOrdinal}`;
 
   return owner.variant === "node"
     ? `flow-create:node:${owner.nodeAttemptId}:${owner.promptOrdinal}`
     : `flow-create:${owner.variant}:${owner.evaluationId}`;
+}
+
+function assertTurnRun(owner: SessionCreateOwner, runId: string): void {
+  if (
+    owner.variant === "project_agent_conversation" &&
+    owner.turnRunId !== runId
+  )
+    throw createIntentError("create_request_binding");
 }
 
 export function storeCreateIntent(input: {
@@ -153,6 +181,7 @@ export function storeCreateIntent(input: {
   });
 
   if (!parsed.success) throw createIntentError("create_intent_shape");
+  assertTurnRun(parsed.data.owner, input.envelope.fence.runId);
   assertIsolationRequest(parsed.data, input.envelope);
 
   return parsed.data;
@@ -172,6 +201,7 @@ export function readCreateIntent(
   if (!parsed.success) throw createIntentError("create_intent_shape");
   const intent = parsed.data;
 
+  assertTurnRun(intent.owner, row.runId);
   if (
     createHash("sha256").update(intent.requestCanonicalJson).digest("hex") !==
     intent.requestSha256

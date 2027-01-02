@@ -10,6 +10,7 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import pino from "pino";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { projectRolesForActions, requireActiveSession, requireProjectAction } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { assertRunKnowledgeDisclosure } from "@/lib/brain/knowledge-run-disclosure";
@@ -127,7 +128,7 @@ function errorResponse(err: unknown, runId: string): NextResponse {
 }
 
 async function loadRun(db: Db, runId: string) {
-  const runRows = await db.select().from(runs).where(eq(runs.id, runId));
+  const runRows = await db.select().from(runs).where(sharedRunById(runId));
 
   return runRows[0] ?? null;
 }
@@ -541,18 +542,16 @@ export async function GET(
     }
 
     if (run.runKind === "scratch") {
-      const authorizeScratchRead = (
-        action: "readScratchRun" | "readRepoFiles",
-      ) =>
+      const authorizeScratchRead = () =>
         authorizeProjectScratchRun(
           db as unknown as ExecutionDb,
           runId,
           user.id,
-          action,
+          "readRepoFiles",
           { authMode: "session" },
         );
 
-      await authorizeScratchRead("readScratchRun");
+      await authorizeScratchRead();
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
 
       if (scope === "review") {
@@ -576,7 +575,7 @@ export async function GET(
           userId: user.id,
           signal: req.signal,
           includeRaw,
-          authorizeScratchRead: () => authorizeScratchRead("readRepoFiles"),
+          authorizeScratchRead,
         });
       // The scratch agent edits files without committing, so the diff must be
       // base commit → WORKING TREE (committed + uncommitted + untracked), not
@@ -608,7 +607,7 @@ export async function GET(
       });
 
       await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
-      const { access } = await authorizeScratchRead("readScratchRun");
+      const { access } = await authorizeScratchRead();
 
       const bodyJson = assembleDiffHttpJson(
         {
@@ -649,7 +648,7 @@ export async function GET(
       });
     }
 
-    const access = await requireProjectAction(run.projectId, "readBoard");
+    await requireProjectAction(run.projectId, "readRepoFiles");
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
 
     const { workspace, project } = await loadFlowDiffRows(db, run);
@@ -849,6 +848,8 @@ export async function GET(
         }
       }
     }
+
+    const access = await requireProjectAction(run.projectId, "readRepoFiles");
 
     await assertRunKnowledgeDisclosure(getDb(), recipient, runId);
 

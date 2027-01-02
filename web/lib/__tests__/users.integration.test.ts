@@ -1206,4 +1206,90 @@ describe("admin IdP-managed user guards & listAdminUsers providers (T18)", () =>
       roleManagedByProvider: null,
     });
   });
+
+  it("IT-PAC-07 hardDeleteAdminUser refuses deleting a user who owns a private project agent conversation", async () => {
+    const email = `conv-owner-${randomUUID().slice(0, 8)}@test.com`;
+    const created = await usersApi.registerPendingUser({
+      name: "Conversation Owner",
+      email,
+      password: "SecurePassword123",
+    });
+    const projectId = randomUUID();
+    const agentId = `pac07-pkg:agent-${randomUUID().slice(0, 8)}`;
+    const linkId = randomUUID();
+
+    await testDatabase.pool.query(
+      "INSERT INTO projects(id,slug,name,repo_path,task_key) VALUES($1,$2,'PAC07','/tmp/pac07',$3)",
+      [projectId, `pac07-${projectId.slice(0, 8)}`, `P${projectId.slice(0, 6).toUpperCase()}`],
+    );
+    await testDatabase.pool.query(
+      "INSERT INTO agents(id,package_name,version_label,origin,name,description,workspace,mode,triggers,risk_tier,source_path,enabled) VALUES($1,'pac07-pkg','v1','authored','PAC07','d','none','session','[\"manual\"]','read_only','/tmp/a.md',true)",
+      [agentId],
+    );
+    await testDatabase.pool.query(
+      "INSERT INTO agent_project_links(id,project_id,agent_id) VALUES($1,$2,$3)",
+      [linkId, projectId, agentId],
+    );
+    const writer = await testDatabase.pool.connect();
+    try {
+      await writer.query("BEGIN");
+      await writer.query(
+        "SET LOCAL maister.project_agent_conversation_writer = 'v1'",
+      );
+      await writer.query(
+        `INSERT INTO project_agent_conversations(id,project_id,agent_link_id,source_agent_id,owner_user_id,creation_key,creation_digest)
+         VALUES($1,$2,$3,$4,$5,$6,$7)`,
+        [
+          randomUUID(),
+          projectId,
+          linkId,
+          agentId,
+          created.id,
+          randomUUID(),
+          "a".repeat(64),
+        ],
+      );
+      await writer.query("COMMIT");
+    } catch (error) {
+      await writer.query("ROLLBACK");
+      throw error;
+    } finally {
+      writer.release();
+    }
+
+    await expect(
+      usersApi.hardDeleteAdminUser({
+        adminUserId: "usr_bootstrap_admin",
+        targetUserId: created.id,
+      }),
+    ).rejects.toMatchObject({
+      code: "PRECONDITION",
+      details: { reason: "admin_user_delete_referenced" },
+    });
+
+    const { DELETE } = await import("@/app/api/admin/users/[userId]/route");
+    const authz = await import("@/lib/authz");
+    const roleSpy = vi.spyOn(authz, "requireGlobalRole").mockResolvedValue({
+      id: "usr_bootstrap_admin",
+      role: "admin",
+      accountStatus: "active",
+      mustChangePassword: false,
+    });
+    try {
+      const response = await DELETE(
+        new NextRequest(`http://localhost/api/admin/users/${created.id}`, {
+          method: "DELETE",
+        }),
+        { params: Promise.resolve({ userId: created.id }) },
+      );
+
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({
+        code: "PRECONDITION",
+        details: { reason: "admin_user_delete_referenced" },
+      });
+    } finally {
+      roleSpy.mockRestore();
+    }
+  });
 });

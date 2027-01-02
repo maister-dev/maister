@@ -6,7 +6,7 @@ import type {
   TaskLaunchServerSourceSnapshot,
 } from "@/lib/tasks/launch-server-source";
 
-import { and, desc, eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 
 import { runs, tasks, taskLaunchIntents } from "@/lib/db/schema";
@@ -15,6 +15,7 @@ import { ralphMaxAttempts } from "@/lib/instance-config";
 import { crashRetryFromSnapshot } from "@/lib/runs/execution-policy";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { createTaskLaunchServerSource } from "@/lib/tasks/launch-server-source";
+import { getLatestPrimaryRun } from "@/lib/tasks/primary-execution";
 
 const payloadSchema = z
   .object({
@@ -137,12 +138,7 @@ export async function assertStoredRalphRetryLaunchSource(
       : facts.task.attemptNumber !== sourceAttempt
   )
     throw launchRefusal("ralph_retry_source_changed", "PRECONDITION");
-  const [latest] = await db
-    .select({ id: runs.id })
-    .from(runs)
-    .where(and(eq(runs.taskId, facts.task.id), eq(runs.runKind, "flow")))
-    .orderBy(desc(runs.startedAt), desc(runs.id))
-    .limit(1);
+  const latest = await getLatestPrimaryRun(facts.task.id, db);
 
   if (latest?.id !== facts.run.id && latest?.id !== owner?.originalRunId)
     throw launchRefusal("ralph_retry_source_changed", "PRECONDITION");

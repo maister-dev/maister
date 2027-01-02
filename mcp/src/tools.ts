@@ -32,7 +32,7 @@ export async function dispatchTool(opts: {
   ctx: AuthContext;
   baseUrl: string;
   signal?: AbortSignal;
-  onResponse?: (status: number, operationId?: string) => void;
+  onResponse?: (status: number, operationId?: string, memoryReceipt?: string) => void;
   toolset?: string;
   askHumanOrigin?: string;
   askHumanVersion?: string;
@@ -136,6 +136,10 @@ export async function dispatchTool(opts: {
     contextKey,
     body,
   });
+  const memoryRead = name === "memory_search" ||
+    (name === "memory" && normalizedArgs.command === "view");
+
+  if (memoryRead) headers["X-Maister-Memory-Receipt"] = "v1";
 
   if (
     contextKey !== undefined &&
@@ -168,10 +172,13 @@ export async function dispatchTool(opts: {
     return uncertainResponse(0, method);
   }
   const id = res.headers.get("X-Maister-Operation-Id");
+  const receipt = memoryRead && res.ok ? res.headers.get("X-Maister-Memory-Receipt") : null;
 
   opts.onResponse?.(
     res.status,
     id && z.uuid().safeParse(id).success ? id : undefined,
+    receipt && receipt.length <= 2048 && /^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(receipt)
+      ? receipt : undefined,
   );
 
   return readToolResponse(res, name, method);

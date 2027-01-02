@@ -79,6 +79,12 @@ import {
 } from "@/lib/agents/operational-remote-launch";
 import { retryRefusal } from "@/lib/agents/retry-guards";
 import { assertAgentRetryClaim } from "@/lib/agents/retry-ownership";
+import {
+  assertNativeSubagentPolicySupported,
+  nativeSubagentPolicyDigest,
+} from "@/lib/agents/execution-policy";
+import { resolveAgentToolEnforcementProfile } from "@/lib/agents/tool-authority";
+import { resolveCurrentAgentMcps } from "@/lib/agents/project-instance-profile";
 import { assertReadOnlySessionEvidence } from "@/lib/agents/runner-readonly-evidence";
 import { parseScheduledRequestSnapshot } from "@/lib/agents/scheduled-request";
 import { loadAgentBudgetRestartRequest } from "@/lib/agents/scheduled-request-lineage";
@@ -1155,6 +1161,34 @@ async function preflightHostReadinessAndSource(
     });
   }
 
+  // ADR-255 (P6/DAD-06 + EDGE-DAD-01): enforce native-subagent prohibition and
+  // strict tool/MCP authority evidence BEFORE session allocation/worktree creation.
+  const nativeSubagentPolicy = ctx.link.nativeSubagentPolicy ?? "inherited";
+  const policyDigest = nativeSubagentPolicyDigest(
+    ctx.link.toolAuthorityOverride ?? null,
+    nativeSubagentPolicy,
+  );
+  const requiredIsolationSlot = protectedLaunch
+    ? acceptedIsolation?.slots.find((slot) => slot.required)
+    : undefined;
+  const isolationPolicyCeiling = requiredIsolationSlot
+    ? {
+        toolIds: requiredIsolationSlot.policy.toolIds,
+        mcpIds: requiredIsolationSlot.policy.mcpIds,
+      }
+    : null;
+
+  await assertNativeSubagentPolicySupported({
+    policy: nativeSubagentPolicy,
+    hostId: placementHost.id,
+    adapter: resolution.runnerSnapshot.adapter,
+    permissionPolicy: resolution.runnerSnapshot.permissionPolicy,
+    mode: protectedLaunch ? "isolated" : "native",
+    policyDigest,
+    isResume: false,
+    checkDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
+  });
+
   if (hostPreparesWorkspace && ctx.effective.parsed.kind === "operational") {
     await assertOperationalWorkloadReadiness({
       db,
@@ -1169,6 +1203,30 @@ async function preflightHostReadinessAndSource(
       transport: placementTransport,
       readDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
       isolation: acceptedIsolation,
+    });
+  }
+
+  const requiredMcps = ctx.effective.parsed.capabilityProfile?.mcps ?? [];
+  const checkToolProfile =
+    ctx.link.toolAuthorityOverride !== null ||
+    nativeSubagentPolicy === "forbidden";
+  const candidateExternal =
+    requiredMcps.length || checkToolProfile
+      ? await resolveCurrentAgentMcps(db, ctx.link, requiredMcps)
+      : [];
+
+  if (checkToolProfile) {
+    await resolveAgentToolEnforcementProfile({
+      projectId: input.projectId,
+      agentId: input.agentId,
+      adapter: resolution.runnerSnapshot.capabilityAgent as AdapterId,
+      permissionPolicy: resolution.runnerSnapshot.permissionPolicy,
+      effectiveExternalMcps: candidateExternal,
+      platformFacadeEnabled: ctx.effective.parsed.platformMcp,
+      toolAuthorityOverride: ctx.link.toolAuthorityOverride,
+      forbidNativeSubagents: nativeSubagentPolicy === "forbidden",
+      isolationPolicyCeiling,
+      checkDiagnostics: () => placementTransport.diagnostics({ refresh: true }),
     });
   }
 
@@ -1234,6 +1292,25 @@ async function preflightHostReadinessAndSource(
         }
       }
 
+      const triggerEnvelope =
+        input.trigger.source === "domain_event" &&
+        input.trigger.payload &&
+        typeof input.trigger.payload === "object"
+          ? (input.trigger.payload as Record<string, unknown>)
+          : null;
+      const nestedTriggerPayload =
+        triggerEnvelope?.kind === "task.triage_requeued" &&
+        triggerEnvelope.payload &&
+        typeof triggerEnvelope.payload === "object"
+          ? (triggerEnvelope.payload as Record<string, unknown>)
+          : null;
+      const rawTriageRound = nestedTriggerPayload?.triageRound;
+      const frozenTriageRound =
+        typeof rawTriageRound === "string" &&
+        /^[0-9a-f-]{36}$/i.test(rawTriageRound)
+          ? rawTriageRound
+          : null;
+
       taskQualificationSnapshot = {
         version: 1,
         role: "qualifier",
@@ -1242,6 +1319,7 @@ async function preflightHostReadinessAndSource(
         sha: frozenSha ?? currentSha,
         inputRevision: qualificationInput.inputRevision,
         inputDigest: qualificationInput.inputDigest,
+        triageRound: frozenTriageRound,
       };
     } else {
       taskQualificationSnapshot = {

@@ -6,11 +6,14 @@ import type { Db } from "@/lib/execution-host/db";
 
 import { and, eq, inArray } from "drizzle-orm";
 
+import { conversationDefinitionRefusal } from "@/lib/agents/discussion-eligibility";
+import { projectAgentDefinitionReader } from "@/lib/agents/effective";
 import { getProjectAgentsView } from "@/lib/agents/project-links";
 import { listMentionCandidateAgents } from "@/lib/agents/summonability";
-import { getProjectRole } from "@/lib/authz";
+import { getProjectRole, projectRolesForActions } from "@/lib/authz";
 import { getDb } from "@/lib/db/client";
 import { projectMembers, users } from "@/lib/db/schema";
+import { isMaisterError } from "@/lib/errors";
 import { getPlatformStatus } from "@/lib/execution-host/platform-status";
 import { compileManifest } from "@/lib/flows/graph/compile";
 import { buildFlowNodeTooltipsFromManifest } from "@/lib/flows/graph/node-tooltips";
@@ -25,6 +28,8 @@ import {
   classifyManualTaskLaunchability,
 } from "@/lib/runs/launchability";
 import { resolveTaskLaunchConfig } from "@/lib/runs/task-launch-config";
+import { canOfferTaskReturn } from "@/lib/tasks/return-eligibility";
+import { activeTaskLaunches } from "@/lib/queries/task-launch-status";
 import { listTaskSpaceInitiatives } from "@/lib/spaces/initiatives";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
 import {
@@ -95,6 +100,50 @@ export async function loadTaskClarificationParticipants(
   return { nameById, recipientEligibleById };
 }
 
+async function taskPageAgents(
+  db: Db,
+  projectId: string,
+): Promise<{ manualAgents: TaskManualAgentOption[]; discussionCandidates: string[] }> {
+  const [view, readPin] = await Promise.all([
+    getProjectAgentsView(projectId, db),
+    projectAgentDefinitionReader(db, projectId),
+  ]);
+  const options = await Promise.all(view.attached.map(async (row) => {
+    if (!row.enabled || !row.agent.enabled || row.agent.quarantinedAt != null) return null;
+    const id = String(row.agent.id);
+
+    try {
+      const effective = await readPin(id);
+      const { parsed } = effective;
+
+      const option: TaskManualAgentOption = {
+        id,
+        name: parsed.name,
+        flowRef: parsed.flow,
+        kind: parsed.kind,
+        workspace: parsed.workspace,
+      };
+
+      return {
+        option,
+        manual: parsed.triggers.includes("manual"),
+        discussable: row.agent.kind === "code_delivery" && conversationDefinitionRefusal(effective) === null,
+      };
+    } catch (error) {
+      // An unreadable pin remains manageable in project settings, but cannot launch.
+      if (isMaisterError(error) && ["PRECONDITION", "CONFIG"].includes(error.code)) return null;
+      throw error;
+    }
+  }));
+
+  return {
+    manualAgents: options.flatMap((row) => row?.manual ? [row.option] : []),
+    discussionCandidates: options.flatMap((row) =>
+      row?.discussable ? [row.option.id] : [],
+    ),
+  };
+}
+
 export async function loadTaskDetailPageData(
   slug: string,
   taskNumber: number,
@@ -114,6 +163,9 @@ export async function loadTaskDetailPageData(
   if (!role) return null;
 
   const canAct = role === "owner" || role === "admin" || role === "member";
+  const canReadRepoFiles = projectRolesForActions(["readRepoFiles"]).includes(
+    role,
+  );
   const clarificationUserIds = detail.task.clarifications.flatMap((row) =>
     [row.requesterUserId, row.recipientUserId].filter(
       (id): id is string => id !== null,
@@ -121,6 +173,7 @@ export async function loadTaskDetailPageData(
   );
 
   const [
+    canReturn,
     reviewed,
     initiatives,
     participants,
@@ -129,9 +182,13 @@ export async function loadTaskDetailPageData(
     openBlocking,
     qualificationMap,
     mentionCandidatesRaw,
-    projectAgentsView,
+    { manualAgents, discussionCandidates },
     loadedGraph,
+    activeLaunches,
   ] = await Promise.all([
+    detail.latestFlowRun && detail.runs[0]
+      ? canOfferTaskReturn(db, role, user.id, detail.latestFlowRun.id, detail.runs[0])
+      : false,
     readProductTaskMaterials(detail.task.id, detail.project.id, user.id),
     listTaskSpaceInitiatives(db, user, detail.task.id),
     loadTaskClarificationParticipants(
@@ -144,8 +201,10 @@ export async function loadTaskDetailPageData(
     countOpenBlockingClarifications(detail.task.id),
     getTaskQualificationSummaries(db, [detail.task.id]),
     canAct ? listMentionCandidateAgents(undefined, detail.project.id) : [],
-    canAct ? getProjectAgentsView(detail.project.id, db) : null,
-    detail.latestFlowRun
+    canAct
+      ? taskPageAgents(db, detail.project.id)
+      : { manualAgents: [], discussionCandidates: [] },
+    detail.latestFlowRun && detail.latestFlowRun.runKind !== "agent"
       ? loadRunManifest(detail.latestFlowRun.id).then(async (loaded) => {
           if (!loaded?.compatible || !detail.latestFlowRun) return null;
           const statuses = await getRunNodeStatuses(detail.latestFlowRun.id);
@@ -161,7 +220,9 @@ export async function loadTaskDetailPageData(
           };
         })
       : Promise.resolve(null),
+    activeTaskLaunches(db, [detail.task.id]),
   ]);
+  const activeLaunchIntent = activeLaunches.get(detail.task.id) ?? null;
 
   const qualification = qualificationMap.get(detail.task.id);
   const qualificationExecutionContext =
@@ -180,20 +241,22 @@ export async function loadTaskDetailPageData(
     triageFlagOrigin: detail.task.triageFlagOrigin,
     queuePaused: detail.task.queuePaused,
   };
-  const latestFlowStatus = detail.latestFlowRun
-    ? { status: detail.latestFlowRun.status as RunStatus }
+  // Admission distinguishes a completed predecessor from an InFlight task
+  // which has never bound a Run, even when that predecessor is history only.
+  const latestPrimaryStatus = detail.runs[0]
+    ? { status: detail.runs[0].status as RunStatus }
     : null;
 
   const manualLaunchability = classifyManualTaskLaunchability(
     taskLaunchabilityInput,
-    latestFlowStatus,
-    { openBlockers: detail.openBlockers },
+    latestPrimaryStatus,
+    { relationBlocked: detail.relationBlocked },
     { openBlocking },
   );
   const forceLaunchability = classifyForceRelaunchLaunchability(
     taskLaunchabilityInput,
-    latestFlowStatus,
-    { openBlockers: detail.openBlockers },
+    latestPrimaryStatus,
+    { relationBlocked: detail.relationBlocked },
     { openBlocking },
   );
 
@@ -202,37 +265,12 @@ export async function loadTaskDetailPageData(
     .filter((agent) => agent.summonable)
     .map((agent) => ({ id: agent.id, name: agent.name }));
 
-  // M34: attached agents with the `manual` trigger — "Run agent" candidates.
-  const manualAgents: TaskManualAgentOption[] = projectAgentsView
-    ? projectAgentsView.attached
-        .filter(
-          (row) =>
-            row.enabled &&
-            Boolean(row.agent.enabled) &&
-            row.agent.quarantinedAt == null &&
-            Array.isArray(row.agent.triggers) &&
-            row.agent.triggers.includes("manual"),
-        )
-        .map((row) => ({
-          id: String(row.agent.id),
-          name: String(row.agent.name),
-          flowRef:
-            typeof row.agent.flowRef === "string" ? row.agent.flowRef : null,
-          kind:
-            row.agent.kind === "operational" ? "operational" : "code_delivery",
-          workspace:
-            row.agent.workspace === "none" ||
-            row.agent.workspace === "repo_read" ||
-            row.agent.workspace === "worktree"
-              ? row.agent.workspace
-              : "worktree",
-        }))
-    : [];
-
   return {
     detail,
+    canReturn,
     role,
     canAct,
+    discussableAgentIds: canReadRepoFiles ? discussionCandidates : [],
     reviewed,
     initiatives,
     nameById: participants.nameById,
@@ -246,5 +284,23 @@ export async function loadTaskDetailPageData(
     mentionCandidates,
     manualAgents,
     graph: loadedGraph,
+    activeLaunchIntent,
+    launchStatusInput: {
+      awaitingReportAcceptance: detail.task.status === "InFlight" &&
+        detail.latestFlowRun !== null && detail.runs[0]?.status === "Done" && detail.latestAgentReport?.obligation === "non_code_report",
+      queuePaused: detail.task.queuePaused,
+      assignedAgentLinkId: detail.task.assignedAgentLinkId ?? null,
+      launchMode: detail.task.launchMode ?? null,
+      launchArmedAt: detail.task.launchArmedAt ?? null,
+      automaticArmState: detail.task.automaticArmState,
+      routingStatus: qualification?.routingStatus,
+      allowAgentAutoLaunch: detail.project.allowAgentAutoLaunch ?? false,
+      linkTaskParticipation:
+        detail.task.assignedAgent?.taskParticipation ?? null,
+      qualificationFreshness: qualification?.freshness ?? null,
+      activeIntentReason: activeLaunchIntent?.blockerReason ?? null,
+      activeIntentState: activeLaunchIntent?.state ?? null,
+      activeIntentBasis: activeLaunchIntent?.basisKind ?? null,
+    },
   };
 }

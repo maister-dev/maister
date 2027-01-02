@@ -35,6 +35,7 @@ import {
 import { ACTIVE_AGENT_RUN_STATUSES } from "@/lib/agents/activity-status";
 import { hasReadyPlatformRunner } from "@/lib/acp-runners/ready-runner";
 import { acceptedBacklogPredicate } from "@/lib/tasks/qualification-predicates";
+import { primaryExecutionFilterSql } from "@/lib/tasks/primary-execution";
 import { getDb } from "@/lib/db/client";
 import { getOpenWaitLabels, type OpenWaitLabel } from "@/lib/waits/attention";
 import { companyRunOwnershipReadPolicy } from "@/lib/agents/company-run-read-access";
@@ -63,6 +64,8 @@ import {
 import {
   isInboxVisibleHitlRow,
   mapRowsToHitlItems,
+  openOrRecoverableHitl,
+  unacknowledgedPermission,
   visibleFlowNodeQuestion,
   visibleScratchQuestion,
 } from "@/lib/queries/hitl";
@@ -141,6 +144,24 @@ const ACTIONABLE_ASSIGNMENT_RUN_STATUSES = [
   "HumanWorking",
   "Review",
 ] as const;
+
+/** Local read-only and workspace-free task agents have no workspace row.
+ * Preserve the live-workspace requirement for other project card entries. */
+function visibleNeedWorkspace() {
+  return and(
+    isNull(workspaces.removedAt),
+    or(
+      isNotNull(workspaces.id),
+      and(
+        isNotNull(hitlRequests.id),
+        openOrRecoverableHitl(runs.status),
+        eq(runs.runKind, "agent"),
+        eq(runs.executionRole, "primary"),
+        inArray(runs.agentWorkspace, ["none", "repo_read"]),
+      ),
+    ),
+  );
+}
 
 // ADR-209: terminal run statuses the project's retained surface lists while
 // their surviving workspace carries a GC removal date (the rail no longer does).
@@ -408,7 +429,7 @@ export async function getPortfolio(
     backlogRows,
     activeRunRows,
     recentMergeRows,
-    needRows,
+    assignmentNeedRows,
     legacyNeedRows,
   ] = await Promise.all([
     getActiveAgentExecutions(client, projectIds),
@@ -435,7 +456,7 @@ export async function getPortfolio(
       .where(
         and(
           inArray(runs.projectId, projectIds),
-          eq(runs.runKind, "flow"),
+          primaryExecutionFilterSql(),
           isNotNull(runs.taskId),
         ),
       ),
@@ -447,7 +468,7 @@ export async function getPortfolio(
         and(
           inArray(tasks.projectId, projectIds),
           eq(tasks.status, "Backlog"),
-          sql`(${tasks.qualificationMode} <> 'execution_child' AND (${tasks.flowId} IS NOT NULL OR ${acceptedBacklogPredicate()}))`,
+          sql`(${tasks.qualificationMode} <> 'execution_child' AND (${tasks.flowId} IS NOT NULL OR ${tasks.assignedAgentLinkId} IS NOT NULL OR ${acceptedBacklogPredicate()}))`,
         ),
       )
       .groupBy(tasks.projectId),
@@ -521,6 +542,8 @@ export async function getPortfolio(
         projectId: assignments.projectId,
         runId: runs.id,
         prompt: assignments.title,
+        kind: hitlRequests.kind,
+        storedResponse: sql`CASE WHEN ${hitlRequests.kind} = 'budget_breach' THEN ${hitlRequests.response} END`,
         nativeKnowledge: runDisclosureGovernedSql(runs),
         capabilityAgent: activeSessionCapabilityAgent(runs.id),
         runnerSnapshot: activeSessionRunnerSnapshot(runs.id),
@@ -530,13 +553,26 @@ export async function getPortfolio(
       })
       .from(assignments)
       .innerJoin(runs, eq(runs.id, assignments.runId))
-      .innerJoin(workspaces, eq(workspaces.runId, runs.id))
+      .leftJoin(hitlRequests, and(
+        eq(hitlRequests.id, assignments.hitlRequestId),
+        eq(hitlRequests.runId, runs.id),
+      ))
+      .leftJoin(workspaces, eq(workspaces.runId, runs.id))
       .where(
         and(
           inArray(assignments.projectId, projectIds),
           inArray(assignments.status, ["open", "claimed"]),
-          inArray(runs.status, [...ACTIONABLE_ASSIGNMENT_RUN_STATUSES]),
-          isNull(workspaces.removedAt),
+          or(
+            isNull(assignments.hitlRequestId),
+            and(
+              isNotNull(hitlRequests.id),
+              or(isNull(hitlRequests.assignedQuestionVersion), openOrRecoverableHitl(runs.status)),
+              visibleFlowNodeQuestion(),
+              visibleScratchQuestion(userId),
+            ),
+          ),
+          or(inArray(runs.status, [...ACTIONABLE_ASSIGNMENT_RUN_STATUSES]), unacknowledgedPermission()),
+          visibleNeedWorkspace(),
           runIdVisibleToViewerSql(runs.id, userId),
         ),
       )
@@ -558,13 +594,15 @@ export async function getPortfolio(
       })
       .from(hitlRequests)
       .innerJoin(runs, eq(runs.id, hitlRequests.runId))
-      .innerJoin(workspaces, eq(workspaces.runId, runs.id))
+      .leftJoin(workspaces, eq(workspaces.runId, runs.id))
       .where(
         and(
           inArray(runs.projectId, projectIds),
-          inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
-          isNull(hitlRequests.respondedAt),
-          isNull(workspaces.removedAt),
+          or(inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]), unacknowledgedPermission()),
+          openOrRecoverableHitl(runs.status),
+          visibleFlowNodeQuestion(),
+          visibleScratchQuestion(userId),
+          visibleNeedWorkspace(),
           runIdVisibleToViewerSql(runs.id, userId),
         ),
       )
@@ -763,6 +801,9 @@ export async function getPortfolio(
 
   const needCountByProject = new Map<string, number>();
   const firstNeedByProject = new Map<string, PortfolioNeed>();
+  const needRows = assignmentNeedRows.filter(({ kind, storedResponse }) =>
+    kind === null || isInboxVisibleHitlRow({ kind, storedResponse }),
+  );
   const assignmentNeedRunIds = new Set(needRows.map((row) => row.runId));
   const recipient = { kind: "user" as const, userId };
   const readableNeeds = await readableKnowledgeRunIds(
@@ -1450,12 +1491,21 @@ export async function getCrossProjectHitlInbox(
       agentWorkspace: runs.agentWorkspace,
       workspaceId: workspaces.id,
       workspaceRemovedAt: workspaces.removedAt,
+      hostOwnedWorkspace: sql<boolean>`${workspaces.ownershipKind} IS NOT DISTINCT FROM 'host_owned'`,
+      hasBranchContinuation: sql<boolean>`(${workspaces.branchDelivery}->>'continuationWitness') IS NOT NULL`,
       taskNumber: tasks.number,
       taskKey: projects.taskKey,
       taskTitle: tasks.title,
       stepId: hitlRequests.stepId,
       flowRevisionId: runs.flowRevisionId,
       flowId: runs.flowId,
+      assignedQuestionVersion: hitlRequests.assignedQuestionVersion,
+      requestedDisposition: hitlRequests.requestedDisposition,
+      chosenDisposition: hitlRequests.chosenDisposition,
+      continuationOutcome: hitlRequests.continuationOutcome,
+      continuationReason: hitlRequests.continuationReason,
+      successorRunId: hitlRequests.successorRunId,
+      respondedAt: hitlRequests.respondedAt,
     })
     .from(hitlRequests)
     .innerJoin(runs, eq(runs.id, hitlRequests.runId))
@@ -1471,7 +1521,7 @@ export async function getCrossProjectHitlInbox(
             : inArray(runs.projectId, projectIds),
           companyScope,
         ),
-        isNull(hitlRequests.respondedAt),
+        openOrRecoverableHitl(runs.status),
         visibleFlowNodeQuestion(),
         runIdVisibleToViewerSql(runs.id, userId),
         visibleScratchQuestion(recipient.kind === "user" ? userId : scope.scratchAuthorId),
@@ -1480,12 +1530,7 @@ export async function getCrossProjectHitlInbox(
           : undefined,
         or(
           inArray(runs.status, ["NeedsInput", "NeedsInputIdle"]),
-          and(
-            eq(runs.status, "Running"),
-            eq(hitlRequests.kind, "permission"),
-            isNotNull(hitlRequests.response),
-            isNull(hitlRequests.supersededAt),
-          ),
+          unacknowledgedPermission(),
           and(
             eq(hitlRequests.kind, "agent_question"),
             eq(hitlRequests.activationState, "active"),

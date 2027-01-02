@@ -29,7 +29,7 @@ import { getFlowManifestIncompatibility } from "@/lib/flows/manifest-parser";
 import { nextFireAt } from "@/lib/run-schedules/cron";
 import {
   classifyTaskLaunchability,
-  getLatestFlowRun,
+  getLatestPrimaryRun,
 } from "@/lib/runs/launchability";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { countLiveRuns } from "@/lib/scheduler/capacity";
@@ -311,19 +311,20 @@ async function decideAndStage(
       status: tasks.status,
       projectId: tasks.projectId,
       flowId: tasks.flowId,
+      assignedAgentLinkId: tasks.assignedAgentLinkId,
       triageStatus: tasks.triageStatus,
     })
     .from(tasks)
     .where(eq(tasks.id, row.taskId));
   const task = taskRows[0]!;
-  const latestRun = await getLatestFlowRun(row.taskId, tx);
+  const latestRun = await getLatestPrimaryRun(row.taskId, tx);
   const openBlockers =
     (await getOpenRelationBlockers([row.taskId], tx)).get(row.taskId) ?? [];
   const openBlocking = await countOpenBlockingClarifications(
     row.taskId,
     tx as unknown as ReturnType<typeof getDb>,
   );
-  const launchability = classifyTaskLaunchability(
+  const current = classifyTaskLaunchability(
     task,
     latestRun,
     {
@@ -331,6 +332,9 @@ async function decideAndStage(
     },
     { openBlocking },
   );
+  // A schedule records a Flow decision. A later agent assignment cannot redirect that approval.
+  const launchability = task.assignedAgentLinkId && current === "launchable" ? "unconfigured" : current;
+
   // Launches staged earlier in the SAME batch haven't created runs yet —
   // count them as occupied slots, or every row in the batch sees the
   // pre-batch live count and skip/queue_one overshoot the cap into Pending.

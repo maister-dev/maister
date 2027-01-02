@@ -13,10 +13,12 @@ BEGIN
 
   projection := public.maister_run_inspector_event_kind(NEW.event_type, NEW.payload);
   IF projection IS NULL THEN RETURN NULL; END IF;
-  IF projection = 'workspace' THEN
-    SELECT CASE WHEN parent_run_id IS NULL THEN id WHEN workspace_mode = 'shared' THEN root_run_id END
-    INTO shared_root FROM public.runs WHERE id = NEW.run_id;
-  END IF;
+  SELECT CASE WHEN projection = 'workspace' THEN
+    CASE WHEN parent_run_id IS NULL THEN id
+      WHEN workspace_mode = 'shared' AND public.maister_shared_signal_run(root_run_id) THEN root_run_id END
+    END
+  INTO shared_root FROM public.runs WHERE id = NEW.run_id AND agent_conversation_id IS NULL;
+  IF NOT FOUND THEN RETURN NULL; END IF;
   PERFORM pg_notify('maister_run_inspector', jsonb_build_object(
     'runId', NEW.run_id, 'kind', projection, 'sharedRoot', shared_root
   )::text);

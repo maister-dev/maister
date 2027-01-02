@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import {
   deriveInitialDisclosureState,
+  launchHostValue,
   launchPreviewMatches,
 } from "@/components/board/launch/launch-pure";
 import { readApiErrorBody } from "@/lib/api-error";
@@ -37,6 +38,7 @@ async function launchOptionsErrorKey(response: Response): Promise<string> {
 export function useLaunchOptions({
   taskId,
   open,
+  tracking,
   forceRelaunch,
   scheduleMode,
   busy,
@@ -46,10 +48,10 @@ export function useLaunchOptions({
   packageMessages,
   setBusy,
   setError,
-  onOptionsLoaded,
 }: {
   taskId: string;
   open: boolean;
+  tracking: boolean;
   forceRelaunch: boolean;
   scheduleMode: boolean;
   busy: boolean;
@@ -66,7 +68,6 @@ export function useLaunchOptions({
   };
   setBusy: (value: boolean) => void;
   setError: (value: string | null) => void;
-  onOptionsLoaded: (payload: LaunchOptions) => void;
 }) {
   const [options, setOptions] = useState<LaunchOptions | null>(null);
   const [extraHosts, setExtraHosts] = useState<{
@@ -95,12 +96,26 @@ export function useLaunchOptions({
   const [executionHostId, setExecutionHostId] = useState<string>();
   const [projectDefault, setProjectDefault] =
     useState<TaskLaunchPlacementPolicy>();
-  const previewHostId = scheduleMode ? undefined : executionHostId;
+  // Check replacement eligibility against the request's actual placement.
+  // The project default can be ineligible even when a pinned host is valid.
+  const tracked = tracking ? intent.versionedReceipt : null;
+  const trackedPlacement = tracked && "placement" in tracked
+    ? tracked.placement
+    : tracked?.kind === "held" && tracked.requestId === options?.activeVersionedLaunch?.receipt.requestId
+      ? options.activeLaunchPlacement
+      : undefined;
+  // A worker may hold the request while the dialog stays on the same host.
+  // Recheck eligibility for each such decision before offering replacement.
+  const heldKey = tracked?.kind === "held" ? `${tracked.requestId}:${tracked.stateVersion}` : undefined;
+  const selectedHostId = trackedPlacement ? launchHostValue(trackedPlacement) : executionHostId;
+  const previewHostId = scheduleMode ? undefined : selectedHostId;
   const [flowRunnerDraft, setFlowRunnerDraft] =
     useState<FlowRunnerDraft | null>(null);
+  const [agentRunnerOverride, setAgentRunnerOverride] = useState<string>("");
   const draftKey = flowRunnerDraft ? JSON.stringify(flowRunnerDraft) : "";
-  const runnerId =
-    flowRunnerDraft?.primaryRunnerId ?? options?.selectedRunnerId ?? "";
+  const runnerId = options?.assignedAgent
+    ? agentRunnerOverride || (options.selectedRunnerId ?? "")
+    : (flowRunnerDraft?.primaryRunnerId ?? options?.selectedRunnerId ?? "");
 
   const [packageVersions, setPackageVersions] = useState<
     Record<string, VersionChoice>
@@ -127,6 +142,7 @@ export function useLaunchOptions({
     setExtraHosts(null);
     setLoadingHosts(false);
     setFlowRunnerDraft(null);
+    setAgentRunnerOverride("");
     setOptions(null);
     setPreviewSelection(null);
     setExecutionHostId(undefined);
@@ -150,29 +166,7 @@ export function useLaunchOptions({
     setPreviewRequestVersion((version) => version + 1);
   }, []);
 
-  useEffect(() => {
-    if (
-      forceRelaunch ||
-      intent.receipt ||
-      intent.versionedReceipt ||
-      intent.attempt ||
-      intent.errorReason === "launch_not_found"
-    )
-      return;
-    if (options?.activeVersionedLaunch)
-      intent.observeLifecycle(options.activeVersionedLaunch);
-    else if (options?.activeLaunch) intent.observe(options.activeLaunch);
-  }, [
-    forceRelaunch,
-    options?.activeLaunch,
-    options?.activeVersionedLaunch,
-    intent.receipt,
-    intent.versionedReceipt,
-    intent.attempt,
-    intent.errorReason,
-    intent.observe,
-    intent.observeLifecycle,
-  ]);
+  const { beginDiscovery } = intent;
 
   useEffect(() => {
     if (
@@ -182,6 +176,7 @@ export function useLaunchOptions({
     )
       return;
     const controller = new AbortController();
+    const reconcile = beginDiscovery();
 
     // A competing launch may have committed since the original preview. Show
     // its actual admission basis rather than treating our losing click as accepted.
@@ -195,9 +190,8 @@ export function useLaunchOptions({
         const payload = (await response.json()) as LaunchOptions;
 
         if (controller.signal.aborted) return;
-        if (payload.activeVersionedLaunch)
-          intent.observeLifecycle(payload.activeVersionedLaunch);
-        else if (payload.activeLaunch) intent.observe(payload.activeLaunch);
+        reconcile(payload);
+        if (payload.competingLaunch) setOptions(payload);
       })
       .catch(() => {
         if (!controller.signal.aborted) setError(statusUnavailableMessage);
@@ -207,8 +201,7 @@ export function useLaunchOptions({
   }, [
     forceRelaunch,
     intent.errorReason,
-    intent.observe,
-    intent.observeLifecycle,
+    beginDiscovery,
     open,
     setError,
     statusUnavailableMessage,
@@ -219,6 +212,7 @@ export function useLaunchOptions({
     if (!open || options || optionsError) return;
 
     const controller = new AbortController();
+    const reconcile = forceRelaunch ? null : beginDiscovery();
 
     fetch(`/api/runs/launch-options?taskId=${encodeURIComponent(taskId)}`, {
       signal: controller.signal,
@@ -234,6 +228,7 @@ export function useLaunchOptions({
       })
       .then((payload) => {
         if (payload === undefined || controller.signal.aborted) return;
+        reconcile?.(payload);
         setOptions(payload);
         setProjectDefault(payload.placementV2);
         setFlowId(payload.selectedFlowId);
@@ -241,7 +236,6 @@ export function useLaunchOptions({
           flowId: payload.selectedFlowId,
           runnerId: payload.selectedRunnerId ?? "",
         });
-        onOptionsLoaded(payload);
         setPackageVersions(
           Object.fromEntries(
             (payload.availablePackageVersions ?? []).map((v) => [
@@ -267,32 +261,37 @@ export function useLaunchOptions({
     return () => controller.abort();
   }, [
     open,
+    beginDiscovery,
+    forceRelaunch,
     options,
     optionsError,
     taskId,
     previewRequestVersion,
-    onOptionsLoaded,
     reportOptionsFailure,
   ]);
 
+  const previewPending =
+    options !== null &&
+    !launchPreviewMatches(previewSelection, {
+      flowId,
+      runnerId,
+      executionHostId: previewHostId,
+      packageVersions: packagePreview,
+      draftKey,
+      heldKey,
+    });
+
   useEffect(() => {
-    if (
-      !open ||
-      !options ||
-      launchPreviewMatches(previewSelection, {
-        flowId,
-        runnerId,
-        executionHostId: previewHostId,
-        packageVersions: packagePreview,
-        draftKey,
-      })
-    )
-      return;
+    if (!open || !options || !previewPending) return;
 
     const controller = new AbortController();
+    const reconcile = forceRelaunch ? null : beginDiscovery();
     const query = new URLSearchParams({ taskId });
 
     if (flowId) query.set("flowId", flowId);
+    if (options.assignedAgent && agentRunnerOverride) {
+      query.set("runnerId", agentRunnerOverride);
+    }
     if (previewHostId === "anyEligible") query.set("placement", "anyEligible");
     else if (previewHostId) query.set("executionHostId", previewHostId);
     if (packagePreview) query.set("packageVersions", packagePreview);
@@ -341,16 +340,19 @@ export function useLaunchOptions({
       })
       .then((payload) => {
         if (payload === undefined || controller.signal.aborted) return;
-        const resolvedRunnerId =
-          flowRunnerDraft?.primaryRunnerId ?? payload.selectedRunnerId ?? "";
+        reconcile?.(payload);
+        const resolvedRunnerId = options.assignedAgent
+          ? agentRunnerOverride || (payload.selectedRunnerId ?? "")
+          : (flowRunnerDraft?.primaryRunnerId ?? payload.selectedRunnerId ?? "");
 
         if (!previewHostId) setProjectDefault(payload.placementV2);
         setOptions({
           ...payload,
           selectedFlowId: options.selectedFlowId,
-          selectedRunnerId: flowRunnerDraft?.primaryRunnerId
-            ? options.selectedRunnerId
-            : payload.selectedRunnerId,
+          selectedRunnerId:
+            flowRunnerDraft?.primaryRunnerId || (options.assignedAgent && agentRunnerOverride)
+              ? options.selectedRunnerId
+              : payload.selectedRunnerId,
         });
         setPreviewSelection({
           flowId,
@@ -358,6 +360,7 @@ export function useLaunchOptions({
           executionHostId: previewHostId,
           packageVersions: packagePreview,
           draftKey,
+          heldKey,
         });
       })
       .catch(() => {
@@ -368,27 +371,21 @@ export function useLaunchOptions({
   }, [
     open,
     options,
-    previewSelection,
+    previewPending,
+    beginDiscovery,
+    forceRelaunch,
     flowId,
     runnerId,
+    agentRunnerOverride,
     previewHostId,
     packagePreview,
     draftKey,
+    heldKey,
     flowRunnerDraft,
     taskId,
     previewRequestVersion,
     reportOptionsFailure,
   ]);
-
-  const previewPending =
-    options !== null &&
-    !launchPreviewMatches(previewSelection, {
-      flowId,
-      runnerId,
-      executionHostId: previewHostId,
-      packageVersions: packagePreview,
-      draftKey,
-    });
 
   const previewBlocked =
     previewPending ||
@@ -402,6 +399,16 @@ export function useLaunchOptions({
 
   const chooseRunnerForLaunch = useCallback(
     (slotKey: string | null, value: string): void => {
+      if (options?.assignedAgent && slotKey === null) {
+        setOptionsError(false);
+        // R15: Toggling runner back to the inherited baseline clears the override
+        // so preview and submit hash the exact same selection.runnerId (null).
+        setAgentRunnerOverride(
+          value === (options.selectedRunnerId ?? "") ? "" : value,
+        );
+
+        return;
+      }
       const flowRevisionId = options?.selectedFlowRevisionId;
 
       if (!flowRevisionId) return;
@@ -428,7 +435,7 @@ export function useLaunchOptions({
           : null,
       );
     },
-    [flowRunnerDraft, options?.selectedFlowRevisionId],
+    [flowRunnerDraft, options],
   );
 
   const moreHostCursor = extraHosts
@@ -585,6 +592,7 @@ export function useLaunchOptions({
     setFlowId,
     executionHostId,
     setExecutionHostId,
+    trackedPlacement,
     projectDefault,
     flowRunnerDraft,
     setFlowRunnerDraft,

@@ -39,7 +39,10 @@ import {
 } from "@/lib/queries/autonomous-completion";
 import { isDeliveryRunKind } from "@/lib/observatory/run-kind";
 import { requireRunProjectId } from "@/lib/runs/run-kind-invariants";
-import { runIdVisibleToViewerSql, scratchRunVisibleSql } from "@/lib/scratch-runs/visibility-sql";
+import {
+  runIdVisibleToViewerSql,
+  scratchRunVisibleSql,
+} from "@/lib/scratch-runs/visibility-sql";
 import {
   buildCoverageMap,
   declaredGatesFromManifests,
@@ -111,7 +114,7 @@ export interface ObservatoryFilters {
   // resolves against the caller's visible projects — never a raw predicate.
   projectSlug?: string;
   runKind?: ObservatoryRunKind;
-  // VIS-12: global admin sees anonymized aggregates; non-admin filters private scratches.
+  // VIS-12 permits private Scratch aggregates for admins. Private agent turns are always excluded.
   viewer?: { userId: string | null; globalRole: GlobalRole };
 }
 
@@ -496,12 +499,12 @@ export async function getCostSummary(
   const filterPrivateScratches =
     Boolean(filters.viewer) && filters.viewer!.globalRole !== "admin";
 
-  if (filterPrivateScratches) {
-    const visibleClause = scratchRunVisibleSql(filters.viewer!.userId);
+  const visibleClause = filterPrivateScratches
+    ? scratchRunVisibleSql(filters.viewer!.userId)
+    : isNull(runs.agentConversationId);
 
-    runCostConditions.push(visibleClause);
-    nodeCostConditions.push(visibleClause);
-  }
+  runCostConditions.push(visibleClause);
+  nodeCostConditions.push(visibleClause);
 
   const [runRows, nodeRows] = await Promise.all([
     (() => {
@@ -714,11 +717,11 @@ async function getBudgetSummary(
   if (filters.runKind && filters.runKind !== "all") {
     conditions.push(eq(runs.runKind, filters.runKind));
   }
-  if (filters.viewer && filters.viewer.globalRole !== "admin") {
-    conditions.push(
-      runIdVisibleToViewerSql(domainEvents.runId, filters.viewer.userId),
-    );
-  }
+  conditions.push(
+    filters.viewer && filters.viewer.globalRole !== "admin"
+      ? runIdVisibleToViewerSql(domainEvents.runId, filters.viewer.userId)
+      : isNull(runs.agentConversationId),
+  );
 
   const rows = await client
     .select({

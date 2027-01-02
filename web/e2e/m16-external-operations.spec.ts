@@ -257,6 +257,7 @@ test("external-operations API: token → task → qualified launch receipt → r
   const qualified = await request.post(
     `/api/projects/${fx.projectSlug}/tasks/${taskBody.taskId}/qualification`,
     {
+      headers: { Origin: new URL(page.url()).origin },
       data: {
         requestKey: randomUUID(),
         expectedInputRevision: inputRevision,

@@ -1,18 +1,41 @@
 import "server-only";
 
+import type { Db as ExecutionDb } from "@/lib/execution-host/db";
+
 import pino from "pino";
 
+import { retryDigest } from "@/lib/agents/retry-digest";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import {
+  assertClosingReferenceMatches,
+  closingReferenceForRun,
+} from "@/lib/tasks/external-source/service";
 import {
   getPrState,
   selectPrAdapter,
+  type CreateOrUpdatePrArgs,
   type PrAdapter,
+  type PrResult,
 } from "@/lib/runs/pr-adapter";
 import {
   detectProvider,
   readRemoteOrigin,
   type Provider,
 } from "@/lib/repo-source";
+import {
+  assertClaimedPublication,
+  type PublishedTarget,
+  type RecordPublishedInput,
+} from "@/lib/workbench-git/publication";
+import { headCommit } from "@/lib/worktree";
+import { remoteBranchHead } from "@/lib/worktree/remotes";
+import { parseProviderRemote } from "../../../runtime/pull-request";
+import {
+  matchesPublicationPullRequest,
+  matchesRecordedPullRequest,
+  normalizePublicationOrigin,
+  PUBLICATION_REPO_IDENTITY,
+} from "../../../runtime/workspace-publication";
 
 const log = pino({
   name: "workbench-git-pr",
@@ -39,21 +62,64 @@ async function pullRequestProvider(args: {
   return { remoteUrl, provider };
 }
 
+function publicationMismatch(): MaisterError {
+  return new MaisterError("CONFLICT", "The pull request does not match the published repository", {
+    details: { reason: "repository_identity_mismatch" },
+  });
+}
+
+// A provider's create response is only a URL. Confirm the exact source, base
+// and head through the same adapter's lookup, forbidding a second create.
+function pinnedAdapter(adapter: PrAdapter, provider: Provider, identity: string): PrAdapter {
+  const providerRepository = provider === "github" ? identity : `https://${identity}`;
+
+  return {
+    preflight: (signal) => adapter.preflight(signal),
+    createOrUpdatePr: async (request) => {
+      if (!request.expectedHead) throw publicationMismatch();
+      const pinned = { ...request, providerRepository };
+      const pr = await adapter.createOrUpdatePr({ ...pinned, existingDraft: "preserve" });
+
+      if (!matchesPublicationPullRequest(identity, pr.url, pr.number)) throw publicationMismatch();
+      if (!pr.reused) {
+        const observed = await adapter.createOrUpdatePr({
+          ...pinned,
+          beforeWrite: async () => {
+            throw new MaisterError("EXECUTOR_UNAVAILABLE", "The created pull request is not yet observable");
+          },
+        });
+
+        if (!observed.reused || observed.number !== pr.number || observed.url !== pr.url)
+          throw publicationMismatch();
+      }
+      return pr;
+    },
+  };
+}
+
 // Shared by the run git panel's Open PR and `pull_request` promotion. A
 // provider that cannot open a PR — a `generic` remote, a missing CLI or token —
 // is `provider_unsupported`, the same refusal on both paths.
 export async function preflightedPrAdapter(args: {
   project: PullRequestProject;
   parentRepoPath: string;
+  repositoryDigest?: string;
 }): Promise<PrAdapter> {
   const { remoteUrl, provider } = await pullRequestProvider(args);
 
   try {
     const adapter = selectPrAdapter(provider, { remoteUrl });
+    const identity = remoteUrl && normalizePublicationOrigin(remoteUrl);
 
+    if (args.repositoryDigest) {
+      if (!remoteUrl) throw new MaisterError("PRECONDITION", "Pull request remote is not configured");
+      if (!identity || !PUBLICATION_REPO_IDENTITY.test(identity) ||
+        retryDigest(identity) !== args.repositoryDigest) throw publicationMismatch();
+      parseProviderRemote(remoteUrl, provider);
+    }
     await adapter.preflight();
 
-    return adapter;
+    return args.repositoryDigest && identity ? pinnedAdapter(adapter, provider, identity) : adapter;
   } catch (err) {
     if (isMaisterError(err) && err.code === "PRECONDITION") {
       if (err.details?.reason === "github_auth_required") throw err;
@@ -72,10 +138,88 @@ export async function preflightedPrAdapter(args: {
   }
 }
 
+/** Pin both the Git and provider reads to the publication the operator selected. */
+export async function createPublicationPullRequest(input: {
+  adapter: PrAdapter;
+  request: Omit<CreateOrUpdatePrArgs, "beforeWrite">;
+  run: { id: string; taskId: string | null };
+  closingReference: string | null;
+  database: ExecutionDb;
+  workspaceId: string;
+  worktreePath: string;
+  project: PullRequestProject;
+  source: PublishedTarget["source"];
+  fence: RecordPublishedInput["fence"];
+  authorize: () => Promise<void>;
+}): Promise<PrResult> {
+  const { adapter, request, source } = input;
+  // Reuse leaves an existing PR untouched. Only creation applies generated text.
+  const confirmClosingReference = async (): Promise<void> => {
+    if (!input.closingReference) return;
+    assertClosingReferenceMatches(
+      input.closingReference,
+      await closingReferenceForRun(
+        input.database,
+        input.run,
+        input.project ?? {},
+      ),
+    );
+  };
+
+  // Pre-ADR-257 publications have no source witness. A correction always requires one.
+  if (!source)
+    return adapter.createOrUpdatePr({
+      ...request,
+      beforeWrite: async () => {
+        await input.authorize();
+        await confirmClosingReference();
+      },
+    });
+  if (source.branch !== request.sourceBranch || source.remote !== request.remote) throw publicationMismatch();
+  const revalidate = async (): Promise<void> => {
+    const [local, published] = await Promise.all([
+      headCommit({ worktreePath: input.worktreePath }),
+      remoteBranchHead({
+        projectRepoPath: request.repoPath, remote: source.remote,
+        branch: source.branch, repositoryDigest: source.repositoryDigest,
+      }),
+    ]);
+
+    if (local !== source.head || published !== source.head)
+      throw new MaisterError("CONFLICT", "The published pull request head changed", {
+        details: { reason: "publish_stale" },
+      });
+    await input.authorize();
+    await assertClaimedPublication({ ...input, source });
+  };
+
+  await revalidate();
+  const pr = await adapter.createOrUpdatePr({
+    ...request,
+    expectedHead: source.head,
+    beforeWrite: async () => {
+      await revalidate();
+      await confirmClosingReference();
+    },
+  });
+
+  await revalidate();
+  return pr;
+}
+
 export type RecordedPullRequest = {
   state: "open" | "merged" | "closed";
   // The commit the PR carries, which a merged PR keeps after its branch is gone.
   headSha: string;
+  // Normalized `refs/heads/<branch>` base ref reported by the provider, or null
+  // when unavailable.
+  baseRef: string | null;
+  // Normalized `refs/heads/<branch>` head ref reported by the provider, or null
+  // when unavailable.
+  headRef?: string | null;
+  // Whether the PR originates from a fork/different repository, or null when
+  // unavailable.
+  isCrossRepository?: boolean | null;
 };
 
 // ADR-181 (Codex F4/F5) — the recorded PR as the provider reports it now. A
@@ -86,8 +230,13 @@ export async function readRecordedPullRequest(args: {
   project: PullRequestProject;
   parentRepoPath: string;
   prNumber: number;
+  prUrl: string | null;
 }): Promise<RecordedPullRequest> {
   const { remoteUrl, provider } = await pullRequestProvider(args);
+
+  if (remoteUrl && !matchesRecordedPullRequest(remoteUrl, args.prUrl, args.prNumber)) {
+    throw publicationMismatch();
+  }
   const read =
     remoteUrl === null
       ? ({ kind: "unsupported" } as const)
@@ -122,11 +271,20 @@ export async function readRecordedPullRequest(args: {
       prNumber: args.prNumber,
       state: read.state,
       headSha: read.headSha,
+      baseRef: read.baseRef,
+      headRef: read.headRef ?? null,
+      isCrossRepository: read.isCrossRepository ?? null,
     },
     "recorded pull request read",
   );
 
-  return { state: read.state, headSha: read.headSha };
+  return {
+    state: read.state,
+    headSha: read.headSha,
+    baseRef: read.baseRef,
+    headRef: read.headRef ?? null,
+    isCrossRepository: read.isCrossRepository ?? null,
+  };
 }
 
 // A merged PR that does not carry the worktree's HEAD delivered less than the

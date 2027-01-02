@@ -7,7 +7,7 @@ import type {
 import type { ObservatoryFilters } from "@/lib/queries/observatory";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 
-import { and, eq, gte, inArray, isNotNull, lt } from "drizzle-orm";
+import { and, eq, gte, inArray, isNotNull, isNull, lt } from "drizzle-orm";
 
 import * as schema from "@/lib/db/schema";
 import {
@@ -41,13 +41,15 @@ export async function getProjectAgentization(
   const filterPrivateScratches =
     Boolean(input.filters.viewer) &&
     input.filters.viewer!.globalRole !== "admin";
-  const runConditions = [eq(schema.runs.projectId, input.projectId)];
+  const runConditions = [
+    eq(schema.runs.projectId, input.projectId),
+    filterPrivateScratches
+      ? scratchRunVisibleSql(input.filters.viewer!.userId)
+      : isNull(schema.runs.agentConversationId),
+  ];
 
   if (runKind !== "all") {
     runConditions.push(eq(schema.runs.runKind, runKind));
-  }
-  if (filterPrivateScratches) {
-    runConditions.push(scratchRunVisibleSql(input.filters.viewer!.userId));
   }
 
   const baseRunsQuery = client

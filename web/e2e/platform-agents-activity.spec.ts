@@ -11,7 +11,12 @@ import {
   type Page,
   type Response,
 } from "@playwright/test";
+import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 
+import { insertAssignedTaskInTransaction } from "../test-support/assigned-task";
+
+import { seedRetainedAgentReport } from "./_seed/agent-report";
 import { holdRunnerCatalog } from "./_seed/runner-catalog";
 import { PLATFORM_DEFAULT_RUNNER_ID } from "./_seed/run-session";
 import { chooseSelectOption, expectSelectedOption } from "./_seed/select-field";
@@ -37,7 +42,6 @@ const activeStatuses = [
   "WaitingOnChildren",
 ] as const;
 const activeIds = activeStatuses.map(() => randomUUID());
-let addedHistoryRuns = 0;
 const failedIds = Array.from({ length: 20 }, () => randomUUID());
 
 async function confirmRetry(button: Locator, path: string): Promise<Response> {
@@ -53,6 +57,90 @@ async function confirmRetry(button: Locator, path: string): Promise<Response> {
   ]);
 
   return response;
+}
+
+async function seedDetachedHistory(page: Page): Promise<{
+  base: string;
+  path: string;
+  runId: string;
+  query: string;
+  taskKey: string;
+}> {
+  const id = randomUUID();
+  const key = `AW${id.slice(0, 7).toUpperCase()}`;
+  const projectSlug = `work-history-${id.slice(0, 8)}`;
+  const base = `/projects/${projectSlug}`;
+
+  await withE2EDb((pool) =>
+    pool.query(
+      "INSERT INTO projects(id,slug,name,repo_path,task_key) VALUES ($1,$2,'Work history',$3,$4)",
+      [id, projectSlug, `/tmp/${projectSlug}`, key],
+    ),
+  );
+  const report = await seedRetainedAgentReport({
+    projectId: id,
+    runnerId: PLATFORM_DEFAULT_RUNNER_ID,
+  });
+
+  await page.goto(`${base}/tasks/${report.number}`);
+  const main = page.getByRole("main").filter({ visible: true });
+
+  await main
+    .getByTestId("task-non-code-report-card")
+    .getByRole("button", { name: "Accept result" })
+    .click();
+  await expect(main.getByTestId("task-result-card")).toContainText("Accepted");
+  // Detach shares one event timestamp. Higher task IDs place the report below
+  // the fold on the second page despite equal-time assignment events.
+  await withE2EDb((pool) =>
+    drizzle(pool).transaction(async (tx) => {
+      for (let n = 1; n <= 36; n++) {
+        await insertAssignedTaskInTransaction(tx, {
+          id: `work-${id}-${n.toString().padStart(2, "0")}`,
+          projectId: id,
+          number: report.number + n,
+          title:
+            n === 36
+              ? "Out of scope"
+              : `${report.title} / supporting item ${n}`,
+          prompt: "Awaiting an attempt",
+          assignedAgentLinkId: report.linkId,
+          targetRevision: 1,
+          targetSource: "explicit",
+        });
+      }
+      await tx.execute(
+        sql`UPDATE projects SET next_task_number = next_task_number + 36 WHERE id = ${id}`,
+      );
+    }),
+  );
+
+  const bindings = await page.request.get(`/api${base}/agents`);
+
+  expect(bindings.status()).toBe(200);
+  const {
+    attached,
+  }: { attached: { agent: { id: string }; review: BindingReview }[] } =
+    await bindings.json();
+  const binding = attached.find(({ agent }) => agent.id === report.agentId);
+
+  if (!binding?.review)
+    throw new Error("Missing retained report binding review");
+  const path = `${base}/agents/${encodeURIComponent(report.agentId)}`;
+  const detached = await page.request.delete(`/api${path}`, {
+    headers: { Origin: new URL(bindings.url()).origin },
+    data: { review: binding.review, clearAssignedTasks: true },
+  });
+
+  expect(detached.status()).toBe(204);
+
+  return {
+    base,
+    path,
+    runId: report.runId,
+    query: report.title,
+    taskKey: `${key}-${report.number}`,
+  };
 }
 
 test.describe("Agent execution visibility and retained history", () => {
@@ -237,6 +325,140 @@ test.describe("Agent execution visibility and retained history", () => {
       ).toHaveCount(0, { timeout: 20_000 });
       await expect(rail.locator(ownedActiveRows)).toHaveCount(5);
     });
+    for (const device of ["desktop", "mobile"] as const) {
+      test(`E2E-AWH-04 opens Work tasks and restores the selected primary on Back (${locale}, ${device})`, async ({
+        page,
+        context,
+        baseURL,
+      }) => {
+        await page.goto(
+          `/projects/${slug}/agents/${encodeURIComponent(agentId)}`,
+        );
+        const main = page.getByRole("main").filter({ visible: true });
+
+        await expect(main.getByTestId("agent-work")).toBeVisible();
+        const { base, path, taskKey, query, runId } =
+          await seedDetachedHistory(page);
+        const en = locale === "en";
+
+        await context.addCookies([
+          { name: "NEXT_LOCALE", value: locale, url: baseURL! },
+        ]);
+        await page.setViewportSize(
+          device === "desktop"
+            ? { width: 1440, height: 900 }
+            : { width: 390, height: 844 },
+        );
+        await page.goto(`${base}?tab=agents`);
+        const link = main.getByTestId("detached-agent-link");
+
+        await expect(link).toHaveAttribute("href", path);
+        await link.click();
+        const work = main.getByTestId("agent-work");
+        const rows = work.getByTestId("agent-work-row");
+        const tabs = main.getByRole("navigation", {
+          name: en ? "Work" : "Работа",
+          exact: true,
+        });
+        const tasks = tabs.getByRole("link", { name: en ? "Tasks" : "Задачи" });
+
+        await expect(tasks).toHaveAttribute("aria-current", "page");
+        await tabs.getByRole("link", { name: en ? "Runs" : "Запуски" }).click();
+        await expect(page).toHaveURL((url) => url.search === "?tab=history");
+        await expect(main.getByTestId("agent-history-row")).toHaveCount(1);
+        await tabs
+          .getByRole("link", {
+            name: en ? "Trigger attempts" : "Попытки запуска по триггеру",
+          })
+          .click();
+        await expect(page).toHaveURL((url) => url.search === "?tab=attempts");
+        await expect(main.getByTestId("agent-history-row")).toHaveCount(0);
+        await tasks.click();
+        await expect(rows).toHaveCount(25);
+        await expect(
+          work.getByText("Out of scope", { exact: true }),
+        ).toBeVisible();
+        const leakedRequests: string[] = [];
+
+        page.on("request", (request) => {
+          const url = new URL(request.url());
+          const fields = [url.href, request.headers().referer];
+          if (url.pathname !== `/api${path}/work/search`)
+            fields.push(request.postData() ?? "");
+          if (
+            fields.some((field) =>
+              field
+                ?.replaceAll("+", " ")
+                .replaceAll("%20", " ")
+                .includes(query),
+            )
+          )
+            leakedRequests.push(url.pathname);
+        });
+        const search = work.getByRole("searchbox", {
+          name: en ? "Task key or title" : "Ключ или название задачи",
+        });
+        const responsibility = en ? "Responsibility" : "Ответственность";
+        const former = en ? "Previously assigned" : "Назначался ранее";
+
+        await search.fill(query);
+        await chooseSelectOption(work, responsibility, former);
+        await work
+          .getByRole("button", {
+            name: en ? "Apply filters" : "Применить фильтры",
+          })
+          .click();
+        await expect(page).toHaveURL(
+          (url) => url.searchParams.get("role") === "previously_assigned",
+        );
+        await expect(
+          work.getByText("Out of scope", { exact: true }),
+        ).toHaveCount(0);
+        await expect(rows).toHaveCount(25);
+        await work
+          .getByRole("button", {
+            name: en ? "Older records" : "Более ранние записи",
+          })
+          .click();
+        await expect(page).toHaveURL(
+          (url) => !!url.searchParams.get("workCursor"),
+        );
+        await expect(rows).toHaveCount(11);
+        await page.reload();
+        await expect(search).toHaveValue(query);
+        await expect(rows).toHaveCount(11);
+        const report = rows.filter({ hasText: new RegExp(`\\b${taskKey}\\b`) });
+        await report.getByTestId("agent-work-expand").click();
+        const primary = report.getByRole("link", {
+          name: en ? "Primary attempt #1" : "Основная попытка №1",
+          exact: true,
+        });
+        await expect(primary).toHaveAttribute("href", `/runs/${runId}`);
+        await primary.focus();
+        await expect(primary).toBeInViewport();
+        const origin = page.url();
+        const position = () =>
+          primary.evaluate((node) => node.getBoundingClientRect().top);
+        const before = await position();
+
+        await primary.press("Enter");
+        await expect(page).toHaveURL(
+          (url) => url.pathname === `/runs/${runId}`,
+        );
+        await expect(main.getByTestId("run-header")).toBeVisible();
+        await page.goBack();
+        await expect(page).toHaveURL(origin);
+        await expect(search).toHaveValue(query);
+        await expect(rows).toHaveCount(11);
+        await expect(primary).toBeFocused();
+        await expect(primary).toBeInViewport();
+        await expect
+          .poll(async () => Math.abs((await position()) - before))
+          .toBeLessThan(4);
+        await expectSelectedOption(work, responsibility, "previously_assigned");
+        expect(leakedRequests).toEqual([]);
+      });
+    }
     test(`E2E-UX-02 agent history pagination, URL state and detached read-only view (${locale})`, async ({
       page,
       context,
@@ -247,7 +469,7 @@ test.describe("Agent execution visibility and retained history", () => {
       ]);
       const path = `/projects/${slug}/agents/${encodeURIComponent(agentId)}`;
 
-      await page.goto(path);
+      await page.goto(`${path}?tab=history`);
       await expect(
         page.getByTestId("project-agent-page").filter({ visible: true }),
       ).toBeVisible();
@@ -263,11 +485,11 @@ test.describe("Agent execution visibility and retained history", () => {
       await expect(page).toHaveURL(/cursor=/);
       await expect(
         page.getByTestId("agent-history-row").filter({ visible: true }),
-      ).toHaveCount(1 + addedHistoryRuns);
+      ).toHaveCount(1);
       await page.reload();
       await expect(
         page.getByTestId("agent-history-row").filter({ visible: true }),
-      ).toHaveCount(1 + addedHistoryRuns);
+      ).toHaveCount(1);
       const origin = page.url();
 
       await page
@@ -286,21 +508,28 @@ test.describe("Agent execution visibility and retained history", () => {
       await expect(page).toHaveURL(origin);
 
       if (locale === "en") {
+        const extraRunId = randomUUID();
+
         await withE2EDb((pool) =>
           pool.query(
             "INSERT INTO runs(id,project_id,run_kind,agent_id,agent_workspace,status,flow_version,source_agent_id,agent_activity_snapshot,launched_at,activity_sort_at,activity_timestamp_provenance,ended_at) SELECT $1,project_id,run_kind,agent_id,agent_workspace,'Done',flow_version,source_agent_id,agent_activity_snapshot,now(),now(),'launch',now() FROM runs WHERE id=$2",
-            [randomUUID(), failedIds[0]],
+            [extraRunId, failedIds[0]],
           ),
         );
-        await expect(
-          page
-            .getByRole("status")
-            .filter({ hasText: "New runs are available." }),
-        ).toBeVisible({ timeout: 20000 });
-        await expect(
-          page.getByTestId("agent-history-row").filter({ visible: true }),
-        ).toHaveCount(1);
-        addedHistoryRuns++;
+        try {
+          await expect(
+            page
+              .getByRole("status")
+              .filter({ hasText: "New runs are available." }),
+          ).toBeVisible({ timeout: 20000 });
+          await expect(
+            page.getByTestId("agent-history-row").filter({ visible: true }),
+          ).toHaveCount(1);
+        } finally {
+          await withE2EDb((pool) =>
+            pool.query("DELETE FROM runs WHERE id=$1", [extraRunId]),
+          );
+        }
       }
       await page.goBack();
       await expect(
@@ -346,7 +575,7 @@ test.describe("Agent execution visibility and retained history", () => {
         ),
       );
       try {
-        await page.goto(path);
+        await page.goto(`${path}?tab=history`);
         await expect(
           page
             .getByText(
@@ -517,7 +746,7 @@ test.describe("Agent execution visibility and retained history", () => {
         });
       }
       await page.goto(
-        `/projects/${slug}/agents/${encodeURIComponent(operationId)}`,
+        `/projects/${slug}/agents/${encodeURIComponent(operationId)}?tab=history`,
       );
       await expect(
         page
@@ -819,6 +1048,7 @@ test.describe("Agent execution visibility and retained history", () => {
       ),
     );
     const created = await page.request.post(`/api/projects/${slug}/tasks`, {
+      headers: { Origin: new URL(baseURL!).origin },
       data: {
         title: "Capture only current requests",
         prompt:
@@ -984,6 +1214,7 @@ test.describe("Agent execution visibility and retained history", () => {
     const edited = await page.request.patch(
       `/api/projects/${slug}/tasks/${task.number}`,
       {
+        headers: { Origin: new URL(baseURL!).origin },
         data: {
           expectedRevision: currentInput.task.revision,
           prompt:
@@ -1112,6 +1343,7 @@ test.describe("Agent execution visibility and retained history", () => {
     const configured = await page.request.patch(
       `/api/projects/${slug}/tasks/${task.number}`,
       {
+        headers: { Origin: new URL(baseURL!).origin },
         data: { flowId: deliveryFlowId, runnerId: runner },
       },
     );
@@ -1131,6 +1363,7 @@ test.describe("Agent execution visibility and retained history", () => {
     const automation = await page.request.patch(
       `/api/projects/${slug}/agents/${encodeURIComponent(qualifierId)}`,
       {
+        headers: { Origin: new URL(baseURL!).origin },
         data: {
           review: binding.review,
           configValues: { auto_enqueue: "always" },

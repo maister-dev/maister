@@ -13,6 +13,7 @@ function run(
 ): TaskCompletionRunEvidence {
   return {
     id: "run-1",
+    runKind: "flow",
     status: "Done",
     promotionMode: "local_merge",
     promotionState: "done",
@@ -68,11 +69,11 @@ describe("taskCompletionEvidence", () => {
     ).toEqual({ ok: true, runId: "run-1" });
   });
 
-  it("uses the immutable delivery snapshot over the workspace fallback", () => {
+  it("preserves the PR merge requirement for legacy delivery without a recorded mode", () => {
     expect(
       taskCompletionEvidence(
         run({
-          promotionMode: "local_merge",
+          promotionMode: null,
           prState: "open",
           deliveryPolicySnapshot: {
             strategy: "pull_request",
@@ -103,6 +104,7 @@ describe("evaluateMergeCompletion (ADR-207)", () => {
   ): MergeCompletionState {
     return {
       taskStatus: "InFlight",
+      taskTargetRevision: 0,
       mergedRun: { id: "run-1", runKind: "flow", prState: "merged" },
       newest: prDone,
       ...over,
@@ -114,6 +116,11 @@ describe("evaluateMergeCompletion (ADR-207)", () => {
       "eligible newest merged attempt (legacy snapshot: no resolvesTask ⇒ resolves)",
       {},
       { kind: "apply", runId: "run-1" },
+    ],
+    [
+      "a subsequent PR cannot turn a branch-only delivery into PR completion",
+      { newest: run({ ...prDone, promotionMode: "publish_branch" }) },
+      { kind: "skip", reason: "not_merged" },
     ],
     ["missing run", { mergedRun: null }, { kind: "skip", reason: "not_flow" }],
     [
@@ -154,6 +161,24 @@ describe("evaluateMergeCompletion (ADR-207)", () => {
     [
       "newer attempt exists",
       { newest: run({ ...prDone, id: "run-2" }) },
+      { kind: "refuse", reason: "superseded_by_newer_attempt" },
+    ],
+    [
+      "F06: competing ordinary reservation blocks merge completion before successor binds",
+      { hasCompetingReservation: true },
+      { kind: "refuse", reason: "superseded_by_newer_attempt" },
+    ],
+    [
+      "F06: legacy Flow evidence is superseded after the first target change",
+      { taskTargetRevision: 1 },
+      { kind: "refuse", reason: "superseded_by_newer_attempt" },
+    ],
+    [
+      "F06: drifted task targetRevision blocks merge completion of older attempt",
+      {
+        taskTargetRevision: 3,
+        newest: run({ ...prDone, executionWitness: { targetRevision: 2 } }),
+      },
       { kind: "refuse", reason: "superseded_by_newer_attempt" },
     ],
     [

@@ -9,7 +9,7 @@ import type {
 import { and, eq } from "drizzle-orm";
 
 import { retryDigest } from "@/lib/agents/retry-digest";
-import { resolveAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
+import { matchesChildLaunchSource, resolveAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
 import { resolveEffectiveAgentDefinition } from "@/lib/agents/effective";
 import { runs, tasks } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -226,6 +226,6 @@ export async function assertStoredPlanFlowTaskLaunchSource(
     ? await agentSnapshot(db, facts)
     : await flowSnapshot(db, facts);
 
-  if (retryDigest(source) !== retryDigest(expected))
+  if (!matchesChildLaunchSource(source, expected))
     throw launchRefusal("plan_launch_source_changed", "PRECONDITION");
 }

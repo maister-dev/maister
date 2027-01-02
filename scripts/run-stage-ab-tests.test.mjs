@@ -93,7 +93,12 @@ test("External browser diagnostics match the exact built invocation, selection a
     assert.throws(() => ciTestReceipt(context, sample, lane, build, altered));
   }
   for (const [job, group, expected] of [
-    ["node26-compatibility", "transport", ["execution-ab/execution-ab-content.spec.ts", "execution-ab/execution-ab-workspace-integrity.spec.ts"]],
+    ["node26-compatibility", "transport", [
+      "execution-ab/execution-ab-agent-conversations.spec.ts",
+      "execution-ab/execution-ab-agent-reflection.spec.ts",
+      "execution-ab/execution-ab-content.spec.ts",
+      "execution-ab/execution-ab-workspace-integrity.spec.ts",
+    ]],
     ["librarian-acceptance", undefined, ["librarian/librarian-acceptance.spec.ts"]],
     ["company-brain-specialist-acceptance", undefined, ["authed/company-brain.spec.ts", "authed/specialist-assignments.spec.ts"]],
     ["structured-ask-artifact-acceptance", "ask", ["authed/r1-structured-ask.spec.ts"]],
@@ -518,6 +523,19 @@ test("the ordinary integration remainder and dedicated lanes cover every routine
   assert.deepEqual([...remainder, ...dedicated].sort(), all.sort());
   assert.deepEqual(webRemainderFiles(["lib/new.integration.test.ts", ...dedicated]), ["lib/new.integration.test.ts"]);
   assert.throws(() => webRemainderFiles([all[0], all[0]]), /duplicate/u);
+});
+
+test("all split agent-question suites stay in mandatory External coverage", () => {
+  const selected = externalIntegrationFiles();
+  const questions = [
+    "agent-question",
+    "agent-question-assigned-checkpoint",
+    "agent-question-assigned-response",
+    "agent-question-writable-resume",
+  ].map(name => `lib/services/__tests__/${name}.integration.test.ts`);
+
+  assert.deepEqual(questions.filter(file => !selected.includes(file)), []);
+  assert.deepEqual(webRemainderFiles(questions), []);
 });
 
 test("External owns literal route paths and rejects files outside the Web tree", () => {

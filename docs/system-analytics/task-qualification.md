@@ -75,7 +75,9 @@ sequenceDiagram
 
 The canonical definitions ship in `maister-plugins/packages/core`.
 Platform mirrors the exact intake/triager definitions and both shared skills under
-`web/test-support/fixtures/operational-core`. The package requires engine 3.10.0.
+`web/test-support/fixtures/operational-core`. The current core package requires engine
+3.19.0 for agent routing. The previous Flow-only pin in
+`web/test-support/fixtures/operational-core-prev` retains its 3.10.0 minimum.
 Triager declares operational/operational_v1, repo_read/task_target and the qualifier
 role; both GitHub variants declare the intake role. Project required policy is an
 explicit activation precondition. The delivery Flow runner remains independently
@@ -216,6 +218,15 @@ as requirements. A comment is discussion, not a silent amendment. Qualification
 and verdict writes never invalidate their own input. Historical records remain
 immutable. Explicit task requeue invalidates readiness and clears old enqueue;
 answering a question resumes the same agent with freshly loaded input.
+When a nonblocking `agent_question` uses `reTriggerMode: triage`, each answered
+question advances the input revision once. A resumed qualifier can submit the
+current revision only when its own answered questions account for every advance
+and the current semantic input still produces the original digest at the launch
+revision. The write rechecks this under the task lock. The launch snapshot stays
+immutable. Under [ADR-255](../decisions/adr-255.md), a valid reassignment grant
+advances only for this qualifier's own nonblocking answers. Publication verifies
+the original input digest, every revision advance, the unchanged target and
+round, and current actor authority. Other edits invalidate the grant.
 
 Extend existing `triage_set` transaction with a typed qualification, expected input
 revision and expected current qualification revision/pointer (null for first write).
@@ -265,8 +276,11 @@ return CONFLICT without partial mutation. Legacy
 callers can flag/ask but cannot ready a required task without the contract. Existing
 `auto_enqueue=always` and `triage_only` may not bypass quality; always means enqueue
 only after qualification, and triage_only holds unclear requests without asking.
-A ready task without a Flow remains unconfigured; ready with enqueue off stays
-accepted Backlog; dependencies and permissions still gate work. Human correction or
+A ready task needs a Flow or an eligible assigned project agent to launch.
+With enqueue off it stays in the accepted backlog. Automatic agent launch
+also requires project opt-in and automatic participation on the attachment
+under the [routing contract](direct-agent-routing-automation.md).
+Dependencies and permissions still gate work. Human correction or
 assessment uses the same revisioned contract with existing task-edit/triage authority,
 explicit rationale/evidence and audit; no generic force/checkbox bypass.
 
@@ -355,10 +369,9 @@ it to 400. New routes use their explicitly specified validation statuses;
 version/capability incompatibility is an explicit precondition.
 A reader cannot infer permission from an evidence URL. Specs must enumerate the
 request/response fields, identifier trust, size bounds and all admission writers.
-Add a named engine capability/floor for task qualification and `task_target`; reserve
-3.10.0 only after checking the integration version registry. The core upgrade must
-require the new capability; 3.9.0 remains sufficient only for original operational
-completion. Platform/schema/MCP/UI first, then qualified core, policy configuration
+Engine 3.10.0 introduced task qualification and `task_target`. An installation
+must also satisfy the selected package’s engine minimum. Engine 3.9.0 supports
+only the original operational completion contract. Platform/schema/MCP/UI first, then qualified core, policy configuration
 and attachment upgrade; rollback keeps required tasks held rather than allowing an
 older writer to launch them. Stop incompatible old writers at the maintenance gate.
 
@@ -451,8 +464,8 @@ pass-through, not an allow decision: capability governance, existing execution
 policy and request-scoped HITL still own the decision, and the facade token still
 checks project/task/role scope. External, unregistered or ambiguous identities and
 omitted/code-delivery kind retain the existing read-only refusal. Changing packages
-cannot change a launched run's kind. Web and supervisor must deploy together with
-engine 3.10.0; no new permission policy or automatic approval is introduced.
+cannot change a launched run's kind. Deploy Web and supervisor together at a version compatible with the selected
+package. Qualification does not grant automatic approval.
 
 Capability materialization creates destination parents only for an owned copied entry.
 A skills-only package must not create an unowned empty agents directory. The strict
@@ -565,8 +578,8 @@ attempt suppresses an older failure. A current accepted negative or ready decisi
 retains its existing meaning and suppresses this diagnostic.
 
 The [immutable qualifier input binding](../db/task-qualification-domain.md#qualifier-source-input-binding)
-must match both current server-owned qualification input revision and digest
-before a source failure is presented as current. An edited/requalified task or a
+must match the current input, allowing only the same verified answer advances
+as a resumed qualifier submission. An edited/requalified task or a
 digest mismatch suppresses the old failure. Historical snapshots without this
 binding remain available in Run history and are not rewritten or represented as
 a failure of the current input.
@@ -585,3 +598,13 @@ blocked reason, candidate/history and access grants remain unchanged. Detailed
 diagnostics stay on the privileged Run surface. Real PostgreSQL projection
 controls own zero-command, command-present, accepted-decision and latest-attempt
 suppression behavior; no schema migration is necessary.
+
+### Structured target routing and proposed-vs-applied views (Implemented — ADR-255)
+
+Structured qualification submissions (`triage_set` / `POST /api/v1/ext/projects/{slug}/tasks/{taskId}/triage`) accept an optional `expectedTargetRevision` and strict `routing` union (`flow` | `agent` | `none`) alongside the unchanged v1 `TaskQualificationValue` schema. Agent proposals carry `{ targetKind: "agent", attachmentId, expectedLinkRevision, enqueue? }` discovered via the scoped `task_target_list` (`GET /api/v1/ext/projects/{slug}/task-targets`) directory, forbid `runnerId`/`model` injection, and are mutually exclusive with legacy `flowId`/`runnerId`/`enqueue` fields.
+
+A 202 qualifier candidate leaves the task target and runner unchanged. Clean operational publication rechecks the route under the owner lock order (`tryLockTaskLaunchReservation`). Replacing a protected target requires a one-use user-minted `reassignment_consent` matching the input revision, target revision and triage round. A target change advances both `revision` and `target_revision` once, preserves `current_qualification_id` and records `execution_target_changed`.
+
+For structured Flow proposals, Web resolves the Flow reference or UUID before deciding which runner to use. Omitting `routing.runnerId` retains the task runner on the same Flow. A different Flow inherits no runner from the previous target. Web validates the selected runner at submission and again before publishing a qualifier candidate. Older v2 candidates with an omitted runner can retain only the runner recorded in their matching same-Flow expectation. A runner-only change advances `revision` once to fence stale edits and leaves `target_revision` and assignment history unchanged. Keeping the same target and runner advances neither revision.
+
+`task_get`, `TaskQualificationControl`, `HumanAssessmentForm`, and `IncomingRequests` project `proposedRouting` and `routingStatus` (`applied` | `proposed` | `stale` | `none`) separately from the task's live `executionTarget`, emitting a structured `WARN` (`qualification-proposed-routing-stale`) when a proposed target is missing, disabled/ineligible (including a detached or untrusted provider package or a newly pinned definition that no longer supports direct assignment), link-revision-drifted, or target-revision-drifted without leaking hidden target counts or expanding `LIBRARIAN_TOOLSET` or `AGENT_TOKEN_SCOPES`. See [direct agent routing and automation](direct-agent-routing-automation.md) (`DAR-01..05`).

@@ -1,13 +1,22 @@
 // D10 task page (P-3, P-4, T-5 popover, S2 source chip). The state → action
 // matrix is owned by lib/tasks/__tests__/task-next-action.test.ts; this spec
 // samples one state per region and proves the on-demand/keyboard behavior.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { test, expect } from "@playwright/test";
 
-import { seedDefaultRunSession, withE2EDb } from "./_seed/db";
+import { buildCompiledMcp, connectCompiledMcp } from "../../mcp/test-support/compiled-client";
+import { generateToken } from "../lib/tokens/secret";
+
+import {
+  seedAssignedReportTask,
+  seedRetainedAgentReport,
+} from "./_seed/agent-report";
+import { seedDefaultRunSession, withE2EDb, withE2ETransaction } from "./_seed/db";
 import { loadReviewBoard } from "./_seed/fixtures";
 import { chooseSelectOption } from "./_seed/select-field";
+import { readReturnLaunchReceipt, waitForTaskLaunchRun } from "./_seed/task-launch";
+import { seedBoundPrimaryAgentRun } from "@/test-support/primary-task-launch";
 
 type Seeded = { number: number; runId: string; completedAt: string | null };
 
@@ -15,7 +24,7 @@ test("C3 applies Run filters and aligns rows with an out-of-range page", async (
   page,
 }) => {
   await page.goto("/runs?page=999");
-  const main = page.getByRole("main");
+  const main = page.getByRole("main").filter({ visible: true });
   const table = main.getByRole("table");
 
   await expect(table.locator("tbody a").first()).toBeVisible();
@@ -152,7 +161,7 @@ test.describe("task detail around state and result (D10)", () => {
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
 
-    const main = page.getByRole("main");
+    const main = page.getByRole("main").filter({ visible: true });
 
     const result = main.getByTestId("task-result-card");
 
@@ -174,6 +183,14 @@ test.describe("task detail around state and result (D10)", () => {
     await expect(
       main.getByRole("button", { name: /Start a new attempt/i }),
     ).toHaveCount(1);
+    await expect(main.getByRole("button", { name: "Send to triage" })).toHaveCount(0);
+    const refused = await page.request.post(
+      `/api/projects/${fx.projectSlug}/tasks/${seeded.number}/send-to-triage`,
+      { headers: { Origin: new URL(page.url()).origin }, data: {} },
+    );
+
+    expect(refused.status()).toBe(409);
+    expect(await refused.json()).toMatchObject({ details: { reason: "task_terminal" } });
     // A Done statement opens collapsed.
     await expect(main.getByTestId("task-statement")).not.toHaveAttribute(
       "open",
@@ -193,7 +210,7 @@ test.describe("task detail around state and result (D10)", () => {
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
 
-    const main = page.getByRole("main");
+    const main = page.getByRole("main").filter({ visible: true });
 
     await expect(
       main
@@ -201,9 +218,29 @@ test.describe("task detail around state and result (D10)", () => {
         .getByRole("button", { name: /Launch/ }),
     ).toBeVisible();
     await main.getByTestId("task-more-actions").locator("> summary").click();
-    await expect(
-      main.getByRole("button", { name: "Send to triage" }),
-    ).toBeVisible();
+    const url = `/api/projects/${fx.projectSlug}/tasks/${seeded.number}/send-to-triage`;
+    const headers = { Origin: new URL(page.url()).origin, "content-type": "application/json" };
+
+    for (const [data, status] of [["{", 422], [" ".repeat(4097), 413]] as const) {
+      const refused = await page.request.post(url, { headers, data });
+
+      expect(refused.status()).toBe(status);
+    }
+
+    // The HTTP adapter may expose a zero-byte stream even without a body.
+    const empty = await page.request.post(url, { headers: { Origin: headers.Origin } });
+
+    expect(empty.status(), await empty.text()).toBe(200);
+    const posted = page.waitForResponse((response) =>
+      response.request().method() === "POST" && new URL(response.url()).pathname === url,
+    );
+
+    await main.getByRole("button", { name: "Send to triage" }).click();
+    const result = await posted;
+
+    expect(result.status(), await result.text()).toBe(200);
+    expect(result.request().postDataJSON()).toEqual({});
+    expect(await result.json()).toEqual({ ok: true });
   });
 
   test("P-4: repetitive system events collapse into one row that keeps every entry", async ({
@@ -214,7 +251,7 @@ test.describe("task detail around state and result (D10)", () => {
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
 
-    const main = page.getByRole("main");
+    const main = page.getByRole("main").filter({ visible: true });
 
     const group = main.locator('[data-timeline-group="run_launched"]');
 
@@ -234,7 +271,7 @@ test.describe("task detail around state and result (D10)", () => {
 
     await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
 
-    const main = page.getByRole("main");
+    const main = page.getByRole("main").filter({ visible: true });
 
     const opener = main.getByTestId(
       `task-run-timing-${seeded.runId}-breakdown-open`,
@@ -291,7 +328,7 @@ test.describe("T14 viewport, locale and theme (P-5)", () => {
             { name: "theme", value: theme, url: baseURL },
           ]);
 
-          const main = page.getByRole("main");
+          const main = page.getByRole("main").filter({ visible: true });
           const root = page.locator("html");
           const instant = main.locator(
             `time[datetime="${seeded.completedAt}"]`,
@@ -397,4 +434,668 @@ test.describe("T14 viewport, locale and theme (P-5)", () => {
       }
     }
   }
+});
+
+test.describe("ADR-255 P7 contextual non-code report review & acceptance (E2E-DAD-10)", () => {
+  test("E2E-DAD-10: renders retained non-code report after workspace cleanup, requires exact acceptance, and closes task via Accept result", async ({
+    page,
+  }) => {
+    const fx = loadReviewBoard();
+    const seeded = await seedRetainedAgentReport(fx);
+    const { taskId, runId, linkId, reportSummary, reportWork, artifactVersion } =
+      seeded;
+    const token = generateToken();
+    const granted = await withE2EDb((pool) =>
+      pool.query(
+        `INSERT INTO project_tokens(id,name,token_kind,owner_user_id,prefix,token_hash,scopes,expires_at)
+         SELECT $1,$2,'user',i.actor_user_id,$3,$4,$5::jsonb,now()+interval '10 minutes'
+         FROM runs r JOIN task_launch_intents i ON i.id = r.task_launch_intent_id
+         WHERE r.id=$6 AND i.task_id=$7 AND i.project_id=$8`,
+        [
+          randomUUID(),
+          `dad10-${taskId}`,
+          token.prefix,
+          token.hash,
+          JSON.stringify(["tasks:read", "tasks:complete"]),
+          runId,
+          taskId,
+          fx.projectId,
+        ],
+      ),
+    );
+
+    expect(granted.rowCount).toBe(1);
+
+    await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
+    const main = page.getByRole("main").filter({ visible: true });
+
+    // 1. Retained report review card is visible even with zero workspace rows.
+    const reviewCard = main.getByTestId("task-non-code-report-card");
+    const checkReportDelivery = async (expected: string) => {
+      const history = main.getByTestId("task-run-report-delivery");
+
+      await expect(history).toHaveText(expected);
+      const inspector = await page.context().newPage();
+
+      try {
+        await inspector.goto(`/runs/${runId}?inspector=open`);
+        const fact = inspector.getByTestId("run-inspector-fact")
+          .filter({ visible: true, hasText: "Delivery policy" });
+
+        await expect(fact.locator("dd")).toHaveText(expected);
+      } finally {
+        await inspector.close();
+      }
+    };
+
+    await expect(reviewCard).toBeVisible();
+    await expect(main.getByTestId("task-detail-launch-status")).toHaveCount(0);
+    const checkWork = async (stage: "Review" | "Promoted") => {
+      const work = await page.context().newPage();
+
+      try {
+        await work.goto(`/work?project=${fx.projectSlug}&stage=${stage}`);
+        const visibleWork = work.getByRole("main").filter({ visible: true });
+        const row = visibleWork.getByTestId("work-row").filter({
+          visible: true,
+          has: work.locator(`a[href="/projects/${fx.projectSlug}/tasks/${seeded.number}"]`),
+        });
+
+        await expect(row.getByTestId("work-stage-chip")).toHaveAttribute("data-work-stage", stage);
+        await expect(row.getByTestId("work-row-launch-status")).toHaveCount(0);
+        await expect(row.getByRole("cell").last()).toHaveText(stage === "Review" ? "Review" : "—");
+      } finally {
+        await work.close();
+      }
+    };
+
+    await checkWork("Review");
+    await checkReportDelivery("Report · Awaiting acceptance");
+    await expect(reviewCard).toContainText(reportSummary);
+    await expect(reviewCard).toContainText("Agent report · Reader review · Passed");
+    await expect(reviewCard).toContainText(reportWork);
+    await expect(reviewCard).toContainText("Revision 1");
+    await expect(main.getByTestId("task-run-diff-toggle")).toHaveCount(0);
+
+    // 2. Completing without nonCodeAcceptance via API is refused cleanly.
+    const rawAttempt = await page.request.post(
+      `/api/projects/${fx.projectSlug}/tasks/${seeded.number}/complete`,
+      { headers: { Origin: new URL(page.url()).origin }, data: { expectedRevision: 2 } },
+    );
+
+    expect(rawAttempt.status()).toBe(409);
+    const rawBody = await rawAttempt.json();
+
+    expect(rawBody.details?.reason).toBe("non_code_acceptance_required");
+
+    // Personal REST and MCP callers must get a review link, never a way to accept the report.
+    const refusal = {
+      details: {
+        reason: "non_code_acceptance_requires_session",
+        reviewUrl: `/projects/${fx.projectSlug}/tasks/${seeded.number}`,
+      },
+    };
+    const external = await page.request.post(
+      `/api/v1/ext/projects/${fx.projectSlug}/tasks/${taskId}/complete`,
+      { headers: { Authorization: `Bearer ${token.secret}` }, data: { expectedRevision: 2 } },
+    );
+
+    expect(external.status(), await external.text()).toBe(409);
+    expect(await external.json()).toMatchObject(refusal);
+    await buildCompiledMcp();
+    const { client, close } = await connectCompiledMcp({
+      baseUrl: new URL(page.url()).origin,
+      token: token.secret,
+      toolset: "personal-assistant",
+    });
+
+    try {
+      const args = { slug: fx.projectSlug, taskId };
+      const read = await client.callTool({ name: "task_get", arguments: args });
+
+      expect(read.isError, JSON.stringify(read.content)).not.toBe(true);
+      expect(JSON.parse((read.content as { text: string }[])[0].text)).toMatchObject({
+        revision: 2, targetRevision: 3, targetSource: "explicit",
+        executionTarget: { kind: "agent", attachmentId: linkId },
+        qualification: { routingStatus: "none", proposedRouting: null },
+      });
+      const result = await client.callTool({
+        name: "task_complete",
+        arguments: { ...args, expectedRevision: 2 },
+      });
+
+      expect(result.isError).toBe(true);
+      expect(JSON.parse((result.content as { text: string }[])[0].text)).toMatchObject(refusal);
+    } finally {
+      await close();
+    }
+
+    // 3. Clicking contextual Accept result closes the task and keeps retained report visible.
+    const acceptButton = reviewCard.getByRole("button", {
+      name: "Accept result",
+    });
+
+    await expect(
+      main.getByRole("button", { name: "Accept result", exact: true }).filter({ visible: true }),
+    ).toHaveCount(1);
+    await expect(acceptButton).toBeVisible();
+    await acceptButton.click();
+
+    const resultCard = main.getByTestId("task-result-card");
+
+    await expect(resultCard).toBeVisible({ timeout: 15_000 });
+    await expect(resultCard).toContainText(reportSummary);
+    await expect(resultCard).toContainText("Agent report · Reader review · Passed");
+    await expect(resultCard).toContainText("Accepted");
+    await expect(
+      resultCard.locator(`a[href="/runs/${runId}?tab=changes"]`),
+    ).toHaveCount(0);
+
+    await expect(main.getByTestId("task-detail-launch-status")).toHaveCount(0);
+    await checkWork("Promoted");
+    await checkReportDelivery("Report · Accepted");
+    const menu = main.getByTestId("task-more-actions");
+
+    await menu.locator("> summary").click();
+    await expect(menu.getByRole("button", { name: "Send to triage" })).toHaveCount(0);
+
+    // 4. Verify atomic audit row in task_activity.
+    const audit = await withE2EDb(async (pool) => {
+      const res = await pool.query<{ payload: Record<string, unknown> }>(
+        `SELECT payload FROM task_activity WHERE task_id = $1 AND event_kind = 'task_completed'`,
+        [taskId],
+      );
+
+      return res.rows;
+    });
+
+    expect(audit).toHaveLength(1);
+    expect(audit[0]?.payload).toMatchObject({
+      runId,
+      cause: "non_code_acceptance",
+      decision: "accepted",
+      targetRevision: 3,
+      resultRevision: 1,
+      artifactVersion,
+    });
+  });
+});
+
+test.describe("ADR-255 P8 return for corrections & linked attempt history (E2E-DAC-10)", () => {
+  test("E2E-DAC-10: previews and submits Return for corrections from Task Result, reopens task, projects linked history/REST lineage, and blocks helper triggers", async ({
+    page,
+    request,
+  }) => {
+    const fx = loadReviewBoard();
+    const suffix = randomUUID().slice(0, 8);
+    const taskId = randomUUID();
+    const predRunId = randomUUID();
+    const predIntentId = randomUUID();
+    const pkgInstallId = randomUUID();
+    const pkgName = `team-dac10-${suffix}`;
+    const agentId = `${pkgName}:designer`;
+    const linkId = randomUUID();
+    const commentId = randomUUID();
+    const commentBody = `Clarify retry backoff window in section 2 (${suffix})`;
+
+    const { mkdtemp, mkdir, rm, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const path = await import("node:path");
+    const { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } =
+      await import("../lib/run-results/agent-task-schema");
+    const contract = buildAgentTaskContract();
+
+    const pkgDir = await mkdtemp(path.join(tmpdir(), `dac10-pkg-${suffix}-`));
+
+    try {
+      const agentDir = path.join(pkgDir, "maister-agents");
+
+      await mkdir(agentDir, { recursive: true });
+      await writeFile(
+        path.join(pkgDir, "maister-package.yaml"),
+        `schemaVersion: 1\nname: ${pkgName}\nversion: 1.0.0\n`,
+      );
+      const agentSourcePath = path.join(agentDir, "designer.md");
+      const agentMarkdown = [
+        "---",
+        "name: Spec Designer",
+        "description: Produces bounded specifications",
+        "workspace: none",
+        "kind: code_delivery",
+        "mode: session",
+        "triggers: [manual]",
+        "risk_tier: read_only",
+        "platform_mcp: false",
+        "---",
+        "Write clear specifications.",
+        "",
+      ].join("\n");
+
+      await writeFile(agentSourcePath, agentMarkdown, "utf8");
+      const defSha = createHash("sha256").update(agentMarkdown).digest("hex");
+      const digest = createHash("sha256").update(predRunId).digest("hex");
+      const mintedToken = generateToken();
+      const rawToken = mintedToken.secret;
+      const tokenHash = mintedToken.hash;
+      const tokenPrefix = mintedToken.prefix;
+
+      const seeded = await withE2ETransaction(async (client) => {
+        const userRes = await client.query<{ id: string }>(
+          `SELECT id FROM users WHERE role = 'admin' AND account_status = 'active' AND must_change_password = false ORDER BY created_at ASC LIMIT 1`,
+        );
+        const userId = userRes.rows[0]?.id;
+
+        if (!userId) throw new Error("No seeded user found for E2E-DAC-10");
+
+        const runnerId = fx.runnerId;
+
+        await client.query(
+          `INSERT INTO package_installs (id, source_url, name, version_label, resolved_revision, manifest, manifest_digest, installed_path, package_status, trust_status)
+           VALUES ($1, $2, $3, 'v1.0.0', $4, $5::jsonb, $6, $7, 'Installed', 'trusted')`,
+          [
+            pkgInstallId,
+            `file://${pkgDir}`,
+            pkgName,
+            "c".repeat(40),
+            JSON.stringify({ schemaVersion: 1, name: pkgName }),
+            "d".repeat(64),
+            pkgDir,
+          ],
+        );
+        await client.query(
+          `INSERT INTO project_package_attachments (id, project_id, package_install_id, package_name)
+           VALUES ($1, $2, $3, $4)`,
+          [randomUUID(), fx.projectId, pkgInstallId, pkgName],
+        );
+        await client.query(
+          `INSERT INTO agents (id, package_name, version_label, origin, name, description, workspace, kind, mode, triggers, risk_tier, source_path, enabled)
+           VALUES ($1, $2, 'v1.0.0', 'git', 'Spec Designer', 'Produces bounded specifications', 'none', 'code_delivery', 'session', '["manual"]'::jsonb, 'read_only', $3, true)`,
+          [agentId, pkgName, agentSourcePath],
+        );
+        await client.query(
+          `INSERT INTO agent_project_links (id, project_id, agent_id, enabled, task_participation, link_revision, runner_override_id)
+           VALUES ($1, $2, $3, true, 'manual', 1, $4)`,
+          [linkId, fx.projectId, agentId, runnerId],
+        );
+
+        const number = await seedAssignedReportTask(client, {
+          id: taskId,
+          projectId: fx.projectId,
+          title: `DAC10 Returnable spec ${suffix}`,
+          prompt: "Draft the service specification",
+          status: "Done",
+          revision: 4,
+          assignedAgentLinkId: linkId,
+          targetRevision: 2,
+        });
+
+        const witness = {
+          version: 1,
+          role: "primary",
+          targetKind: "agent",
+          flowId: null,
+          attachmentId: linkId,
+          targetRevision: 2,
+          inputRevision: 1,
+          attachmentDigest: digest,
+          resultContractSha256: AGENT_TASK_CONTRACT_SHA256,
+          predecessorRunId: null,
+        };
+        const deliverySnapshot = {
+          strategy: "merge",
+          push: "never",
+          trigger: "manual",
+          targetBranch: "main",
+          deliveryObligation: "non_code_report",
+        };
+        const inputSnapshot = {
+          version: 2,
+          projectId: fx.projectId,
+          taskId,
+          number,
+          title: `DAC10 Returnable spec ${suffix}`,
+          prompt: "Draft the service specification",
+          statementRevision: null,
+          sourceVersion: null,
+          target: "main",
+          deliveryTarget: "main",
+          clarifications: [],
+        };
+        const settingsSnapshot = {
+          version: 2,
+          kind: "agent",
+          flowId: null,
+          flowRefId: null,
+          flowRevisionId: null,
+          packageInstallId: pkgInstallId,
+          agentId,
+          definitionSha256: defSha,
+          workspace: "none",
+          baseBranch: "main",
+          baseCommit: null,
+          targetBranch: "main",
+          promotionMode: "local_merge",
+          capabilityResolutionDigest: digest,
+          resolvedCapabilitySet: null,
+          taskSettingsDigest: digest,
+          resolutionToken: digest,
+          sessions: [
+            {
+              sessionName: "default",
+              runnerId,
+              runnerSnapshot: {
+                id: runnerId,
+                adapter: "claude",
+                capabilityAgent: "claude",
+                model: "sonnet",
+              },
+              runnerConfigDigest: digest,
+            },
+          ],
+          autoPromote: false,
+          executionPolicy: { preset: "supervised" },
+          deliveryPolicy: deliverySnapshot,
+        };
+        const prepIdentity = {
+          version: 2,
+          kind: "agent",
+          runId: predRunId,
+          taskAttemptNumber: 1,
+          workspace: "none",
+          branch: null,
+          parentRepoPath: null,
+          worktreePath: `/tmp/wt-dac10-${suffix}`,
+          runtimePath: `/tmp/rt-dac10-${suffix}`,
+          resourceId: digest,
+          incarnationId: randomUUID(),
+          baseCommit: null,
+          inputDigest: digest,
+          settingsDigest: digest,
+        };
+
+        await seedBoundPrimaryAgentRun(client, {
+          intentId: predIntentId, userId, requestKey: `req-${predRunId}`, taskRevision: 4, digest,
+          inputSnapshot, settingsSnapshot, witness, preparationIdentity: prepIdentity,
+          packageName: pkgName, contract, deliveryPolicySnapshot: deliverySnapshot,
+          ageMinutes: { launch: 2, start: 2, end: 1 },
+        });
+        await client.query(`UPDATE runs SET status = 'Done' WHERE id = $1`, [
+          predRunId,
+        ]);
+
+        const reportValue = {
+          schemaVersion: 1,
+          outcome: "complete",
+          summary: `Initial specification complete (${suffix})`,
+          work: { summary: "Drafted v1 spec", changedPaths: [] },
+          verification: { reportedChecks: [] },
+          limitations: [],
+        };
+
+        await client.query(
+          `INSERT INTO run_results (
+             id, run_id, revision, validity, schema_ref, schema_sha256, schema_version,
+             producer_kind, producer_ref, value, value_bytes, engine_version
+           ) VALUES (
+             $1, $2, 1, 'valid', $3, $4, 1, 'agent_session', $5, $6::jsonb, $7, '3.19.0'
+           )`,
+          [
+            randomUUID(),
+            predRunId,
+            contract.schemaRef,
+            AGENT_TASK_CONTRACT_SHA256,
+            agentId,
+            JSON.stringify(reportValue),
+            Buffer.byteLength(JSON.stringify(reportValue), "utf8"),
+          ],
+        );
+        await client.query(
+          `INSERT INTO task_activity (id, project_id, task_id, event_kind, actor_type, actor_id, payload)
+           VALUES ($1, $2, $3, 'task_completed', 'user', $4, $5::jsonb)`,
+          [
+            randomUUID(),
+            fx.projectId,
+            taskId,
+            userId,
+            JSON.stringify({ runId: predRunId, cause: "non_code_acceptance" }),
+          ],
+        );
+        await client.query(
+          `INSERT INTO task_comments (id, project_id, task_id, actor_type, actor_id, body)
+           VALUES ($1, $2, $3, 'user', $4, $5)`,
+          [commentId, fx.projectId, taskId, userId, commentBody],
+        );
+
+        // Seed a scoped external helper project token to verify (a) comments cannot trigger return and (b) GET /api/v1/ext/runs/{id} projects returnLineage.
+        await client.query(
+          `INSERT INTO project_tokens (id, project_id, name, prefix, token_hash, scopes, token_kind, owner_user_id, created_by)
+           VALUES ($1, $2, $3, $4, $5, $6::jsonb, 'project', NULL, $7)`,
+          [
+            randomUUID(),
+            fx.projectId,
+            `dac10-token-${suffix}`,
+            tokenPrefix,
+            tokenHash,
+            JSON.stringify(["runs:read", "comments:create"]),
+            userId,
+          ],
+        );
+
+        return { number, rawToken };
+      });
+
+      // 1. Open Done task -> TaskResultCard displays Return for corrections.
+      await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
+      const main = page.getByRole("main").filter({ visible: true });
+      const resultCard = main.getByTestId("task-result-card");
+
+      await expect(resultCard).toBeVisible();
+      const returnBtn = resultCard.getByTestId("task-return-action");
+
+      await expect(returnBtn).toBeVisible();
+      const initialPreview = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname ===
+            `/api/runs/${predRunId}/return-preview` &&
+          response.request().method() === "POST",
+      );
+      await returnBtn.click();
+      expect((await initialPreview).status()).toBe(200);
+
+      // 2. Preview modal loads authorized feedback, agent, seed, and reopen guard.
+      const dialog = main.getByTestId("task-return-dialog");
+
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByTestId("task-return-agent")).toContainText(
+        "Spec Designer",
+      );
+      await expect(dialog.getByTestId("task-return-seed")).toContainText(
+        "Retained report result",
+      );
+      const commentCheckbox = dialog.getByTestId(
+        `task-return-comment-${commentId}`,
+      );
+
+      await expect(commentCheckbox).toBeVisible();
+      const confirmBtn = dialog.getByTestId("task-return-confirm");
+
+      await expect(confirmBtn).toBeDisabled();
+
+      // Select comment, enter instructions, confirm reopen, wait for refreshed preview, submit.
+      await commentCheckbox.getByText(commentBody, { exact: true }).click();
+      await expect(commentCheckbox.getByRole("checkbox")).toBeChecked();
+      await expect(dialog.getByTestId("task-return-refresh-required")).toBeVisible();
+      const note = dialog.getByTestId("task-return-instructions");
+      const refresh = dialog.getByTestId("task-return-refresh");
+
+      await note.fill("я".repeat(8192));
+      await refresh.click();
+      await expect(dialog.getByTestId("task-return-error")).toBeVisible();
+      await expect(note).toBeEditable();
+      await expect(confirmBtn).toBeDisabled();
+      await expect(commentCheckbox.getByRole("checkbox")).toBeChecked();
+      await note.fill("Expand retry backoff guidance with exact limits.");
+      await refresh.click();
+      await expect(refresh).toBeEnabled();
+      const reopen = dialog.getByTestId("task-return-reopen-confirm");
+
+      await reopen.getByRole("checkbox", {
+        name: "Move this completed task back into progress and block dependent tasks again",
+      }).press("Space");
+      await expect(reopen.getByRole("checkbox")).toBeChecked();
+      await expect(dialog.getByTestId("task-return-refresh-required")).toHaveCount(0);
+      const unchanged = page.waitForResponse(
+        (res) => new URL(res.url()).pathname === `/api/runs/${predRunId}/return-preview`,
+      );
+
+      await refresh.click();
+      expect((await unchanged).status()).toBe(200);
+      await expect(confirmBtn).toBeEnabled({ timeout: 10_000 });
+      await expect(reopen.getByRole("checkbox")).toBeChecked();
+      const submitted = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname ===
+            `/api/runs/${predRunId}/return` &&
+          response.request().method() === "POST",
+      );
+      await confirmBtn.click();
+      const response = await submitted;
+
+      expect(response.request().postDataJSON()).toMatchObject({
+        feedbackCommentIds: [commentId],
+        instructions: "Expand retry backoff guidance with exact limits.",
+        reopenCompletedTask: true,
+      });
+      const receipt = await readReturnLaunchReceipt(page, response);
+
+      expect(receipt).toMatchObject({ taskId, intentId: expect.any(String) });
+
+      // 3. After submission & refresh: task reopened to InFlight, original Done Run immutable, linked successor intent persisted.
+      await expect(main.getByTestId("task-result-card")).toHaveCount(0, {
+        timeout: 15_000,
+      });
+
+      const dbState = await withE2EDb(async (pool) => {
+        const taskRow = (
+          await pool.query<{ status: string }>(
+            `SELECT status FROM tasks WHERE id = $1`,
+            [taskId],
+          )
+        ).rows[0];
+        const predRow = (
+          await pool.query<{ status: string }>(
+            `SELECT status FROM runs WHERE id = $1`,
+            [predRunId],
+          )
+        ).rows[0];
+        const succIntents = (
+          await pool.query<{
+            id: string;
+            source_run_id: string | null;
+            execution_witness: Record<string, unknown>;
+          }>(
+            `SELECT id, source_run_id, execution_witness
+             FROM task_launch_intents
+             WHERE task_id = $1 AND id <> $2`,
+            [taskId, predIntentId],
+          )
+        ).rows;
+
+        return { taskRow, predRow, succIntents };
+      });
+
+      expect(dbState.taskRow?.status).toBe("InFlight");
+      expect(dbState.predRow?.status).toBe("Done");
+      expect(dbState.succIntents).toHaveLength(1);
+      expect(dbState.succIntents[0]?.id).toBe(receipt.intentId);
+      expect(dbState.succIntents[0]?.source_run_id).toBe(predRunId);
+      expect(
+        (
+          dbState.succIntents[0]?.execution_witness
+            ?.predecessorHandoff as Record<string, unknown>
+        )?.kind,
+      ).toBe("return_for_corrections");
+
+      // 4. Helper/external comment POST cannot trigger a return; bearer-only POST /api/runs/{runId}/return is refused (401).
+      const extCommentRes = await request.post(
+        `/api/v1/ext/projects/${fx.projectSlug}/tasks/${taskId}/comments`,
+        {
+          headers: {
+            Authorization: `Bearer ${seeded.rawToken}`,
+            "Idempotency-Key": `ext-comment-${suffix}`,
+          },
+          data: {
+            body: "Helper observation comment should never trigger return",
+          },
+        },
+      );
+
+      expect(extCommentRes.status()).toBe(201);
+
+      const origin = new URL(page.url()).origin;
+      const unauthReturnRes = await fetch(
+        `${origin}/api/runs/${predRunId}/return`,
+        {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            Authorization: `Bearer ${seeded.rawToken}`,
+            "Idempotency-Key": `unauth-return-${suffix}`,
+          },
+          body: JSON.stringify({
+            expectedPreviewDigest: "0".repeat(64),
+            expectedTaskRevision: 4,
+            expectedTargetRevision: 2,
+          }),
+        },
+      );
+
+      expect(unauthReturnRes.status).toBe(401);
+
+      const intentCountAfterHelper = await withE2EDb(async (pool) => {
+        const res = await pool.query<{ count: string }>(
+          `SELECT count(*)::text AS count FROM task_launch_intents WHERE task_id = $1`,
+          [taskId],
+        );
+
+        return Number(res.rows[0]?.count ?? 0);
+      });
+
+      expect(intentCountAfterHelper).toBe(2);
+
+      // Follow the browser submission through real dispatch. A synthetic Run
+      // would hide a held request or incorrect handoff in the worker.
+      const actualLinkedRunId = await waitForTaskLaunchRun(receipt);
+
+      const extRunRes = await request.get(
+        `/api/v1/ext/runs/${actualLinkedRunId}`,
+        {
+          headers: { Authorization: `Bearer ${seeded.rawToken}` },
+        },
+      );
+
+      expect(extRunRes.status()).toBe(200);
+      const extRunBody = await extRunRes.json();
+
+      expect(extRunBody.returnLineage).toEqual({
+        predecessorRunId: predRunId,
+        handoffKind: "return_for_corrections",
+        feedbackCount: 1,
+        reopenedCompletedTask: true,
+      });
+
+      await page.goto(`/projects/${fx.projectSlug}/tasks/${seeded.number}`);
+      const predecessorLink = page
+        .getByRole("main").filter({ visible: true })
+        .getByTestId("task-run-predecessor-link");
+
+      await expect(predecessorLink).toBeVisible();
+      await expect(predecessorLink).toHaveAttribute(
+        "href",
+        `/runs/${predRunId}`,
+      );
+    } finally {
+      await rm(pkgDir, { recursive: true, force: true });
+    }
+  });
 });

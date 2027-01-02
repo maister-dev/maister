@@ -2,10 +2,7 @@ import "server-only";
 
 import type { FlowRunnerSlotPreview } from "@/lib/acp-runners/flow-preflight";
 import type { ConsensusRunnerSlotPreview } from "@/lib/acp-runners/consensus-preflight";
-import type {
-  RunnerCatalogEntry,
-  RunnerResolutionTier,
-} from "@/lib/acp-runners/resolve";
+import type { RunnerResolutionTier } from "@/lib/acp-runners/resolve";
 import type {
   DeliveryPolicy,
   StoredDeliveryPolicy,
@@ -16,12 +13,17 @@ import { eq } from "drizzle-orm";
 
 import { LAUNCHABLE_FLOW_ENABLEMENT_STATES } from "@/lib/flows/enablement-states";
 import { readFlowRunnerBinding } from "@/lib/acp-runners/declared-flow-runner";
-import { loadFlowRunnerBindings } from "@/lib/acp-runners/catalog";
+import {
+  loadFlowRunnerBindings,
+  runnerCatalogEntryWithFallback,
+} from "@/lib/acp-runners/catalog";
 import { toConsensusRunnerSlotPreview } from "@/lib/acp-runners/consensus-preflight";
 import {
   inspectFlowRunners,
   toFlowRunnerSlotPreviews,
 } from "@/lib/acp-runners/flow-preflight";
+import { isMaisterError } from "@/lib/errors";
+import { resolveAgentTaskLaunchSettings } from "@/lib/tasks/launch-agent-resolution";
 import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import {
@@ -33,10 +35,11 @@ import { resolveDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import { resolveExecutionPolicy } from "@/lib/runs/execution-policy";
 import {
   classifyManualTaskLaunchability,
-  getLatestFlowRun,
+  getLatestPrimaryRun,
 } from "@/lib/runs/launchability";
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate";
+import { evaluateAttachmentTaskEligibility } from "@/lib/tasks/execution-target";
 
 const {
   flowRevisions,
@@ -45,10 +48,18 @@ const {
   platformRuntimeSettings,
   projects,
   tasks,
-} = schemaModule as unknown as Record<string, any>;
+} = schemaModule;
 
 export type TaskLaunchConfig = {
   flow: { id: string; refId: string } | null;
+  assignedAgent?: {
+    linkId: string;
+    agentId: string;
+    name: string;
+    eligible: boolean;
+    workspace: "worktree" | "repo_read" | "none" | null;
+    blockers: readonly string[];
+  } | null;
   // `null` when fully launchable; otherwise a typed reason the page can label.
   flowIssue:
     | "unconfigured"
@@ -58,6 +69,7 @@ export type TaskLaunchConfig = {
     | "not_installed"
     | "unsupported_schema"
     | "incompatible"
+    | "target_ineligible"
     | null;
   flowIssueReason: string | null;
   runner: { id: string; model: string; adapter: string } | null;
@@ -72,33 +84,6 @@ export type TaskLaunchConfig = {
   executionPolicy: ExecutionPolicy;
 };
 
-function providerKind(provider: unknown): string {
-  if (
-    provider &&
-    typeof provider === "object" &&
-    "kind" in provider &&
-    typeof (provider as { kind?: unknown }).kind === "string"
-  ) {
-    return (provider as { kind: string }).kind;
-  }
-
-  return "unknown";
-}
-
-function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
-  return {
-    id: row.id,
-    adapter: row.adapter,
-    capabilityAgent: row.capabilityAgent,
-    model: row.model,
-    env: row.env,
-    providerKind: providerKind(row.provider),
-    permissionPolicy: row.permissionPolicy,
-    enabled: row.enabled,
-    ready: row.readinessStatus === "Ready",
-  };
-}
-
 // Read-only mirror of the launch resolution in
 // `app/api/runs/launch-options/route.ts` (the source of truth for what a launch
 // uses). Unlike that route it NEVER throws on a non-launchable flow/runner — it
@@ -108,7 +93,7 @@ function runnerCatalogEntry(row: Record<string, any>): RunnerCatalogEntry {
 export async function resolveTaskLaunchConfig(
   taskId: string,
 ): Promise<TaskLaunchConfig | null> {
-  const db = getDb() as any;
+  const db = getDb();
 
   const task = (await db.select().from(tasks).where(eq(tasks.id, taskId)))[0];
 
@@ -121,15 +106,57 @@ export async function resolveTaskLaunchConfig(
   if (!project) return null;
 
   const mainBranch = project.mainBranch ?? "main";
-  const baseBranch = (task.baseBranch as string | null) ?? mainBranch;
+  let assignedSettings: Awaited<ReturnType<typeof resolveAgentTaskLaunchSettings>> | null = null;
 
   let flowRow: Record<string, any> | null = null;
   let revision: Record<string, any> | null = null;
-  let flowIssue: TaskLaunchConfig["flowIssue"] = task.flowId
-    ? null
-    : "unconfigured";
+  let assignedAgent: TaskLaunchConfig["assignedAgent"] = null;
+  let assignedAgentRunnerId: string | null = null;
+  let flowIssue: TaskLaunchConfig["flowIssue"] =
+    task.flowId || task.assignedAgentLinkId ? null : "unconfigured";
 
-  if (task.flowId) {
+  if (task.assignedAgentLinkId) {
+    const evaluation = await evaluateAttachmentTaskEligibility(db, {
+      projectId: project.id,
+      linkId: task.assignedAgentLinkId,
+      requireOptIn: true,
+      runnerOverrideId: task.runnerId ?? undefined,
+    });
+
+    assignedAgent = {
+      linkId: evaluation.linkId,
+      agentId: evaluation.agentId,
+      name: evaluation.name || evaluation.agentId,
+      eligible: evaluation.eligible,
+      workspace: evaluation.workspace,
+      blockers: evaluation.blockers,
+    };
+    assignedAgentRunnerId = evaluation.runnerId;
+    if (evaluation.eligible && evaluation.workspace) {
+      try {
+        assignedSettings = await resolveAgentTaskLaunchSettings(
+          db, task, project, {
+            agentId: evaluation.agentId,
+            workspace: evaluation.workspace,
+            runnerId: task.runnerId ?? undefined,
+          }, { assignedPrimary: true },
+        );
+      } catch (error) {
+        if (!isMaisterError(error) || !["CONFIG", "PRECONDITION", "EXECUTOR_UNAVAILABLE"].includes(error.code))
+          throw error;
+
+        const reason = error.details?.reason;
+
+        assignedAgent = {
+          ...assignedAgent, eligible: false,
+          blockers: [typeof reason === "string" ? reason : "target_ineligible"],
+        };
+      }
+    }
+    if (!assignedSettings) {
+      flowIssue = "target_ineligible";
+    }
+  } else if (task.flowId) {
     flowRow =
       (await db.select().from(flows).where(eq(flows.id, task.flowId)))[0] ??
       null;
@@ -182,7 +209,9 @@ export async function resolveTaskLaunchConfig(
       : Promise.resolve([]),
   ]);
   const platformRuntime = runtimeRows[0];
-  const runnerCatalog = runnerRows.map(runnerCatalogEntry);
+  const runnerCatalog = runnerRows.map((row) =>
+    runnerCatalogEntryWithFallback(row, "unknown"),
+  );
 
   const manifestCompatibility = revision
     ? classifyStoredFlowManifest(revision.manifest)
@@ -221,7 +250,8 @@ export async function resolveTaskLaunchConfig(
       ? primarySession.resolution.runnerResolutionTier
       : null;
   const effectiveRunnerId =
-    (task.runnerId as string | null) ?? resolvedDefaultId;
+    (task.runnerId as string | null) ??
+    (assignedAgent ? assignedAgentRunnerId : resolvedDefaultId);
   const runnerSlots = runnerInspection
     ? toFlowRunnerSlotPreviews(runnerInspection)
     : [];
@@ -229,13 +259,16 @@ export async function resolveTaskLaunchConfig(
     runnerInspection?.consensus.map(toConsensusRunnerSlotPreview) ?? [];
   const runnerIssue =
     flowIssue === null &&
+    !assignedAgent &&
     (runnerBinding?.unavailable ||
       !runnerInspection ||
       [...runnerInspection.sessions, ...runnerInspection.consensus].some(
         (slot) => slot.status === "unresolved",
       ))
       ? "runner_unresolved"
-      : null;
+      : flowIssue === null && assignedAgent && !effectiveRunnerId
+        ? "runner_unresolved"
+        : null;
   const effectiveRunnerRow = effectiveRunnerId
     ? (runnerRows.find(
         (row: Record<string, any>) => row.id === effectiveRunnerId,
@@ -255,9 +288,11 @@ export async function resolveTaskLaunchConfig(
     projectPromotionMode: project.promotionMode,
     projectMainBranch: mainBranch,
   });
-  const verdictTargetBranch = (task.targetBranch as string | null) ?? null;
-  const targetBranch = verdictTargetBranch ?? baseBranch;
-  const deliveryPolicy: DeliveryPolicy = {
+  const baseBranch = assignedSettings?.baseBranch ?? task.baseBranch ?? mainBranch;
+  const targetBranch = assignedSettings?.targetBranch ?? task.targetBranch ?? baseBranch;
+  const deliveryPolicy: DeliveryPolicy = assignedSettings
+    ? { ...assignedSettings.deliveryPolicy, targetBranch }
+    : {
     ...projectPolicy,
     ...(task.promotionMode
       ? {
@@ -269,13 +304,13 @@ export async function resolveTaskLaunchConfig(
       : {}),
     targetBranch,
   };
-  const executionPolicy = resolveExecutionPolicy({
+  const executionPolicy = assignedSettings?.executionPolicy ?? resolveExecutionPolicy({
     taskDefault: (task.executionPolicy as ExecutionPolicy | null) ?? null,
     projectDefault:
       (project.executionPolicyDefault as ExecutionPolicy | null) ?? null,
   });
 
-  const latestFlowRun = await getLatestFlowRun(task.id, db);
+  const latestPrimaryRun = await getLatestPrimaryRun(task.id, db);
   const openBlockers =
     (await getOpenRelationBlockers([task.id], db)).get(task.id) ?? [];
   const openBlocking = await countOpenBlockingClarifications(task.id, db);
@@ -286,7 +321,7 @@ export async function resolveTaskLaunchConfig(
       triageFlagOrigin: task.triageFlagOrigin,
       queuePaused: task.queuePaused,
     },
-    latestFlowRun,
+    latestPrimaryRun,
     { openBlockers },
     { openBlocking },
   );
@@ -301,6 +336,7 @@ export async function resolveTaskLaunchConfig(
 
   return {
     flow: flowRow ? { id: flowRow.id, refId: flowRow.flowRefId } : null,
+    ...(assignedAgent ? { assignedAgent } : {}),
     flowIssue,
     flowIssueReason,
     runner,

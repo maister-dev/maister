@@ -95,7 +95,8 @@ export function createBoundClientContext(args: {
       onAck: opts.onAck,
       onReject: opts.onReject,
       retainForReceipt:
-        issued.row.kind === "session.cancel" && Boolean(opts.onIssued),
+        (issued.row.kind === "session.cancel" && Boolean(opts.onIssued)) ||
+        (issued.row.kind === "session.checkpoint" && Boolean(opts.deferBeforeSend)),
       deferBeforeSend: opts.deferBeforeSend,
       resultSummary: opts.resultSummary,
       logger,

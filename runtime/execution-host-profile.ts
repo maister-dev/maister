@@ -17,6 +17,8 @@ export const WORKSPACE_INTEGRITY =
   catalog.workloadVariants.sendWorkspaceIntegrityCommand.token;
 export const WORKSPACE_RETAINED_DIAGNOSTIC =
   catalog.additionalWorkloadVariants.retainedDiagnostic.token;
+export const WORKSPACE_RETAINED_BRANCH_UPDATE =
+  catalog.additionalWorkloadVariants.retainedBranchUpdate.token;
 export const WORKSPACE_PREPARE_BRANCH =
   catalog.additionalWorkloadVariants.prepareBranch.token;
 export const WORKSPACE_PREPARE_COMPANY =

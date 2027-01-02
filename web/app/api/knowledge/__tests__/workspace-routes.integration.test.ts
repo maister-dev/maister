@@ -46,14 +46,21 @@ async function seedSession(): Promise<SessionUser> {
   };
 }
 
-function request(path: string, body?: unknown): NextRequest {
+function request(
+  path: string,
+  body?: unknown,
+  origin: string | null = "http://localhost",
+): NextRequest {
   return new NextRequest(
     `http://localhost${path}`,
     body === undefined
       ? undefined
       : {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            ...(origin === null ? {} : { origin }),
+          },
           body: JSON.stringify(body),
         },
   );
@@ -158,6 +165,25 @@ it("maps lesson source concealment and stale submission consistently at all six 
     code: "CONFIG",
     details: { reason: "knowledge_body_too_large" },
   });
+
+  // Same-origin CSRF check on task-run lessons routes precedes DB lookups.
+  for (const badOrigin of [null, "https://foreign.example"]) {
+    const previewDenied = await previewTask(
+      request(`${task}/lessons/preview`, {}, badOrigin),
+      context,
+    );
+    const submitDenied = await submitTask(
+      request(
+        `${task}/lessons/submit`,
+        { ...submit, previewToken: projectToken() },
+        badOrigin,
+      ),
+      context,
+    );
+
+    expect(previewDenied.status).toBe(403);
+    expect(submitDenied.status).toBe(403);
+  }
 });
 
 it("browses owned pages and conceals their connections from another signed-in user", async () => {

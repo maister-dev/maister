@@ -4,6 +4,7 @@ import type { NextResponse } from "next/server";
 
 import { parseAgentSessionMemoryCommand } from "@/lib/agent-memory-vault/commands";
 import {
+  executionMemoryRead,
   readVaultJson,
   vaultErrorResponse,
   vaultMutationResponse,
@@ -13,7 +14,6 @@ import { prepareInstallationExecutionVault } from "@/lib/agent-memory-vault/inst
 import { prepareProjectExecutionVault } from "@/lib/agent-memory-vault/project-access";
 import { applyVaultMutation } from "@/lib/agent-memory-vault/store";
 import { viewAgentMemory } from "@/lib/agent-memory-vault/view";
-import { privateJson } from "@/lib/api/private-json";
 import { getDb } from "@/lib/db/client";
 import { MaisterError } from "@/lib/errors";
 import { handleOwnedExt } from "@/lib/tokens/owned-ext-handler";
@@ -60,8 +60,13 @@ export async function POST(request: Request): Promise<NextResponse> {
           )
         : prepareProjectExecutionVault(actor, actor.projectId!, action);
 
-      if (parsed.command === "view")
-        return privateJson(await viewAgentMemory(db, parsed, prepare));
+      if (parsed.command === "view") {
+        const command = parsed;
+
+        return executionMemoryRead(db, request, actor, command, () =>
+          viewAgentMemory(db, command, prepare),
+        );
+      }
 
       return vaultMutationResponse(
         await applyVaultMutation(db, parsed, prepare, agentMemoryVaultLimits()),

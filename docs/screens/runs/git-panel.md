@@ -65,7 +65,7 @@ flowchart LR
 | `git=` value | Section | Actions it hosts |
 | --- | --- | --- |
 | `tree` | Tree (default when usable) | `snapshotCommit`, `discardChanges` |
-| `publish` | Publish | `exportBranch` (+ the handoff-branch form) |
+| `publish` | Publish | Local export and handoff, or confirmation of a verified cross-Run update |
 | `update` | Update | `update` |
 | `pr` | PR | `openPr`, `finalizePr` |
 | `reattach` | Reattach (default when the worktree is not usable) | `reattach` |
@@ -98,6 +98,41 @@ An unknown value opens the default section.
    head as the lease, and a remote that moved on asks again with its new head. A
    secondary **Handoff branch…** action opens the existing handoff form (remote
    + handoff branch name), unchanged.
+   For a correction, publishing sends the displayed name even when untouched
+   and the selected remote’s review token. A different repository, commit,
+   naming template or intervening publication requires a fresh review.
+   After an interrupted create-only correction, the form shows the pending
+   destination. The confirmation dialog compares the previous ref and commit
+   with the proposed ref and current commit. Confirmation sends the explicit
+   name and `reviewedCreation` for the displayed attempt and current head.
+   A refreshed commit or attempt invalidates the confirmation.
+   If an interrupted push already landed and the private branch moved, the
+   panel refreshes the published destination and keeps that remote selected.
+   The new commit requires another explicit Publish action.
+   *(ADR-257 — Implemented)* When a Run carries a verified cross-run
+   continuation witness (`git-state.branchContinuation`), the Publish section
+   renders the existing-branch continuation block displaying the approved
+   preparation ref and SHA, destination remote/branch with expected prior head,
+   protected integration target, original open PR link (when present), conflict
+   or unverified-PR banners when the remote moved or PR verification failed, and
+   a fresh manual confirmation dialog posting `confirmExistingBranchUpdate` to
+   `POST /api/runs/{runId}/promote`. Independent `export-branch`, `sync` push,
+   and duplicate `pr` paths fail closed until confirmed, while preserving the
+   separate `export-branch` force-only `expectedHead` contract for ordinary runs.
+   If the push succeeded but the provider could not confirm the original PR,
+   **Retry verification** checks the recorded head and PR without pushing
+   again. A changed local or remote head blocks that retry. If a push may
+   have been interrupted, **Verify and retry update** checks the destination
+   first. It can retry a guarded push only against the original remote head.
+   A divergent head requires inspection.
+   For a continuation, Publish shows only this block. Independent export,
+   handoff and sync push stay unavailable after verification. A linked PR
+   retains its original task-resolution decision. On a supervisor-owned
+   checkout, confirmation requires a clean checkout in `Review` and the
+   supervisor's `reviewedSource` (HEAD and fingerprint). Both branch and
+   PR updates require the reviewed target HEAD. Missing review
+   evidence disables confirmation. The panel keeps local tree, export and
+   handoff actions hidden.
 4. **Update** — an `onto` choice (`target` / `base` / `published`), each option
    showing its ahead/behind counts; the rebase/merge strategy; a push toggle
    defaulting to "published"; and the AI-resolver toggle with its runner,
@@ -141,8 +176,17 @@ rendered.
 
 The Archive and Drop confirmations (still owned by `lifecycle-actions.tsx`)
 fetch `git-state` on open and show the unpushed commits and dirty files that
-exist on no remote. They offer **Publish, then archive/drop** (the destructive
-op runs only after the publish succeeded) or **Archive/drop anyway**.
+are missing from the published branch. If the remote is unreachable or
+the comparison is unavailable, they warn that publication is unverified.
+Cleanup stays disabled while the check runs. After a failed check the operator
+can retry or acknowledge the risk of unpublished changes before proceeding.
+For a verified comparison they offer **Publish, then archive/drop** (the destructive
+operation runs only after a successful publish) or **Archive/drop anyway**.
+For a fresh correction, commit dirty changes separately. Review the refreshed
+commit and remote branch before confirming publication and removal. A changed
+source or destination requires a new review and leaves the workspace in place.
+Interrupted creation and existing-branch updates use the Publish panel for
+their separate confirmation steps.
 
 ## States
 
@@ -188,8 +232,10 @@ states — lives under `workbenchGit`. EN + RU parity required.
 
 - ADR: [ADR-181](../../decisions.md#adr-181-run-git-panel-status-independent-worktree-git-operations-public-branch-names-and-pr-before-promotion);
   builds on [ADR-141](../../decisions.md#adr-141-branch-sync-with-ai-conflict-resolver-and-reopen),
-  [ADR-160](../../decisions.md#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip).
+  [ADR-160](../../decisions.md#adr-160-review-run-rework-claim-with-fast-forward-only-handoff-round-trip),
+  [ADR-257](../../decisions/adr-257.md).
 - Behavior: [`../../system-analytics/workbench-git.md`](../../system-analytics/workbench-git.md),
+  [`../../system-analytics/cross-run-branch-continuation.md`](../../system-analytics/cross-run-branch-continuation.md),
   [`../../system-analytics/workbench-lifecycle.md`](../../system-analytics/workbench-lifecycle.md),
   [`../../system-analytics/branch-sync.md`](../../system-analytics/branch-sync.md).
 - Screens: [`flow-run.md`](flow-run.md), [`scratch-run.md`](scratch-run.md),

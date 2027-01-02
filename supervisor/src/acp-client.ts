@@ -11,6 +11,7 @@ import { randomUUID } from "node:crypto";
 
 import * as acp from "@agentclientprotocol/sdk/unstable";
 
+import { ConversationSessionSchema } from "../../runtime/conversation-session";
 import { isNativeKnowledgeReadTool } from "../../runtime/knowledge-tool-effects";
 
 import { connectAcpClient, type AcpConnection } from "./acp-connection";
@@ -20,6 +21,7 @@ import {
   claudeModelOptions,
   claudeModeToPin,
   claudeToolArbitrationOptions,
+  conversationClaudeSettings,
   reportedSessionMode,
 } from "./claude-tool-arbitration";
 import {
@@ -29,11 +31,14 @@ import {
 } from "./bounded-acp-stream";
 import {
   clientCapabilitiesForAdapter,
+  conversationClientCapabilities,
   getAdapterRuntime,
   resolveResumeAction,
 } from "./adapter-registry";
 import { resolveContextMountDecision } from "./context-mounts";
 import {
+  conversationToolExecuted,
+  denyConversationPermission,
   extractToolIdentity,
   HOOK_RULE_META,
   repetitionTick,
@@ -49,6 +54,7 @@ import {
 } from "./guardrail-progress";
 import { resolveMcpEnvVariables, resolveMcpHeaders } from "./mcp-values";
 import { modelCatalogCache } from "./model-catalog/cache";
+import { conversationLogger, isPrivateConversation } from "./private-log-fields";
 import { harvestSessionModels } from "./model-catalog/harvest";
 import {
   pendingPermissions as defaultPendingPermissions,
@@ -443,11 +449,37 @@ export async function createAcpConnection(
     worktreePath,
     record,
     emitter,
-    logger,
   } = args;
+  const logger = conversationLogger(args.logger, record.purpose);
   const pendingPermissions =
     args.pendingPermissions ?? defaultPendingPermissions;
   const handshakeTimeoutMs = resolveAcpHandshakeTimeoutMs();
+  const conversation = isPrivateConversation(record.purpose);
+  const conversationProfile = conversation
+    ? record.enforcementProfile
+    : undefined;
+
+  if (
+    conversation &&
+    (args.adapter !== "claude" ||
+      !ConversationSessionSchema.shape.runner.safeParse(args.runner).success ||
+      !ConversationSessionSchema.shape.enforcementProfile.safeParse(
+        conversationProfile,
+      ).success ||
+      args.resumeSessionId !== undefined ||
+      args.claudeSubagent !== undefined ||
+      args.mcpServers?.length ||
+      record.autoApprovePermissions ||
+      record.contextMounts?.length)
+  ) {
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Invalid isolated conversation adapter",
+      {
+        details: { reason: "isolation_unavailable" },
+      },
+    );
+  }
 
   // ADR-108 (M40): emit a session.hook_trip stamped with the rule's frozen
   // lifecycle/disposition. The web tier escalates on `halt`; `deny` is
@@ -474,6 +506,26 @@ export async function createAcpConnection(
     };
 
     emitter.emit(SESSION_EVENT_CHANNEL, event);
+  };
+
+  const haltConversation = (
+    message = "Conversation tool permission refused",
+  ): void => {
+    if (record.hookHalted) return;
+    record.hookHalted = true;
+    emitHookTrip("capability_guard", null, "halt");
+    record.abortOutput?.(
+      new SupervisorError("ACP_PROTOCOL", message, {
+        details: {
+          reason: "required_output_incomplete",
+          outputFailure: "producer_update_invalid",
+        },
+      }),
+    );
+    logger.warn(
+      { purpose: record.purpose, rule: "capability_guard" },
+      "Conversation tool refused",
+    );
   };
 
   record.noProgressState = initialProgressState();
@@ -646,6 +698,14 @@ export async function createAcpConnection(
     async requestPermission(params, onPrepared?: () => void) {
       try {
         const tc = (params.toolCall ?? {}) as ToolCallLike;
+
+        if (conversationProfile)
+          return denyConversationPermission(
+            tc,
+            conversationProfile,
+            haltConversation,
+          );
+
         const requestId = randomUUID();
         const options: ReadonlyArray<PermissionOptionDescriptor> =
           params.options.map((o) => ({
@@ -1115,10 +1175,13 @@ export async function createAcpConnection(
     stdin,
     client: clientImpl,
     adapter: args.adapter,
-    onLine: emitLine,
+    // Non-update wire frames can contain permission requests and raw tool input.
+    onLine: conversation ? undefined : emitLine,
     ...(publishBatch
       ? {
           isBatchableTextFrame: (params, line) =>
+            (!conversation ||
+              params.update.sessionUpdate === "agent_message_chunk") &&
             isOrdinaryTextNotification(params) &&
             extractCost(line, sessionId) === null,
           onTextFrameBatch(frames) {
@@ -1132,6 +1195,25 @@ export async function createAcpConnection(
         }
       : {}),
     async onUpdateFrame(params, line) {
+      if (
+        conversation &&
+        (params.update.sessionUpdate === "tool_call" ||
+          params.update.sessionUpdate === "tool_call_update")
+      ) {
+        if (conversationToolExecuted(params.update)) {
+          haltConversation("Conversation tool execution detected");
+        }
+
+        return;
+      }
+      // Keep the private projection free of adapter thoughts and prompt echoes.
+      if (
+        conversation &&
+        params.update.sessionUpdate !== "usage_update" &&
+        (params.update.sessionUpdate !== "agent_message_chunk" ||
+          params.update.content.type !== "text")
+      )
+        return;
       if (params.update.sessionUpdate === "usage_update")
         emitter.emit(SESSION_EVENT_CHANNEL, lineEvent(line, true));
       else emitLine(line);
@@ -1171,7 +1253,9 @@ export async function createAcpConnection(
     run: () =>
       connection.initialize({
         protocolVersion: acp.PROTOCOL_VERSION,
-        clientCapabilities: clientCapabilitiesForAdapter(args.adapter),
+        clientCapabilities: conversation
+          ? conversationClientCapabilities()
+          : clientCapabilitiesForAdapter(args.adapter),
       }),
   });
 
@@ -1184,7 +1268,9 @@ export async function createAcpConnection(
     "acp initialized",
   );
 
-  const capabilities = readSessionCapabilities(initResp);
+  const capabilities = conversation
+    ? { steering: { supported: false } }
+    : readSessionCapabilities(initResp);
 
   record.promptImageSupported =
     initResp.agentCapabilities?.promptCapabilities?.image === true;
@@ -1222,17 +1308,28 @@ export async function createAcpConnection(
   });
 
   const subagent = args.claudeSubagent;
-  const claudeOptions = {
-    ...claudeModelOptions(args.runner?.model ?? args.model),
-    ...(record.enforcementProfile || record.readOnlySession
-      ? claudeToolArbitrationOptions()
-      : {}),
-    ...(args.claudeSettings?.settings ? { settings: args.claudeSettings.settings } : {}),
-    ...(subagent ? { agents: { [subagent.stem]: {
-      description: subagent.description,
-      prompt: subagent.prompt,
-    } } } : {}),
-  };
+  const claudeOptions =
+    conversation && args.runner
+      ? conversationClaudeSettings(args.runner.model)
+      : {
+          ...claudeModelOptions(args.runner?.model ?? args.model),
+          ...(record.enforcementProfile || record.readOnlySession
+            ? claudeToolArbitrationOptions()
+            : {}),
+          ...(args.claudeSettings?.settings
+            ? { settings: args.claudeSettings.settings }
+            : {}),
+          ...(subagent
+            ? {
+                agents: {
+                  [subagent.stem]: {
+                    description: subagent.description,
+                    prompt: subagent.prompt,
+                  },
+                },
+              }
+            : {}),
+        };
   const sessionMeta =
     args.adapter === "claude" && Object.keys(claudeOptions).length > 0
       ? { _meta: { claudeCode: { options: claudeOptions } } }
@@ -1241,7 +1338,13 @@ export async function createAcpConnection(
     acpSessionId: string,
     startedIn: string | undefined,
   ): Promise<void> => {
-    const mode = claudeModeToPin(args.claudeSettings, startedIn);
+    const mode = claudeModeToPin(
+      conversation
+        ? { mode: "default", fallbackMode: undefined }
+        : args.claudeSettings,
+      startedIn,
+    );
+
     if (!mode) return;
     const acknowledgement = await callAcpMethod({
       adapter: args.adapter,
@@ -1298,7 +1401,7 @@ export async function createAcpConnection(
       await applyClaudeMode(resumeSessionId, reportedSessionMode(resumeResp));
       const resumedModels = readSessionModels(resumeResp);
 
-      harvestSessionModels(
+      if (!conversation) harvestSessionModels(
         args.runner,
         resumedModels,
         modelCatalogCache,
@@ -1337,7 +1440,7 @@ export async function createAcpConnection(
     run: () =>
       connection.newSession({
         ...sessionMeta,
-        cwd: worktreePath,
+        cwd: conversation ? "/workspace" : worktreePath,
         mcpServers: acpMcpServers as acp.McpServer[],
       }),
   });
@@ -1354,7 +1457,7 @@ export async function createAcpConnection(
   );
   const sessionModels = readSessionModels(newSessionResp);
 
-  harvestSessionModels(args.runner, sessionModels, modelCatalogCache, logger);
+  if (!conversation) harvestSessionModels(args.runner, sessionModels, modelCatalogCache, logger);
   await applyAndVerifyModel({
     connection,
     runner: args.runner,
@@ -1519,6 +1622,7 @@ export async function applyAndVerifyModel(args: ApplyModelArgs): Promise<void> {
 export async function sendPromptOnConnection(
   conn: AcpConnection,
   args: {
+    purpose?: SessionRecord["purpose"];
     adapter: ExecutorAgent;
     acpSessionId: string;
     stepId: string;
@@ -1538,8 +1642,9 @@ export async function sendPromptOnConnection(
     // never reclassified merely because this marker exists.
     checkpointStopReason?: () => HookRule | "checkpoint" | undefined;
   },
-  logger: Logger,
+  rootLogger: Logger,
 ): Promise<acp.PromptResponse> {
+  const logger = conversationLogger(rootLogger, args.purpose);
   // T5.4 / ADR-245: forward structured content blocks verbatim while
   // guaranteeing full authored text is included once when nonempty (never
   // silently overwritten by nonempty attachment-only contentBlocks).
@@ -1653,13 +1758,15 @@ const REFUSING_OUTCOMES: ReadonlySet<string> = new Set([
 export async function steerOnConnection(
   conn: AcpConnection,
   args: {
+    purpose?: SessionRecord["purpose"];
     adapter: ExecutorAgent;
     acpSessionId: string;
     contentBlocks: acp.ContentBlock[];
     timeoutMs?: number;
   },
-  logger: Logger,
+  rootLogger: Logger,
 ): Promise<SteerAttempt> {
+  const logger = conversationLogger(rootLogger, args.purpose);
   const timeoutMs = args.timeoutMs ?? STEER_ACP_TIMEOUT_MS;
   const request = conn.request<SteerResponse>(STEER_METHOD, {
     sessionId: args.acpSessionId,

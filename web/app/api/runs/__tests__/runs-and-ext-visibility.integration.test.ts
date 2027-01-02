@@ -188,6 +188,8 @@ function makeJsonReq(
 
   if (opts.token) {
     headers.set("authorization", `Bearer ${opts.token}`);
+  } else if (method !== "GET" && !headers.has("origin")) {
+    headers.set("origin", new URL(url).origin);
   }
   if (opts.body !== undefined) {
     headers.set("content-type", "application/json");

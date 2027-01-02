@@ -44,6 +44,11 @@ import { reconcilePromptCommand } from "./prompt-reconciliation";
 import { commandSignals } from "./signals";
 import { staleSessionBinding } from "./session-binding";
 import { assertFollowUpIsolation } from "./follow-up-isolation";
+import {
+  conversationOfRun,
+  isPrivatePromptReceipt,
+} from "./conversation-command-authority";
+import { redactPrivateLogger } from "./private-logger";
 import { applyPromptOwner } from "./prompt-owner-application";
 import {
   depositPromptReceipt,
@@ -308,7 +313,11 @@ async function claimUpload(
 export async function deliverCommand<TResult>(
   opts: DeliverOptions<TResult>,
 ): Promise<TResult> {
-  const logger = opts.logger ?? defaultLog;
+  const baseLogger = opts.logger ?? defaultLog;
+  const logger =
+    (await conversationOfRun(opts.db, opts.command.runId)) !== null
+      ? redactPrivateLogger(baseLogger)
+      : baseLogger;
   const sleep = opts.sleep ?? defaultSleep;
   const now = opts.now ?? (() => new Date());
   const kind = opts.command.kind as CommandKind;
@@ -912,7 +921,11 @@ export type StartAsyncPromptOptions = {
 export async function startAsyncPrompt(
   opts: StartAsyncPromptOptions,
 ): Promise<PromptHandle> {
-  const logger = opts.logger ?? defaultLog;
+  const baseLogger = opts.logger ?? defaultLog;
+  const logger =
+    (await conversationOfRun(opts.db, opts.command.runId)) !== null
+      ? redactPrivateLogger(baseLogger)
+      : baseLogger;
   const sleep = opts.sleep ?? defaultSleep;
   const now = opts.now ?? (() => new Date());
   const commandId = opts.command.id;
@@ -1307,6 +1320,12 @@ export type PromptQueryResult =
 export async function queryPrompt(
   input: PromptQueryOptions,
 ): Promise<PromptQueryResult> {
+  const stored = await getCommand(input.db, input.handle.commandId);
+
+  if (stored && await isPrivatePromptReceipt(input.db, stored))
+    throw new MaisterError("PRECONDITION", "Prompt unavailable", {
+      details: { reason: "prompt_command_missing" },
+    });
   const evidence = await reconcilePromptCommand({
     db: input.db,
     commandId: input.handle.commandId,

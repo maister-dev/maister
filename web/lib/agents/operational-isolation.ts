@@ -19,10 +19,21 @@ import { platformAcpRunners, runs, runSessions } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { projectNeedsDependencySetup } from "@/lib/execution-host/project-setup-demand";
 import { offlineAgentIsolationDecision, resolveOfflineOperationalAgentAuthority } from "@/lib/execution-isolation/agent-authority";
+import {
+  loadTaskAgentAttachmentAdditionalMcpRefs,
+  taskAgentAttachmentDigest,
+  taskAgentPackageContentDigest,
+} from "@/lib/tasks/agent-attachment-digest";
+import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
 
 import { resolveAgentConfig } from "./config";
+import {
+  loadAgentContext,
+  resolveAgentContextExecutionPolicy,
+} from "./launch-runtime";
 import { assertRemoteOperationalProfileSupported, operationalRequiresSessionResume } from "./operational-remote-launch";
 import { retryDigest } from "./retry-digest";
+import { resolveCurrentAgentMcps } from "./project-instance-profile";
 
 type OperationalOwner = Readonly<{
   context: LoadedAgentContext;
@@ -56,18 +67,25 @@ async function operationalAuthority(db: Db, owner: OperationalOwner) {
     }) ||
     (await projectNeedsDependencySetup(db, projectId))
   ) return null;
-  const { taskAgentAttachmentDigest, taskAgentPackageContentDigest } =
-    await import("@/lib/tasks/launch-agent-resolution");
+  const additionalMcpRefs = await loadTaskAgentAttachmentAdditionalMcpRefs(
+    db,
+    context.link.id,
+  );
   return resolveOfflineOperationalAgentAuthority({
     projectId,
     agentId: context.effective.parsed.id,
     effective: context.effective,
+    selectedSkillCount: context.link.selectedSkillPins?.length ?? 0,
+    effectiveExternalMcps: await resolveCurrentAgentMcps(
+      db, context.link, context.effective.parsed.capabilityProfile?.mcps ?? [], additionalMcpRefs,
+    ),
     runner,
     workspace,
     configurationDigest: retryDigest(config),
     packageContentDigest: await taskAgentPackageContentDigest(context.effective.installedPath),
     attachmentDigest: taskAgentAttachmentDigest(
       context.link as Parameters<typeof taskAgentAttachmentDigest>[0],
+      { additionalMcpRefs },
     ),
   });
 }
@@ -141,13 +159,11 @@ export async function rereadOperationalIsolationAuthority(db: Db, runId: string)
     run.triggerSource !== "manual" || run.triggerEventId !== null ||
     run.taskId || run.taskLaunchIntentId || run.parentRunId || run.rootRunId
   ) return null;
-  const { assertTaskLaunchUserAuthority } = await import("@/lib/tasks/launch-authority");
   const [session] = await db.select({
     runnerId: runSessions.runnerId,
   }).from(runSessions).where(and(eq(runSessions.runId, run.id), eq(runSessions.sessionName, "default")));
   if (!session || session.runnerId !== slot.runnerId) return null;
   await assertTaskLaunchUserAuthority(db, run.projectId, run.createdByUserId, ["launchRun"]);
-  const { loadAgentContext, resolveAgentContextExecutionPolicy } = await import("./launch-runtime");
   const context = await loadAgentContext(db, {
     agentId: run.agentId, projectId: run.projectId, trigger: { source: "manual" },
   });

@@ -6,7 +6,7 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import type { KnowledgeRecipient } from "@/lib/brain/knowledge-run-disclosure";
 import type { ActorDTO } from "@/lib/social/actors";
 
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
@@ -25,6 +25,7 @@ import {
   assertRunsKnowledgeDisclosure,
 } from "@/lib/brain/knowledge-run-disclosure";
 import { actorDTO, resolveActorLabels } from "@/lib/social/actors";
+import { visibleRelationActivity, visibleRelationProject } from "@/lib/social/relations";
 
 const { hitlRequests, nodeAttempts, runs, workspaces } = schema;
 
@@ -84,7 +85,7 @@ export async function getActivityFeed(
     })
     .from(runs)
     .innerJoin(workspaces, eq(workspaces.runId, runs.id))
-    .where(eq(runs.projectId, projectId))
+    .where(and(eq(runs.projectId, projectId), isNull(runs.agentConversationId)))
     .orderBy(desc(runs.startedAt))
     .limit(FEED_LIMIT);
 
@@ -290,6 +291,7 @@ export const ACTIVITY_LOG_PAGE_SIZE = 50;
 
 export async function getProjectActivityLog(
   projectId: string,
+  viewerId: string,
   filters: ActivityLogFilters = {},
 ): Promise<{ rows: TaskActivityLogRow[]; total: number; page: number }> {
   if (filters.task?.number === null) {
@@ -304,7 +306,10 @@ export async function getProjectActivityLog(
   const { taskActivity, tasks: tasksTable, projects: projectsTable } = schema;
   const client = db();
 
-  const conditions: SQL[] = [eq(taskActivity.projectId, projectId)];
+  const conditions: SQL[] = [
+    eq(taskActivity.projectId, projectId),
+    visibleRelationActivity(visibleRelationProject(projectId, viewerId)),
+  ];
 
   if (filters.actorType) {
     conditions.push(eq(taskActivity.actorType, filters.actorType));

@@ -6,13 +6,14 @@ import type { HostCapacityWaitReason } from "@/lib/execution-host/host-capacity"
 import type { PoolCapFence } from "@/lib/scheduler/capacity";
 import type { DispatchFn } from "./promotion-dispatch";
 
-import { and, count, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { getDb } from "@/lib/db/client";
 import { projects, runs, tasks } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { getLatestAssignment } from "@/lib/execution-host/assignments";
+import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import {
   readHostCapacityWaitReason,
   reserveRunHostCapacity,
@@ -24,9 +25,12 @@ import {
   countOutstandingC2Claims,
 } from "@/lib/scheduler/c2-eligibility";
 import {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  checkAttachmentCapacityForRun,
+} from "@/lib/scheduler/attachment-capacity";
+import {
   countLiveRuns,
   effectivePoolCap,
-  POOL_RUN_KINDS,
   poolForRunKind,
 } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
@@ -38,6 +42,7 @@ import {
 import { prepareTaskLaunchFirstDispatch } from "@/lib/tasks/launch-first-dispatch";
 import {
   resolveAutoReserve,
+  resolveEdgeDrain,
   resolveMaxInFlightAuto,
 } from "@/lib/tasks/queue-settings";
 import { admitConditionWaitResume } from "@/lib/waits/lifecycle";
@@ -49,7 +54,7 @@ import {
   pendingContinuationAvailable,
   pendingContinuationOrder,
   pendingWaitColumn,
-  queuedRunFifo,
+  sharedQueuePosition,
   scratchPreCreateReadySql,
   sharedWriterSiblingActive,
 } from "./promotion-candidates";
@@ -82,16 +87,23 @@ export async function tryStartRun(
 
   return db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
+    await acceptedDispatch?.lockPrerequisites(tx);
 
+    // Lock `runs` BEFORE any `execution_hosts` lock (readHostCapacityWaitReason /
+    // reserveRunHostCapacity) to match `ingestPreparedBatch` and prevent 40P01 deadlocks.
     const targetRows = await tx
       .select({
         runKind: runs.runKind,
+        agentConversationId: runs.agentConversationId,
+        companyId: runs.companyId,
         projectId: runs.projectId,
+        agentLinkId: runs.agentLinkId,
+        sourceAgentId: runs.sourceAgentId,
+        agentId: runs.agentId,
+        taskLaunchIntentId: runs.taskLaunchIntentId,
         waitId: pendingWaitColumn("id").mapWith((v) =>
           typeof v === "string" ? v : null,
         ),
-        waitQueuedAt: pendingWaitColumn("queued_at").mapWith(runs.startedAt),
-        startedAt: runs.startedAt,
         workspaceMode: runs.workspaceMode,
         rootRunId: runs.rootRunId,
         parentRunId: runs.parentRunId,
@@ -102,8 +114,16 @@ export async function tryStartRun(
         scratchPreCreateReady: scratchPreCreateReadySql(sql`runs.id`),
       })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(eq(runs.id, runId))
+      .for("update");
 
+    if (targetRows[0]?.agentConversationId != null) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Private agent turns require C1 promotion",
+        { details: { reason: "unsupported_run_kind" } },
+      );
+    }
     if (targetRows[0]?.runKind === "scratch") {
       throw new MaisterError(
         "PRECONDITION",
@@ -166,9 +186,34 @@ export async function tryStartRun(
     }
 
     const liveCount = await countLiveRuns(tx, pool);
+    const attachmentCap = targetRows[0]
+      ? await checkAttachmentCapacityForRun(tx, {
+          id: runId,
+          runKind: targetRows[0].runKind,
+          companyId: targetRows[0].companyId,
+          projectId: targetRows[0].projectId,
+          agentLinkId: targetRows[0].agentLinkId,
+          sourceAgentId: targetRows[0].sourceAgentId,
+          agentId: targetRows[0].agentId,
+          taskLaunchIntentId: targetRows[0].taskLaunchIntentId,
+        })
+      : null;
+    const attachmentBlocked = attachmentCap !== null && !attachmentCap.available;
 
     log.debug(
-      { runId, pool, liveCount, cap, sharedBlocked, activeChildrenBlocked },
+      {
+        runId,
+        pool,
+        liveCount,
+        cap,
+        sharedBlocked,
+        activeChildrenBlocked,
+        attachmentLinkId: attachmentCap?.linkId ?? null,
+        attachmentUsed: attachmentCap?.used ?? null,
+        attachmentLimit: attachmentCap?.limit ?? null,
+        attachmentOwnDebit: attachmentCap?.ownDebit ?? null,
+        attachmentBlocked,
+      },
       "tryStartRun cap-check",
     );
     let automaticAllowed = true;
@@ -181,11 +226,15 @@ export async function tryStartRun(
       const ownReservation = acceptedDispatch.ownsCapacity ? 1 : 0;
 
       automaticAllowed =
-        reserveAllowsC2(
-          liveCount - ownReservation + (await countOutstandingC2Claims(tx)),
-          cap,
-          resolveAutoReserve(),
-        ) &&
+        resolveEdgeDrain(project ?? {}) &&
+        (pool !== "flow" ||
+          reserveAllowsC2(
+            liveCount -
+              ownReservation +
+              (await countOutstandingC2Claims(tx, pool)),
+            cap,
+            resolveAutoReserve(),
+          )) &&
         projectShareAllowsC2(
           (await countLiveAutoFlowRuns(tx, acceptedDispatch.projectId)) - 1,
           resolveMaxInFlightAuto(project ?? {}),
@@ -205,6 +254,7 @@ export async function tryStartRun(
 
     if (
       automaticAllowed &&
+      !attachmentBlocked &&
       !sharedBlocked &&
       !activeChildrenBlocked &&
       !assignmentBudgetBlocked &&
@@ -282,23 +332,14 @@ export async function tryStartRun(
       }
     }
 
-    await acceptedDispatch?.releaseCapacity(tx, hostCapacityReason ?? undefined);
+    const queueReason =
+      hostCapacityReason ??
+      (attachmentBlocked ? ATTACHMENT_CAPACITY_WAIT_REASON : undefined) ??
+      effective.fence;
 
-    const targetStartedAt =
-      targetRows[0]?.waitQueuedAt ?? targetRows[0]?.startedAt ?? new Date();
-    const aheadRows = await tx
-      .select({ count: count() })
-      .from(runs)
-      .where(
-        and(
-          eq(runs.status, "Pending"),
-          inArray(runs.runKind, POOL_RUN_KINDS[pool]),
-          sql`${queuedRunFifo} < ${targetStartedAt}`,
-        ),
-      );
+    await acceptedDispatch?.releaseCapacity(tx, queueReason ?? undefined);
 
-    const queuePosition = Number(aheadRows[0]?.count ?? 0) + 1;
-    const queueReason = hostCapacityReason ?? effective.fence;
+    const queuePosition = await sharedQueuePosition(tx, runId, pool);
 
     log.info(
       {
@@ -308,6 +349,7 @@ export async function tryStartRun(
         cap,
         queuePosition,
         fence: queueReason,
+        attachmentBlocked,
         assignmentBudgetBlocked,
       },
       "tryStartRun → queued",
@@ -342,6 +384,7 @@ export async function releaseSlotOnIdle(
     .from(runs)
     .where(eq(runs.id, opts.runId));
   const pool = poolForRunKind(rows[0]?.runKind ?? "flow");
+  runEventWakeBus.wakeProjection();
   const { promotedRunId } = await promoteNextPending({
     db: opts.db,
     runFlow: opts.runFlow,

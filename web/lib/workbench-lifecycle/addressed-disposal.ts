@@ -10,36 +10,34 @@ import type { BudgetExport } from "@/lib/execution-host/budget-park-authority";
 import type { Db as ExecutionDb } from "@/lib/execution-host/db";
 import type { PreserveResult } from "@/lib/gc/preserve";
 import type {
-  AddressedDisposalOwner,
+  AddressedDisposalOwner as PublicDisposalOwner,
   AddressedDisposalReceipt,
   ArchiveWorkbenchResult,
   DropWorkbenchResult,
   LifecycleContext,
   LifecycleWorkspace,
   PersistedPreservation,
+  RecordDropInput,
   WorkbenchLifecycleDeps,
 } from "./types";
 
-import { and, eq, isNull, notInArray } from "drizzle-orm";
+import { isDeepStrictEqual } from "node:util";
 
-import {
-  claimLifecycleOperation,
-  finalizeLifecycleOperation,
-  recordDrop,
-  renewLifecycleOperationLease,
-} from "./claims";
-import { requireWorkspace } from "./context";
-import { db } from "./db";
-import { cascadeOrchestratorIfNeeded } from "./orchestrator-cascade";
-import { log } from "./types";
+import { and, eq, getTableColumns, isNull, isNotNull, inArray, notInArray } from "drizzle-orm";
 
 import { assertCodeDeliveryAllowed } from "@/lib/agents/operational-guard";
+import {
+  assertAddressedStopBindingsQuiescent,
+  hasAssignmentDispatchEvidence,
+  hasRejectedConversationCreateEvidence,
+} from "@/lib/agents/execution-quiescence";
 import { projectPublicationPolicy } from "@/lib/brain/knowledge-project-publication";
 import { pgErrorOf } from "@/lib/db/pg-error";
 import {
   evaluationParticipants,
   evaluationStudies,
   executionCommands,
+  projectAgentConversationTurns,
   retainedWorkspaceCaptures,
   runs,
   workspaces,
@@ -51,6 +49,7 @@ import {
   budgetExportConflict,
 } from "@/lib/execution-host/budget-park-authority";
 import { insertCommand } from "@/lib/execution-host/commands";
+import { conversationWorkspacePayload } from "@/lib/execution-host/conversation-host-isolation";
 import {
   WorkspacePreservationSchema,
   WorkspaceRemovalSchema,
@@ -61,12 +60,28 @@ import {
 } from "@/lib/execution-host/workspace-retained-operation";
 import { gcAgeDays, gcArchivePush } from "@/lib/instance-config";
 import { lockProjectRecoveryGrant } from "@/lib/project-action-authority";
-import { WORKTREE_TTL_RUN_STATUSES } from "@/lib/runs/run-status-sets";
+import {
+  isTerminalRunStatus,
+  WORKTREE_TTL_RUN_STATUSES,
+} from "@/lib/runs/run-status-sets";
 import { scratchGitIsShared } from "@/lib/scratch-runs/project-git-visibility";
 import {
   gitActionRefusal,
   WORKTREE_ACTION_STATUSES,
 } from "@/lib/workbench-git/policy";
+
+import { log } from "./types";
+import { cascadeOrchestratorIfNeeded } from "./orchestrator-cascade";
+import { db } from "./db";
+import { requireWorkspace } from "./context";
+import {
+  claimLifecycleOperation,
+  finalizeLifecycleOperation,
+  recordDrop,
+  renewLifecycleOperationLease,
+} from "./claims";
+
+type AddressedDisposalOwner = PublicDisposalOwner & { conversationId?: string };
 
 function baseRefFor(
   ctx: LifecycleContext,
@@ -226,10 +241,12 @@ export async function findAddressedWorkbench(
   runId: string,
 ): Promise<Workspace | undefined> {
   const [workspace] = await client
-    .select()
+    .select(getTableColumns(workspaces))
     .from(workspaces)
+    .innerJoin(runs, eq(runs.id, workspaces.runId))
     .where(
       and(
+        isNull(runs.agentConversationId),
         eq(workspaces.runId, runId),
         eq(workspaces.ownershipKind, "host_owned"),
       ),
@@ -328,7 +345,14 @@ async function lockAddressedDisposalRun(
     (run.runKind !== "flow" &&
       run.runKind !== "agent" &&
       run.runKind !== "scratch") ||
-    (!WORKTREE_ACTION_STATUSES.has(run.status) &&
+    (run.agentConversationId ?? undefined) !== owner.conversationId ||
+    (run.agentConversationId &&
+      (owner.kind !== "retention_gc" ||
+        run.agentWorkspace !== "none" ||
+        run.runKind !== "agent" ||
+        !isTerminalRunStatus(run.status))) ||
+    (!run.agentConversationId &&
+      !WORKTREE_ACTION_STATUSES.has(run.status) &&
       !(owner.kind === "archive" && owner.budget)) ||
     run.workspaceMode === "shared"
   )
@@ -354,7 +378,11 @@ async function lockAddressedDisposalRun(
     )
       budgetExportConflict();
   }
-  if (owner.kind === "retention_gc" && !workspace.removedAt) {
+  if (
+    owner.kind === "retention_gc" &&
+    !owner.conversationId &&
+    !workspace.removedAt
+  ) {
     const fallbackDeadline =
       run.endedAt && new Date(run.endedAt.getTime() + gcAgeDays() * 86_400_000);
     const deadline = workspace.scheduledRemovalAt ?? fallbackDeadline;
@@ -409,6 +437,171 @@ type DisposalClaim = Readonly<{
 
 type ReservedAddressedDisposal = DisposalClaim & { preserve: ExecutionCommand };
 type PendingCascade = DisposalClaim & { disposition: WorkspaceDisposition };
+
+function unverifiedConversationDisposal(): never {
+  throw new MaisterError(
+    "PRECONDITION",
+    "Private workspace retirement evidence is incomplete",
+  );
+}
+
+/** Physical quiescence precedes settlement. Recheck the durable witnesses under workspace → Run locks. */
+async function assertConversationRetirement(
+  tx: ExecutionDb,
+  workspace: Workspace,
+  run: DisposalClaim["run"],
+): Promise<void> {
+  const conversationId = run.agentConversationId;
+  const assignmentId = run.executionAssignmentId;
+
+  if (
+    !conversationId ||
+    !assignmentId ||
+    assignmentId !== workspace.preparationAssignmentId ||
+    workspace.rootWorkspaceId ||
+    workspace.workspaceGeneration !== 1
+  )
+    return unverifiedConversationDisposal();
+  const [turn] = await tx
+    .select({ id: projectAgentConversationTurns.runId })
+    .from(projectAgentConversationTurns)
+    .where(
+      and(
+        eq(projectAgentConversationTurns.runId, run.id),
+        eq(projectAgentConversationTurns.conversationId, conversationId),
+        isNotNull(projectAgentConversationTurns.settledAt),
+      ),
+    );
+  const assignment = await getAssignmentById(tx, assignmentId);
+
+  if (
+    !turn ||
+    assignment?.state !== "released" ||
+    assignment.runId !== run.id ||
+    assignment.executionHostId !== workspace.executionHostId ||
+    assignment.executionWorkspaceId !== workspace.executionWorkspaceId
+  )
+    return unverifiedConversationDisposal();
+  if (
+    (await hasAssignmentDispatchEvidence(tx, assignment)) &&
+    !(await hasRejectedConversationCreateEvidence(tx, {
+      runId: run.id,
+      assignmentId,
+      conversationId,
+    }))
+  )
+    await assertAddressedStopBindingsQuiescent(tx, run);
+  const [preparation] = await tx
+    .select()
+    .from(executionCommands)
+    .where(
+      and(
+        eq(executionCommands.kind, "workspace.prepare"),
+        eq(executionCommands.runId, run.id),
+        eq(executionCommands.executionAssignmentId, assignment.id),
+        eq(executionCommands.executionHostId, assignment.executionHostId),
+        eq(executionCommands.targetSessionId, workspace.id),
+        eq(executionCommands.state, "succeeded"),
+      ),
+    );
+  const prepared = preparation?.result?.workspace;
+
+  if (
+    !preparation ||
+    !isDeepStrictEqual(
+      preparation.payload,
+      conversationWorkspacePayload(run.id),
+    ) ||
+    preparation.payload.inputDigest !== workspace.workspaceInputDigest ||
+    !prepared ||
+    typeof prepared !== "object" ||
+    !("mode" in prepared) ||
+    prepared.mode !== "emptyDirectory" ||
+    !("generation" in prepared) ||
+    prepared.generation !== workspace.workspaceGeneration ||
+    !("handle" in prepared) ||
+    prepared.handle !== workspace.executionWorkspaceId
+  )
+    return unverifiedConversationDisposal();
+}
+
+/** A removed row alone is insufficient after a crash between recordDrop and turn release. */
+async function verifyConversationReceipts(
+  tx: ExecutionDb,
+  workspace: Workspace,
+  attemptId?: string,
+): Promise<void> {
+  const rows = await tx
+    .select()
+    .from(executionCommands)
+    .where(
+      and(
+        eq(executionCommands.runId, workspace.runId),
+        inArray(executionCommands.kind, [
+          "workspace.preserve",
+          "workspace.release",
+        ]),
+      ),
+    );
+  const preserve = rows.find((row) => row.kind === "workspace.preserve");
+  const release = rows.find((row) => row.kind === "workspace.release");
+
+  if (
+    rows.length !== 2 ||
+    !preserve ||
+    !release ||
+    rows.some(
+      (row) =>
+        row.state !== "succeeded" ||
+        row.executionAssignmentId !== workspace.preparationAssignmentId ||
+        row.executionHostId !== workspace.executionHostId ||
+        row.targetSessionId !== workspace.executionWorkspaceId,
+    ) ||
+    release.assignmentEpoch !== preserve.assignmentEpoch
+  )
+    return unverifiedConversationDisposal();
+  const archive = WorkspacePreservationSchema.safeParse(
+    dispositionResult(preserve),
+  );
+  const removed = WorkspaceRemovalSchema.safeParse(dispositionResult(release));
+
+  if (
+    !archive.success ||
+    !removed.success ||
+    archive.data.disposition !== "empty_verified" ||
+    (attemptId && archive.data.claimId !== attemptId) ||
+    archive.data.dispositionId !== preserve.id ||
+    archive.data.generation !== workspace.workspaceGeneration ||
+    archive.data.handle !== workspace.executionWorkspaceId ||
+    archive.data.fence !== workspace.retainedFence ||
+    archive.data.quiescenceId !== archive.data.claimId
+  )
+    return unverifiedConversationDisposal();
+  const {
+    claimId,
+    generation,
+    disposition,
+    quiescenceId,
+    fence,
+    proof,
+    dispositionId,
+    handle,
+  } = archive.data;
+  const custody = { claimId, generation, disposition, quiescenceId, fence };
+  const removal = { ...custody, proof, dispositionId };
+
+  if (
+    !isDeepStrictEqual(preserve.payload, custody) ||
+    !isDeepStrictEqual(release.payload, removal) ||
+    !isDeepStrictEqual(removed.data, {
+      ...removal,
+      handle,
+      removed: true,
+      gitRegistration: "never_registered",
+    })
+  )
+    return unverifiedConversationDisposal();
+}
 
 function requiresDisposalCascade(
   run: DisposalClaim["run"],
@@ -501,6 +694,16 @@ async function reserveAddressedDisposalInTx(
         "The addressed workspace changed before archival",
       );
     if (workspace.removedAt) {
+      if (owner.conversationId) {
+        await assertConversationRetirement(tx, workspace, run);
+        await verifyConversationReceipts(tx, workspace);
+        if (
+          workspace.preservationOutcome !== "not_needed" ||
+          workspace.archivedCommit ||
+          workspace.archivedBranch
+        )
+          unverifiedConversationDisposal();
+      }
       if (
         workspace.removalKind === owner.kind &&
         ((workspace.preservationOutcome === "snapshot_created" &&
@@ -572,11 +775,30 @@ async function reserveAddressedDisposalInTx(
       target,
       workspace.lifecycleOperationAttemptId,
     );
+
+    if (
+      owner.conversationId &&
+      resumed &&
+      (resumed.state === "failed" ||
+        resumed.state === "fenced" ||
+        resumed.payload.disposition !== "empty_verified" ||
+        resumed.payload.quiescenceId !==
+          workspace.lifecycleOperationAttemptId ||
+        resumed.payload.fence !== workspace.retainedFence)
+    )
+      unverifiedConversationDisposal();
     const claim = await claimLifecycleOperation({
       database: tx,
       runId,
       workspaceId: workspace.id,
       operation: owner.kind,
+      ...(owner.conversationId
+        ? {
+            conversationId: owner.conversationId,
+            onAdmission: (client: ExecutionDb) =>
+              assertConversationRetirement(client, workspace, run),
+          }
+        : {}),
       expectedRunStatus: run.status,
       ...(owner.kind === "retention_gc"
         ? {}
@@ -662,7 +884,7 @@ async function renewDisposalClaim(
   candidate: Workspace,
   owner: AddressedDisposalOwner,
   claim: DisposalClaim,
-): Promise<void> {
+): Promise<Workspace> {
   const [workspace] = await tx
     .select()
     .from(workspaces)
@@ -686,11 +908,15 @@ async function renewDisposalClaim(
     workspace.lifecycleOperationAttemptId !== claim.attemptId
   )
     throw new MaisterError("CONFLICT", "The addressed disposal claim changed");
+  if (owner.conversationId)
+    await assertConversationRetirement(tx, workspace, run);
   await renewLifecycleOperationLease({
     database: tx,
     workspaceId: candidate.id,
     attemptId: claim.attemptId,
   });
+
+  return workspace;
 }
 
 async function failUnissuedDisposal(
@@ -842,7 +1068,15 @@ async function settlePreservationAndInsertRelease(
       "The addressed preservation receipt is inconsistent",
     );
   const release = await client.transaction(async (tx) => {
-    await renewDisposalClaim(tx, candidate, owner, reserved);
+    const workspace = await renewDisposalClaim(tx, candidate, owner, reserved);
+
+    if (
+      owner.conversationId &&
+      (archive.data.disposition !== "empty_verified" ||
+        archive.data.quiescenceId !== reserved.attemptId ||
+        archive.data.fence !== workspace.retainedFence)
+    )
+      unverifiedConversationDisposal();
     const actions = await tx
       .select()
       .from(executionCommands)
@@ -858,6 +1092,24 @@ async function settlePreservationAndInsertRelease(
         action.state !== "failed",
     );
 
+    if (
+      owner.conversationId &&
+      actions.length &&
+      (actions.length !== 1 ||
+        !retained ||
+        retained.state === "fenced" ||
+        retained.executionAssignmentId !== reserved.target.assignmentId ||
+        retained.executionHostId !== reserved.target.hostId ||
+        retained.assignmentEpoch !== reserved.target.assignmentEpoch ||
+        retained.targetSessionId !== reserved.target.targetSessionId ||
+        retained.payload.claimId !== reserved.attemptId ||
+        retained.payload.disposition !== "empty_verified" ||
+        retained.payload.quiescenceId !== reserved.attemptId ||
+        retained.payload.generation !== reserved.generation ||
+        retained.payload.proof !== archive.data.proof ||
+        retained.payload.fence !== archive.data.fence)
+    )
+      unverifiedConversationDisposal();
     if (retained) return retained;
 
     return insertCommand(tx, {
@@ -937,13 +1189,7 @@ async function settleReleaseAndRecordDrop(
       ? "Abandoned"
       : null;
 
-  await renewLifecycleOperationLease({
-    database: client,
-    workspaceId: candidate.id,
-    attemptId: reserved.attemptId,
-  });
-
-  await recordDrop({
+  const drop: RecordDropInput = {
     database: client,
     runId,
     runKind: reserved.run.runKind,
@@ -952,7 +1198,7 @@ async function settleReleaseAndRecordDrop(
     expectedRunStatus: reserved.run.status,
     nextRunStatus,
     archivedAt: now,
-    archivedBranch: null,
+    archivedBranch: archive.disposition === "archive" ? archive.retainedRef : null,
     archivedCommit:
       archive.disposition === "archive"
         ? archive.retainedCommit
@@ -962,11 +1208,39 @@ async function settleReleaseAndRecordDrop(
     preservationOutcome,
     removalKind: owner.kind,
     attemptId: reserved.attemptId,
-  });
+  };
+
+  if (owner.conversationId) {
+    await client.transaction(async (tx) => {
+      const workspace = await renewDisposalClaim(
+        tx,
+        candidate,
+        owner,
+        reserved,
+      );
+
+      await recordDrop({
+        ...drop,
+        database: tx,
+        conversationId: owner.conversationId,
+        onRemoved: (connection) =>
+          verifyConversationReceipts(connection, workspace, reserved.attemptId),
+      });
+    });
+  } else {
+    await renewLifecycleOperationLease({
+      database: client,
+      workspaceId: candidate.id,
+      attemptId: reserved.attemptId,
+    });
+    await recordDrop(drop);
+  }
 
   log.info(
     {
-      runId,
+      ...(owner.conversationId
+        ? { purpose: "project_agent_conversation" }
+        : { runId }),
       disposition: removal.disposition,
       gitRegistration: removal.gitRegistration,
       preservationOutcome,

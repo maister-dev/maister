@@ -32,12 +32,15 @@ import {
 } from "vitest";
 
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
+import { retryDigest } from "@/lib/agents/retry-digest";
+import { BUILT_IN_LANES } from "@/lib/auto-promotion/config";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import {
   currentBranchName,
   fetchRemote,
   inspectDeliveryBase,
   resolveBaseRef,
+  setBranchUpstream,
 } from "@/lib/worktree";
 import {
   startMainPostgresTestDb,
@@ -51,6 +54,7 @@ const pushBranchSpy = vi.fn(async () => undefined);
 const createOrUpdatePrSpy = vi.fn(async () => ({
   url: "https://github.com/acme/shared/pull/7",
   number: 7,
+  reused: true,
 }));
 const preflightPrSpy = vi.fn(async () => undefined);
 const provenanceByWorktree = new Map<string, string>();
@@ -85,12 +89,19 @@ vi.mock("@/lib/worktree", async (importOriginal) => {
     // ADR-181 D4: the PR push resolves its PUBLIC name from the branch
     // upstream (none in this fake repo) and leases on the remote head.
     branchUpstream: vi.fn(async () => null),
+    setBranchUpstream: vi.fn(async () => undefined),
     remoteBranchHead: vi.fn(async () => null),
     pushBranch: (...args: unknown[]) => pushBranchSpy(...(args as [])),
     promoteLocalMerge: (...args: unknown[]) =>
       promoteLocalMergeSpy(...(args as [])),
   };
 });
+
+vi.mock("@/lib/worktree/remotes", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/worktree/remotes")>()),
+  publicationRepositoryDigest: async () => retryDigest("github.com/acme/shared"),
+  remoteBranchHead: async () => "shared-source-head",
+}));
 
 vi.mock("@/lib/runs/pr-adapter", () => ({
   selectPrAdapter: vi.fn(() => ({
@@ -421,6 +432,71 @@ async function runDoneEvents(): Promise<
   return r.rows;
 }
 
+describe("ADR-100 / IT-DAD-08 — delegated local merge authority", () => {
+  it("keeps the Flow lane, remote push and top-level agent merges outside delegated child promotion", async () => {
+    const root = await seedRoot();
+    const { childRunId } = await seedSharedChildWithTask({
+      rootRunId: root,
+      withWorkspace: true,
+    });
+    const refusal = {
+      code: "PRECONDITION",
+      details: { reason: "delivery_policy_inconsistent" },
+    };
+    const context = {
+      sessionUser: { id: "system" },
+      actor: { kind: "system" } as const,
+      authorize: async () => undefined,
+    };
+
+    await pool.query("UPDATE projects SET auto_promotion=$2 WHERE id=$1", [
+      projectId,
+      { enabled: true, lanes: BUILT_IN_LANES },
+    ]);
+    await expect(
+      promoteRun(
+        childRunId,
+        {
+          mode: "local_merge",
+          autoOnReady: true,
+          attribution: { source: "auto_promotion", laneClass: "docs" },
+        },
+        context,
+        db,
+      ),
+    ).rejects.toMatchObject(refusal);
+    await expect(
+      promoteRun(
+        childRunId,
+        {
+          mode: "local_merge",
+          autoOnReady: true,
+          deliveryPolicyOverride: { push: "on_success" },
+        },
+        context,
+        db,
+      ),
+    ).rejects.toMatchObject(refusal);
+
+    // A legacy task-associated Run without a parent has no delegate authority.
+    await pool.query(
+      "UPDATE runs SET parent_run_id=NULL,root_run_id=NULL,workspace_mode='own' WHERE id=$1",
+      [childRunId],
+    );
+    await expect(
+      promoteChildRunForToken(childRunId, {
+        projectId,
+        actor: context.actor,
+        db,
+      }),
+    ).rejects.toMatchObject(refusal);
+    expect(await runStatus(childRunId)).toBe("Review");
+    expect(promoteLocalMergeSpy).not.toHaveBeenCalled();
+    expect(pushBranchSpy).not.toHaveBeenCalled();
+    expect(await runDoneEvents()).toEqual([]);
+  });
+});
+
 describe("ADR-102 — promoteChildRunForToken resolves the tree workspace for a REUSER shared child", () => {
   it("a REUSER shared child (no workspaces row of its own) does NOT dead-end with PRECONDITION 'workspace not found' — the tree workspace is resolved and the merge runs", async () => {
     const root = await seedRoot();
@@ -533,9 +609,13 @@ describe("ADR-134 — shared pull-request promotion owns one tree root", () => {
       expect.objectContaining({
         branch: `maister/agents/${root}`,
         remoteBranch: published.published_branch,
-        setUpstream: true,
+        sourceCommit: "shared-source-head",
+        repositoryDigest: retryDigest("github.com/acme/shared"),
       }),
     );
+    expect(setBranchUpstream).toHaveBeenCalledWith(`/repos/${projectId}`, `maister/agents/${root}`, {
+      remote: "origin", branch: published.published_branch,
+    });
     expect(createOrUpdatePrSpy).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceBranch: published.published_branch,

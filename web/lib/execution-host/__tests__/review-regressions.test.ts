@@ -2,6 +2,13 @@ import { randomUUID } from "node:crypto";
 import { describe, expect, it } from "vitest";
 import { PgDialect } from "drizzle-orm/pg-core";
 
+import { permitsExecutionHostControl } from "../../../../runtime/execution-host-control";
+import { WORKSPACE_RETAINED_BRANCH_UPDATE } from "../../../../runtime/execution-host-profile";
+import {
+  isWorkspaceRetainedRequest,
+  workspaceCommandRequestDigest,
+  workspaceEvidenceDigest,
+} from "../../../../runtime/workspace-prepare";
 import { executionAssignments, type ExecutionCommand } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { assertCommandReceipt } from "@/lib/execution-host/command-receipt";
@@ -19,6 +26,12 @@ import {
   storedFollowUpPayload,
 } from "@/lib/execution-host/follow-up-isolation";
 import { classifyCommandRetirement } from "@/lib/execution-host/retirement";
+import { redactPayload } from "@/lib/execution-host/redact";
+import {
+  assertWorkspaceReceipt,
+  retainedWorkspaceOperationRequest,
+} from "@/lib/execution-host/workspace-prepare-delivery";
+import { WorkspaceCommandReceiptSchema } from "@/lib/execution-host/workspace-prepare-schema";
 import { hasPendingStopBlockingCommands } from "@/lib/execution-host/workspace-stop";
 import type { CommandReceipt } from "@/lib/execution-host/contracts";
 
@@ -72,6 +85,99 @@ function baseCommand(
     ...overrides,
   };
 }
+
+describe("XRB existing-branch publication evidence", () => {
+  const host = "fixture_host";
+  const target = { kind: "workspace", handle: "ws_" + "b".repeat(32), generation: 3 } as const;
+  const expected = {
+    head: "a".repeat(40), remoteId: randomUUID(), targetRef: "refs/heads/topic", priorTarget: "c".repeat(40),
+  };
+  const push = { generation: 3, publication: "push", claimId: randomUUID(), fence: 7, expected };
+  const identity = { number: 27, url: "https://github.com/team/repo/pull/27" };
+  const pullRequest = { ...identity, baseRef: "refs/heads/main" };
+  const update = { mode: "existing_only", predecessorRunId: randomUUID(), expectedPriorHead: expected.priorTarget };
+  const correction = { ...push, updateExisting: { ...update, pullRequest } };
+  const result = {
+    publication: "push",
+    git: { generation: 3, head: expected.head, priorTarget: expected.priorTarget, observedTarget: expected.head },
+  };
+  const confirmed = { ...result, pullRequest: { ...identity, reused: true } };
+
+  function stored(payload: Record<string, unknown>): ExecutionCommand {
+    return baseCommand({ kind: "workspace.publish", targetSessionId: target.handle, payload });
+  }
+
+  function verify(payload: Record<string, unknown>, observation: Record<string, unknown>): void {
+    const command = stored(payload);
+    const request = retainedWorkspaceOperationRequest(command, host);
+    const binding = { operationId: "stageCPublish", target } as const;
+    const receipt = WorkspaceCommandReceiptSchema.parse({
+      ...binding, phase: "completed", commandId: command.id, owner: request.owner,
+      requestSha256: workspaceCommandRequestDigest(request, binding),
+      streamId: randomUUID(), eventId: randomUUID(),
+      outcomeSha256: workspaceEvidenceDigest({ result: observation }), result: observation,
+    });
+
+    assertWorkspaceReceipt(command, host, receipt);
+  }
+
+  it("retains only the existing-branch witness and requires the negotiated update capability after replay", () => {
+    for (const input of [correction, { ...push, updateExisting: update }]) {
+      const payload = redactPayload("workspace.publish", { ...input, token: "private" });
+      const request = retainedWorkspaceOperationRequest(stored(payload), host);
+      const permission = (tokens: string[]) => permitsExecutionHostControl(tokens, {
+        operation: "sendRetainedWorkspaceCommand", arguments: [request],
+      });
+      const legacy = ["sendRetainedWorkspaceCommand", "workspace.retained.v1"];
+
+      expect(payload).toEqual(input);
+      expect(request.payload).toHaveProperty("updateExisting", input.updateExisting);
+      expect(isWorkspaceRetainedRequest(request)).toBe(true);
+      expect(permission(legacy)).toBe(false);
+      expect(permission([...legacy, WORKSPACE_RETAINED_BRANCH_UPDATE])).toBe(true);
+    }
+  });
+
+  it("refuses invalid witnesses without storing secrets or downgrading to a plain push", () => {
+    const request = retainedWorkspaceOperationRequest(stored(correction), host);
+
+    for (const pr of [
+      { ...pullRequest, token: "private" },
+      { ...pullRequest, url: identity.url + "?token=private" },
+      { ...pullRequest, url: identity.url.replace("https://", "https://user:private@") },
+      { ...pullRequest, number: 28 },
+    ]) {
+      const updateExisting = { ...update, pullRequest: pr };
+
+      expect(isWorkspaceRetainedRequest({ ...request, payload: { ...request.payload, updateExisting } })).toBe(false);
+      expect(() => redactPayload("workspace.publish", { ...push, updateExisting })).toThrow(MaisterError);
+    }
+  });
+
+  it("accepts the exact reused PR only for its stored update and preserves legacy push and promotion boundaries", () => {
+    const opening = {
+      ...push,
+      publication: "openPullRequest",
+      pullRequest: { baseRef: pullRequest.baseRef, baseCommit: expected.priorTarget, title: "Review", body: "", draft: false },
+    };
+
+    verify(correction, confirmed);
+    verify(push, result);
+    verify({ ...push, updateExisting: update }, result);
+    verify(opening, { ...result, publication: opening.publication, pullRequest: { ...identity, reused: false } });
+    expect(() => verify(opening, { ...result, publication: opening.publication })).toThrow();
+    for (const observation of [
+      result,
+      { ...confirmed, pullRequest: { ...identity, reused: false } },
+      { ...confirmed, pullRequest: { ...confirmed.pullRequest, number: 28, url: "https://github.com/team/repo/pull/28" } },
+      { ...confirmed, pullRequest: { ...confirmed.pullRequest, url: "https://github.com/other/repo/pull/27" } },
+      { ...confirmed, git: { ...confirmed.git, observedTarget: expected.priorTarget } },
+    ]) expect(() => verify(correction, observation)).toThrow();
+    expect(() => verify(push, confirmed)).toThrow(MaisterError);
+    expect(() => verify({ ...push, updateExisting: update }, confirmed)).toThrow(MaisterError);
+    expect(() => verify({ ...push, publication: "promote" }, { ...confirmed, publication: "promote" })).toThrow();
+  });
+});
 
 describe("execution-host review regressions (T27-T32)", () => {
   it("T27-1/T28-1: retainedExecutionRisk excludes acknowledged and proven-unsent fenced commands", () => {

@@ -330,6 +330,12 @@ export async function recordHumanTaskAssessment(
     });
 
     return await db.transaction(async (tx) => {
+      await assertTaskLaunchUserAuthority(
+        tx,
+        scope.projectId,
+        scope.userId,
+        actions,
+      );
       await lockTaskLaunchReservation(tx, scope.taskId);
       await tx
         .select({ id: tasks.id })
@@ -338,12 +344,6 @@ export async function recordHumanTaskAssessment(
           and(eq(tasks.id, scope.taskId), eq(tasks.projectId, scope.projectId)),
         )
         .for("update");
-      await assertTaskLaunchUserAuthority(
-        tx,
-        scope.projectId,
-        scope.userId,
-        actions,
-      );
       const repeated = await findHumanAssessmentReplay(
         tx,
         scope,
@@ -385,6 +385,12 @@ export async function recordHumanTaskAssessment(
 
     // A same-key winner can commit between the initial replay read and reference resolution.
     return db.transaction(async (tx) => {
+      await assertTaskLaunchUserAuthority(
+        tx,
+        scope.projectId,
+        scope.userId,
+        actions,
+      );
       await lockTaskLaunchReservation(tx, scope.taskId);
       await tx
         .select({ id: tasks.id })
@@ -393,12 +399,6 @@ export async function recordHumanTaskAssessment(
           and(eq(tasks.id, scope.taskId), eq(tasks.projectId, scope.projectId)),
         )
         .for("update");
-      await assertTaskLaunchUserAuthority(
-        tx,
-        scope.projectId,
-        scope.userId,
-        actions,
-      );
       const repeated = await findHumanAssessmentReplay(
         tx,
         scope,

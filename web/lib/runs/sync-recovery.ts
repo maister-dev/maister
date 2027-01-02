@@ -8,6 +8,7 @@ import pino from "pino";
 import { reconcileOwnedSyncTurn } from "@/lib/runs/sync-prompt-owner";
 import { RELEASED_LIFECYCLE_CLAIM } from "@/lib/runs/lifecycle-claim";
 import { getDb } from "@/lib/db/client";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import * as schemaModule from "@/lib/db/schema";
 import { RUN_SYNC_TERMINAL_PHASES } from "@/lib/db/schema";
 import { isBranchPublished } from "@/lib/runs/branch-published";
@@ -21,10 +22,13 @@ import {
   markSyncReviewFromNeedsInput,
   markSyncReviewFromRunning,
 } from "@/lib/runs/state-transitions";
-import { pushWithLease, verifySyncGate } from "@/lib/runs/sync-target";
+import { pushSyncPublication, pushWithLease, verifySyncGate } from "@/lib/runs/sync-target";
 import {
+  type PublishedTarget,
   publishedTarget,
   recordPublished,
+  requireCorrectionSource,
+  verifyPublishedSource,
 } from "@/lib/workbench-git/publication";
 import { poolForRunKind } from "@/lib/scheduler/capacity";
 import { promoteNextPending } from "@/lib/scheduler";
@@ -67,6 +71,7 @@ type AttemptRow = {
   phase: string;
   mode: string;
   headShaBefore: string | null;
+  headShaAfter: string | null;
   remoteShaBefore: string | null;
   agentRunningSince: Date | null;
   // ADR-181 D9: the ref this attempt updated onto (`<branch>` or
@@ -89,6 +94,9 @@ type RunContext = {
   // ADR-181 D7: where the branch is published (the lease and push target).
   publishedBranch: string | null;
   publishedRemote: string | null;
+  hasContinuation: boolean;
+  isCorrection: boolean;
+  publishedSource: PublishedTarget["source"];
 };
 
 async function loadActiveAttempt(
@@ -103,6 +111,7 @@ async function loadActiveAttempt(
       phase: runSyncAttempts.phase,
       mode: runSyncAttempts.mode,
       headShaBefore: runSyncAttempts.headShaBefore,
+      headShaAfter: runSyncAttempts.headShaAfter,
       remoteShaBefore: runSyncAttempts.remoteShaBefore,
       agentRunningSince: runSyncAttempts.agentRunningSince,
       targetRef: runSyncAttempts.targetRef,
@@ -140,6 +149,7 @@ async function loadRunContext(
   const rows = await db
     .select({
       runKind: runs.runKind,
+      executionWitness: runs.executionWitness,
       projectMainBranch: projects.mainBranch,
       worktree: workspaces.worktreePath,
       branch: workspaces.branch,
@@ -148,6 +158,7 @@ async function loadRunContext(
       prUrl: workspaces.prUrl,
       publishedBranch: workspaces.publishedBranch,
       publishedRemote: workspaces.publishedRemote,
+      branchDelivery: workspaces.branchDelivery,
     })
     .from(runs)
     .innerJoin(workspaces, eq(workspaces.runId, runs.id))
@@ -170,7 +181,37 @@ async function loadRunContext(
     prUrl: (row.prUrl as string | null) ?? null,
     publishedBranch: (row.publishedBranch as string | null) ?? null,
     publishedRemote: (row.publishedRemote as string | null) ?? null,
+    hasContinuation: Boolean(row.branchDelivery?.continuationWitness),
+    isCorrection: Boolean(row.executionWitness?.predecessorHandoff),
+    publishedSource: row.branchDelivery?.publishedSource,
   };
+}
+
+/** Only the original live claim may refresh the publication after a recovered push. */
+async function recordRecoveredPublication(
+  db: Db,
+  attempt: AttemptRow,
+  target: PublishedTarget,
+  at: Date,
+): Promise<void> {
+  if (!attempt.lifecycleAttemptId) return;
+  try {
+    await recordPublished({
+      database: db,
+      workspaceId: attempt.workspaceId,
+      remote: target.remote,
+      branch: target.remoteBranch,
+      source: target.source,
+      at,
+      fence: { kind: "lifecycle", attemptId: attempt.lifecycleAttemptId },
+    });
+  } catch (error) {
+    // A delayed sweep may observe an expired claim. Preserve the old evidence
+    // for verified readback and still let the recovery release its own slot.
+    if (!isMaisterError(error) || error.code !== "CONFLICT") throw error;
+    log.warn({ runId: attempt.runId, attempt: attempt.id, err: error.message },
+      "sync recovery: publication not recorded (claim past its lease)");
+  }
 }
 
 // Terminalize an attempt, but ONLY while it still sits on the phase this sweep
@@ -490,7 +531,45 @@ export async function recoverSyncAttemptOnReconcile(args: {
   });
   let pushed = false;
 
-  if (published) {
+  if (ctx.isCorrection && !ctx.hasContinuation && attempt.phase === "pushing") {
+    // Only a persisted push decision authorizes a replay. A newly edited
+    // checkout or a substituted remote cannot inherit an earlier lease.
+    try {
+      if (headShaAfter !== attempt.headShaAfter)
+        throw new MaisterError("CONFLICT", "The correction checkout changed during sync recovery");
+      pushTarget.source = await requireCorrectionSource(
+        ctx.repo, pushTarget.remote, pushTarget.remoteBranch, ctx.publishedSource,
+      );
+      if (!attempt.lifecycleAttemptId || pushTarget.source.head !== attempt.remoteShaBefore)
+        throw new MaisterError("CONFLICT", "The original sync publication claim changed");
+      // A historical pushing attempt already froze the prior lease and candidate
+      // before workspace-level pending updates existed. A landed push needs no replay.
+      const observed = await remoteBranchHead({
+        projectRepoPath: ctx.repo, remote: pushTarget.remote, branch: pushTarget.remoteBranch,
+        repositoryDigest: pushTarget.source.repositoryDigest,
+      });
+
+      if (observed === headShaAfter) {
+        pushTarget.source = { ...pushTarget.source, head: headShaAfter };
+      } else {
+        const push = await pushSyncPublication({
+          db, runId, worktree: ctx.worktree, branch: ctx.branch, remoteShaBefore: attempt.remoteShaBefore,
+          claim: { workspaceId: attempt.workspaceId, lifecycleAttemptId: attempt.lifecycleAttemptId },
+          target: pushTarget, head: headShaAfter,
+        });
+
+        if (!push.pushed) throw new MaisterError("CONFLICT", "The published correction changed");
+        pushTarget.source = push.source;
+      }
+      pushed = true;
+    } catch (error) {
+      if (!isMaisterError(error) || error.code !== "CONFLICT") throw error;
+      await failAgentAttemptToReview(db, {
+        attempt, ctx, errorCode: error.code, errorMessage: error.message, restore: false,
+      });
+      return { window: "w3", outcome: "aborted" };
+    }
+  } else if (published && !ctx.hasContinuation && !ctx.isCorrection) {
     const push = await pushWithLease(
       ctx.worktree,
       ctx.branch,
@@ -544,28 +623,7 @@ export async function recoverSyncAttemptOnReconcile(args: {
     // here. It owns the ledger and the claim — leave both alone.
     return { window: "w3", outcome: "noop" };
   }
-  if (pushed && attempt.lifecycleAttemptId) {
-    // ADR-181 D4: record where the push landed. Best effort HERE: a recovered
-    // claim may be past its lease, and the publication stays discoverable (the
-    // upstream / the existing record), so the next publish records it anyway.
-    await recordPublished({
-      database: db,
-      workspaceId: attempt.workspaceId,
-      remote: pushTarget.remote,
-      branch: pushTarget.remoteBranch,
-      at: now(),
-      fence: { kind: "lifecycle", attemptId: attempt.lifecycleAttemptId },
-    }).catch((err: unknown) => {
-      log.warn(
-        {
-          runId,
-          attempt: attempt.id,
-          err: err instanceof Error ? err.message : String(err),
-        },
-        "sync recovery: publication not recorded (claim past its lease)",
-      );
-    });
-  }
+  if (pushed) await recordRecoveredPublication(db, attempt, pushTarget, now());
   if (attempt.headShaBefore && headShaAfter !== attempt.headShaBefore) {
     // HEAD moved (decision 13) — restart the auto-promotion grace window.
     await db
@@ -620,6 +678,7 @@ async function loadSweepCandidates(db: Db): Promise<SweepCandidate[]> {
       phase: runSyncAttempts.phase,
       mode: runSyncAttempts.mode,
       headShaBefore: runSyncAttempts.headShaBefore,
+      headShaAfter: runSyncAttempts.headShaAfter,
       remoteShaBefore: runSyncAttempts.remoteShaBefore,
       agentRunningSince: runSyncAttempts.agentRunningSince,
       runStatus: runs.status,
@@ -648,6 +707,7 @@ async function loadSweepCandidates(db: Db): Promise<SweepCandidate[]> {
       phase: row.phase as string,
       mode: row.mode as string,
       headShaBefore: (row.headShaBefore ?? null) as string | null,
+      headShaAfter: (row.headShaAfter ?? null) as string | null,
       remoteShaBefore: (row.remoteShaBefore ?? null) as string | null,
       agentRunningSince: (row.agentRunningSince ?? null) as Date | null,
       lifecycleAttemptId: (row.lifecycleAttemptId ?? null) as string | null,
@@ -855,6 +915,7 @@ export async function runSyncRecoverySweep(
       // manufacturing the divergence `sync-target.ts`'s `pushCommitted` flag exists
       // to forbid. Phases below `pushing` are local-only and safe to abort.
       let landedHeadSha: string | null = null;
+      let landedSource: PublishedTarget["source"];
 
       if (attempt.phase === "pushing") {
         const pushCtx = await loadRunContext(db, attempt.runId);
@@ -878,7 +939,24 @@ export async function runSyncRecoverySweep(
           remoteHead &&
           remoteHead.toLowerCase() === head.toLowerCase()
         ) {
-          landedHeadSha = head;
+          if (pushCtx?.isCorrection && pushTarget) {
+            try {
+              const source = await verifyPublishedSource(pushCtx.repo, pushTarget.remote, pushTarget.remoteBranch, head);
+              const prior = pushCtx.publishedSource;
+
+              if (source && prior && source.repositoryDigest === prior.repositoryDigest &&
+                source.remote === prior.remote && source.branch === prior.branch &&
+                prior.head === attempt.remoteShaBefore && head === attempt.headShaAfter) {
+                landedSource = source;
+                landedHeadSha = head;
+              }
+            } catch (error) {
+              log.warn({ runId: attempt.runId, errorType: error instanceof Error ? error.name : typeof error },
+                "sync recovery: correction publication could not be verified");
+            }
+          } else {
+            landedHeadSha = head;
+          }
         }
       }
 
@@ -889,6 +967,10 @@ export async function runSyncRecoverySweep(
         });
 
         if (settled) {
+          if (landedSource)
+            await recordRecoveredPublication(db, attempt, {
+              remote: landedSource.remote, remoteBranch: landedSource.branch, source: landedSource,
+            }, now());
           await releaseClaim(
             db,
             attempt.workspaceId,

@@ -20,7 +20,7 @@ export function jsonRequest(
 
   return new Request("http://x/api/projects/proj/agents/core:triager", {
     method,
-    headers: { "content-type": "application/json" },
+    headers: { origin: "http://x", "content-type": "application/json" },
     body:
       body === undefined
         ? undefined

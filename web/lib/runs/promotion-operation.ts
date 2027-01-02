@@ -1,4 +1,7 @@
 import type { DeliveryPolicy, DeliveryPolicyStrategy } from "./delivery-policy";
+import type { ExistingBranchUpdateConfirmation } from "@/lib/workbench-git/branch-continuation";
+
+import { deliveryPolicyForRequest } from "./delivery-policy";
 
 export type PromotionMode = DeliveryPolicyStrategy;
 
@@ -15,6 +18,8 @@ export interface PromotionOperationInput {
   mode: PromotionMode;
   reviewedTargetCommit: string | null;
   reviewedSource?: ReviewedPromotionSource | null;
+  freshBranchName?: string;
+  continuation?: ExistingBranchUpdateConfirmation;
   canPromote: boolean;
   reviewReady: boolean;
   diffTruncated: boolean;
@@ -39,6 +44,8 @@ export interface PromotionRequestBody {
   deliveryPolicyOverride?: PromotionDeliveryPolicy;
   reviewedTargetCommit?: string;
   reviewedSource?: ReviewedPromotionSource;
+  freshBranchName?: string;
+  confirmExistingBranchUpdate?: ExistingBranchUpdateConfirmation;
   allowTargetDrift?: true;
   autoFinalize?: true;
 }
@@ -66,19 +73,41 @@ export function buildPromotionRequestBody(
   allowTargetDrift = false,
 ): PromotionRequestBody | null {
   if (promotionBlockReason(input) !== null) return null;
-  if (input.mode === "publish_branch")
-    return input.reviewedSource ? { reviewedSource: input.reviewedSource } : {};
+  if (input.continuation) {
+    if (!input.targetBranch || allowTargetDrift) return null;
+
+    return {
+      deliveryPolicyOverride: {
+        strategy: input.continuation.expectedPrNumber
+          ? "pull_request"
+          : "publish_branch",
+        trigger: "manual",
+        push: input.deliveryPolicy.push,
+        targetBranch: input.targetBranch,
+      },
+      confirmExistingBranchUpdate: input.continuation,
+      ...(input.reviewedSource ? { reviewedSource: input.reviewedSource } : {}),
+      ...(input.reviewedTargetCommit
+        ? { reviewedTargetCommit: input.reviewedTargetCommit }
+        : {}),
+    };
+  }
+  const source = {
+    ...(input.reviewedSource ? { reviewedSource: input.reviewedSource } : {}),
+    ...(input.freshBranchName ? { freshBranchName: input.freshBranchName } : {}),
+  };
+  if (input.mode === "publish_branch") return source;
 
   return {
     targetBranch: input.targetBranch as string,
     deliveryPolicyOverride: {
-      ...input.deliveryPolicy,
+      ...deliveryPolicyForRequest(input.deliveryPolicy),
       strategy: input.mode,
       trigger: "manual",
       targetBranch: input.targetBranch as string,
     },
     reviewedTargetCommit: input.reviewedTargetCommit as string,
-    ...(input.reviewedSource ? { reviewedSource: input.reviewedSource } : {}),
+    ...source,
     ...(allowTargetDrift ? { allowTargetDrift: true } : {}),
     ...(input.mode === "ai_rebase_merge" && input.autoFinalize
       ? { autoFinalize: true }

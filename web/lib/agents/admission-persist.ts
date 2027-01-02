@@ -21,12 +21,14 @@ import { isDeepStrictEqual } from "node:util";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
-import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { isRetainedArchiveRef, workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
+import { rebindBranchContinuationWitnessLocal } from "@/lib/workbench-git/branch-continuation";
 
 import { lockAdmissionIsolation } from "./admission-isolation";
 import { resolveAgentContextExecutionPolicy } from "./launch-runtime";
 import { linkInitialEventRun, lockAgentEventClaim } from "./event-claims";
-import { captureProjectAgentProfile } from "./project-instance-profile";
+import { captureProjectAgentProfile, retainedAgentExternalMcps } from "./project-instance-profile";
+import { refuseUnqualifiedCompanion } from "@/lib/execution-isolation/preflight";
 import { capturedQualificationSkill } from "@/lib/capabilities/inline-skill";
 
 import { defaultRunSessionValues } from "@/lib/acp-runners/resolve";
@@ -36,6 +38,7 @@ import {
 } from "@/lib/agents/activity-snapshot";
 import { resolveAgentConfig } from "@/lib/agents/config";
 import { buildOperationalContract } from "@/lib/agents/launch-contract";
+import { buildAgentTaskContract } from "@/lib/run-results/agent-task-schema";
 import {
   operationalLaunchLog,
   operationalResourceKindForWorkspace,
@@ -92,6 +95,8 @@ import {
 import { assertNativeAgentInputBinding } from "@/lib/orchestrator/native-input";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import { assertRunKindInvariant } from "@/lib/runs/run-kind-invariants";
+import { checkAttachmentCapacityForLinkId } from "@/lib/scheduler/attachment-capacity";
+import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { cancelOpenAgentQuestionsForTaskInTransaction } from "@/lib/services/agent-question";
 import {
@@ -104,8 +109,14 @@ import {
   linkSpecialistAssignmentRunInTransaction,
 } from "@/lib/specialist-assignments/store";
 import { assertTaskLaunchUserAuthority } from "@/lib/tasks/launch-authority";
+import { canonicalSelectedSkillPins } from "@/lib/tasks/agent-attachment-digest";
+import { isAutomaticTaskLaunchDrain } from "@/lib/tasks/launch-capacity";
 import { loadTaskQualificationInput } from "@/lib/tasks/qualification";
 import { prepareTaskDeliveryAdmission } from "@/lib/tasks/qualification-admission";
+import {
+  runExecutionBindingFromIntent,
+  transitionTaskInFlightForPrimaryBind,
+} from "@/lib/tasks/primary-bind";
 import { removeWorktree } from "@/lib/worktree";
 
 const log = pino({
@@ -277,10 +288,27 @@ export async function buildAdmittedRunRow(
     flowOrAgentDefault: ctx.effective.parsed.ambientMemoryEnabled,
     runOverride: input.brainContext ?? null,
   });
+  const executionBinding = runExecutionBindingFromIntent(
+    acceptedExecution?.intent ?? null,
+    acceptedExecution?.claim.identity ?? null,
+    Boolean(input.taskId),
+  );
+  // Only an accepted session actor can grant unattended publication on a
+  // primary task. Never attribute a bearer or scheduler launch to a user.
+  const primaryIntent =
+    executionBinding.executionRole === "primary" ? acceptedExecution?.intent : null;
+  const createdByUserId = primaryIntent
+    ? primaryIntent.principalKind === "session_user" ? primaryIntent.actorUserId : null
+    : specialistAssignment?.userId ?? input.userId ?? draftSource?.createdByUserId ?? null;
   const runRow: BuiltAdmittedRun["runRow"] = {
     id: runId,
     runKind: "agent" as const,
+    // Only the private turn store can bind a conversation and its paired session.
+    agentConversationId: null,
     agentKind: ctx.effective.parsed.kind,
+    executionRole: executionBinding.executionRole,
+    primaryAttemptNumber: executionBinding.primaryAttemptNumber,
+    executionWitness: executionBinding.executionWitness,
     sourceAgentId: input.agentId,
     launchedAt: sql`CURRENT_TIMESTAMP`,
     activitySortAt: sql`CURRENT_TIMESTAMP`,
@@ -312,6 +340,7 @@ export async function buildAdmittedRunRow(
     executionDataPlaneMode,
     agentChainDepth: chainDepth,
     agentId: input.agentId,
+    agentLinkId: acceptedExecution?.intent.agentLinkId ?? ctx.link.id ?? null,
     retryOfRunId: retryIntent?.sourceRunId ?? null,
     executionPolicy,
     agentConfig,
@@ -347,25 +376,24 @@ export async function buildAdmittedRunRow(
       : {}),
     taskQualificationSnapshot,
     projectId: input.projectId,
-    ...(draftSource ? { createdByUserId: draftSource.createdByUserId } : {}),
-    ...(specialistAssignment
-      ? { createdByUserId: specialistAssignment.userId }
-      : input.userId
-        ? { createdByUserId: input.userId }
-        : {}),
+    createdByUserId,
     flowId: null,
     // M42 (ADR-114): runner identity lives on `run_sessions` (inserted below).
     status: "Pending" as const,
     currentStepId: "agent",
     flowVersion: "agent",
     flowRevision: "manual",
-    // M37 (ADR-098): run-tree linkage. delegation_snapshot records the CHILD's
-    // launch-time effective agent-def (skill-context rule 207 — id + pinned
-    // revision only; the resolved runner stays in runner_snapshot above). Set
-    // only for a delegated child (parentRunId present).
+    // M37 (ADR-098) / ADR-255 (P5/DAR-08): never copy task auto-arm to
+    // `runs.launch_mode='auto'`, which is reserved for one-shot DAG children by
+    // `runs_auto_task_uq`. Stamp `queueAdmittedAt` for qualified automatic
+    // direct-agent drain so shared `maxInFlightAuto` accounts for it cleanly.
     parentRunId: input.parentRunId ?? null,
     rootRunId: input.rootRunId ?? null,
     launchMode: input.launchMode ?? null,
+    queueAdmittedAt:
+      acceptedExecution && isAutomaticTaskLaunchDrain(acceptedExecution.intent)
+        ? new Date()
+        : null,
     delegationSnapshot: input.parentRunId
       ? {
           agentDefinitionId: input.agentId,
@@ -373,12 +401,34 @@ export async function buildAdmittedRunRow(
           ...(nativeInput ? { nativeInput } : {}),
         }
       : null,
-    // ADR-165: the launch-time public-result contract, written in the SAME
-    // insert as the run it binds. NULL when the delegation named no profile.
-    resultContract:
-      ctx.effective.parsed.kind === "operational"
-        ? buildOperationalContract(ctx.effective)
-        : (input.resultContract ?? null),
+    // ADR-165 / ADR-255: the launch-time public-result contract, written in the
+    // SAME insert as the run it binds. Standalone primary code_delivery task
+    // attempts receive the server-owned `agent_task` contract pinned in their
+    // witness; delegated children keep their profile contract.
+    resultContract: (() => {
+      if (ctx.effective.parsed.kind === "operational") {
+        return buildOperationalContract(ctx.effective);
+      }
+      if (
+        executionBinding.executionRole === "primary" &&
+        ctx.effective.parsed.kind === "code_delivery"
+      ) {
+        const taskContract = buildAgentTaskContract();
+        const pinnedSha = executionBinding.executionWitness?.resultContractSha256;
+
+        if (pinnedSha && pinnedSha !== taskContract.sha256) {
+          throw new MaisterError(
+            "CONFLICT",
+            "Accepted task launch contract digest does not match the current agent_task contract",
+            { details: { reason: "agent_task_contract_changed" } },
+          );
+        }
+
+        return taskContract;
+      }
+
+      return input.resultContract ?? null;
+    })(),
     // M37 Phase 8 (ADR-099): persistent swarm-member flags.
     persistent: input.persistent ?? false,
     addressableKey: input.addressableKey ?? null,
@@ -452,7 +502,7 @@ async function acquireAdmissionLocksAndChecksTx(
 
   if (
     inheritedPlacement ||
-    (interactivePlacement && placementPolicy) ||
+    interactivePlacement ||
     (hostPreparesWorkspace && ctx.effective.parsed.kind === "operational")
   ) {
     // Placement writers take the scheduler lock before binding locks the project.
@@ -713,19 +763,25 @@ async function insertAdmittedRunAndPlacementTx(
         definition: ctx.effective.parsed,
       });
 
-  if (
-    projectAgentProfile?.addressedPackageSkills &&
-    addressedInputs &&
-    !isDeepStrictEqual(
-      projectAgentProfile.addressedPackageSkills,
-      addressedInputs.skills,
-    )
-  )
+  // Files were read before the transaction. A new capture must match the
+  // locked selection, while retry must reproduce the exact admitted files.
+  if (addressedInputs && projectAgentProfile && (
+    (!retryIntent && !isDeepStrictEqual(
+      canonicalSelectedSkillPins(ctx.link.selectedSkillPins),
+      projectAgentProfile.selectedSkillPins ?? null,
+    )) ||
+    (projectAgentProfile.addressedPackageSkills && !isDeepStrictEqual(
+      projectAgentProfile.addressedPackageSkills, addressedInputs.skills,
+    ))
+  )) {
+    log.warn({ runId, projectId: input.projectId, agentId: input.agentId },
+      "Addressed skill selection changed before admission");
     throw new MaisterError(
       "PRECONDITION",
-      "Addressed package skill selection changed since the admitted Run",
+      "Addressed package skill selection changed before admission",
       { details: { reason: "package_skill_view_integrity", runId } },
     );
+  }
   if (input.trigger.source === "domain_event" && input.trigger.eventId != null)
     await lockProjectAutomationSource(
       tx,
@@ -812,29 +868,68 @@ async function insertAdmittedRunAndPlacementTx(
       !inheritedPlacement &&
       !acceptedExecution)
   ) {
-    const reason = await reserveRunHostCapacity(tx, runId);
+    const poolStatus = await effectivePoolCap(tx, "agent");
+    const liveAgentRuns = await countLiveRuns(tx, "agent");
+    // The cap can change while preflight waits for the scheduler lock.
+    const attachmentCap = await checkAttachmentCapacityForLinkId(tx, {
+      linkId: ctx.link.id,
+      projectId: input.projectId,
+    });
 
-    if (reason)
-      throw new MaisterError(
-        "EXECUTOR_UNAVAILABLE",
-        "A supervisor slot is unavailable for this Agent Run",
+    if (!attachmentCap || attachmentCap.agentId !== input.agentId) {
+      throw new MaisterError("PRECONDITION", "The project agent attachment changed before placement", {
+        details: { reason: "assignment_changed" },
+      });
+    }
+    const canReserveHostSlotNow =
+      !poolStatus.fence &&
+      liveAgentRuns < poolStatus.cap &&
+      attachmentCap.available;
+
+    if (!canReserveHostSlotNow) {
+      log.debug(
         {
-          details: { reason },
+          runId,
+          projectId: input.projectId,
+          agentId: input.agentId,
+          linkId: ctx.link.id,
+          liveAgentRuns,
+          agentPoolCap: poolStatus.cap,
+          poolFence: poolStatus.fence,
+          attachmentUsed: attachmentCap.used,
+          attachmentLimit: attachmentCap.limit,
         },
+        "deferring host slot reservation while agent pool or attachment capacity is saturated",
       );
+    } else {
+      const reason = await reserveRunHostCapacity(tx, runId);
+
+      if (reason)
+        throw new MaisterError(
+          "EXECUTOR_UNAVAILABLE",
+          "A supervisor slot is unavailable for this Agent Run",
+          {
+            details: { reason },
+          },
+        );
+    }
   }
 
   const agentCompanions = {
     platformMcp: ctx.effective.parsed.platformMcp,
-    selectedMcp: Boolean(
-      ctx.effective.parsed.capabilityProfile?.mcps?.length ||
-      projectAgentProfile?.packageMcpRefs.length ||
-      projectAgentProfile?.mcpTargets.length ||
-      projectAgentProfile?.additionalMcpRefs.length ||
-      projectAgentProfile?.sharedMcps.length
-    ),
-    packageCode: Boolean(ctx.effective.parsed.hooks || projectAgentProfile?.addressedPackageSkills?.length),
+    selectedMcp: projectAgentProfile
+      ? retainedAgentExternalMcps(projectAgentProfile).length > 0
+      : Boolean(ctx.effective.parsed.capabilityProfile?.mcps?.length),
+    packageCode: Boolean(ctx.effective.parsed.hooks || projectAgentProfile?.selectedSkillPins?.length ||
+      addressedInputs?.skills.length || projectAgentProfile?.addressedPackageSkills?.length),
   };
+
+  // A local-direct checkout has no addressed workspace preparation preflight.
+  const isolation = locks.isolationCapture ?? runRow.isolationDecisions;
+  if (isolation?.slots.some(({ required }) => required)) {
+    if (agentCompanions.selectedMcp) refuseUnqualifiedCompanion("selected_mcp");
+    if (agentCompanions.packageCode) refuseUnqualifiedCompanion("package_code");
+  }
 
   return { inserted: true, placement, agentCompanions };
 }
@@ -869,8 +964,35 @@ async function reserveAdmittedWorkspaceTx(
   } = alloc;
   const { agentConfig } = built;
 
+  const returnContext = acceptedExecution?.settings.returnContext;
+  const rawContinuationWitness = returnContext?.branchContinuation ?? null;
+  // Both question transfers and corrections carry preservation through the
+  // admitted witness. A branch continuation owns its separate preparation ref.
+  const retainedRef = rawContinuationWitness
+    ? null
+    : acceptedExecution?.intent.executionWitness?.predecessorHandoff?.preservedSnapshotRef ??
+      returnContext?.preservedSnapshotRef;
+
   // Step 14: reserveHostWorkspace strictly inside tx + operationalWorkspaceResources OR local workspaces insert
   if (hostPreparesWorkspace && branch) {
+    const ownedBranchRef =
+      ctx.effective.parsed.kind === "operational" && workspace === "worktree"
+        ? `refs/heads/maister-op/${runId}`
+        : null;
+    const boundContinuationWitness = rawContinuationWitness
+      ? rebindBranchContinuationWitnessLocal(rawContinuationWitness, {
+          localBranch: ownedBranchRef
+            ? ownedBranchRef.replace(/^refs\/heads\//, "")
+            : null,
+          localDetached: !ownedBranchRef,
+          logicalRunId: runId,
+          protectedBranches: [
+            ctx.project.mainBranch,
+            resolvedBranchBase,
+            acceptedExecution?.settings.targetBranch,
+          ],
+        })
+      : null;
     const inputDigest =
       acceptedExecution?.intent.inputDigest ??
       contentDigest({
@@ -888,12 +1010,17 @@ async function reserveAdmittedWorkspaceTx(
       targetBranch:
         acceptedExecution?.settings.targetBranch ?? resolvedBranchBase,
       promotionMode: acceptedExecution?.settings.promotionMode,
+      ...(boundContinuationWitness
+        ? {
+            branchDelivery: {
+              target: null,
+              error: null,
+              continuationWitness: boundContinuationWitness,
+            },
+          }
+        : {}),
     };
     const owner = { host: placementHost, assignment: placement };
-    const ownedBranchRef =
-      ctx.effective.parsed.kind === "operational" && workspace === "worktree"
-        ? `refs/heads/maister-op/${runId}`
-        : null;
 
     let reservedWorkspaceId: string;
 
@@ -982,6 +1109,7 @@ async function reserveAdmittedWorkspaceTx(
               repositoryId: input.projectId,
               commit: baseCommit,
               inputDigest,
+              ...(retainedRef && isRetainedArchiveRef(retainedRef) ? { retainedRef } : {}),
               ...(ownedBranchRef
                 ? {
                     branch: {
@@ -1065,6 +1193,19 @@ async function reserveAdmittedWorkspaceTx(
     branch &&
     !reuseSharedTree
   ) {
+    const boundContinuationWitness = rawContinuationWitness
+      ? rebindBranchContinuationWitnessLocal(rawContinuationWitness, {
+          localBranch: branch,
+          localDetached: false,
+          logicalRunId: runId,
+          protectedBranches: [
+            ctx.project.mainBranch,
+            resolvedBranchBase,
+            acceptedExecution?.settings.targetBranch,
+          ],
+        })
+      : null;
+
     await tx
       .insert(workspaces)
       .values({
@@ -1084,6 +1225,15 @@ async function reserveAdmittedWorkspaceTx(
         ...(acceptedExecution
           ? { promotionMode: acceptedExecution.settings.promotionMode }
           : {}),
+        ...(boundContinuationWitness
+          ? {
+              branchDelivery: {
+                target: null,
+                error: null,
+                continuationWitness: boundContinuationWitness,
+              },
+            }
+          : {}),
       })
       .onConflictDoNothing({ target: workspaces.worktreePath });
   }
@@ -1092,11 +1242,14 @@ async function reserveAdmittedWorkspaceTx(
 async function finalizeAdmissionPostWritesTx(
   tx: ExecutionDbTransaction,
   preflight: AdmissionPreflightContext,
+  built: BuiltAdmittedRun,
 ): Promise<void> {
   const { input, acceptedExecution, replacement, specialistAssignment, runId } =
     preflight;
+  const executionRole = built.runRow.executionRole ?? null;
+  const primaryAttemptNumber = built.runRow.primaryAttemptNumber ?? null;
 
-  // Step 15: specialist assignment + native knowledge + retry successor + cancel questions + acceptedExecution.bindRun
+  // Step 15: specialist assignment + native knowledge + retry successor + cancel questions + primary task bind + acceptedExecution.bindRun
   if (specialistAssignment) {
     const appointment = {
       runId,
@@ -1126,6 +1279,28 @@ async function finalizeAdmissionPostWritesTx(
     await cancelOpenAgentQuestionsForTaskInTransaction(tx, {
       taskId: input.taskId,
       supersedingRunId: runId,
+      supersedingExecutionRole: executionRole ?? "auxiliary",
+      supersedingAgentId: input.agentId,
+      supersedingPredecessorRunId:
+        acceptedExecution?.intent.executionWitness?.predecessorRunId ??
+        preflight.retryIntent?.sourceRunId ??
+        null,
+    });
+  }
+  if (
+    acceptedExecution &&
+    executionRole === "primary" &&
+    primaryAttemptNumber !== null &&
+    input.taskId
+  ) {
+    await transitionTaskInFlightForPrimaryBind(tx, {
+      taskId: input.taskId,
+      projectId: input.projectId,
+      runId,
+      attemptNumber: primaryAttemptNumber,
+      actorUserId: acceptedExecution.intent.actorUserId,
+      acceptedTaskStatus: acceptedExecution.settings.acceptedTaskStatus,
+      isManual: acceptedExecution.intent.basis.kind === "manual",
     });
   }
   if (acceptedExecution) await acceptedExecution.bindRun(tx);
@@ -1188,7 +1363,7 @@ export async function persistAdmittedAgentRunTx(
         runInsert.placement,
         runInsert.agentCompanions,
       );
-      await finalizeAdmissionPostWritesTx(tx, preflight);
+      await finalizeAdmissionPostWritesTx(tx, preflight, built);
 
       return true;
     });

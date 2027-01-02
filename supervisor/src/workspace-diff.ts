@@ -13,6 +13,7 @@ import type { RuntimeObjectRegistry } from "./runtime-objects";
 import { createHash } from "node:crypto";
 import { realpath } from "node:fs/promises";
 
+import { isMaisterError } from "../../runtime/maister-error";
 import {
   WORKSPACE_REVIEW_MAX_BYTES,
   WORKSPACE_REVIEW_OBJECT_NAME,
@@ -23,6 +24,7 @@ import { sealWorkspaceOutput } from "./workspace-output-object";
 import {
   inspectOwnedRestart,
   inspectOwnedGitState,
+  inspectRestartTrees,
   resolveOwnedCheckpoint,
 } from "./workspace-git-checkpoint";
 import { withPreparedGitIndex } from "./workspace-git-index";
@@ -52,7 +54,7 @@ function diffRefusal(): SupervisorError {
 function oversizedDiff(): SupervisorError {
   return new SupervisorError(
     "PRECONDITION",
-    "The workspace diff exceeds the 64 KiB review limit",
+    "The workspace Git listing, nested checkout or review exceeds the configured size limit",
     {
       details: { reason: "workspace_diff_too_large" },
     },
@@ -78,7 +80,7 @@ async function readVerifiedWorkspaceDiff<T>(
   query: Pick<
     WorkspaceDiffQuery,
     "generation" | "base" | "head" | "checkpointId"
-  > & { handle: string },
+  > & { handle: string; fingerprint?: WorkspaceChangeSummaryQuery["fingerprint"] },
   read: (
     workspace: WorkspaceRow,
     git: readonly string[],
@@ -146,14 +148,24 @@ async function readVerifiedWorkspaceDiff<T>(
       throw diffRefusal();
   } catch (error) {
     if (
+      (query.fingerprint === "current" || query.fingerprint === "writable") &&
+      (error as NodeJS.ErrnoException).code === "ERR_ENCODING_INVALID_ENCODED_DATA"
+    )
+      throw new SupervisorError(
+        "PRECONDITION",
+        "The checkout contains a path that cannot be represented in the checkpoint",
+        { details: { reason: "unsupported_checkout" } },
+      );
+    if (
       error instanceof SupervisorError &&
       (error.details?.reason === "workspace_diff_too_large" ||
         error.details?.reason === "restart_checkpoint_ignored_files")
     )
       throw error;
     if (
-      (error as NodeJS.ErrnoException).code ===
-      "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+      (error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ||
+      (isMaisterError(error) && error.details?.reason === "writable_resume_snapshot_limit" &&
+        error.details.limitAxis !== "time")
     )
       throw oversizedDiff();
     throw diffRefusal();
@@ -208,14 +220,25 @@ export async function readWorkspaceChangeSummary(
     state,
     query,
     async (workspace, git, baseCommit) => {
-      const inspect = () =>
-        query.fingerprint === "current"
-          ? inspectOwnedGitState({ workspace, git }, baseCommit, baseCommit)
-          : inspectOwnedRestart({ workspace, git }, baseCommit);
-      const restart =
-        query.fingerprint === "restart" || query.fingerprint === "current"
-          ? await inspect()
-          : null;
+      const writableStartedAt = performance.now();
+      const inspect = () => {
+        switch (query.fingerprint) {
+          case "restart":
+            return inspectOwnedRestart({ workspace, git }, baseCommit);
+          case "current":
+            return inspectRestartTrees({ workspace, git }, baseCommit, baseCommit);
+          case "writable":
+            return inspectOwnedGitState(
+              { workspace, git },
+              baseCommit,
+              baseCommit,
+              writableStartedAt,
+            );
+          default:
+            return null;
+        }
+      };
+      const restart = await inspect();
       const { files, review } = await inspectWorkspaceReview(
         workspace,
         git,
@@ -225,13 +248,17 @@ export async function readWorkspaceChangeSummary(
       if (restart) {
         const verified = await inspect();
         if (
+          !verified ||
           verified.head !== restart.head ||
+          verified.headRef !== restart.headRef ||
           verified.tree !== restart.tree ||
-          verified.indexDigest !== restart.indexDigest
+          verified.indexDigest !== restart.indexDigest ||
+          verified.writableDigest !== restart.writableDigest
         )
           throw diffRefusal();
       }
       const result: WorkspaceChangeSummary = {
+        ...(query.fingerprint === "current" && { writableFingerprintVersion: 1 }),
         ...(restart ? { restart } : {}),
         handle: query.handle,
         runId: workspace.runId,

@@ -1182,6 +1182,8 @@ Every Run exposes two metrics computed by the pure projection
 - Surfaces: task-page Run history (exactly two time columns, Duration and Execution), the Run header (replaces the summed "Active time"), and the `/runs` ledger (Duration + Execution). The breakdown opens from an icon button (HeroUI Popover; mouse, Enter/Space, touch; Escape restores focus).
 - Formatting uses one shared `formatDurationMs` (`web/lib/format/duration.ts`).
 
+A [private turn](project-agent-conversations.md) binds a taskless Run to a single owner. [Pair integrity](../db/project-agent-conversations.md#private-records) keeps it out of shared readers through recovery and removal.
+
 ## Expectations
 
 - `runs.status` values exactly match the enum in `web/lib/db/schema.ts`;
@@ -1448,11 +1450,16 @@ concurrency 4:
 
 | Pass | SELECT | Per-row action |
 |------|--------|----------------|
-| 1 | `NeedsInput WHERE keepalive_until < now()` | look up supervisor session by `acpSessionId`; if live → `checkpointSession()` then `markCheckpointed`; if not live → `markCheckpointed` directly; on supervisor 5xx → leave row, next tick retries; on success → `releaseSlotOnIdle` → `promoteNextPending` |
-| 1b | `NeedsInput` whose CURRENT assignment's session holds a `checkpointed` incarnation, **independent of `keepalive_until`** (Implemented — ADR-180). A resume in flight — `markResumed` has minted the next assignment, the create ack has not yet retired the prior incarnation — is not a candidate: the incarnation must belong to `runs.execution_assignment_id` | `markCheckpointed` through the same CAS → `releaseSlotOnIdle` → `promoteNextPending`. Its own query and its own `LIMIT`: Pass 1 orders by `keepalive_until` and would starve these rows behind up to 50 expired ones. Only `checkpointed` qualifies — `exited`/`crashed` incarnations belong to the crash-reconcile paths |
+| 1 | `NeedsInput` with expired `keepalive_until`, no pause owner and no checkpointed incarnation on the current assignment. A retained `permissionExpiry` owner remains eligible independently of the deadline unless a guardrail halt takes ownership. | Use the active host session handle to checkpoint. Redrive an existing [permission checkpoint](hitl.md) under its original command ID. If the host is unavailable, retain ownership for a later pass. Successful parking releases the slot and requests promotion. |
+| 1b | `NeedsInput` without a pause owner whose current assignment holds a `checkpointed` incarnation, independent of `keepalive_until` (Implemented — ADR-180). The incarnation must match `runs.execution_assignment_id`, excluding the previous generation during resume. | `markCheckpointed` through the same CAS → `releaseSlotOnIdle` → `promoteNextPending`. The crash reconciler handles `exited` and `crashed` incarnations. |
 | 2 | `NeedsInputIdle WHERE checkpoint_at + ttl < now()`, excluding a run with `resume_requested_at` set and a flow run whose latest `node_interrupt` at its current node carries `cause: "host_pressure"` (open or answered `resume`) — the TTL measures operator silence, and those runs wait on the manager (ADR-183 amendment 2026-09-28) | UPDATE to `Abandoned` with status-guard; close any open `hitl_requests.respondedAt`; TTL = `MAISTER_NEEDSINPUTIDLE_TTL_HOURS` |
 
-Pass 1b is a **positive witness**, not an inference from absence:
+Passes 1 and 1b each rotate their own 50-row batch by Run ID. After a full
+page the next tick starts after the last ID and wraps around. Unavailable
+owners cannot indefinitely delay a later Run. Restarting a worker resets
+only its scan position. PostgreSQL retains every unresolved checkpoint.
+
+Pass 1b requires positive evidence of a checkpoint.
 `run_session_incarnations.state='checkpointed'` is written only for
 `session.exited{reason:"checkpoint"}`, and the partial unique index
 `run_session_incarnations_active_run_session_uq` guarantees at most one such row
@@ -1604,7 +1611,10 @@ See [the governing contract](waits.md).
 - API: [`../api/supervisor.openapi.yaml`](../api/supervisor.openapi.yaml),
   [`../api/async/supervisor-sse.asyncapi.yaml`](../api/async/supervisor-sse.asyncapi.yaml).
 - Related: [`assistant-activity.md`](assistant-activity.md), [`hitl.md`](hitl.md), [`workspaces.md`](workspaces.md),
-  [`tasks.md`](tasks.md), [`flow-graph.md`](flow-graph.md) (graph rework loop),
+  [`tasks.md`](tasks.md), [`direct-task-assignment.md`](direct-task-assignment.md) (Implemented — [ADR-255](../decisions/adr-255.md) primary attempt witness and helper isolation),
+  [`direct-agent-continuation.md`](direct-agent-continuation.md) (Implemented — [ADR-256](../decisions/adr-256.md) writable checkpoint resume and atomic successor transfer),
+  [`cross-run-branch-continuation.md`](cross-run-branch-continuation.md) (Implemented — [ADR-257](../decisions/adr-257.md) cross-Run existing-branch publication),
+  [`flow-graph.md`](flow-graph.md) (graph rework loop),
   [`ai-output-repair.md`](ai-output-repair.md) (bounded same-attempt AI output repair and Run SSE notifications),
   [`rework-session-selection.md`](rework-session-selection.md) (Human Gate rework session selection and Run UI projection),
   [`workbench-lifecycle.md`](workbench-lifecycle.md).

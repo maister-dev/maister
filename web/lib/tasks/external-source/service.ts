@@ -1,26 +1,29 @@
 import "server-only";
 
+import type { Db } from "@/lib/execution-host/db";
 import type { SocialActor } from "@/lib/social/activity";
 import type { TaskSource, TaskSourceIdentity, TaskSourceOrigin } from "./model";
 
-import { and, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import pino from "pino";
 
 import { githubClosingReference, projectGithubHost } from "./closing-reference";
 import { parseTaskSourceInput } from "./validate";
 
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
+import { projects, runResults, runs, taskExternalSources, tasks } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
 import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
 import { recordTaskActivity } from "@/lib/social/activity";
-
-// FIXME(any): dual drizzle-orm peer-dep variants (matches services/tasks.ts).
-const { projects, runs, taskExternalSources, tasks } =
-  schemaModule as unknown as Record<string, any>;
-
-// FIXME(any): narrow after the repository converges on one drizzle peer.
-type Db = any;
+import {
+  evaluateAgentTaskResultEvidence,
+  ownsTaskTargetRevision,
+} from "@/lib/tasks/completion-evidence";
+import {
+  acceptedCorrectionSql,
+  findCompetingOrdinaryReservation,
+  getLatestPrimaryRun,
+} from "@/lib/tasks/primary-execution";
 
 const log = pino({
   name: "task-external-source",
@@ -48,15 +51,10 @@ export function requireTaskSource(raw: unknown): TaskSource {
   return parsed.value;
 }
 
-function toSource(row: Record<string, unknown>): TaskSource {
-  return {
-    kind: row.kind as string,
-    instance: row.instance as string,
-    scope: row.scope as string,
-    externalId: row.externalId as string,
-    externalKey: (row.externalKey as string | null) ?? null,
-    url: (row.url as string | null) ?? null,
-  };
+function toSource(row: TaskSource): TaskSource {
+  const { kind, instance, scope, externalId, externalKey, url } = row;
+
+  return { kind, instance, scope, externalId, externalKey, url };
 }
 
 function identityWhere(projectId: string, identity: TaskSourceIdentity) {
@@ -315,7 +313,7 @@ export async function findTaskIdBySource(
 }
 
 export async function loadTaskSources(
-  db: Db,
+  db: Pick<Db, "select">,
   taskIds: readonly string[],
 ): Promise<Map<string, TaskSource>> {
   if (taskIds.length === 0) return new Map();
@@ -325,15 +323,10 @@ export async function loadTaskSources(
     .from(taskExternalSources)
     .where(inArray(taskExternalSources.taskId, [...taskIds]));
 
-  return new Map(
-    rows.map((row: Record<string, unknown>) => [
-      row.taskId as string,
-      toSource(row),
-    ]),
-  );
+  return new Map(rows.map((row) => [row.taskId, toSource(row)]));
 }
 
-/** ADR-207: the closing reference a generated PR body for this Run carries. */
+/** ADR-207 / ADR-255: the closing reference a generated PR body for this Run carries. */
 export async function closingReferenceForRun(
   db: Db,
   run: { id: string; taskId: string | null },
@@ -344,14 +337,85 @@ export async function closingReferenceForRun(
   const source = sources.get(run.taskId) ?? null;
 
   if (!source) return null;
-  const [snapshot] = await db
-    .select({ deliveryPolicySnapshot: runs.deliveryPolicySnapshot })
+  const latestPrimary = await getLatestPrimaryRun(run.taskId, db);
+
+  if (!latestPrimary || latestPrimary.id !== run.id) return null;
+  const [authority] = await db
+    .select({
+      targetRevision: tasks.targetRevision,
+      supersededByCorrection: acceptedCorrectionSql(),
+    })
     .from(runs)
-    .where(eq(runs.id, run.id));
+    .innerJoin(tasks, eq(tasks.id, runs.taskId))
+    .where(and(eq(runs.id, run.id), eq(tasks.id, run.taskId)));
+
+  if (!authority || authority.supersededByCorrection) return null;
+  const ownsTarget = ownsTaskTargetRevision(
+    latestPrimary,
+    authority.targetRevision,
+  );
+
+  if (
+    !ownsTarget ||
+    (await findCompetingOrdinaryReservation(
+      db,
+      run.taskId,
+      latestPrimary.taskLaunchIntentId,
+    ))
+  ) {
+    log.debug(
+      {
+        runId: run.id,
+        taskId: run.taskId,
+        reason: ownsTarget
+          ? "competing_reservation"
+          : "target_revision_changed",
+      },
+      "[FIX] skipped obsolete issue closing reference",
+    );
+    return null;
+  }
+
+  if (latestPrimary.resultContract?.kind === "agent_task") {
+    const [newestResult] = await db
+      .select({
+        revision: runResults.revision,
+        validity: runResults.validity,
+        schemaSha256: runResults.schemaSha256,
+        value: runResults.value,
+      })
+      .from(runResults)
+      .where(eq(runResults.runId, run.id))
+      .orderBy(desc(runResults.revision))
+      .limit(1);
+
+    const check = evaluateAgentTaskResultEvidence({
+      id: run.id,
+      resultContract: latestPrimary.resultContract,
+      newestResult: newestResult ?? null,
+    });
+
+    if (!check.ok) {
+      return null;
+    }
+  }
 
   return githubClosingReference({
     source,
     projectGithubHost: projectGithubHost(project),
-    resolvesTask: snapshotResolvesTask(snapshot?.deliveryPolicySnapshot),
+    resolvesTask: snapshotResolvesTask(latestPrimary.deliveryPolicySnapshot),
   });
+}
+
+export function assertClosingReferenceMatches(
+  expected: string,
+  current: string | null,
+): void {
+  if (expected !== current) {
+    throw new MaisterError(
+      "CONFLICT",
+      "The linked issue or task resolution changed. Refresh the pull request form.",
+      { details: { reason: "closing_reference_changed" } },
+    );
+  }
 }

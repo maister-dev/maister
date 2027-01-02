@@ -22,6 +22,7 @@ import {
   checkSupervisorDiagnostics,
   checkSupervisorHealth,
   createSessionEnveloped,
+  getWorkspaceChangeSummary,
   ExecutionHostIdentitySchema,
   listSessions,
   resolveModelSuggestions,
@@ -31,6 +32,7 @@ import {
   type SupervisorModelCatalogDraft,
 } from "@/lib/supervisor-client";
 import { MaisterError } from "@/lib/errors";
+import { assertConversationPolicySupported } from "@/lib/agents/execution-policy";
 
 let fetchSpy: MockInstance<typeof fetch>;
 let undiciFetchSpy: MockInstance<typeof undiciFetch>;
@@ -83,6 +85,40 @@ const validEnvelope = {
     executor: { agent: "claude" as const, model: "claude-sonnet-4-6" },
   },
 };
+
+it("honors the writable fingerprint deadline through direct transport while retaining caller cancellation", async () => {
+  const handle = validEnvelope.payload.executionWorkspaceId;
+  const head = "a".repeat(40);
+  const body = {
+    handle, runId: "run-1", generation: 1, baseCommit: head, files: [],
+    restart: { checkpointHead: head, head, tree: head, indexDigest: "a".repeat(64), writableDigest: "b".repeat(64) },
+  };
+  vi.useFakeTimers();
+  try {
+    const read = async (budget: number) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), budget);
+      fetchSpy.mockImplementationOnce((_url, init) => new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(Response.json(body)), 12_000);
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(new DOMException("Aborted", "AbortError"));
+        });
+      }));
+      return getWorkspaceChangeSummary(handle, { generation: 1, fingerprint: "writable" }, controller.signal);
+    };
+    await Promise.all([
+      expect(read(30_000)).resolves.toEqual(body),
+      vi.advanceTimersByTimeAsync(12_000),
+    ]);
+    await Promise.all([
+      expect(read(11_000)).rejects.toMatchObject({ code: "EXECUTOR_UNAVAILABLE" }),
+      vi.advanceTimersByTimeAsync(11_000),
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe("createSessionEnveloped", () => {
   it("returns sessionId+pid+acpSessionId on 201", async () => {
@@ -899,6 +935,68 @@ describe("checkSupervisorDiagnostics", () => {
       "http://supervisor:7777/diagnostics",
       expect.objectContaining({ method: "GET" }),
     );
+  });
+
+  it("requires negotiated, exact and current conversation evidence even for an otherwise healthy adapter", async () => {
+    const evaluatedAt = new Date("2026-12-30T12:00:00.000Z");
+    const binding = {
+      hostKey: "host_active_1",
+      runnerProfileDigest: "e".repeat(64),
+      policyDigest: "a".repeat(64),
+    };
+    const smoke = {
+      ...binding,
+      purpose: "project_agent_conversation",
+      status: "ok",
+      adapter: "claude",
+      adapterVersion: "0.109.1",
+      mode: "isolated",
+      permissionMode: "default",
+      os: "linux",
+      homePolicy: "ephemeral",
+      environmentPolicy: "provider_only",
+      toolsDenied: true,
+      mcpDenied: true,
+      nativeSubagentsDenied: true,
+      probeVersion: 1,
+      checkedAt: evaluatedAt.toISOString(),
+    };
+    const wire = async (conversationV1: unknown) => {
+      const [first] = diagnostics.adapters;
+      mockOnce(Response.json({
+        ...diagnostics,
+        checkedAt: evaluatedAt.toISOString(),
+        adapters: [{ ...first, version: "0.109.1", smoke: { ...first.smoke, conversationV1 } }],
+      }));
+      return checkSupervisorDiagnostics({ refresh: true, conversationV1: true });
+    };
+    const ready = await wire(smoke);
+    expect(ready.kind).toBe("ready");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "http://supervisor:7777/diagnostics?refresh=1",
+      expect.objectContaining({ headers: { "X-MAIster-Conversation-Diagnostics": "1" } }),
+    );
+    expect(() => assertConversationPolicySupported({ ...binding, evaluatedAt, diagnostics: ready })).not.toThrow();
+    for (const mismatch of [
+      undefined, { status: "error" }, { status: "stale" }, { hostKey: "host_other" },
+      { runnerProfileDigest: "b".repeat(64) }, { policyDigest: "b".repeat(64) },
+      { adapterVersion: "0.109.2" }, { checkedAt: "2026-12-30T12:00:00.001Z" },
+      { checkedAt: "2026-12-23T12:00:00.000Z" },
+    ]) {
+      const reply = await wire(mismatch && { ...smoke, ...mismatch });
+      expect(reply.kind).toBe("ready");
+      expect(() => assertConversationPolicySupported({ ...binding, evaluatedAt, diagnostics: reply }))
+        .toThrow(expect.objectContaining({
+          code: "EXECUTOR_UNAVAILABLE", details: { reason: "native_subagent_prohibition_unproven" },
+        }));
+    }
+    for (const invalid of [
+      { purpose: "agent" }, { os: "darwin" }, { toolsDenied: false }, { mcpDenied: false },
+      { nativeSubagentsDenied: false }, { probeVersion: 2 }, { permissionMode:"bypassPermissions" },
+      { homePolicy: "persistent" }, { environmentPolicy:"host" }, { adapterVersion: "/hidden/path" }, { extra: true },
+    ]) {
+      expect(await wire({ ...smoke, ...invalid })).toMatchObject({kind:"unavailable",reason:"malformed"});
+    }
   });
 
   it("rejects diagnostics bodies that include raw env values", async () => {

@@ -704,7 +704,8 @@ export async function buildAgentPrompt(
         `Pinned repository SHA: ${run.taskQualificationSnapshot.sha}`,
         "Inspect this read-only checkout. Read current task_get revisions and confirmed clarifications before submitting a qualification candidate.",
         "For duplicate checks call task_list with only the bound project slug. Omit limit, pagination, cursor and status.",
-        "Use `flow_list` and `runner_list` with the bound project slug for delivery routing. These are the routing catalogs available to this Run credential.",
+        "Use `task_target_list` with the bound project slug to discover launchable Flows and eligible project agent attachments (and `flow_list` / `runner_list` with the bound project slug when selecting a Flow delivery runner).",
+        "Agent targets use `routing: { targetKind: \"agent\", attachmentId, expectedLinkRevision }` with no runner or model field; Flow targets use `routing: { targetKind: \"flow\", flowId, runnerId? }`; holds use `routing: { targetKind: \"none\" }`.",
         "Reference its qualificationId in the final operational result; a candidate is not accepted work.",
       ].join("\n"),
     );

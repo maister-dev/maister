@@ -20,8 +20,22 @@ import { configuredAdditionalExecutionEndpoints } from "@/lib/execution-host/sel
 import { librarianConfig } from "@/lib/librarian/config";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
 import { SLOT_HOLDING_RUN_STATUSES } from "@/lib/runs/run-status-sets";
+import { ATTACHMENT_CAPACITY_WAIT_REASON } from "@/lib/scheduler/attachment-capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { countTaskLaunchPreparationSlots } from "@/lib/tasks/launch-capacity";
+
+export {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  checkAttachmentCapacityForIntent,
+  checkAttachmentCapacityForLink,
+  checkAttachmentCapacityForRun,
+  countAttachmentSlotUsage,
+  resolveAttachmentByProjectAgent,
+  resolveAttachmentForIntent,
+  resolveAttachmentForRun,
+  type AttachmentCapacitySnapshot,
+  type AttachmentCapacityTarget,
+} from "@/lib/scheduler/attachment-capacity";
 
 const log = pino({
   name: "scheduler",
@@ -104,7 +118,10 @@ export function capForPool(pool: SchedulerPool): number {
   return pool === "agent" ? agentCapFromEnv() : capFromEnv();
 }
 
-export type PoolCapFence = typeof HOST_PRESSURED_REASON | HostCapacityWaitReason;
+export type PoolCapFence =
+  | typeof HOST_PRESSURED_REASON
+  | HostCapacityWaitReason
+  | typeof ATTACHMENT_CAPACITY_WAIT_REASON;
 
 export type EffectivePoolCap = {
   cap: number;

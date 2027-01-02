@@ -10,7 +10,7 @@ import type {
 import { canonicalCommandJson } from "../../runtime/command-json";
 import { workspaceEvidenceDigest } from "../../runtime/workspace-prepare";
 
-import { assertDarwinOwnedScopeOwner } from "./darwin-owned-scope";
+import { assertOwnedSessionScope } from "./darwin-owned-scope";
 import {
   isolationOwnerProof,
   retireNoStartIsolationScope,
@@ -28,7 +28,7 @@ function refuse(message: string): never {
   throw new Error(message);
 }
 
-/** Join a private Darwin gate to its existing accepted SQLite create owner. */
+/** Join a private native gate to its existing accepted SQLite create owner. */
 export function createDurableDarwinScopeOwner(
   state: HostState,
   input: DurableDarwinOwnerInput,
@@ -76,7 +76,7 @@ export function createDurableDarwinScopeOwner(
       scope.host_key !== target.hostKey ||
       scope.store_id !== target.storeId ||
       scope.supervisor_boot_id !== target.bootId ||
-      scope.driver !== "darwin_seatbelt" ||
+      scope.driver !== reservation.driver ||
       scope.workspace_handle !== handle ||
       scope.workspace_generation !== generation ||
       scope.physical_key !== physicalKey ||
@@ -94,17 +94,10 @@ export function createDurableDarwinScopeOwner(
     return scope;
   }
 
-  function assertAcceptedOwner() {
-    const scope = readScope();
-    const fence = state.getFence(runId);
+  function assertAcceptedReceipt(): void {
     const receipt = state.getReceipt(commandId);
-    const adopted = state.getWorkspace(handle);
-    const execution = state.getWorkspaceExecutionState(handle);
 
     if (
-      (scope.phase !== "pending" && scope.phase !== "registered") ||
-      fence?.assignmentId !== assignmentId ||
-      fence.epoch !== epoch ||
       receipt?.phase !== "accepted" ||
       receipt.kind !== "session.create" ||
       receipt.requestDigest !== proof.requestDigest ||
@@ -113,7 +106,16 @@ export function createDurableDarwinScopeOwner(
       receipt.assignmentId !== assignmentId ||
       receipt.epoch !== epoch ||
       (receipt.hostSessionId !== null &&
-        receipt.hostSessionId !== hostSessionId) ||
+        receipt.hostSessionId !== hostSessionId)
+    )
+      refuse("Scope lost its accepted create receipt");
+  }
+
+  function assertWorkspaceOwner(): void {
+    const adopted = state.getWorkspace(handle);
+    const execution = state.getWorkspaceExecutionState(handle);
+
+    if (
       !adopted ||
       adopted.runId !== runId ||
       adopted.releasedAt !== null ||
@@ -133,6 +135,19 @@ export function createDurableDarwinScopeOwner(
         "Darwin scope lost its accepted command, assignment, or physical workspace generation",
       );
     }
+  }
+
+  function assertAcceptedOwner() {
+    const scope = readScope();
+    const fence = state.getFence(runId);
+    assertAcceptedReceipt();
+    assertWorkspaceOwner();
+    if (
+      (scope.phase !== "pending" && scope.phase !== "registered") ||
+      fence?.assignmentId !== assignmentId ||
+      fence.epoch !== epoch
+    )
+      refuse("Scope lost its active assignment");
 
     return scope;
   }
@@ -140,6 +155,7 @@ export function createDurableDarwinScopeOwner(
   function assertNativeRegistration(value: DarwinOwnedScopeRegistration): void {
     if (
       originalReservation !== canonicalCommandJson(value.reservation) ||
+      value.registration.witness.driver !== reservation.driver ||
       value.registration.executionId !== proof.executionId ||
       value.registration.capabilityDigest !== proof.capabilityDigest ||
       value.registration.policyDigest !== proof.policyDigest ||
@@ -160,12 +176,20 @@ export function createDurableDarwinScopeOwner(
   }
 
   function recordPreflightNoStart(attempt: DarwinOwnedScopeOwner): void {
-    const stored = assertAcceptedOwner();
+    // Fencing revokes future execution, not the original owner's proof
+    // that its monitor exited before releasing authorization.
+    const stored = readScope();
+    assertAcceptedReceipt();
+    assertWorkspaceOwner();
     const companion = state.isolationMcpFacades.get(proof.executionId);
     const attemptedAddress = { target: attempt.target, workspace: attempt.workspace };
 
     if (
-      stored.phase !== "pending" ||
+      (stored.phase !== "pending" &&
+        !(reservation.driver === "linux_bwrap" && stored.phase === "retiring")) ||
+      stored.registered_at !== null ||
+      stored.native_scope_key !== null ||
+      stored.applied_at !== null ||
       attempt.hostSessionId !== hostSessionId ||
       canonicalCommandJson(attempt.reservation) !== originalReservation ||
       canonicalCommandJson(attemptedAddress) !== originalAddress ||
@@ -181,7 +205,10 @@ export function createDurableDarwinScopeOwner(
       refuse("Darwin preflight does not match an unstarted pending create");
 
     retireNoStartIsolationScope(state, proof, {
-      protocol: "darwin-before-bootstrap.v1",
+      protocol:
+        reservation.driver === "linux_bwrap"
+          ? "linux-before-bootstrap.v1"
+          : "darwin-before-bootstrap.v1",
       ...proof,
       target,
       hostSessionId,
@@ -197,7 +224,10 @@ export function createDurableDarwinScopeOwner(
     const { registration, workerPid } = evidence.scope;
     const witness = registration.witness;
     const retirementDigest = workspaceEvidenceDigest({
-      protocol: "darwin-native-retirement.v1",
+      protocol:
+        reservation.driver === "linux_bwrap"
+          ? "linux-native-retirement.v1"
+          : "darwin-native-retirement.v1",
       executionId: proof.executionId,
       hostKey: stored.host_key,
       storeId: stored.store_id,
@@ -283,7 +313,7 @@ export function createDurableDarwinScopeOwner(
     },
   };
 
-  assertDarwinOwnedScopeOwner(durableOwner);
+  assertOwnedSessionScope(durableOwner, reservation.driver);
   assertAcceptedOwner();
 
   return durableOwner;

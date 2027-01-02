@@ -15,6 +15,7 @@ import { and, eq, notInArray } from "drizzle-orm";
 import { db } from "./db";
 import { log } from "./types";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { assertCodeDeliveryAllowed } from "@/lib/agents/operational-guard";
 import { projects, runs, tasks, workspaces } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
@@ -28,6 +29,7 @@ import {
   assertScratchRunVisibleForActor,
   unavailableScratchRun,
 } from "@/lib/scratch-runs/visibility";
+import { assertIndependentPublicationAllowed } from "@/lib/workbench-git/branch-continuation";
 import { loadWorkbenchGitFacts } from "@/lib/workbench-git/facts";
 import {
   deriveWorkbenchGitActions,
@@ -60,6 +62,7 @@ function lifecyclePolicyInput(ctx: LifecycleContext): WorkbenchGitPolicyInput {
     hasWorkspace: ctx.workspace !== null,
     workspaceRemoved: ctx.workspace?.removedAt !== null,
     workspaceArchived: ctx.workspace?.archivedBranch !== null,
+    hasBranchContinuation: Boolean(ctx.workspace?.branchDelivery?.continuationWitness),
     ...ctx.facts?.policy,
     claimOwnerUserId: ctx.reworkClaimOwnerUserId ?? null,
     viewerUserId: ctx.viewerUserId ?? null,
@@ -83,6 +86,7 @@ export function requireActionAllowed(
   options?: { allowPausedBudgetRun?: boolean },
 ): void {
   if (id !== "stop") assertCodeDeliveryAllowed(ctx.run, id);
+  if (id === "exportBranch") assertIndependentPublicationAllowed(ctx.workspace?.branchDelivery);
   const action = deriveWorkbenchGitActions(lifecyclePolicyInput(ctx)).find(
     (candidate) => candidate.id === id,
   );
@@ -283,6 +287,7 @@ export async function loadLifecycleContext(
       taskId: runs.taskId,
       runKind: runs.runKind,
       agentKind: runs.agentKind,
+      executionWitness: runs.executionWitness,
       resultContract: runs.resultContract,
       knowledgeAccess: runs.knowledgeAccess,
       status: runs.status,
@@ -293,7 +298,7 @@ export async function loadLifecycleContext(
       parentRunId: runs.parentRunId,
     })
     .from(runs)
-    .where(eq(runs.id, runId));
+    .where(sharedRunById(runId));
   const found = runRows[0];
 
   // ADR-185 / ADR-229: librarian and space_librarian runs are conversation
@@ -356,6 +361,7 @@ export async function loadLifecycleContext(
         lifecycleOperationClaimedAt: workspaces.lifecycleOperationClaimedAt,
         lifecycleOperationLeaseExpiresAt:
           workspaces.lifecycleOperationLeaseExpiresAt,
+        branchDelivery: workspaces.branchDelivery,
       })
       .from(workspaces)
       .where(eq(workspaces.runId, runId)),

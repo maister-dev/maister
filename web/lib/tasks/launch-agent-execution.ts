@@ -1,5 +1,6 @@
 import "server-only";
 
+import { prepareTaskAgentFiles, type TaskAgentFiles } from "./launch-agent-files";
 import { asLocalOperationalBaseline } from "@/lib/agents/operational-baseline";
 import { requireLocalProjectPath } from "@/lib/project-source";
 import { MaisterError } from "@/lib/errors";
@@ -15,10 +16,12 @@ import type { TaskLaunchSettingsV2Snapshot } from "./launch-types";
 import type { Run } from "@/lib/db/schema";
 import type { OperationalResourceKind } from "@/lib/run-results/operational-types";
 
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNotNull, isNull, sql } from "drizzle-orm";
+import pino from "pino";
 
 import { resolveAgentLaunchRuntime } from "@/lib/agents/launch-runtime";
 import { taskLaunchAllowsTaskStatus } from "./launch-task-status";
+import { explicitLaunchPlacement } from "./launch-placement-policy";
 import {
   lockedTaskLaunchClaim,
   assertTaskLaunchAgentClaim,
@@ -29,7 +32,8 @@ import { launchRefusal, taskLaunchSelectedConfiguration } from "@/lib/tasks/laun
 import {
   storedTaskAgentLaunchTrigger,
   assertTaskAgentSharedRootCurrent,
-  agentTaskLaunchMetadataToken,
+  assertTaskAgentParentCheckout,
+  agentTaskLaunchMetadataTokens,
   resolveTaskLaunchAutomaticEvidenceCommit,
   resolveTaskLaunchBase,
 } from "./launch-agent-resolution";
@@ -40,6 +44,7 @@ import {
 } from "./launch-automatic";
 import { isManualTriageHold } from "./manual-launch-hold";
 import {
+  lockTaskLaunchProject,
   lockTaskLaunchReservation,
   lockTaskLaunchBoundRun,
 } from "./launch-locks";
@@ -48,6 +53,7 @@ import {
   assertTaskLaunchRelaunchSource,
   captureTaskLaunchRelaunchSource,
 } from "./launch-continuation";
+import { evaluateAttachmentTaskEligibility } from "./execution-target";
 
 import { recordTaskAgentTriggerRunBound } from "@/lib/agents/task-trigger-reservation";
 import {
@@ -57,6 +63,7 @@ import {
   workspaces,
   runs,
   executionAssignments,
+  hitlRequests,
 } from "@/lib/db/schema";
 import { resolveAgentConfig } from "@/lib/agents/config";
 import { retryDigest } from "@/lib/agents/retry-digest";
@@ -64,15 +71,20 @@ import { countOpenBlockingClarifications } from "@/lib/tasks/clarification-gate"
 import { getOpenRelationBlockers } from "@/lib/social/relations";
 import {
   assertBaseCommitReachable,
+  remoteBranchHead,
   resolveBaseCommit,
-  statusPorcelain,
 } from "@/lib/worktree";
+import { assertValidBranchContinuationWitness } from "@/lib/workbench-git/branch-continuation";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { runtimeRoot } from "@/lib/runtime-root";
 import { verifyOperationalIntegrity } from "@/lib/agents/operational-integrity";
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
 
 const agentExecutionAuthority = Symbol("accepted task agent execution");
+const log = pino({
+  name: "task-launch-agent-execution",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 type AgentSettings = Extract<TaskLaunchSettingsV2Snapshot, { kind: "agent" }>;
 type Intent = typeof taskLaunchIntents.$inferSelect;
@@ -183,6 +195,7 @@ export async function taskAgentPreparationWorkspace(
 export async function assertFrozenTaskAgentCurrent(
   db: Db,
   intent: Intent,
+  agentFiles?: TaskAgentFiles,
 ): Promise<void> {
   const settings = intent.settingsSnapshot;
 
@@ -226,6 +239,45 @@ export async function assertFrozenTaskAgentCurrent(
     settings.taskSettingsDigest
   )
     throw launchRefusal("launch_settings_changed");
+  const acceptedSelection = settings.agentSnapshot.selection;
+  const selectedHost = acceptedSelection.executionHostId ?? intent.requestedExecutionHostId;
+  const placement = explicitLaunchPlacement({
+    placement: acceptedSelection.placement, executionHostId: selectedHost ?? undefined,
+  });
+
+  if (
+    intent.executionWitness?.role === "primary" &&
+    intent.executionWitness.targetKind === "agent"
+  ) {
+    if (
+      !intent.executionWitness.attachmentId ||
+      task.assignedAgentLinkId !== intent.executionWitness.attachmentId ||
+      task.targetRevision !== intent.executionWitness.targetRevision
+    ) {
+      throw launchRefusal("assignment_changed", "CONFLICT");
+    }
+    const eligibility = await evaluateAttachmentTaskEligibility(db, {
+      projectId: intent.projectId,
+      linkId: intent.executionWitness.attachmentId,
+      agentFiles,
+      requireOptIn: true,
+      runnerOverrideId: settings.agentSnapshot.selection.runnerId ?? undefined,
+      placementPolicy: placement,
+    });
+
+    if (!eligibility.eligible) {
+      throw new MaisterError(
+        "PRECONDITION",
+        "Assigned project agent is no longer eligible for task execution",
+        {
+          details: {
+            reason: "target_ineligible",
+            blockers: eligibility.blockers,
+          },
+        },
+      );
+    }
+  }
   if (task.queuePaused) throw launchRefusal("queue_paused", "PRECONDITION");
   if (isManualTriageHold(task))
     throw launchRefusal("launch_task_held", "PRECONDITION");
@@ -242,9 +294,9 @@ export async function assertFrozenTaskAgentCurrent(
 
   if (!project || settings.sessions.length !== 1)
     throw launchRefusal("launch_agent_snapshot_incomplete", "PRECONDITION");
-  const acceptedSelection = settings.agentSnapshot.selection;
-  const metadataDigest = await agentTaskLaunchMetadataToken(db, task, project, {
+  const metadata = await agentTaskLaunchMetadataTokens(db, task, project, {
     agentId: settings.agentId,
+    placement,
     ...(acceptedSelection.runnerId
       ? { runnerId: acceptedSelection.runnerId }
       : {}),
@@ -254,9 +306,12 @@ export async function assertFrozenTaskAgentCurrent(
     ...(settings.relaunchSource
       ? { relaunchOfRunId: settings.relaunchSource.runId }
       : {}),
-  });
+  }, agentFiles);
 
-  if (metadataDigest !== settings.agentSnapshot.metadataDigest)
+  const legacyMatch = intent.executionWitness === null &&
+    metadata.legacy !== null && metadata.legacy === settings.agentSnapshot.metadataDigest;
+
+  if (metadata.current !== settings.agentSnapshot.metadataDigest && !legacyMatch)
     throw launchRefusal("launch_settings_changed");
   if (intent.basis.kind === "automatic") {
     const readBasis = settings.serverExecution
@@ -267,6 +322,7 @@ export async function assertFrozenTaskAgentCurrent(
       task,
       settings,
       intent.basis.evidenceSha,
+      agentFiles,
     );
     const { origin: _origin, ...accepted } = intent.basis;
 
@@ -298,10 +354,16 @@ export async function assertFrozenTaskAgentRepository(
     .where(eq(projects.id, intent.projectId));
 
   if (!project) throw launchRefusal("launch_task_missing", "PRECONDITION");
+  const preservedRef =
+    intent.executionWitness?.predecessorHandoff?.kind ===
+      "return_for_corrections" ||
+    intent.executionWitness?.predecessorHandoff?.kind === "question_new_attempt"
+      ? intent.executionWitness.predecessorHandoff.preservedSnapshotRef
+      : null;
   if (intent.preparationIdentity?.version === 4) {
     const hostId = intent.preparationIdentity.executionHostId;
     await assertTaskAgentSharedRootCurrent(db, settings, intent.runId);
-    if (project.sourceKind === "remote" && settings.workspace !== "none") {
+    if (settings.workspace !== "none") {
       if (!settings.baseCommit)
         throw launchRefusal("launch_agent_snapshot_incomplete", "PRECONDITION");
       const verified = await resolveTaskLaunchBase(
@@ -310,18 +372,21 @@ export async function assertFrozenTaskAgentRepository(
         settings,
         { baseCommit: settings.baseCommit },
         hostId,
+        preservedRef,
+        settings.returnContext?.branchContinuation ?? null,
       );
       if (verified.baseCommit !== settings.baseCommit)
         throw launchRefusal("launch_workspace_changed", "PRECONDITION");
     }
-    if (
-      (intent.effectiveExecutionHostId !== null && hostId !== intent.effectiveExecutionHostId) ||
-      (intent.basis.kind === "automatic" &&
-        (await resolveTaskLaunchAutomaticEvidenceCommit(
-          db, project, intent.taskId, hostId,
-        )) !== intent.basis.evidenceSha)
-    )
+    if (intent.effectiveExecutionHostId !== null && hostId !== intent.effectiveExecutionHostId)
       throw launchRefusal("launch_workspace_changed", "PRECONDITION");
+    if (
+      intent.basis.kind === "automatic" &&
+      (await resolveTaskLaunchAutomaticEvidenceCommit(
+        db, project, intent.taskId, hostId,
+      )) !== intent.basis.evidenceSha
+    )
+      throw launchRefusal("qualification_evidence_stale", "PRECONDITION");
     return;
   }
   const [bound] = intent.runId
@@ -359,23 +424,111 @@ export async function assertFrozenTaskAgentRepository(
   if (settings.workspace !== "none") {
     if (!settings.baseCommit)
       throw launchRefusal("launch_agent_snapshot_incomplete", "PRECONDITION");
-    await assertBaseCommitReachable({
-      projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-execution"),
-      baseRef: settings.baseBranch,
-      baseCommit: settings.baseCommit,
-      preferRemote: "origin",
-    });
+    const projectRepoPath = requireLocalProjectPath(
+      project.repoPath,
+      "tasks/launch-agent-execution",
+    );
+    const continuationWitness = settings.returnContext?.branchContinuation
+      ? assertValidBranchContinuationWitness(
+          settings.returnContext.branchContinuation,
+        )
+      : null;
+
+    if (continuationWitness) {
+      const liveHead = await remoteBranchHead({
+        projectRepoPath,
+        remote: continuationWitness.preparation.remote,
+        branch: continuationWitness.published.branch,
+      });
+
+      if (
+        !liveHead ||
+        liveHead.toLowerCase() !==
+          continuationWitness.preparation.commitSha.toLowerCase() ||
+        continuationWitness.preparation.commitSha.toLowerCase() !==
+          settings.baseCommit.toLowerCase()
+      ) {
+        log.error(
+          {
+            intentId: intent.id,
+            publishedBranch: continuationWitness.published.branch,
+            expectedBaseCommit: settings.baseCommit,
+            observedRemoteHead: liveHead,
+          },
+          "branch continuation preparation ref changed or unavailable",
+        );
+        throw new MaisterError(
+          "CONFLICT",
+          "Approved existing-branch preparation head changed or is unavailable",
+          {
+            details: {
+              reason: liveHead ? "prior_head_changed" : "target_ref_missing",
+            },
+          },
+        );
+      }
+      log.info(
+        {
+          intentId: intent.id,
+          witnessDigest: continuationWitness.witnessDigest,
+          preparationRef: continuationWitness.preparation.ref,
+          baseCommit: settings.baseCommit,
+        },
+        "verified cross-run branch continuation preparation seed",
+      );
+    } else if (preservedRef) {
+      let resolvedRef: string;
+
+      try {
+        resolvedRef = await resolveBaseCommit({
+          projectRepoPath,
+          baseRef: preservedRef,
+        });
+      } catch {
+        log.error(
+          { intentId: intent.id, preservedRef },
+          "preserved return seed ref unavailable",
+        );
+        throw new MaisterError(
+          "PRECONDITION",
+          "Preserved return seed ref is no longer available",
+          { details: { reason: "seed_preservation_unavailable" } },
+        );
+      }
+      if (resolvedRef.toLowerCase() !== settings.baseCommit.toLowerCase()) {
+        log.error(
+          {
+            intentId: intent.id,
+            preservedRef,
+            expectedBaseCommit: settings.baseCommit,
+            observedCommit: resolvedRef,
+          },
+          "preserved return seed ref mismatch",
+        );
+        throw new MaisterError(
+          "PRECONDITION",
+          "Preserved return seed ref no longer matches the accepted commit",
+          { details: { reason: "seed_preservation_unavailable" } },
+        );
+      }
+      log.info(
+        { intentId: intent.id, preservedRef, baseCommit: settings.baseCommit },
+        "verified preserved return seed",
+      );
+    } else {
+      await assertBaseCommitReachable({
+        projectRepoPath,
+        baseRef: settings.baseBranch,
+        baseCommit: settings.baseCommit,
+        preferRemote: "origin",
+      });
+    }
     if (
       !baseline &&
       settings.workspace === "repo_read" &&
-      !settings.agentSnapshot.workspaceRef &&
-      ((await resolveBaseCommit({
-        projectRepoPath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-execution"),
-        baseRef: "HEAD",
-      })) !== settings.baseCommit ||
-        (await statusPorcelain({ worktreePath: requireLocalProjectPath(project.repoPath, "tasks/launch-agent-execution") })).trim())
+      !settings.agentSnapshot.workspaceRef
     )
-      throw launchRefusal("launch_workspace_changed", "PRECONDITION");
+      await assertTaskAgentParentCheckout(projectRepoPath, settings.baseCommit);
   }
   if (
     intent.basis.kind === "automatic" &&
@@ -384,8 +537,18 @@ export async function assertFrozenTaskAgentRepository(
       project,
       intent.taskId,
     )) !== intent.basis.evidenceSha
-  )
+  ) {
+    log.warn(
+      {
+        intentId: intent.id,
+        taskId: intent.taskId,
+        projectId: intent.projectId,
+        expectedSha: intent.basis.evidenceSha,
+      },
+      "agent-launch-qualification-evidence-stale",
+    );
     throw launchRefusal("qualification_evidence_stale", "PRECONDITION");
+  }
 }
 
 /** The host row and current assignment witness replace path and inode proof for addressed agents. */
@@ -468,7 +631,8 @@ export async function acceptedTaskAgentLaunchExecution(
   assertTaskLaunchAgentClaim(claim);
   const intent = await lockedTaskLaunchClaim(db, claim);
 
-  await assertFrozenTaskAgentCurrent(db, intent);
+  const agentFiles = prepareTaskAgentFiles();
+  await assertFrozenTaskAgentCurrent(db, intent, agentFiles.prepare);
   await assertFrozenTaskAgentRepository(db, intent);
   const settings = intent.settingsSnapshot;
 
@@ -484,6 +648,9 @@ export async function acceptedTaskAgentLaunchExecution(
     taskId: intent.taskId,
     workspace: settings.workspace,
     launchOverrideRunnerId: settings.sessions[0]?.runnerId,
+    placement: settings.agentSnapshot.selection.placement ??
+      (claim.identity.version === 4
+        ? { kind: "pinned", executionHostId: claim.identity.executionHostId } : undefined),
     trigger: settings.serverExecution
       ? storedTaskAgentLaunchTrigger(settings.serverExecution)
       : { source: "manual" },
@@ -546,6 +713,7 @@ export async function acceptedTaskAgentLaunchExecution(
     await assertFrozenTaskAgentCurrent(
       connection,
       await lockedTaskLaunchClaim(connection, claim),
+      agentFiles.recheck,
     );
   };
 
@@ -567,6 +735,7 @@ export async function acceptedTaskAgentLaunchExecution(
     assertCurrent,
     beginBinding: async (tx) => {
       await takeSchedulerLock(tx);
+      await lockTaskLaunchProject(tx, intent.projectId);
       await lockTaskLaunchReservation(tx, intent.taskId);
       await lockTaskLaunchBoundRun(tx, intent.id);
       await lockedTaskLaunchClaim(tx, claim);
@@ -600,6 +769,25 @@ export async function acceptedTaskAgentLaunchExecution(
         .returning();
 
       if (!bound) throw launchRefusal("launch_worker_fenced");
+      const handoff = bound.executionWitness?.predecessorHandoff;
+      if (handoff?.kind === "question_new_attempt" && handoff.hitlRequestId) {
+        await tx
+          .update(hitlRequests)
+          .set({
+            successorRunId: claim.identity.runId,
+            continuationOutcome: "queued",
+            continuationReason: "new_attempt_bound",
+          })
+          .where(
+            and(
+              eq(hitlRequests.id, handoff.hitlRequestId),
+              eq(hitlRequests.runId, handoff.predecessorRunId),
+              eq(hitlRequests.kind, "agent_question"),
+              isNotNull(hitlRequests.assignedQuestionVersion),
+              isNull(hitlRequests.successorRunId),
+            ),
+          );
+      }
       await recordTaskAgentTriggerRunBound(tx, bound, claim.identity.runId);
       await emitTaskLaunchChanged(tx, bound, { type: "system", id: null });
     },

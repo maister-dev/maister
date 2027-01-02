@@ -1,17 +1,26 @@
 import "server-only";
 
 import { eq } from "drizzle-orm";
+import { readBoundedJson } from "@/lib/http/bounded-json";
+import { assertInteractiveLaunchOrigin } from "@/lib/tasks/launch-http";
 import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 
 import {
-  resolveAgentActivityAccess,
+  withSessionAgentHistory,
   getAgentActivityDetail,
   agentActivityErrorResponse,
 } from "@/lib/agents/activity-access";
 import { bindingReviewSchema } from "@/lib/agents/binding-review";
 import { contextRepoSchema } from "@/lib/config.schema";
 import { agentsErrorResponse } from "@/lib/agents/admin-shared";
+import {
+  agentSelectedSkillPinsSchema,
+  agentToolAuthorityOverrideSchema,
+  nativeSubagentPolicySchema,
+} from "@/lib/agents/capability-controls-schema";
+import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
+import { agentRouteWhenSchema } from "@/lib/agents/definition";
 import { agentEventMatchFiltersSchema } from "@/lib/agents/event-match";
 import {
   additionalMcpRefsSchema,
@@ -23,6 +32,11 @@ import { getDb } from "@/lib/db/client";
 import * as schemaModule from "@/lib/db/schema";
 import { isMaisterError, MaisterError } from "@/lib/errors";
 import { decodeRouteParam } from "@/lib/route-params";
+import {
+  agentMaxConcurrentRunsSchema,
+  agentTaskParticipationSchema,
+} from "@/lib/tasks/execution-target-schema";
+import { wakeTaskLaunchQueue } from "@/lib/tasks/launch-wake";
 
 // FIXME(any): dual drizzle-orm peer-dep variants.
 const { projects } = schemaModule as unknown as Record<string, any>;
@@ -88,6 +102,22 @@ const patchBodySchema = z
     // `schedulesRevision` CAS predicate — so a stale editor cannot re-grant
     // reach off a view that has since changed.
     crossProjectReach: z.boolean().optional(),
+    // ADR-255 (P5): explicit opt-in for direct task assignment (`off | manual | automatic`).
+    taskParticipation: agentTaskParticipationSchema.optional(),
+    // ADR-255 (P2): optional positive integer cap on concurrent sessions;
+    // explicit null clears to inherit the agent pool cap.
+    maxConcurrentRuns: agentMaxConcurrentRunsSchema.optional(),
+    // ADR-255 (P4/DAR-01): nullable per-project routing guidance replacement;
+    // explicit null restores package definition `route_when`.
+    routeWhenOverride: agentRouteWhenSchema.nullable().optional(),
+    // ADR-255 (P6): sparse per-attachment capability controls.
+    selectedSkillPins: agentSelectedSkillPinsSchema.nullable().optional(),
+    toolAuthorityOverride: agentToolAuthorityOverrideSchema
+      .nullable()
+      .optional(),
+    nativeSubagentPolicy: nativeSubagentPolicySchema.optional(),
+    deliveryPolicyOverride: deliveryPolicyOverrideSchema.nullable().optional(),
+    expectedLinkRevision: z.number().int().min(1).optional(),
     // ADR-157: read-only sibling repos this attachment's runs may read.
     // Nullable so an operator can CLEAR the declaration; absent leaves it.
     contextRepos: z.array(contextRepoSchema).max(8).nullable().optional(),
@@ -99,11 +129,24 @@ const patchBodySchema = z
   })
   .strict()
   .refine(
-    (body) =>
-      body.promptOverride === undefined && body.additionalMcpRefs === undefined
-        ? body.expectedInstallId === undefined
-        : body.expectedInstallId !== undefined &&
-          body.schedulesRevision !== undefined,
+    (body) => {
+      const hasProfileWrite =
+        body.promptOverride !== undefined ||
+        body.additionalMcpRefs !== undefined;
+      const hasCapabilityWrite =
+        body.selectedSkillPins !== undefined ||
+        body.toolAuthorityOverride !== undefined ||
+        body.nativeSubagentPolicy !== undefined;
+
+      if (hasProfileWrite) {
+        return (
+          body.expectedInstallId !== undefined &&
+          body.schedulesRevision !== undefined
+        );
+      }
+
+      return body.expectedInstallId === undefined || hasCapabilityWrite;
+    },
     {
       message: "profile edits require expectedInstallId and schedulesRevision",
     },
@@ -111,7 +154,11 @@ const patchBodySchema = z
   .refine(
     (body) =>
       Object.keys(body).some(
-        (k) => k !== "review" && k !== "schedulesRevision",
+        (k) =>
+          k !== "review" &&
+          k !== "schedulesRevision" &&
+          k !== "expectedLinkRevision" &&
+          k !== "expectedInstallId",
       ),
     {
       message: "at least one field is required",
@@ -156,9 +203,9 @@ export async function GET(
 ): Promise<NextResponse> {
   try {
     const { slug, agentId } = await params;
-    const access = await resolveAgentActivityAccess(slug, agentId);
-
-    return NextResponse.json(await getAgentActivityDetail(access));
+    return await withSessionAgentHistory(slug, agentId, async (access) => {
+      return NextResponse.json(await getAgentActivityDetail(access));
+    });
   } catch (error) {
     return agentActivityErrorResponse(error);
   }
@@ -172,13 +219,15 @@ export async function PATCH(
 
   try {
     const actor = await requireActiveSession();
+
+    assertInteractiveLaunchOrigin(req);
     const agentId = decodeRouteParam(rawAgentId, "agentId");
 
     const project = await resolveProject(slug);
 
     await requireProjectAction(project.id, "editSettings");
 
-    const parsed = patchBodySchema.safeParse(await req.json());
+    const parsed = patchBodySchema.safeParse(await readBoundedJson(req, 1_048_576));
 
     if (!parsed.success) {
       throw new MaisterError(
@@ -201,6 +250,9 @@ export async function PATCH(
         ...(configValues !== undefined ? { config: configValues } : {}),
       },
     });
+    if (rest.maxConcurrentRuns !== undefined) {
+      wakeTaskLaunchQueue(getDb());
+    }
 
     return NextResponse.json({ ok: true });
   } catch (err) {
@@ -221,20 +273,21 @@ export async function DELETE(
   const { slug, agentId: rawAgentId } = await params;
 
   try {
-    await requireActiveSession();
+    const actor = await requireActiveSession();
+
+    assertInteractiveLaunchOrigin(req);
     const agentId = decodeRouteParam(rawAgentId, "agentId");
 
     const project = await resolveProject(slug);
 
     await requireProjectAction(project.id, "editSettings");
 
-    const parsed = z.strictObject({ review: bindingReviewSchema }).safeParse(
-      await req.json().catch((error: unknown) => {
-        if (error instanceof SyntaxError)
-          throw new MaisterError("CONFIG", "Invalid binding review");
-        throw error;
-      }),
-    );
+    const parsed = z
+      .strictObject({
+        review: bindingReviewSchema,
+        clearAssignedTasks: z.boolean().optional(),
+      })
+      .safeParse(await readBoundedJson(req, 262_144));
 
     if (!parsed.success)
       throw new MaisterError("CONFIG", "Missing or invalid binding review");
@@ -242,6 +295,12 @@ export async function DELETE(
       projectId: project.id,
       agentId,
       review: parsed.data.review,
+      ...(parsed.data.clearAssignedTasks !== undefined
+        ? {
+            clearAssignedTasks: parsed.data.clearAssignedTasks,
+            actorUserId: actor.id,
+          }
+        : {}),
     });
 
     return new NextResponse(null, { status: 204 });

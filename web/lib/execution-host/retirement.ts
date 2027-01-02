@@ -132,6 +132,8 @@ type Candidate = {
   runKind: string;
 };
 
+type RetirementRow = Candidate & { privateTurn: boolean };
+
 function retirementCandidates(db: Db) {
   return db
     .select({
@@ -162,6 +164,7 @@ function retirementCandidates(db: Db) {
       ackConfirmedSequence: executionEventStreams.lastAckConfirmedSequence,
       runStatus: runs.status,
       runKind: runs.runKind,
+      privateTurn: sql<boolean>`${runs.agentConversationId} IS NOT NULL`,
     })
     .from(executionCommands)
     .innerJoin(runs, eq(runs.id, executionCommands.runId))
@@ -184,7 +187,7 @@ function retirementCandidates(db: Db) {
 async function loadCandidates(
   db: Db,
   opts: { limit: number; after?: RetirementCursor },
-): Promise<Candidate[]> {
+): Promise<RetirementRow[]> {
   const predicate = [
     isNull(executionCommands.retiredAt),
     inArray(executionCommands.state, [...TERMINAL_COMMAND_STATES]),
@@ -208,7 +211,7 @@ async function loadCandidates(
     .orderBy(asc(executionCommands.completedAt), asc(executionCommands.id))
     .limit(opts.limit);
 
-  return rows as Candidate[];
+  return rows as RetirementRow[];
 }
 
 function isProtectedWorkspaceRun(row: Candidate): boolean {
@@ -792,6 +795,91 @@ function databaseFailure(error: unknown): {
   };
 }
 
+type RetirementCounts = Omit<CommandRetirementSummary, "cursor">;
+
+function emptyRetirementCounts(): RetirementCounts {
+  return { examined: 0, retired: 0, protected: 0, failed: 0, reasons: {} };
+}
+
+/** Keep the full scheduler accounting. Operator diagnostics cannot name private commands,
+ * include their request or evidence digests, or expose row values through a driver error. */
+function retirementObserver(
+  row: RetirementRow,
+  log: Logger,
+  summary: RetirementCounts,
+  visible: RetirementCounts,
+) {
+  const counters = row.privateTurn ? [summary] : [summary, visible];
+  const fields = row.privateTurn
+    ? { kind: row.kind }
+    : { kind: row.kind, commandId: row.id, runId: row.runId };
+
+  for (const counts of counters) counts.examined += 1;
+  const protect = (reason: CommandProtectedReason) => {
+    for (const counts of counters) {
+      counts.protected += 1;
+      counts.reasons[reason] = (counts.reasons[reason] ?? 0) + 1;
+    }
+    log.debug(
+      {
+        ...fields,
+        reason,
+        applicationState: row.applicationState,
+        state: row.state,
+      },
+      "command-retirement-protected",
+    );
+  };
+
+  return {
+    protect,
+    compactionFailed(error: unknown) {
+      protect("manager_compaction_failed");
+      for (const counts of counters) counts.failed += 1;
+      const failure = row.privateTurn
+        ? { code: pgErrorOf(error)?.code ?? "UNKNOWN" }
+        : databaseFailure(error);
+
+      log.error(
+        { ...fields, ...failure },
+        "command-retirement-compaction-failed",
+      );
+    },
+    refused(reason: CommandProtectedReason, error: unknown) {
+      protect(reason);
+      for (const counts of counters) counts.failed += 1;
+      log.warn(
+        {
+          ...fields,
+          reason,
+          code: isMaisterError(error) ? error.code : "UNKNOWN",
+        },
+        "command-retirement-refused",
+      );
+    },
+    retired(ack?: CommandRetirementAck) {
+      for (const counts of counters) counts.retired += 1;
+      log.info(
+        {
+          ...fields,
+          applicationState: row.applicationState,
+          phase: ack ? ack.phase : retirementPhase(row.state),
+          ...(row.privateTurn
+            ? {}
+            : {
+                requestSha256: ack
+                  ? ack.requestSha256
+                  : retirementRequest(row).expectedRequestSha256,
+                terminalEvidenceSha256: row.terminalEvidenceSha256,
+              }),
+          hostCompacted: ack?.compacted ?? false,
+        },
+        "command-retired",
+      );
+    },
+  };
+}
+
 export async function retireEligibleCommands(
   opts: CommandRetirementOptions = {},
 ): Promise<CommandRetirementSummary> {
@@ -799,47 +887,31 @@ export async function retireEligibleCommands(
   const hosts = opts.hosts ?? defaultExecutionHosts;
   const now = opts.now ?? new Date();
   const log = opts.logger ?? defaultLog;
+  const visible = emptyRetirementCounts();
   const summary: CommandRetirementSummary = {
-    examined: 0,
-    retired: 0,
-    protected: 0,
-    failed: 0,
-    reasons: {},
+    ...emptyRetirementCounts(),
     cursor: opts.after ?? null,
   };
   const candidates = await loadCandidates(db, {
     limit: opts.limit ?? RETIREMENT_BATCH_SIZE,
     ...(opts.after ? { after: opts.after } : {}),
   });
+
   for (const row of candidates) {
     if (isApplicationStopping()) break;
-    summary.examined += 1;
+    const observe = retirementObserver(row, log, summary, visible);
+
     // The cursor advances past protected rows too: a permanently protected
     // command must never stall the rows behind it (D5 fairness).
     summary.cursor = { completedAt: row.completedAt, id: row.id };
 
-    const note = (reason: CommandProtectedReason) => {
-      summary.protected += 1;
-      summary.reasons[reason] = (summary.reasons[reason] ?? 0) + 1;
-      log.debug(
-        {
-          commandId: row.id,
-          runId: row.runId,
-          kind: row.kind,
-          reason,
-          applicationState: row.applicationState,
-          state: row.state,
-        },
-        "command-retirement-protected",
-      );
-    };
     const local = classifyCommandRetirement(row, {
       now,
       graceMs: COMMAND_REPLAY_GRACE_MS,
     });
 
     if (local) {
-      note(local);
+      observe.protect(local);
       continue;
     }
 
@@ -847,33 +919,10 @@ export async function retireEligibleCommands(
       try {
         if (!(await compactManagerProvenUnsent(db, row, now))) continue;
       } catch (error) {
-        note("manager_compaction_failed");
-        summary.failed += 1;
-        log.error(
-          {
-            commandId: row.id,
-            runId: row.runId,
-            kind: row.kind,
-            ...databaseFailure(error),
-          },
-          "command-retirement-compaction-failed",
-        );
+        observe.compactionFailed(error);
         continue;
       }
-      summary.retired += 1;
-      log.info(
-        {
-          commandId: row.id,
-          runId: row.runId,
-          kind: row.kind,
-          applicationState: row.applicationState,
-          phase: retirementPhase(row.state),
-          requestSha256: retirementRequest(row).expectedRequestSha256,
-          terminalEvidenceSha256: row.terminalEvidenceSha256,
-          hostCompacted: false,
-        },
-        "command-retired",
-      );
+      observe.retired();
       continue;
     }
 
@@ -920,18 +969,7 @@ export async function retireEligibleCommands(
           : "host_refused"
         : "host_refused";
 
-      note(reason);
-      summary.failed += 1;
-      log.warn(
-        {
-          commandId: row.id,
-          runId: row.runId,
-          kind: row.kind,
-          reason,
-          code: isMaisterError(error) ? error.code : "UNKNOWN",
-        },
-        "command-retirement-refused",
-      );
+      observe.refused(reason, error);
       continue;
     }
 
@@ -950,47 +988,13 @@ export async function retireEligibleCommands(
       )
         continue;
     } catch (error) {
-      note("manager_compaction_failed");
-      summary.failed += 1;
-      log.error(
-        {
-          commandId: row.id,
-          runId: row.runId,
-          kind: row.kind,
-          ...databaseFailure(error),
-        },
-        "command-retirement-compaction-failed",
-      );
+      observe.compactionFailed(error);
       continue;
     }
-    summary.retired += 1;
-    log.info(
-      {
-        commandId: row.id,
-        runId: row.runId,
-        kind: row.kind,
-        applicationState: row.applicationState,
-        phase: ack.phase,
-        requestSha256: ack.requestSha256,
-        terminalEvidenceSha256: row.terminalEvidenceSha256,
-        hostCompacted: ack.compacted,
-      },
-      "command-retired",
-    );
+    observe.retired(ack);
   }
 
-  if (summary.examined > 0) {
-    log.info(
-      {
-        examined: summary.examined,
-        retired: summary.retired,
-        protected: summary.protected,
-        failed: summary.failed,
-        reasons: summary.reasons,
-      },
-      "command-retirement-pass",
-    );
-  }
+  if (visible.examined > 0) log.info(visible, "command-retirement-pass");
 
   return summary;
 }
@@ -1013,8 +1017,10 @@ export async function reportUnreconciledCommands(
       completedAt: executionCommands.completedAt,
     })
     .from(executionCommands)
+    .innerJoin(runs, eq(runs.id, executionCommands.runId))
     .where(
       and(
+        isNull(runs.agentConversationId),
         isNull(executionCommands.retiredAt),
         inArray(executionCommands.state, [...TERMINAL_COMMAND_STATES]),
         eq(executionCommands.kind, "session.prompt"),

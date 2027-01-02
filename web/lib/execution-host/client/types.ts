@@ -245,6 +245,7 @@ export interface HostAdminClient {
   diagnostics(opts?: {
     timeoutMs?: number;
     refresh?: boolean;
+    conversationV1?: true;
   }): Promise<SupervisorDiagnosticsStatus>;
   // ADR-179: host env-var PRESENCE by name — MCP readiness' only consumer.
   // Accepts ANY number of names; the transport dedupes, chunks by the route's

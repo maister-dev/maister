@@ -10,6 +10,7 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import pino from "pino";
 
 import { reconcilePendingTaskLaunchSources } from "./launch-v2-source";
+import { boundAgentDispatchEligibleSql } from "./launch-capacity";
 
 import { runWorkerLoop } from "@/lib/workers/loop";
 import {
@@ -20,18 +21,27 @@ import {
   scratchRuns,
   scratchTurnInputCaptures,
   taskLaunchIntents,
+  tasks,
   workspaceInputCaptures,
   workspaceInputPublicationLeases,
   workspaces,
 } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
+import { readFullyReservedHosts } from "@/lib/execution-host/host-capacity";
+import { retainedOwnerCanRunSql } from "@/lib/scheduler/promotion-candidates";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { projectionTransaction } from "@/lib/execution-host/events/projection-transaction";
 import { advanceAddressedWorkspaceAdmission } from "@/lib/execution-host/workspace-dispatch";
 import { workspacePreparationReadySql } from "@/lib/execution-host/workspace-prep-predicates";
 import { operationalCauseChain } from "@/lib/agents/operational-diagnostics";
+import {
+  intentAttachmentCapacityAvailableSql,
+  runAttachmentCapacityAvailableSql,
+} from "@/lib/scheduler/attachment-capacity";
 import { POOL_RUN_KINDS } from "@/lib/scheduler/capacity";
+import { conversationReadySql } from "@/lib/scheduler/promotion-candidates";
 import { promoteNextPending } from "@/lib/scheduler";
+import { assignedQuestionResumeAllowedSql } from "@/lib/services/hitl/assigned-question-state";
 import {
   advancePendingScratchWorkPass,
   pendingScratchActionableSql,
@@ -59,7 +69,7 @@ type PoolWork = Readonly<{ due: boolean; waitMs: number }>;
  * (attempts = 0) or workspaces ready for initial input-capture publication so
  * in-flight supervisor work never hot-loops the worker.
  */
-function pendingAddressedWorkspaceActionableSql(pool: LaunchPool) {
+function pendingAddressedWorkspaceActionableSql(pool: LaunchPool, db: Db, fullHosts: string[]) {
   const poolScope =
     pool === "agent"
       ? sql`${runs.runKind} = 'agent'`
@@ -90,6 +100,10 @@ function pendingAddressedWorkspaceActionableSql(pool: LaunchPool) {
               )
               AND cmd.state = 'queued'
               AND cmd.attempts = 0
+              AND (cmd.kind <> 'workspace.prepare' OR (
+                ${runAttachmentCapacityAvailableSql()}
+                AND ${retainedOwnerCanRunSql(db, fullHosts)}
+              ))
               AND (cmd.next_attempt_at IS NULL OR cmd.next_attempt_at <= clock_timestamp())
           )
           OR (
@@ -132,14 +146,16 @@ function pendingAddressedWorkspaceActionableSql(pool: LaunchPool) {
 export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> {
   const pending = sql`${taskLaunchIntents.dispatchCommittedAt} IS NULL
     AND ${taskLaunchIntents.settingsSnapshot}->>'kind'=${pool}
-    AND NOT (${taskLaunchIntents.settingsSnapshot}->>'kind'='agent'
-      AND ${taskLaunchIntents.state}='run_bound' AND EXISTS (
-        SELECT 1 FROM ${runs} WHERE ${runs.id}=${taskLaunchIntents.runId}
-          AND ${runs.status}='Running'))`;
+    AND ${boundAgentDispatchEligibleSql()}`;
+  const intentCapacityGuard =
+    pool === "agent" ? intentAttachmentCapacityAvailableSql() : sql`true`;
+  const runCapacityGuard =
+    pool === "agent" ? runAttachmentCapacityAvailableSql() : sql`true`;
+  const fullHosts = await readFullyReservedHosts(db);
   const result = await projectionTransaction(db, (tx) =>
     tx.execute<{ due: boolean; waitMs: number; pendingProjectAgent: boolean }>(sql`
       WITH due AS (
-        SELECT 1 FROM ${taskLaunchIntents} WHERE ${pending} AND (
+        SELECT 1 FROM ${taskLaunchIntents} WHERE ${pending} AND ${intentCapacityGuard} AND (
           ${taskLaunchIntents.state} IN ('queued','run_bound')
             AND ${taskLaunchIntents.dueAt}<=clock_timestamp()
           OR ${taskLaunchIntents.state}='preparing'
@@ -159,11 +175,13 @@ export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> 
           AND ${runs.taskLaunchIntentId} IS NULL
           AND ${runs.status} = 'Pending'
           AND ${runs.runKind} = 'agent'
+          AND ${runCapacityGuard}
+          AND ${conversationReadySql()}
           AND ${workspacePreparationReadySql(sql`${runs.id}`)}
         LIMIT 1
       ), addressed_workspace_prep AS (
         SELECT 1 FROM ${runs}
-        WHERE ${pendingAddressedWorkspaceActionableSql(pool)}
+        WHERE ${pendingAddressedWorkspaceActionableSql(pool, tx, fullHosts)}
         LIMIT 1
       ), scratch_expiry AS (
         SELECT greatest(${scratchTurnInputCaptures.deadlineAt}, ${scratchTurnInputCaptures.leaseExpiresAt}) AS deadline
@@ -227,12 +245,19 @@ export async function readPoolWork(db: Db, pool: LaunchPool): Promise<PoolWork> 
         SELECT 1 FROM ${runs}
         WHERE ${runs.status}='NeedsInputIdle' AND ${runs.resumeRequestedAt} IS NOT NULL
           AND ${inArray(runs.runKind, POOL_RUN_KINDS[pool])}
+          AND ${pool === "agent" ? assignedQuestionResumeAllowedSql(runs.id) : sql`true`}
+          AND ${runCapacityGuard}
+          AND NOT EXISTS (
+            SELECT 1 FROM ${tasks} t
+            WHERE t.id = ${runs.taskId} AND t.queue_paused = true
+          )
         LIMIT 1
       ), future AS (
         SELECT deadline FROM scratch_expiry WHERE deadline > clock_timestamp()
         UNION ALL
         (SELECT ${taskLaunchIntents.dueAt} AS deadline
           FROM ${taskLaunchIntents} WHERE ${pending}
+          AND ${intentCapacityGuard}
           AND ${taskLaunchIntents.state}='queued'
           AND ${taskLaunchIntents.dueAt}>clock_timestamp()
           ORDER BY ${taskLaunchIntents.dueAt},${taskLaunchIntents.id} LIMIT 1)
@@ -310,14 +335,15 @@ async function advancePendingAddressedWorkspaces(
   workerId: string,
   signal: AbortSignal,
 ): Promise<boolean> {
+  const fullHosts = await readFullyReservedHosts(db);
   const candidates = await db
-    .select({ id: runs.id })
+    .select({ id: runs.id, privateTurn: sql<boolean>`${runs.agentConversationId} IS NOT NULL` })
     .from(runs)
     .where(
       and(
         eq(runs.status, "Pending"),
         isNull(runs.taskLaunchIntentId),
-        pendingAddressedWorkspaceActionableSql(pool),
+        pendingAddressedWorkspaceActionableSql(pool, db, fullHosts),
       ),
     )
     .orderBy(asc(runs.launchedAt), asc(runs.id))
@@ -340,9 +366,9 @@ async function advancePendingAddressedWorkspaces(
           {
             workerId,
             pool,
-            runId: candidate.id,
+            runId: candidate.privateTurn ? undefined : candidate.id,
             code: isMaisterError(error) ? error.code : "service_failure",
-            reason: isMaisterError(error) ? error.details?.reason : undefined,
+            reason: !candidate.privateTurn && isMaisterError(error) ? error.details?.reason : undefined,
           },
           "pending addressed workspace admission pass failed; continuing pool",
         );

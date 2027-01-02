@@ -6,6 +6,9 @@
 // snapshot, like runner_snapshot). This module is client-safe (errors-core, no
 // server-only): the launch UI reuses expandExecutionPolicy + isBlindShip.
 
+import type { HookTripHaltRule } from "./hook-trip-rule";
+import type { NoProgressDiagnostics } from "./no-progress-diagnostics";
+
 import { z } from "zod";
 
 import { RETRYABLE_ERROR_CODES, type RetryPolicy } from "@/lib/config.schema";
@@ -302,6 +305,14 @@ export const executionPresetSchema = z.enum([
 // separately as runs.budget_state (migration 0061).
 export type BudgetScope = "run" | "task" | "tree";
 export type BudgetRung = "warn" | "escalate" | "terminate";
+export type BudgetVerdict = {
+  rung: BudgetRung;
+  scope: BudgetScope;
+  meter: "tokens" | "failures" | "wallclock";
+  current: number;
+  limit: number;
+  specialistAssignmentId?: string;
+};
 export type BudgetLimits = {
   maxTokens?: number | null;
   hardMaxTokens?: number | null;
@@ -318,6 +329,19 @@ export type BudgetState = {
   ceilingOverride?: BudgetAxis;
   notified?: Partial<Record<BudgetScope, BudgetRung>>;
   termination?: BudgetTermination;
+  /** One durable checkpoint per agent prompt, shared by permission, budget and guardrail pauses. */
+  pauseCheckpoint?: {
+    checkpointCommandId: string;
+    promptCommandId: string;
+    /** A halt owns the human decision. Re-evaluate spend on the next prompt. */
+    haltRule?: HookTripHaltRule;
+    haltDiagnostics?: NoProgressDiagnostics;
+    haltToolTitle?: string;
+    /** A permission expiry owns this stop unless a halt joins before settlement. */
+    permissionExpiry?: true;
+    /** Older checkpoints require re-reading the meter to recover the decision. */
+    decision?: { verdict: BudgetVerdict; mode: "escalate" | "restorable" };
+  };
 };
 
 /** Server-owned stop cause, retained before teardown without declaring a terminal outcome. */

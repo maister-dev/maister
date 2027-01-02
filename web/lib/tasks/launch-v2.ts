@@ -1,6 +1,8 @@
 import "server-only";
 
+import { prepareTaskAgentFiles, type TaskAgentFiles } from "./launch-agent-files";
 import type { Db } from "@/lib/execution-host/db";
+import type { C2ClaimGuard } from "@/lib/scheduler/c2-eligibility";
 import type { InteractiveTaskLaunchPrincipal } from "./admission-types";
 import type { TaskLaunchPlacementPolicy, TaskLaunchRequest, TaskLaunchV2Request } from "./launch-schema";
 import type { TokenTaskLaunchPrincipal } from "./launch-token";
@@ -12,44 +14,70 @@ import { randomUUID } from "node:crypto";
 
 import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { NextResponse } from "next/server";
+import pino from "pino";
 import { z } from "zod";
 
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
 import { projects, taskLaunchHostReservations, taskLaunchIntents, taskLaunchRequests, taskLaunchSourceWaits, tasks } from "@/lib/db/schema";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
-import { databaseNow } from "@/lib/execution-host/enrollment/invitations";
 import { assertUpgradeMaintenanceAllows } from "@/lib/maintenance/upgrade-fence";
-import { assertPinnedHostInProjectScope, resolveTaskLaunchPlacement } from "@/lib/execution-host/project-preference";
+import { resolvePolicy, placementToken, assertPinnedPolicyScope, pendingLaunchEnvelope } from "./launch-placement-policy";
+import { getLatestAssignment } from "@/lib/execution-host/assignments";
+import { probeHostCapacityWaitReason } from "@/lib/execution-host/host-capacity";
 import { projectHostPageLimit, readProjectHostCursor, signProjectHostCursor } from "@/lib/execution-host/project-host-cursor";
 import { isMaisterError, MaisterError } from "@/lib/errors";
+import { resolveAgentFlowTaskLaunchSource } from "@/lib/agents/flow-launch-authority";
 import { requiresLaunchUnattended } from "@/lib/runs/execution-policy";
 import { assertScheduledTaskLaunchClaim, scheduledTaskLaunchWitness } from "@/lib/scheduled-launches/launch-authority";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import { runEventWakeBus } from "@/lib/execution-host/events/run-wake";
 import { assertInteractiveTaskLaunchPrincipal } from "./admission-types";
 import { assertTaskLaunchReadAuthority, assertTaskLaunchUserAuthority } from "./launch-authority";
+import { assertAutomaticRequestKey, assertPendingSourceAutomaticReadiness } from "./launch-automatic";
 import { cancelInteractiveTaskLaunch, cancelLockedTaskLaunch, cancelTokenTaskLaunch } from "./launch-cancel";
-import { interactiveTaskLaunchAuthority, schedulerTaskLaunchAuthority, tokenTaskLaunchAuthority } from "./launch-intent";
+import { assertAutomaticArmAvailable, interactiveTaskLaunchAuthority, schedulerTaskLaunchAuthority, tokenTaskLaunchAuthority } from "./launch-intent";
 import {
   assertTaskLaunchTokenAuthentication, assertTaskLaunchTokenAuthority, assertTaskLaunchTokenReadAuthority,
 } from "./launch-token";
-import { assertNoPendingSourceReservation, lockTaskLaunchBoundRun, lockTaskLaunchReservation } from "./launch-locks";
+import { assertNoPendingSourceReservation, lockTaskLaunchBoundRun, lockTaskLaunchProject, lockTaskLaunchReservation } from "./launch-locks";
+import { assertNoReopenedPrimaryReviewRun } from "./primary-execution";
 import { launchRefusal } from "./launch-refusal";
+import { launchRequestRole } from "./launch-role";
 import { lockTaskLaunchIsolationSettings, previewTaskIsolation } from "./launch-isolation";
 import { lockedTaskIsolationWitness } from "./launch-isolation-capture";
 import {
   taskLaunchPolicyNeutralPreview,
   taskLaunchPolicyRawMetadataToken,
 } from "./launch-resolution";
+import {
+  buildTaskLaunchExecutionWitness,
+  projectFlowLaunchTarget,
+  resolveAssignedTaskLaunchSelection,
+} from "./launch-target-assignment";
+import { AGENT_TASK_CONTRACT_SHA256 } from "@/lib/run-results/agent-task-schema";
+import {
+  loadTaskAgentAttachmentAdditionalMcpRefs,
+  taskAgentAttachmentDigest,
+} from "./agent-attachment-digest";
+import { agentProjectLinks } from "@/lib/db/schema";
 import { interactiveTaskLaunchV2BodySchema, taskLaunchPlacementSchema } from "./launch-schema";
 import {
   assertStoredTaskLaunchServerSource,
   assertTaskLaunchServerSource,
+  isPrimaryFlowServerSourceKind,
 } from "./launch-server-source";
+import {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  checkAttachmentCapacityForIntent,
+} from "@/lib/scheduler/attachment-capacity";
 import { TASK_LAUNCH_LIFECYCLE_MEDIA_TYPE, TASK_LAUNCH_V2_MEDIA_TYPE, taskLaunchPlacementWaitReasonSchema, taskLaunchReadinessDetailSchema } from "./launch-v2-receipt";
 
+const log = pino({
+  name: "task-launch-v2",
+  level: process.env.LOG_LEVEL ?? "info",
+});
+
 export const taskLaunchV2MediaType = TASK_LAUNCH_V2_MEDIA_TYPE;
-const sourceWindowMs = 10 * 60_000;
 type LaunchEnvelope = typeof taskLaunchRequests.$inferSelect;
 type PlacementSelection = Pick<TaskLaunchV2Request, "placement" | "executionHostId">;
 type PlacementProject = typeof projects.$inferSelect;
@@ -60,6 +88,7 @@ type LaunchActor = Readonly<{
   kind: "session_user";
   principal: InteractiveTaskLaunchPrincipal;
   reservationLane?: "concurrent";
+  helperAuxiliary?: true;
   serverSource?: TaskLaunchServerSource;
 }> | Readonly<{
   kind: "project_token";
@@ -68,6 +97,7 @@ type LaunchActor = Readonly<{
 }> | Readonly<{
   kind: "system";
   principalId: "scheduler";
+  schedulerClaim?: C2ClaimGuard;
 }> | Readonly<{
   kind: "system";
   principalId: `scheduled_task:${string}`;
@@ -147,53 +177,24 @@ export function readTaskLaunchPlacementOptions(request: Request): PlacementSelec
   return { placement: pinned.data };
 }
 
-async function resolvePolicy(
-  db: Db,
-  project: PlacementProject,
-  input: PlacementSelection,
-): Promise<TaskLaunchPlacementPolicy> {
-  if (input.placement) return input.placement;
-  const pinned = input.executionHostId ?? project.defaultExecutionHostId;
-  if (pinned) return { kind: "pinned", executionHostId: pinned };
-  if (project.executionHostAutoPlacement) return { kind: "anyEligible" };
-  const direct = await resolveTaskLaunchPlacement(db, project, undefined);
-  if (direct) return { kind: "pinned", executionHostId: direct.selection.effectiveExecutionHostId };
-  throw launchRefusal("host_ineligible", "PRECONDITION");
-}
-
-function placementToken(metadataToken: string, project: PlacementProject, placement: TaskLaunchPlacementPolicy): string {
-  return workspaceEvidenceDigest({
-    version: 2,
-    metadataToken,
-    projectId: project.id,
-    preferenceRevision: project.executionHostPreferenceRevision,
-    sourceRevision: project.executionHostSourceRevision.toString(),
-    placement,
-  });
-}
-
-async function assertPinnedPolicyScope(
-  db: Db,
-  project: PlacementProject,
-  policy: TaskLaunchPlacementPolicy,
-): Promise<void> {
-  if (policy.kind !== "pinned") return;
-  await assertPinnedHostInProjectScope(db, project.id, policy.executionHostId);
-}
-
 async function prepareTaskLaunchV2Preview(
   db: Db,
   taskId: string,
   input: Partial<TaskLaunchRequest> & PlacementSelection,
   serverSource?: TaskLaunchServerSourceSnapshot,
+  options?: Readonly<{ helperAuxiliary?: boolean; agentFiles?: TaskAgentFiles }>,
 ) {
-  const { project, metadataToken, rawMetadata, task, isolationSlots, isolationFlowRevisionId, isolationCapture } =
-    await taskLaunchPolicyNeutralPreview(db, taskId, input, serverSource);
+  const { project, metadataToken, rawMetadata, task, resolvedAgentId, resolvedAgentBase, resolvedFlowId, isolationSlots, isolationFlowRevisionId, isolationCapture } =
+    await taskLaunchPolicyNeutralPreview(db, taskId, input, serverSource, options);
   const policy = await resolvePolicy(db, project, input);
   await assertPinnedPolicyScope(db, project, policy);
   return {
     taskId,
     taskRevision: task.revision,
+    targetRevision: task.targetRevision,
+    resolvedAgentId,
+    resolvedAgentBase,
+    resolvedFlowId,
     settingsToken: placementToken(metadataToken, project, policy),
     placement: policy,
     metadataToken,
@@ -221,19 +222,45 @@ export function taskIsolationForPrincipal(
   };
 }
 
+async function manualHelperSource(
+  db: Db,
+  projectId: string,
+  taskId: string,
+  selection: Partial<TaskLaunchRequest>,
+): Promise<TaskLaunchServerSourceSnapshot | undefined> {
+  if (!selection.agentId) return undefined;
+  const source = await resolveAgentFlowTaskLaunchSource(db, {
+    agentId: selection.agentId,
+    projectId,
+    taskId,
+    trigger: { source: "manual" },
+    launchOverrideRunnerId: selection.runnerId,
+    workspace: selection.workspace,
+  });
+
+  return source?.snapshot;
+}
+
 export async function taskLaunchV2Preview(
   db: Db,
   taskId: string,
   input: Partial<TaskLaunchRequest> & PlacementSelection,
+  options?: Readonly<{ helperAuxiliary?: boolean }>,
 ) {
-  const { metadataToken: _metadataToken, rawMetadata, projectId, isolationSlots, isolationFlowRevisionId, isolationCapture: _capture, ...snapshot } =
-    await prepareTaskLaunchV2Preview(db, taskId, input);
+  let source: TaskLaunchServerSourceSnapshot | undefined;
+  if (input.agentId && options?.helperAuxiliary) {
+    const [scope] = await db.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, taskId));
+    if (!scope) throw launchRefusal("launch_not_found", "PRECONDITION");
+    source = await manualHelperSource(db, scope.projectId, taskId, input);
+  }
+  const { metadataToken: _metadataToken, rawMetadata, projectId, resolvedAgentId, resolvedAgentBase: _agentBase, resolvedFlowId: _flowId, isolationSlots, isolationFlowRevisionId, isolationCapture: _capture, ...snapshot } =
+    await prepareTaskLaunchV2Preview(db, taskId, input, source, options);
   const isolation = await previewTaskIsolation(db, {
     projectId, slots: isolationSlots, placement: snapshot.placement,
-    flowRevisionId: isolationFlowRevisionId, agentId: input.agentId,
+    flowRevisionId: isolationFlowRevisionId, agentId: resolvedAgentId ?? input.agentId,
   });
   if (isolation.slots.some(({ class: isolationClass }) => isolationClass === "isolated") &&
-      await taskLaunchPolicyRawMetadataToken(db, taskId, input) !== rawMetadata)
+      await taskLaunchPolicyRawMetadataToken(db, taskId, input, source, options) !== rawMetadata)
     throw launchRefusal("launch_settings_changed");
 
   return { ...snapshot, isolation };
@@ -332,6 +359,10 @@ async function requestLifecycle(db: Db, row: ReceiptEnvelope): Promise<TaskLaunc
   }
   const [accepted] = await db.select({
     id: taskLaunchIntents.id, state: taskLaunchIntents.state, reason: taskLaunchIntents.reason,
+    projectId: taskLaunchIntents.projectId, agentLinkId: taskLaunchIntents.agentLinkId,
+    executionWitness: taskLaunchIntents.executionWitness, settingsSnapshot: taskLaunchIntents.settingsSnapshot,
+    effectiveExecutionHostId: taskLaunchIntents.effectiveExecutionHostId,
+    dispatchCommittedAt: taskLaunchIntents.dispatchCommittedAt,
     stateVersion: taskLaunchIntents.stateVersion,
     acceptedAt: taskLaunchIntents.acceptedAt, settingsDigest: taskLaunchIntents.settingsDigest,
     runId: taskLaunchIntents.runId, hostId: taskLaunchHostReservations.hostId,
@@ -351,14 +382,48 @@ async function requestLifecycle(db: Db, row: ReceiptEnvelope): Promise<TaskLaunc
   }
   if (accepted.state === "cancelled" || accepted.state === "held" || accepted.state === "failed")
     return project({ ...current, kind: accepted.state, reason: accepted.reason ?? "launch_unavailable" });
-  const readinessDetail = taskLaunchReadinessDetailSchema.safeParse(accepted.reason);
-  const queueReason = taskLaunchPlacementWaitReasonSchema.safeParse(accepted.reason);
+  const placement = storedPlacement(row);
+  const waitingForDispatch =
+    accepted.state === "queued" ||
+    (accepted.state === "run_bound" && !accepted.dispatchCommittedAt);
+  let effectiveReason = accepted.reason;
+  if (
+    effectiveReason === null &&
+    accepted.settingsSnapshot.kind === "agent" &&
+    waitingForDispatch
+  ) {
+    const attachmentCap = await checkAttachmentCapacityForIntent(db, accepted);
+
+    if (attachmentCap && !attachmentCap.available) {
+      effectiveReason = ATTACHMENT_CAPACITY_WAIT_REASON;
+    }
+  }
+  if (effectiveReason === null && waitingForDispatch && !accepted.hostId) {
+    const targetHostId =
+      placement.kind === "pinned"
+        ? placement.executionHostId
+        : accepted.effectiveExecutionHostId;
+
+    if (targetHostId) {
+      const owner = accepted.runId
+        ? await getLatestAssignment(db, accepted.runId)
+        : null;
+
+      effectiveReason = await probeHostCapacityWaitReason(
+        db,
+        targetHostId,
+        owner?.state === "active" ? owner.id : undefined,
+      );
+    }
+  }
+  const readinessDetail = taskLaunchReadinessDetailSchema.safeParse(effectiveReason);
+  const queueReason = taskLaunchPlacementWaitReasonSchema.safeParse(effectiveReason);
   const readinessWait = readinessDetail.success && readinessDetail.data !== "ready"
     ? { readinessDetail: readinessDetail.data } : {};
   const placed = {
     ...current, intentId: accepted.id,
     acceptedAt: accepted.acceptedAt.toISOString(), settingsDigest: accepted.settingsDigest,
-    placement: storedPlacement(row), runId: accepted.runId,
+    placement, runId: accepted.runId,
     ...(queueReason.success ? { queueReason: queueReason.data } : readinessDetail.success
       ? { queueReason: "launch_runner_readiness_required" as const } : {}),
   };
@@ -377,8 +442,18 @@ async function requestReceipt(db: Db, row: LaunchEnvelope): Promise<TaskLaunchV2
 }
 
 /** Called only after the current project's launch authority has been checked. */
-export async function activeVersionedTaskLaunch(db: Db, projectId: string, taskId: string): Promise<TaskLaunchLifecycle | null> {
-  const [row] = await db.select(receiptColumns).from(taskLaunchRequests)
+export async function activeVersionedTaskLaunch(
+  db: Db,
+  projectId: string,
+  taskId: string,
+  purpose: "primary" | "helper",
+): Promise<{
+  lifecycle: TaskLaunchLifecycle;
+  placement: TaskLaunchPlacementPolicy;
+} | "competing" | null> {
+  const [row] = await db.select({
+    ...receiptColumns, executionWitness: taskLaunchRequests.executionWitness,
+  }).from(taskLaunchRequests)
     .leftJoin(taskLaunchIntents, eq(taskLaunchIntents.id, taskLaunchRequests.id))
     .where(and(
       eq(taskLaunchRequests.projectId, projectId), eq(taskLaunchRequests.taskId, taskId),
@@ -386,7 +461,10 @@ export async function activeVersionedTaskLaunch(db: Db, projectId: string, taskI
       sql`(${taskLaunchRequests.state} IN ('pending_source','held') OR ${taskLaunchRequests.state} = 'accepted'
         AND ${taskLaunchIntents.state} IN ('queued','preparing','run_bound','held'))`,
     )).limit(1);
-  return row ? requestLifecycle(db, row) : null;
+  if (!row) return null;
+  if ((launchRequestRole(row) === "auxiliary") !== (purpose === "helper")) return "competing";
+
+  return { lifecycle: await requestLifecycle(db, row), placement: storedPlacement(row) };
 }
 
 export async function versionedTaskLaunchForUser(db: Db, requestId: string, userId: string) {
@@ -437,6 +515,23 @@ export function acceptVersionedConcurrentTaskLaunch(
   return acceptVersionedTaskLaunch(db, { kind: "session_user", principal, reservationLane: "concurrent" }, request, requestKey);
 }
 
+export async function acceptVersionedInteractiveHelperTaskLaunch(
+  db: Db,
+  principal: InteractiveTaskLaunchPrincipal,
+  request: TaskLaunchV2Request,
+  requestKey: string,
+  replacement?: Replacement,
+) {
+  assertInteractiveTaskLaunchPrincipal(principal);
+  return acceptVersionedTaskLaunch(
+    db,
+    { kind: "session_user", principal, helperAuxiliary: true },
+    request,
+    requestKey,
+    replacement,
+  );
+}
+
 export async function acceptVersionedTokenTaskLaunch(
   db: Db,
   principal: TokenTaskLaunchPrincipal,
@@ -474,17 +569,18 @@ async function assertVersionedLaunchActor(db: Db, actor: LaunchActor, projectId:
 /** Keep the verified source receipt immutable and cancel the accepted intent in the successor transaction. */
 async function replaceVersionedRequest(
   tx: Db, actor: LaunchActor, task: typeof tasks.$inferSelect, replacement: Replacement, requestId: string,
+  successorWitness: LaunchEnvelope["executionWitness"],
 ): Promise<void> {
   const [prior] = await tx.select().from(taskLaunchRequests).where(and(
     eq(taskLaunchRequests.id, replacement.requestId), eq(taskLaunchRequests.taskId, task.id),
     eq(taskLaunchRequests.projectId, task.projectId), eq(taskLaunchRequests.policyVersion, 2),
   )).for("update");
-  if (!prior) throw launchRefusal("launch_state_changed");
+  if (!prior || launchRequestRole(prior) !== (successorWitness?.role ?? "primary"))
+    throw launchRefusal("launch_state_changed");
   if (prior.state === "accepted") {
     if (actor.kind === "system") throw launchRefusal("launch_state_changed");
     const authority = actor.kind === "session_user"
       ? interactiveTaskLaunchAuthority(actor.principal) : tokenTaskLaunchAuthority(actor.principal);
-    await lockTaskLaunchBoundRun(tx, prior.id);
     const [intent] = await tx.select().from(taskLaunchIntents).where(eq(taskLaunchIntents.id, prior.id)).for("update");
     if (!intent) throw launchRefusal("launch_state_changed");
     if (requiresLaunchUnattended(intent.settingsSnapshot.executionPolicy))
@@ -502,10 +598,15 @@ async function replaceVersionedRequest(
   }).where(eq(taskLaunchRequests.id, prior.id));
 }
 
-export async function acceptVersionedSchedulerTaskLaunch(db: Db, taskId: string, requestKey: string) {
+export async function acceptVersionedSchedulerTaskLaunch(
+  db: Db, taskId: string, requestKey: string, schedulerClaim?: C2ClaimGuard,
+) {
   const preview = await prepareTaskLaunchV2Preview(db, taskId, {});
-  return acceptVersionedTaskLaunch(db, { kind: "system", principalId: "scheduler" }, {
-    taskId, expectedTaskRevision: preview.taskRevision, expectedSettingsToken: preview.settingsToken,
+  return acceptVersionedTaskLaunch(db, { kind: "system", principalId: "scheduler", schedulerClaim }, {
+    taskId,
+    expectedTaskRevision: preview.taskRevision,
+    expectedTargetRevision: preview.targetRevision,
+    expectedSettingsToken: preview.settingsToken,
   }, requestKey);
 }
 
@@ -636,6 +737,8 @@ async function acceptVersionedTaskLaunch(
   if (!scope) throw launchRefusal("launch_not_found", "PRECONDITION");
   await db.transaction((tx) => assertVersionedLaunchActor(tx, actor, scope.projectId));
   const operation = replacement ? "replace" : "launch";
+  const helperAuxiliary =
+    actor.kind === "session_user" && actor.helperAuxiliary === true;
   let reservationLane: LaunchEnvelope["reservationLane"] =
     actor.kind === "session_user"
       ? actor.reservationLane ?? "ordinary"
@@ -643,7 +746,9 @@ async function acceptVersionedTaskLaunch(
         ? "concurrent"
         : "ordinary";
   if (replacement) {
-    const [predecessor] = await db.select({ lane: taskLaunchRequests.reservationLane }).from(taskLaunchRequests)
+    const [predecessor] = await db.select({
+      lane: taskLaunchRequests.reservationLane,
+    }).from(taskLaunchRequests)
       .where(and(eq(taskLaunchRequests.id, replacement.requestId), eq(taskLaunchRequests.taskId, request.taskId),
         eq(taskLaunchRequests.projectId, scope.projectId), eq(taskLaunchRequests.policyVersion, 2)));
     if (!predecessor || predecessor.lane === "concurrent" && actor.kind !== "session_user")
@@ -651,15 +756,18 @@ async function acceptVersionedTaskLaunch(
     reservationLane = predecessor.lane;
   }
   const scheduledSource = "source" in actor ? scheduledTaskLaunchWitness(actor.source) : undefined;
-  const serverSource = "serverSource" in actor && actor.serverSource ? actor.serverSource.snapshot : undefined;
-  const original = scheduledSource
-    ? { request, scheduledSource }
-    : serverSource
-      ? { request, serverSource }
-      : replacement
-        ? { request, replacement }
-        : request;
-  const payloadDigest = versionedLaunchPayloadDigest(original, reservationLane);
+  const explicitSource = "serverSource" in actor ? actor.serverSource?.snapshot : undefined;
+  const digestForSource = (serverSource: unknown): string => {
+    const original = scheduledSource
+      ? { request, scheduledSource }
+      : serverSource
+        ? { request, serverSource }
+        : replacement
+          ? { request, replacement }
+          : request;
+
+    return versionedLaunchPayloadDigest(original, reservationLane, { helperAuxiliary });
+  };
   const existing = (connection: Db) => connection.select().from(taskLaunchRequests).where(and(
     eq(taskLaunchRequests.projectId, scope.projectId),
     eq(taskLaunchRequests.principalKind, actor.kind),
@@ -673,9 +781,16 @@ async function acceptVersionedTaskLaunch(
       await actor.recordAudit(tx);
   };
   const replay = async (tx: Db, row: LaunchEnvelope) => {
-    if (row.policyVersion !== 2 || row.reservationLane !== reservationLane || row.payloadDigest !== payloadDigest)
+    // The helper's Flow source is derived at acceptance. Its retained bytes
+    // participate in the digest even if the live attachment is now absent.
+    const payloadDigest = digestForSource(helperAuxiliary ? row.requestWitness?.serverSource : explicitSource);
+    // Source-backed envelopes predate replacement support. Keep their digest
+    // stable and bind replay to the separate immutable replacement witness.
+    if (row.policyVersion !== 2 || row.reservationLane !== reservationLane || row.payloadDigest !== payloadDigest ||
+        workspaceEvidenceDigest(row.requestWitness?.replacement ?? null) !== workspaceEvidenceDigest(replacement ?? null))
       throw launchRefusal("launch_request_key_conflict");
     await recordActorAudit(tx);
+    log.debug({ requestId: row.id, taskId: row.taskId, helperAuxiliary }, "versioned task launch replayed");
     return initialRequestReceipt(row);
   };
   const [prior] = await existing(db);
@@ -683,13 +798,19 @@ async function acceptVersionedTaskLaunch(
     await assertVersionedLaunchActor(tx, actor, scope.projectId);
     return replay(tx, prior);
   });
+  const serverSource = helperAuxiliary
+    ? await manualHelperSource(db, scope.projectId, request.taskId, request)
+    : explicitSource;
+  const payloadDigest = digestForSource(serverSource);
   const previewServerSource =
     serverSource ?? ("source" in actor ? actor.source.snapshot : undefined);
+  const agentFiles = prepareTaskAgentFiles();
   const prepared = await prepareTaskLaunchV2Preview(
     db,
     request.taskId,
     request,
     previewServerSource,
+    { helperAuxiliary, agentFiles: agentFiles.prepare },
   );
   if (prepared.settingsToken !== request.expectedSettingsToken)
     throw launchRefusal("launch_settings_changed");
@@ -699,7 +820,7 @@ async function acceptVersionedTaskLaunch(
       slots: prepared.isolationSlots,
       placement: prepared.placement,
       flowRevisionId: prepared.isolationFlowRevisionId,
-      agentId: request.agentId,
+      agentId: prepared.resolvedAgentId ?? request.agentId,
     });
     const refusal = taskIsolationForPrincipal(isolation, actor.kind).slots.find(({ eligible }) => !eligible);
     if (refusal) throw launchRefusal(refusal.reason ?? "launch_isolation_unavailable", "PRECONDITION");
@@ -707,6 +828,7 @@ async function acceptVersionedTaskLaunch(
   await assertIsolationEligibility(db);
   const receipt = await db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
+    await lockTaskLaunchProject(tx, scope.projectId);
     await lockTaskLaunchReservation(tx, request.taskId);
     await assertVersionedLaunchActor(tx, actor, scope.projectId);
     const [race] = await existing(tx);
@@ -714,10 +836,23 @@ async function acceptVersionedTaskLaunch(
     assertUpgradeMaintenanceAllows("run_admission");
     if (reservationLane === "ordinary") {
       await assertNoPendingSourceReservation(tx, request.taskId, replacement?.requestId);
+      await assertNoReopenedPrimaryReviewRun(tx, request.taskId, replacement?.requestId);
       const [legacy] = await tx.select({ id: taskLaunchIntents.id }).from(taskLaunchIntents)
-        .where(and(eq(taskLaunchIntents.taskId, request.taskId), inArray(taskLaunchIntents.state, ["queued", "preparing", "run_bound", "held"]),
-          replacement ? sql`${taskLaunchIntents.id} <> ${replacement.requestId}` : undefined)).limit(1);
+        .where(and(
+          eq(taskLaunchIntents.taskId, request.taskId),
+          eq(taskLaunchIntents.reservationLane, "ordinary"),
+          inArray(taskLaunchIntents.state, ["queued", "preparing", "run_bound", "held"]),
+          replacement ? sql`${taskLaunchIntents.id} <> ${replacement.requestId}` : undefined,
+        )).limit(1);
       if (legacy) throw launchRefusal("launch_already_reserved");
+    }
+    // Match V1 and project opt-out: project share before any Run or task row.
+    const isolationSettings = await lockTaskLaunchIsolationSettings(tx, scope.projectId);
+    if (replacement) {
+      // Serialize in the same order as cancellation and launch edits.
+      await lockTaskLaunchBoundRun(tx, replacement.requestId);
+      await tx.select({ id: taskLaunchIntents.id }).from(taskLaunchIntents)
+        .where(eq(taskLaunchIntents.id, replacement.requestId)).for("update");
     }
     const [task] = await tx.select().from(tasks).where(eq(tasks.id, request.taskId)).for("update");
     if (!task || task.revision !== request.expectedTaskRevision || task.projectId !== scope.projectId)
@@ -729,12 +864,101 @@ async function acceptVersionedTaskLaunch(
     ));
     if (!project) throw launchRefusal("launch_not_found", "PRECONDITION");
     const policy = await resolvePolicy(tx, project, request);
-    const isolationSettings = await lockTaskLaunchIsolationSettings(tx, project.id);
+    const automaticRoot =
+      actor.kind === "project_token" ||
+      (actor.kind === "system" && actor.principalId === "scheduler");
+    if (actor.kind === "system" && actor.principalId === "scheduler")
+      assertAutomaticRequestKey(task, requestKey, actor.schedulerClaim);
+    const targetResolution = await resolveAssignedTaskLaunchSelection(
+      tx,
+      task,
+      request,
+      {
+        helperAuxiliary,
+        agentFiles: agentFiles.recheck,
+        serverSource: previewServerSource,
+        reservationLane,
+        basisKind: automaticRoot ? "automatic" : "manual",
+        placementPolicy: policy,
+      },
+    );
+    if (automaticRoot && !previewServerSource) {
+      if (task.status === "Done" || task.status === "Abandoned")
+        throw launchRefusal("target_terminal", "PRECONDITION");
+      await assertPendingSourceAutomaticReadiness(tx, task, agentFiles.recheck, policy);
+    }
     if (
       placementToken(prepared.metadataToken, project, policy) !== request.expectedSettingsToken ||
-      (await taskLaunchPolicyRawMetadataToken(tx, task.id, request, previewServerSource)) !== prepared.rawMetadata
+      (await taskLaunchPolicyRawMetadataToken(tx, task.id, request, previewServerSource, { helperAuxiliary, agentFiles: agentFiles.recheck })) !== prepared.rawMetadata
     )
       throw launchRefusal("launch_settings_changed");
+    const executionWitness = await (async () => {
+      const effectiveSelection = targetResolution.effectiveSelection;
+      if (effectiveSelection.agentId && !previewServerSource?.execution.flowId) {
+        const link =
+          targetResolution.assignedLink ??
+          (
+            await tx
+              .select()
+              .from(agentProjectLinks)
+              .where(
+                and(
+                  eq(agentProjectLinks.projectId, project.id),
+                  eq(agentProjectLinks.agentId, effectiveSelection.agentId),
+                ),
+              )
+          )[0];
+        if (!link) return null;
+        const additionalMcpRefs =
+          await loadTaskAgentAttachmentAdditionalMcpRefs(tx, link.id);
+        return buildTaskLaunchExecutionWitness({
+          role: targetResolution.isAssignedPrimaryAgent ? "primary" : "auxiliary",
+          task,
+          targetKind: "agent",
+          flowId: null,
+          attachmentId: link.id,
+          attachmentDigest: taskAgentAttachmentDigest(link, {
+            additionalMcpRefs,
+          }),
+          resultContractSha256: targetResolution.isAssignedPrimaryAgent
+            ? AGENT_TASK_CONTRACT_SHA256
+            : null,
+          predecessorRunId: request.relaunchOfRunId ?? null,
+        });
+      }
+      const previewSourceKind = previewServerSource?.kind ?? null;
+      const effectiveFlowId = prepared.resolvedFlowId;
+      if ((helperAuxiliary || previewSourceKind === "agent_trigger") && effectiveFlowId !== null) {
+        return buildTaskLaunchExecutionWitness({
+          role: "auxiliary",
+          task,
+          targetKind: "flow",
+          flowId: effectiveFlowId,
+          attachmentId: null,
+          attachmentDigest: null,
+          resultContractSha256: null,
+          predecessorRunId: request.relaunchOfRunId ?? null,
+        });
+      }
+      const allowsPrimaryFlowStamp =
+        previewSourceKind === null ||
+        isPrimaryFlowServerSourceKind(previewSourceKind);
+      if (allowsPrimaryFlowStamp && effectiveFlowId !== null) {
+        return buildTaskLaunchExecutionWitness({
+          role: "primary",
+          task: previewServerSource
+            ? task
+            : projectFlowLaunchTarget(task, project.mainBranch, request, effectiveFlowId),
+          targetKind: "flow",
+          flowId: effectiveFlowId,
+          attachmentId: null,
+          attachmentDigest: null,
+          resultContractSha256: null,
+          predecessorRunId: request.relaunchOfRunId ?? null,
+        });
+      }
+      return null;
+    })();
     const witness = lockedTaskIsolationWitness(isolationSettings, prepared.isolationCapture);
     if (witness) {
       const isolationRequired =
@@ -753,30 +977,46 @@ async function acceptVersionedTaskLaunch(
       if (rows[0].bytes > 65_536) throw launchRefusal("launch_input_limit", "CONFIG");
     }
     await assertPinnedPolicyScope(tx, project, policy);
-    const now = await databaseNow(tx);
     await declareStageDPlacementWriter(tx);
     const requestId = randomUUID();
-    if (replacement) await replaceVersionedRequest(tx, actor, task, replacement, requestId);
-    const [created] = await tx.insert(taskLaunchRequests).values({
+    if (replacement) await replaceVersionedRequest(tx, actor, task, replacement, requestId, executionWitness);
+    if (automaticRoot && !previewServerSource)
+      await assertAutomaticArmAvailable(tx, task.id, replacement?.requestId ?? null);
+    const envelope = await pendingLaunchEnvelope(tx, policy, {
       id: requestId, taskId: task.id, projectId: task.projectId, principalKind: actor.kind,
       principalId, operation, requestKey, payloadDigest,
-      state: "pending_source", stateVersion: 1n, reservationLane, policyVersion: 2,
-      policyKind: policy.kind, policyHostId: policy.kind === "pinned" ? policy.executionHostId : null,
-      requestedAt: now, sourceDeadline: new Date(now.getTime() + sourceWindowMs),
+      reservationLane,
       isolationCaptureVersion: witness?.version ?? null,
+      executionWitness,
       requestWitness: {
-        request, requestedRef: request.baseBranch ?? task.baseBranch ?? project.mainBranch,
+        request, requestedRef: prepared.resolvedAgentBase ?? request.baseBranch ?? task.baseBranch ?? project.mainBranch,
         sourceRevision: project.executionHostSourceRevision.toString(),
         preferenceRevision: project.executionHostPreferenceRevision,
         metadataToken: prepared.metadataToken,
+        ...(automaticRoot && !previewServerSource && task.currentQualificationId
+          ? { qualificationId: task.currentQualificationId, attemptNumber: task.attemptNumber }
+          : {}),
+        ...(helperAuxiliary ? { helperAuxiliary: true } : {}),
         ...(witness ? { isolation: witness } : {}),
         ...(replacement ? { replacement } : {}),
         ...(scheduledSource ? { scheduledSource } : {}),
         ...(serverSource ? { serverSource } : {}),
         ...(actor.kind === "project_token" ? { tokenOrigin: actor.principal.origin } : {}),
       },
-    }).returning();
+    }, automaticRoot && !previewServerSource ? task.launchArmedAt : null);
+    const [created] = await tx.insert(taskLaunchRequests).values(envelope).returning();
     await recordActorAudit(tx);
+    log.info(
+      {
+        requestId: created.id,
+        taskId: task.id,
+        projectId: task.projectId,
+        principalKind: actor.kind,
+        targetKind: executionWitness?.targetKind ?? "auxiliary",
+        targetRevision: executionWitness?.targetRevision ?? task.targetRevision,
+      },
+      "versioned-task-launch-accepted",
+    );
     return initialRequestReceipt(created);
   });
   if (replacement) runEventWakeBus.wakeProjection();
@@ -784,8 +1024,13 @@ async function acceptVersionedTaskLaunch(
   return receipt;
 }
 
-export function versionedLaunchPayloadDigest(original: unknown, reservationLane: LaunchEnvelope["reservationLane"]): string {
-  return workspaceEvidenceDigest(reservationLane === "concurrent" ? { original, reservationLane } : original);
+export function versionedLaunchPayloadDigest(
+  original: unknown,
+  reservationLane: LaunchEnvelope["reservationLane"],
+  purpose?: Readonly<{ helperAuxiliary?: boolean }>,
+): string {
+  const payload = reservationLane === "concurrent" ? { original, reservationLane } : original;
+  return workspaceEvidenceDigest(purpose?.helperAuxiliary ? { payload, helperAuxiliary: true } : payload);
 }
 
 export function cancelVersionedInteractiveTaskLaunch(
@@ -822,6 +1067,7 @@ async function cancelVersionedTaskLaunch(
   }
   return db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
+    await lockTaskLaunchProject(tx, scope.projectId);
     await lockTaskLaunchReservation(tx, scope.taskId);
     await assertVersionedLaunchActor(tx, actor, scope.projectId);
     const [current] = await tx.select().from(taskLaunchRequests)

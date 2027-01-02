@@ -1,4 +1,4 @@
-import { test, expect, type Locator } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 
 import { loadRunFixture } from "./_seed/run-fixtures";
 
@@ -26,6 +26,45 @@ async function expectLifecycleActions(
   } else {
     await expect(actions.getByTestId("workbench-git-open")).toBeVisible();
   }
+}
+
+async function openCleanupDialog(
+  page: Page,
+  scope: Locator,
+  runId: string,
+  action: "Archive" | "Drop",
+): Promise<Locator> {
+  const path = `/api/runs/${runId}/git-state`;
+  const release = Promise.withResolvers<void>();
+  const dialog = page.getByRole("dialog", { name: `${action} workbench` });
+  const confirm = dialog.getByRole("button", { name: "Confirm" });
+
+  // Only the first read is interrupted. Retry and removal use the real checkout.
+  await page.route(`**${path}`, async (route) => {
+    await release.promise;
+    await route.fulfill({ status: 503, json: { code: "EXECUTOR_UNAVAILABLE" } });
+  }, { times: 1 });
+
+  try {
+    await lifecycleActions(scope).getByRole("button", { name: action, exact: true }).click();
+    await expect(dialog.getByText("Checking for unpublished work…")).toBeVisible();
+    await expect(confirm).toBeDisabled();
+  } finally {
+    release.resolve();
+  }
+
+  await expect(dialog.getByTestId("lifecycle-unpushed")).toContainText("Could not verify");
+  await expect(confirm).toBeDisabled();
+  await dialog.getByRole("checkbox", { name: /unpublished changes/ }).check();
+  await expect(confirm).toBeEnabled();
+  const retried = page.waitForResponse((response) => response.url().endsWith(path));
+
+  await dialog.getByRole("button", { name: "Check again" }).click();
+  expect((await retried).status()).toBe(200);
+  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+  await expect(confirm).toBeEnabled();
+
+  return dialog;
 }
 
 // Five surfaces plus commit, handoff and archive through the run git panel:
@@ -120,19 +159,19 @@ test("workbench lifecycle actions render across surfaces and execute handoff flo
   ]);
   await expect(handoff).toContainText("git -C");
 
-  await lifecycleActions(page.getByTestId("run-shell-main"))
-    .getByRole("button", { name: "Archive" })
-    .click();
-  let dialog = page.getByRole("dialog", { name: "Archive workbench" });
+  const main = page.getByTestId("run-shell-main");
 
-  await expect(dialog).toBeVisible();
+  await lifecycleActions(main).getByTestId("workbench-git-open").click();
+  await expect(page.getByTestId("git-panel")).toHaveCount(0);
+  const archiveDialog = await openCleanupDialog(page, main, fx.flowRunId, "Archive");
+
   await Promise.all([
     page.waitForResponse(
       (response) =>
         response.url().endsWith(`/api/runs/${fx.flowRunId}/archive`) &&
         response.status() === 200,
     ),
-    dialog.getByRole("button", { name: "Confirm" }).click(),
+    archiveDialog.getByRole("button", { name: "Confirm" }).click(),
   ]);
 
   await page.goto(`/scratch-runs/${fx.scratchRunId}`);
@@ -140,11 +179,7 @@ test("workbench lifecycle actions render across surfaces and execute handoff flo
   const scratchActions = page.getByTestId("scratch-inspector-actions");
 
   await expectLifecycleActions(scratchActions, "detail");
-  await lifecycleActions(scratchActions)
-    .getByRole("button", { name: "Drop" })
-    .click();
-  dialog = page.getByRole("dialog", { name: "Drop workbench" });
-  await expect(dialog).toBeVisible();
+  const dialog = await openCleanupDialog(page, scratchActions, fx.scratchRunId, "Drop");
   const dropResponsePromise = page.waitForResponse(
     (response) =>
       response.url().endsWith(`/api/runs/${fx.scratchRunId}/drop`) &&

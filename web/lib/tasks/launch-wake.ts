@@ -42,17 +42,25 @@ export function wakeAcceptedTaskLaunch(
   });
 }
 
-/** Cancellation releases capacity after commit; wake the existing bounded queue reconciler. */
+/** Cancellation or capacity change releases slots after commit; wake the bounded queue reconciler. */
 export function wakeTaskLaunchQueue(db: Db): void {
   runEventWakeBus.wakeProjection();
-  after(async () => {
-    try {
-      await reconcileTaskLaunchIntents(db);
-    } catch (error) {
-      log.error(queryErrorDiagnostics(error), "task-launch-queue-wake-failed");
-      throw new MaisterError("CRASH", "Task launch queue requires recovery", {
-        details: { reason: "launch_queue_wake_failed" },
-      });
-    }
-  });
+  try {
+    after(async () => {
+      try {
+        await reconcileTaskLaunchIntents(db);
+      } catch (error) {
+        log.error(
+          queryErrorDiagnostics(error),
+          "task-launch-queue-wake-failed",
+        );
+        throw new MaisterError("CRASH", "Task launch queue requires recovery", {
+          details: { reason: "launch_queue_wake_failed" },
+        });
+      }
+    });
+  } catch {
+    // Non-request background callers rely on runEventWakeBus.wakeProjection()
+    // plus the durable task-launch worker and system_sweep backstop.
+  }
 }

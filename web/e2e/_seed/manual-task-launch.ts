@@ -206,6 +206,18 @@ export async function seedManualTaskLaunchFixture(): Promise<ManualTaskLaunchFix
   };
 }
 
+/** Use the same repository for the provider lookup and the actual Git push.
+ * The browser server's SSH fixture serves the test's existing bare directory. */
+export async function bindManualLaunchProvider(fixture: ManualTaskLaunchFixture): Promise<void> {
+  const origin = `git@workbench.invalid:maister-e2e/${fixture.slug}.git`;
+
+  await git(fixture.repo, "config", "--local", "maister.e2eWorkbenchRemote", fixture.remote);
+  await git(fixture.repo, "remote", "set-url", "origin", origin);
+  await withE2EDb((pool) => pool.query(
+    "UPDATE projects SET repo_url=$1 WHERE id=$2", [origin, fixture.projectId],
+  ));
+}
+
 /** Own the real fresh-repository fence; the test releases exactly this owner in finally. */
 export async function holdManualTaskLaunchRepository(
   repo: string,

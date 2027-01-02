@@ -1,93 +1,50 @@
 import "server-only";
 
-import type { Db as ActivityDb } from "@/lib/execution-host/db";
-import type { ContextRepoDecl } from "@/lib/context-mounts/types";
+import type { ActivityReader } from "./activity-queries";
+import type {
+  AgentSelectedSkillPin,
+  AgentToolAuthorityOverride,
+  NativeSubagentPolicy,
+} from "./capability-controls-schema";
+import type { AttachedAgentScheduleView } from "./project-link-schedules";
 import type { AgentExecutionPolicyRecommendation } from "@/lib/db/schema";
-import type { ProjectSourceReview } from "@/lib/agents/project-source-review-types";
-import type { ProjectSourceContent } from "@/lib/agents/project-source-review";
+import type { Db } from "@/lib/execution-host/db";
+import type { DeliveryPolicyOverride } from "@/lib/runs/delivery-policy";
+import type { AgentTaskParticipation } from "@/lib/tasks/execution-target";
 
-import { and, eq, isNull, sql } from "drizzle-orm";
-import pino from "pino";
+import { eq } from "drizzle-orm";
 
-import { agentFlowPredicate } from "./agent-flow-ref";
-import {
-  bindingChanged,
-  lockBindingImpact,
-  readBindingImpacts,
-  type BindingReview,
-} from "./binding-review";
-
-import { resolveScheduledRequestFlowRevision } from "@/lib/agents/scheduled-request-flow";
-import {
-  assertAgentPackageAttachable,
-  listEnabledPackageRefs,
-  resolveEffectiveAgentDefinition,
-  splitQualifiedAgentId,
-} from "@/lib/agents/effective";
-import { getAgentActivitySummaries } from "@/lib/agents/activity-queries";
-import { validateInstanceConfig } from "@/lib/agents/config";
-import { requireProjectActionForUser } from "@/lib/authz";
-import { revokeAgentProjectTokens } from "@/lib/agents/tokens";
 import { getDb } from "@/lib/db/client";
-import * as schemaModule from "@/lib/db/schema";
-import {
-  agentEventMatchFiltersSchema,
-  areAgentEventFiltersEqual,
-  normalizeAgentEventMatch,
-  type AgentEventMatchFilters,
-} from "@/lib/agents/event-match";
-import { isAgentTriggerEventKind } from "@/lib/domain-events/taxonomy";
+import { agentProjectLinks, agents, agentSchedules } from "@/lib/db/schema";
 import { MaisterError } from "@/lib/errors";
-import { normalizeScheduledRequest } from "@/lib/agents/scheduled-request";
 import {
-  nextFireAt,
-  validateCronExpression,
-  validateTimezone,
-} from "@/lib/run-schedules/cron";
+  lockProjectReadGrant,
+  lockProjectRepositoryReadGrant,
+} from "@/lib/project-action-authority";
+
 import {
-  additionalMcpRefsSchema,
-  connectedAgentMcpRefs,
-  promptOverrideSchema,
-} from "@/lib/agents/project-instance-profile";
-import { assertAgentQualificationPolicy } from "@/lib/agents/qualification-policy";
-import { parseProjectSourceReview } from "@/lib/agents/project-source-review-types";
-import {
-  authorizeProjectSourceReview,
-  projectSourceContentDigest,
-  captureProjectEventCursor,
-} from "@/lib/agents/project-source-review";
+  getAgentActivitySummaries,
+  sessionActivityRunIds,
+} from "./activity-queries";
+import { readBindingImpacts } from "./binding-review";
+import { listEnabledPackageRefs } from "./effective";
+import { scheduleToView } from "./project-link-schedules";
 
-// FIXME(any): dual drizzle-orm peer-dep variants.
-const {
-  agentProjectLinks,
-  agentProjectMcpAdditions,
-  agents,
-  agentSchedules,
-  platformAcpRunners,
-  projects,
-  flows,
-} = schemaModule as unknown as Record<string, any>;
-
-// FIXME(any): dual drizzle-orm peer-dep variants.
-type Db = any;
-
-const log = pino({
-  name: "agent-project-links",
-  level: process.env.LOG_LEVEL ?? "info",
-});
-
-export type AgentScheduleInput = {
-  id?: string;
-  triggerType: "cron" | "event" | "mention";
-  cronExpr?: string;
-  timezone?: string;
-  eventKinds?: string[];
-  eventFilters?: AgentEventMatchFilters | null;
-  enabled?: boolean;
-  requestAtLaunch?: string | null;
-  reviewForAssignments?: boolean;
-  shareEventContext?: boolean;
-};
+export { validateAgentMcpGrants } from "./project-link-capabilities";
+export {
+  attachAgent,
+  detachAgent,
+  updateAgentLink,
+  updateAgentPromptInTransaction,
+} from "./project-link-mutations";
+export {
+  normalizeSchedule,
+  type AgentScheduleInput,
+} from "./project-link-schedules";
+export {
+  resolveAttachmentDeliveryOverride,
+  validateRunnerOverride,
+} from "./project-link-validation";
 
 export type AttachedAgentView = {
   agent: Record<string, unknown>;
@@ -115,195 +72,22 @@ export type AttachedAgentView = {
   // ADR-156: per-link cross-project reach grant. On an ENABLED link it admits an
   // agent token minted for ANOTHER project, bounded by CROSS_PROJECT_AGENT_SCOPES.
   crossProjectReach: boolean;
+  // ADR-255: explicit opt-in for manual or automatic task assignment.
+  taskParticipation: AgentTaskParticipation;
+  // ADR-255 (P2): optional positive integer cap on concurrent project
+  // standalone sessions attributed to this link; null inherits pool cap.
+  maxConcurrentRuns: number | null;
+  // ADR-255 (P4/DAR-01): nullable per-project routing guidance replacement.
+  routeWhenOverride: string | null;
+  // ADR-255 (P6): sparse capability controls.
+  selectedSkillPins: AgentSelectedSkillPin[] | null;
+  toolAuthorityOverride: AgentToolAuthorityOverride | null;
+  nativeSubagentPolicy: NativeSubagentPolicy;
+  // ADR-255 (P7/DAD-07): sparse per-attachment delivery policy override.
+  deliveryPolicyOverride: DeliveryPolicyOverride | null;
   schedulesRevision: number;
-  schedules: Array<{
-    id: string;
-    triggerType: "cron" | "event" | "mention";
-    cronExpr?: string;
-    timezone?: string;
-    eventKinds?: string[];
-    eventFilters?: AgentEventMatchFilters | null;
-    enabled: boolean;
-    requestAtLaunch: string | null;
-    assignmentReview: ProjectSourceReview | null;
-  }>;
+  schedules: AttachedAgentScheduleView[];
 };
-
-export async function validateRunnerOverride(
-  db: any,
-  runnerId: string,
-): Promise<void> {
-  const rows = await db
-    .select({ id: platformAcpRunners.id })
-    .from(platformAcpRunners)
-    .where(
-      and(
-        eq(platformAcpRunners.id, runnerId),
-        eq(platformAcpRunners.enabled, true),
-      ),
-    );
-
-  if (rows.length === 0) {
-    throw new MaisterError(
-      "CONFIG",
-      `runner ${runnerId} is not an enabled catalog runner`,
-    );
-  }
-}
-
-// Validates one trigger binding and computes the cron next_fire_at (the
-// dispatcher claims off it). Throws CONFIG — the route maps it to 422.
-export function normalizeSchedule(
-  input: AgentScheduleInput,
-  now: Date,
-): ProjectSourceContent & { nextFireAt: Date | null; enabled: boolean } {
-  const requestAtLaunch =
-    input.requestAtLaunch === undefined
-      ? undefined
-      : normalizeScheduledRequest(input.requestAtLaunch);
-
-  if (input.triggerType !== "cron" && requestAtLaunch != null) {
-    throw new MaisterError(
-      "CONFIG",
-      "Request at launch is supported only for cron schedules",
-    );
-  }
-  if (input.triggerType !== "event" && input.eventFilters !== undefined) {
-    throw new MaisterError(
-      "CONFIG",
-      "eventFilters is only supported on event schedules",
-    );
-  }
-  // ADR-151: a mention binding is a bare grant — it carries no cron and no
-  // event columns. Stray fields are refused rather than dropped so an author
-  // never believes a schedule or kind filter is in effect.
-  if (input.triggerType === "mention") {
-    if (input.cronExpr || input.timezone || input.eventKinds) {
-      throw new MaisterError(
-        "CONFIG",
-        "mention schedules take no cronExpr, timezone, or eventKinds",
-      );
-    }
-
-    return {
-      triggerType: "mention",
-      requestAtLaunch,
-      cronExpr: null,
-      timezone: null,
-      nextFireAt: null,
-      eventMatch: null,
-      enabled: input.enabled ?? true,
-    };
-  }
-
-  if (input.triggerType === "cron") {
-    if (!input.cronExpr || !input.timezone) {
-      throw new MaisterError(
-        "CONFIG",
-        "cron schedules require cronExpr and timezone",
-      );
-    }
-    validateTimezone(input.timezone);
-    validateCronExpression(input.cronExpr, input.timezone);
-
-    return {
-      triggerType: "cron",
-      requestAtLaunch,
-      cronExpr: input.cronExpr,
-      timezone: input.timezone,
-      nextFireAt: nextFireAt(input.cronExpr, input.timezone, now),
-      eventMatch: null,
-      enabled: input.enabled ?? true,
-    };
-  }
-
-  const kinds = input.eventKinds ?? [];
-
-  if (kinds.length === 0) {
-    throw new MaisterError(
-      "CONFIG",
-      "event schedules require at least one eventKind",
-    );
-  }
-  for (const kind of kinds) {
-    if (!isAgentTriggerEventKind(kind)) {
-      throw new MaisterError("CONFIG", `unknown domain-event kind: ${kind}`);
-    }
-  }
-
-  let parsedFilters: AgentEventMatchFilters | undefined;
-
-  if (input.eventFilters != null) {
-    const parsed = agentEventMatchFiltersSchema.safeParse(input.eventFilters);
-
-    if (!parsed.success) {
-      throw new MaisterError(
-        "CONFIG",
-        `invalid eventFilters: ${parsed.error.message}`,
-      );
-    }
-    parsedFilters = parsed.data;
-  }
-
-  return {
-    triggerType: "event",
-    requestAtLaunch,
-    cronExpr: null,
-    timezone: null,
-    nextFireAt: null,
-    eventMatch: normalizeAgentEventMatch({ kinds, filters: parsedFilters }),
-    enabled: input.enabled ?? true,
-  };
-}
-
-function scheduleToView(row: Record<string, any>): {
-  id: string;
-  triggerType: "cron" | "event" | "mention";
-  cronExpr?: string;
-  timezone?: string;
-  eventKinds?: string[];
-  eventFilters?: AgentEventMatchFilters | null;
-  enabled: boolean;
-  requestAtLaunch: string | null;
-  assignmentReview: ProjectSourceReview | null;
-} {
-  const assignmentReview = parseProjectSourceReview(row.projectSourceReview);
-
-  if (row.triggerType === "mention") {
-    return {
-      assignmentReview,
-      id: row.id as string,
-      requestAtLaunch: (row.requestAtLaunch as string | null) ?? null,
-      triggerType: "mention",
-      enabled: row.enabled as boolean,
-    };
-  }
-
-  if (row.triggerType === "cron") {
-    return {
-      assignmentReview,
-      id: row.id as string,
-      requestAtLaunch: (row.requestAtLaunch as string | null) ?? null,
-      triggerType: "cron",
-      cronExpr: row.cronExpr as string,
-      timezone: row.timezone as string,
-      enabled: row.enabled as boolean,
-    };
-  }
-
-  const eventFilters =
-    (row.eventMatch?.filters as AgentEventMatchFilters | undefined) ?? null;
-
-  return {
-    assignmentReview,
-    id: row.id as string,
-    requestAtLaunch: null,
-    triggerType: "event",
-    eventKinds: (row.eventMatch?.kinds ?? []) as string[],
-    ...(eventFilters ? { eventFilters } : {}),
-    enabled: row.enabled as boolean,
-  };
-}
 
 export async function getProjectAgentsView(
   projectId: string,
@@ -312,66 +96,60 @@ export async function getProjectAgentsView(
   attached: AttachedAgentView[];
   available: Array<Record<string, unknown>>;
 }> {
-  const _db = (db ?? getDb()) as unknown as { select: any };
+  const _db = db ?? getDb();
 
-  const linkRows = (await _db
+  const linkRows = await _db
     .select({ link: agentProjectLinks, agent: agents })
     .from(agentProjectLinks)
     .innerJoin(agents, eq(agentProjectLinks.agentId, agents.id))
-    .where(eq(agentProjectLinks.projectId, projectId))) as Array<{
-    link: Record<string, any>;
-    agent: Record<string, any>;
-  }>;
+    .where(eq(agentProjectLinks.projectId, projectId));
 
-  const scheduleRows = (await _db
+  const scheduleRows = await _db
     .select()
     .from(agentSchedules)
-    .where(eq(agentSchedules.projectId, projectId))) as Array<
-    Record<string, any>
-  >;
+    .where(eq(agentSchedules.projectId, projectId));
 
-  const activity = await getAgentActivitySummaries(
-    (db ?? getDb()) as ActivityDb,
-    projectId,
-    linkRows.map(({ agent }) => agent.id as string),
-  );
   const attached: AttachedAgentView[] = linkRows.map(({ link, agent }) => ({
-    agent: { ...agent, activity: activity.get(agent.id as string) },
-    linkId: link.id as string,
-    linkRevision: link.linkRevision as number,
-    enabled: link.enabled as boolean,
-    runnerOverrideId: (link.runnerOverrideId ?? null) as string | null,
-    branchBase: (link.branchBase ?? null) as string | null,
-    executionPolicyOverride: (link.executionPolicyOverride ??
-      null) as AgentExecutionPolicyRecommendation | null,
-    config: (link.config ?? null) as Record<string, unknown> | null,
-    canReadBrain: Boolean(link.canReadBrain),
-    canWriteBrain: Boolean(link.canWriteBrain),
-    memoryEnabled: Boolean(link.memoryEnabled),
+    agent,
+    linkId: link.id,
+    linkRevision: link.linkRevision,
+    enabled: link.enabled,
+    runnerOverrideId: link.runnerOverrideId,
+    branchBase: link.branchBase,
+    executionPolicyOverride: link.executionPolicyOverride,
+    config: link.config,
+    canReadBrain: link.canReadBrain,
+    canWriteBrain: link.canWriteBrain,
+    memoryEnabled: link.memoryEnabled,
     memoryWritePolicy: link.memoryWritePolicy,
-    crossProjectReach: Boolean(link.crossProjectReach),
-    schedulesRevision: link.schedulesRevision as number,
+    crossProjectReach: link.crossProjectReach,
+    taskParticipation: link.taskParticipation,
+    maxConcurrentRuns: link.maxConcurrentRuns,
+    routeWhenOverride: link.routeWhenOverride,
+    selectedSkillPins: link.selectedSkillPins,
+    toolAuthorityOverride: link.toolAuthorityOverride,
+    nativeSubagentPolicy: link.nativeSubagentPolicy,
+    deliveryPolicyOverride: link.deliveryPolicyOverride,
+    schedulesRevision: link.schedulesRevision,
     schedules: scheduleRows
       .filter((s) => s.agentId === agent.id)
       .map(scheduleToView),
   }));
 
-  const linkedIds = new Set(attached.map((a) => a.agent.id as string));
+  const linkedIds = new Set(linkRows.map(({ agent }) => agent.id));
 
   // Attachable = catalog agents whose providing package is attached to THIS
   // project (ADR-106: attachment IS the enable) and that are not already
   // linked here. enabledRefs is the set of attached package names.
   const enabledRefs = await listEnabledPackageRefs(projectId, _db);
-  const catalogAgents = (await _db.select().from(agents)) as Array<
-    Record<string, any>
-  >;
+  const catalogAgents = await _db.select().from(agents);
   const available = catalogAgents.filter(
     (a) =>
       // Exclude catalog rows disabled by resyncAgents (their `.md` vanished from
       // the newest install) — attaching one would only fail at launch resolution.
       a.enabled !== false &&
       !linkedIds.has(a.id) &&
-      enabledRefs.has(a.packageName as string),
+      enabledRefs.has(a.packageName),
   );
 
   return { attached, available };
@@ -379,875 +157,51 @@ export async function getProjectAgentsView(
 
 export async function reviewedProjectAgents(
   projectId: string,
-  db?: Db,
+  reader: ActivityReader,
+  db: Db = getDb(),
 ): Promise<{
   attached: AttachedAgentView[];
   available: Array<Record<string, unknown>>;
   reviews: Awaited<ReturnType<typeof readBindingImpacts>>;
 }> {
-  const handle = (db ?? getDb()) as ReturnType<typeof getDb>;
-
-  return handle.transaction(
+  return db.transaction(
     async (tx) => {
+      const lockGrant = reader.canReadRepoFiles
+        ? lockProjectRepositoryReadGrant
+        : lockProjectReadGrant;
+
+      if (!(await lockGrant(tx, projectId, reader.userId)))
+        throw new MaisterError("UNAUTHORIZED", "Project agent access changed");
       const view = await getProjectAgentsView(projectId, tx);
+      const attachedIds = view.attached.map((row) => String(row.agent.id));
       const ids = [
-        ...view.attached.map((row) => String(row.agent.id)),
+        ...attachedIds,
         ...view.available.map((row) => String(row.id)),
       ];
       const reviews = await readBindingImpacts(tx, projectId, ids);
 
-      return { ...view, reviews };
-    },
-    { isolationLevel: "repeatable read", accessMode: "read only" },
-  );
-}
+      if (!attachedIds.length) return { ...view, reviews };
 
-export async function attachAgent(
-  input: {
-    projectId: string;
-    agentId: string;
-    review?: BindingReview;
-    config?: Record<string, unknown>;
-    enabled?: boolean;
-    runnerOverrideId?: string | null;
-  },
-  db?: Db,
-): Promise<{ linkId: string }> {
-  const _db = db ?? getDb();
-
-  const agentRows = await _db
-    .select()
-    .from(agents)
-    .where(eq(agents.id, input.agentId));
-  const agent = agentRows[0];
-
-  if (!agent) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `agent ${input.agentId} is not registered`,
-    );
-  }
-
-  // RD4 attach gate: the providing package must be configured + enabled in
-  // the target project, so the attachment can always name its effective
-  // definition source.
-  await assertAgentPackageAttachable(
-    { agentId: input.agentId, projectId: input.projectId },
-    _db,
-  );
-
-  if (input.runnerOverrideId != null) {
-    await validateRunnerOverride(_db, input.runnerOverrideId);
-  }
-
-  // ADR-152 D21': the memory default is applied SERVER-side, not by the panel's
-  // client prefill — a bare POST bypasses `rowFromAvailable` entirely, and an
-  // attachment that looks configured but is not is worse than a failed attach.
-  // Ordering matters: this runs AFTER assertAgentPackageAttachable, which is
-  // what guarantees the project pin exists — reading first would surface pin
-  // problems as the wrong error. A resolver throw (pin divergence) therefore
-  // FAILS the attach rather than silently landing `false`.
-  const effective = await resolveEffectiveAgentDefinition(
-    { projectId: input.projectId, agentId: input.agentId },
-    _db,
-  );
-
-  await assertAgentQualificationPolicy(_db, input.projectId, effective.parsed);
-  const memoryEnabled =
-    effective.parsed.memory === "enabled" &&
-    effective.parsed.mode === "session";
-
-  log.debug(
-    {
-      agentId: input.agentId,
-      projectId: input.projectId,
-      definitionDefault: effective.parsed.memory,
-      flowBound: Boolean(effective.parsed.flow),
-      effective: memoryEnabled,
-    },
-    "[agents.attach] memory axis prefilled",
-  );
-
-  if (
-    input.config &&
-    validateInstanceConfig(effective.parsed.config, input.config)
-  )
-    throw new MaisterError("CONFIG", "Invalid agent configuration");
-  const inserted = await _db.transaction(async (tx: ActivityDb) => {
-    const { guard } = await lockBindingImpact(tx, input, input.review);
-
-    if (guard.linkId || guard.installRevision !== effective.packageInstallId)
-      bindingChanged();
-
-    return tx
-      .insert(agentProjectLinks)
-      .values({
-        agentId: input.agentId,
-        projectId: input.projectId,
-        enabled: input.enabled ?? true,
-        runnerOverrideId: input.runnerOverrideId ?? null,
-        memoryEnabled,
-        config: input.config,
-      })
-      .onConflictDoNothing()
-      .returning({ id: agentProjectLinks.id });
-  });
-
-  if (inserted.length === 0) {
-    throw new MaisterError(
-      "CONFLICT",
-      `agent ${input.agentId} is already attached`,
-    );
-  }
-
-  log.info(
-    { agentId: input.agentId, projectId: input.projectId },
-    "agent attached to project",
-  );
-
-  return { linkId: inserted[0].id as string };
-}
-
-// ADR-157 D11: every declared sibling must be an ACTIVE registered project the
-// acting admin can actually read. Refuses PRECONDITION naming the offending
-// slug — a declaration that silently yields no mount at launch is worse than a
-// save that says why.
-async function authorizeContextRepos(
-  tx: unknown,
-  actorUserId: string | null | undefined,
-  decls: ContextRepoDecl[] | null,
-): Promise<ContextRepoDecl[] | null> {
-  if (decls === null || decls.length === 0) return null;
-
-  for (const decl of decls) {
-    const rows = (await (tx as { select: any })
-      .select({ id: projects.id })
-      .from(projects)
-      .where(
-        and(eq(projects.slug, decl.project), isNull(projects.archivedAt)),
-      )) as Array<{ id: string }>;
-    const sibling = rows[0];
-
-    if (!sibling) {
-      throw new MaisterError(
-        "PRECONDITION",
-        `contextRepos: project "${decl.project}" is not a registered active project`,
-      );
-    }
-
-    if (!actorUserId) {
-      throw new MaisterError(
-        "PRECONDITION",
-        `contextRepos: declaring "${decl.project}" requires an authenticated operator`,
-      );
-    }
-
-    try {
-      await requireProjectActionForUser(
-        actorUserId,
-        sibling.id,
-        "readRepoFiles",
-      );
-    } catch {
-      throw new MaisterError(
-        "PRECONDITION",
-        `contextRepos: you lack readRepoFiles on project "${decl.project}"`,
-      );
-    }
-  }
-
-  return decls;
-}
-
-export async function updateAgentLink(
-  input: {
-    projectId: string;
-    agentId: string;
-    // ADR-157 D11: the acting operator, needed because contextRepos is
-    // authorized at WRITE time against each sibling project (there is no
-    // launching user for an agent run, so attach IS the consent event).
-    actorUserId?: string | null;
-    review?: BindingReview;
-    retainScheduleIds?: ReadonlySet<string>;
-    patch: {
-      enabled?: boolean;
-      runnerOverrideId?: string | null;
-      branchBase?: string | null;
-      executionPolicyOverride?: AgentExecutionPolicyRecommendation | null;
-      // (ADR-111) Per-instance config values; explicit null clears → fall back
-      // to the declared defaults at resolve time.
-      config?: Record<string, unknown> | null;
-      // ADR-122 (T5.3): per-link Project Brain axes — read gates recall, write
-      // gates retain (separate axis). Absent = untouched.
-      canReadBrain?: boolean;
-      canWriteBrain?: boolean;
-      // ADR-152: per-link agent-memory axis. Only an explicit true/false
-      // writes, mirroring the Brain axes — absent means untouched.
-      memoryEnabled?: boolean;
-      memoryWritePolicy?: "auto" | "review";
-      // ADR-156: per-link cross-project reach grant. Same idiom as the Brain
-      // axes — explicit true grants, explicit false revokes, absent is untouched.
-      crossProjectReach?: boolean;
-      contextRepos?: ContextRepoDecl[] | null;
-      schedules?: AgentScheduleInput[];
-      schedulesRevision?: number;
-      expectedInstallId?: string;
-      promptOverride?: string | null;
-      additionalMcpRefs?: string[];
-    };
-  },
-  db?: Db,
-): Promise<void> {
-  const _db = db ?? getDb();
-
-  if (input.review?.installRevision === null) bindingChanged();
-  if (input.patch.enabled === true) {
-    const effective = await resolveEffectiveAgentDefinition(
-      { projectId: input.projectId, agentId: input.agentId },
-      _db,
-    );
-
-    await assertAgentQualificationPolicy(
-      _db,
-      input.projectId,
-      effective.parsed,
-    );
-  }
-
-  const linkRows = await _db
-    .select()
-    .from(agentProjectLinks)
-    .where(
-      and(
-        eq(agentProjectLinks.agentId, input.agentId),
-        eq(agentProjectLinks.projectId, input.projectId),
-      ),
-    );
-
-  if (linkRows.length === 0) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `agent ${input.agentId} is not attached`,
-    );
-  }
-
-  if (input.patch.runnerOverrideId != null) {
-    await validateRunnerOverride(_db, input.patch.runnerOverrideId);
-  }
-
-  // ADR-111 + version-skew guard (F1): validate per-instance config against the
-  // EFFECTIVE project-pinned definition launch actually runs — NOT the mutable
-  // global `agents` catalog row (projected from the package's NEWEST install, so
-  // a catalog resync can diverge it from this project's pinned version). The same
-  // resolver the launch path uses reads the pinned install's
-  // maister-agents/<stem>.md, so a config valid for the pinned agent is never
-  // wrongly rejected, nor a newer-schema-only config persisted then silently
-  // defaulted at spawn. The wire type is `z.record(z.unknown())`, so an
-  // out-of-range enum / wrong-typed scalar / unknown key would otherwise reach
-  // the immutable launch snapshot + the agent prompt. A null clear is always
-  // valid (falls back to declared defaults).
-  if (input.patch.config != null) {
-    const effective = await resolveEffectiveAgentDefinition(
-      { projectId: input.projectId, agentId: input.agentId },
-      _db,
-    );
-    const configError = validateInstanceConfig(
-      effective.parsed.config,
-      input.patch.config,
-    );
-
-    if (configError) {
-      throw new MaisterError("CONFIG", configError);
-    }
-  }
-
-  if (input.patch.memoryEnabled === true) {
-    const agentRows = await _db
-      .select({ mode: agents.mode })
-      .from(agents)
-      .where(eq(agents.id, input.agentId));
-
-    if (agentRows[0]?.mode === "subagent") {
-      throw new MaisterError(
-        "CONFIG",
-        "A shared subagent session cannot hold an independent vault credential",
-      );
-    }
-  }
-
-  const now = new Date();
-  const normalizedSchedules = input.patch.schedules?.map((schedule) => ({
-    id: schedule.id,
-    reviewForAssignments: schedule.reviewForAssignments ?? false,
-    shareEventContext: schedule.shareEventContext ?? false,
-    values: normalizeSchedule(schedule, now),
-  }));
-  const reviewsNativeSources =
-    normalizedSchedules?.some((schedule) => schedule.reviewForAssignments) ??
-    false;
-
-  if (
-    normalizedSchedules?.some(
-      (schedule) =>
-        schedule.shareEventContext &&
-        (!schedule.reviewForAssignments ||
-          schedule.values.triggerType !== "event"),
-    )
-  )
-    throw new MaisterError(
-      "CONFIG",
-      "Event context sharing requires explicit review of an event source",
-    );
-
-  if (reviewsNativeSources) {
-    if (input.actorUserId == null)
-      throw new MaisterError(
-        "UNAUTHENTICATED",
-        "Source review requires an identified current operator",
-      );
-    if (
-      normalizedSchedules?.some(
-        (schedule) =>
-          schedule.reviewForAssignments &&
-          schedule.values.triggerType === "mention",
-      )
-    )
-      throw new MaisterError(
-        "CONFIG",
-        "Mention sources use the comment author's authority and cannot carry automation reviews",
-      );
-    const effective = await resolveEffectiveAgentDefinition(
-      { projectId: input.projectId, agentId: input.agentId },
-      _db,
-    );
-
-    if (effective.parsed.specialist == null)
-      throw new MaisterError(
-        "CONFIG",
-        "Only a declared pinned specialist can receive assignment source approval",
-      );
-  }
-
-  if (
-    normalizedSchedules?.some(({ values }) => Boolean(values.requestAtLaunch))
-  ) {
-    const definition = await resolveEffectiveAgentDefinition(
-      { projectId: input.projectId, agentId: input.agentId },
-      _db,
-    );
-
-    if (definition.parsed.mode !== "session") {
-      throw new MaisterError(
-        "CONFIG",
-        "A scheduled request requires a launchable session agent",
-      );
-    }
-    if (definition.parsed.flow) {
-      const [flow] = await _db
-        .select()
-        .from(flows)
-        .where(agentFlowPredicate(input.projectId, definition, definition.parsed.flow));
-
-      if (!flow)
-        throw new MaisterError(
-          "CONFIG",
-          "Scheduled request Flow is not configured in this project",
-        );
-      await resolveScheduledRequestFlowRevision(_db, flow);
-    }
-  }
-
-  const profileWrite =
-    input.patch.promptOverride !== undefined ||
-    input.patch.additionalMcpRefs !== undefined;
-
-  if (profileWrite) {
-    if (!input.actorUserId)
-      throw new MaisterError("UNAUTHORIZED", "A repository reader is required");
-    await requireProjectActionForUser(
-      input.actorUserId,
-      input.projectId,
-      "readRepoFiles",
-    );
-  }
-  const revisioned = normalizedSchedules !== undefined || profileWrite;
-
-  if (
-    profileWrite &&
-    (!input.patch.expectedInstallId || !input.patch.schedulesRevision)
-  )
-    throw new MaisterError(
-      "CONFIG",
-      "Agent profile edits require the loaded install and link revision",
-    );
-  if (
-    revisioned &&
-    input.patch.schedulesRevision !== linkRows[0].schedulesRevision
-  ) {
-    throw new MaisterError(
-      "CONFLICT",
-      "agent instance settings have changed; reload before saving",
-    );
-  }
-
-  await (_db as any).transaction(async (tx: any) => {
-    const { guard } = await lockBindingImpact(tx, input, input.review);
-
-    if (
-      !guard.installRevision ||
-      guard.linkId !== linkRows[0].id ||
-      guard.expectedRevision !== linkRows[0].linkRevision ||
-      (input.patch.schedulesRevision !== undefined &&
-        input.patch.schedulesRevision !== guard.schedulesRevision) ||
-      (input.patch.expectedInstallId !== undefined &&
-        input.patch.expectedInstallId !== guard.installRevision)
-    )
-      bindingChanged();
-    if (reviewsNativeSources && input.actorUserId != null) {
-      await authorizeProjectSourceReview(
+      const permittedRunIds = await sessionActivityRunIds(
         tx,
-        input.actorUserId,
-        input.projectId,
+        projectId,
+        attachedIds,
+        reader,
       );
-    }
-    const eventCursor = normalizedSchedules?.some(
-      (schedule) =>
-        schedule.reviewForAssignments &&
-        schedule.values.triggerType === "event",
-    )
-      ? await captureProjectEventCursor(tx, input.projectId)
-      : null;
-    const set: Record<string, unknown> = {
-      updatedAt: now,
-      linkRevision: sql`link_revision + 1`,
-    };
-
-    if (profileWrite) {
-      const { packageName } = splitQualifiedAgentId(input.agentId);
-      const {
-        rows: [pin],
-      } = await tx.execute(sql`
-        SELECT package_install_id FROM project_package_attachments
-        WHERE project_id = ${input.projectId} AND package_name = ${packageName} FOR SHARE
-      `);
-
-      if (pin?.package_install_id !== input.patch.expectedInstallId)
-        throw new MaisterError(
-          "CONFLICT",
-          "The adopted agent package changed. Reload its definition before saving.",
-        );
-      if (input.patch.promptOverride !== undefined) {
-        const result = promptOverrideSchema
-          .nullable()
-          .safeParse(input.patch.promptOverride);
-
-        if (!result.success)
-          throw new MaisterError("CONFIG", "Invalid project agent prompt");
-        set.promptOverride = result.data;
-      }
-    }
-
-    if (input.patch.enabled !== undefined) set.enabled = input.patch.enabled;
-    if (input.patch.runnerOverrideId !== undefined) {
-      set.runnerOverrideId = input.patch.runnerOverrideId;
-    }
-    // SET/CLEAR symmetry (ADR-106 instance overrides): an explicit value sets,
-    // explicit null clears → effective resolution falls back to the agent
-    // `recommended` then project/platform default.
-    if (input.patch.branchBase !== undefined) {
-      set.branchBase = input.patch.branchBase;
-    }
-    if (input.patch.executionPolicyOverride !== undefined) {
-      set.executionPolicyOverride = input.patch.executionPolicyOverride;
-    }
-    // (ADR-111) SET/CLEAR symmetry: an object sets the per-instance config,
-    // explicit null clears it → resolve falls back to the declared defaults.
-    if (input.patch.config !== undefined) {
-      set.config = input.patch.config;
-    }
-    // ADR-122 (T5.3): brain axes are not-null booleans (no clear) — only an
-    // explicit true/false writes.
-    if (input.patch.canReadBrain !== undefined) {
-      set.canReadBrain = input.patch.canReadBrain;
-    }
-    if (input.patch.memoryEnabled !== undefined) {
-      set.memoryEnabled = input.patch.memoryEnabled;
-    }
-    if (input.patch.memoryWritePolicy !== undefined) {
-      set.memoryWritePolicy = input.patch.memoryWritePolicy;
-    }
-    // ADR-156: not-null boolean (no clear) — an explicit true grants reach,
-    // an explicit false revokes it, and an absent field leaves the grant
-    // untouched. It shares the UPDATE below with `schedulesRevision`, so under
-    // a schedules replacement the CAS predicate fences the grant too.
-    if (input.patch.crossProjectReach !== undefined) {
-      set.crossProjectReach = input.patch.crossProjectReach;
-    }
-    // ADR-157 D11: there is no launching user for an agent run, so the ATTACH
-    // action is the consent event — authorization happens HERE, at write time,
-    // not at launch. SET and CLEAR are symmetric: an explicit null clears the
-    // declaration, an array replaces it wholesale, and an absent field leaves
-    // it untouched. Never an `if (!x) continue` skip.
-    if (input.patch.contextRepos !== undefined) {
-      set.contextRepos = await authorizeContextRepos(
+      const activity = await getAgentActivitySummaries(
         tx,
-        input.actorUserId,
-        input.patch.contextRepos,
+        projectId,
+        attachedIds,
+        permittedRunIds,
       );
-    }
+      const attached = view.attached.map((row) => ({
+        ...row,
+        agent: { ...row.agent, activity: activity.get(String(row.agent.id)) },
+      }));
 
-    if (input.patch.canWriteBrain !== undefined) {
-      set.canWriteBrain = input.patch.canWriteBrain;
-    }
-    if (revisioned) {
-      set.schedulesRevision = (linkRows[0].schedulesRevision as number) + 1;
-    }
-
-    const updatedLinks = await tx
-      .update(agentProjectLinks)
-      .set(set)
-      .where(
-        !revisioned
-          ? eq(agentProjectLinks.id, linkRows[0].id)
-          : and(
-              eq(agentProjectLinks.id, linkRows[0].id),
-              eq(
-                agentProjectLinks.schedulesRevision,
-                linkRows[0].schedulesRevision,
-              ),
-            ),
-      )
-      .returning({ id: agentProjectLinks.id });
-
-    if (revisioned && updatedLinks.length === 0) {
-      throw new MaisterError(
-        "CONFLICT",
-        "agent instance settings have changed; reload before saving",
-      );
-    }
-
-    if (input.patch.additionalMcpRefs !== undefined) {
-      const parsed = additionalMcpRefsSchema.safeParse(
-        input.patch.additionalMcpRefs,
-      );
-
-      if (!parsed.success)
-        throw new MaisterError("CONFIG", "Invalid project MCP reference list");
-      const connected = new Set(
-        await connectedAgentMcpRefs(tx, input.projectId),
-      );
-      const missing = parsed.data.find((ref) => !connected.has(ref));
-
-      if (missing)
-        throw new MaisterError(
-          "CONFIG",
-          `MCP "${missing}" is not connected to this project`,
-        );
-      const linkId = linkRows[0].id;
-
-      await tx
-        .delete(agentProjectMcpAdditions)
-        .where(eq(agentProjectMcpAdditions.linkId, linkId));
-      if (parsed.data.length)
-        await tx
-          .insert(agentProjectMcpAdditions)
-          .values(parsed.data.map((refId) => ({ linkId, refId })));
-    }
-
-    // ADR-089 rotation guarantee: disabling an attachment revokes its live
-    // agent tokens in the same tx, not only detach — a disabled link blocks
-    // future launches but must not leave an in-flight token valid to its TTL.
-    if (input.patch.enabled === false) {
-      await revokeAgentProjectTokens({
-        agentId: input.agentId,
-        projectId: input.projectId,
-        db: tx,
-      });
-    }
-
-    // Full replacement of this project's trigger bindings (spec contract).
-    if (normalizedSchedules !== undefined) {
-      const existingSchedules = await tx
-        .select()
-        .from(agentSchedules)
-        .where(
-          and(
-            eq(agentSchedules.agentId, input.agentId),
-            eq(agentSchedules.projectId, input.projectId),
-          ),
-        );
-      const existingIds = new Set<string>(
-        existingSchedules.map(
-          (schedule: Record<string, unknown>) => schedule.id as string,
-        ),
-      );
-      const receivedIds = new Set<string>();
-      const enabledEventKinds = new Set<string>();
-      let enabledMentions = 0;
-
-      for (const schedule of normalizedSchedules) {
-        if (schedule.id && !existingIds.has(schedule.id)) {
-          throw new MaisterError(
-            "CONFLICT",
-            "agent schedule does not belong to this project attachment",
-          );
-        }
-        if (schedule.id && receivedIds.has(schedule.id)) {
-          throw new MaisterError("CONFIG", "agent schedule id is duplicated");
-        }
-        if (schedule.id) receivedIds.add(schedule.id);
-
-        // ADR-151: the summonability query joins ONE enabled mention binding;
-        // a second would make which row records the outcome arbitrary.
-        if (
-          schedule.values.triggerType === "mention" &&
-          schedule.values.enabled
-        ) {
-          enabledMentions += 1;
-          if (enabledMentions > 1) {
-            throw new MaisterError(
-              "CONFIG",
-              "only one enabled mention binding is allowed per agent",
-            );
-          }
-        }
-
-        if (
-          schedule.values.triggerType === "event" &&
-          schedule.values.enabled
-        ) {
-          const kinds = (schedule.values.eventMatch as { kinds: string[] })
-            .kinds;
-
-          for (const kind of kinds) {
-            if (enabledEventKinds.has(kind)) {
-              throw new MaisterError(
-                "CONFIG",
-                "only one enabled event binding may own an event kind",
-              );
-            }
-            enabledEventKinds.add(kind);
-          }
-        }
-      }
-
-      for (const schedule of normalizedSchedules) {
-        if (schedule.id && input.retainScheduleIds?.has(schedule.id)) continue;
-        const previous = existingSchedules.find(
-          (row: { id: string }) => row.id === schedule.id,
-        );
-        const requestAtLaunch =
-          schedule.values.requestAtLaunch === undefined
-            ? (previous?.requestAtLaunch ?? null)
-            : schedule.values.requestAtLaunch;
-        let projectSourceReview: ProjectSourceReview | null = null;
-
-        if (
-          schedule.reviewForAssignments &&
-          input.actorUserId != null &&
-          schedule.values.triggerType !== "mention"
-        ) {
-          const review = {
-            reviewerUserId: input.actorUserId,
-            reviewedAt: now.toISOString(),
-            sourceRevision: (linkRows[0].schedulesRevision as number) + 1,
-            sourceSha256: projectSourceContentDigest({
-              ...schedule.values,
-              requestAtLaunch,
-            }),
-          };
-
-          if (schedule.values.triggerType === "event") {
-            if (eventCursor === null)
-              throw new MaisterError(
-                "CONFIG",
-                "Reviewed event source requires its observed enrollment cursor",
-              );
-            const previousReview = parseProjectSourceReview(
-              previous?.projectSourceReview,
-            );
-            const enrollmentCursor =
-              previousReview?.schemaVersion === 2 &&
-              previousReview.sourceSha256 === review.sourceSha256
-                ? previousReview.eventCursor
-                : eventCursor;
-
-            projectSourceReview = {
-              ...review,
-              schemaVersion: 2,
-              eventCursor: enrollmentCursor,
-              sourceSharing: schedule.shareEventContext
-                ? "producing_run"
-                : "none",
-            };
-          } else projectSourceReview = { ...review, schemaVersion: 1 };
-        }
-
-        if (schedule.id) {
-          if (
-            schedule.values.triggerType !== "cron" &&
-            requestAtLaunch !== null
-          ) {
-            throw new MaisterError(
-              "CONFIG",
-              "Clear request at launch before changing trigger type",
-            );
-          }
-          const unchangedTiming =
-            previous.triggerType === schedule.values.triggerType &&
-            previous.cronExpr === schedule.values.cronExpr &&
-            previous.timezone === schedule.values.timezone &&
-            previous.enabled === schedule.values.enabled;
-          const { nextFireAt: next, ...values } = schedule.values;
-
-          const filtersChanged = !areAgentEventFiltersEqual(
-            previous?.eventMatch?.filters,
-            schedule.values.eventMatch?.filters,
-          );
-
-          if (filtersChanged) {
-            log.info(
-              {
-                projectId: input.projectId,
-                agentId: input.agentId,
-                scheduleId: schedule.id,
-              },
-              "agent schedule eventFilters updated",
-            );
-          }
-
-          await tx
-            .update(agentSchedules)
-            .set({
-              ...values,
-              requestAtLaunch,
-              projectSourceReview,
-              ...(unchangedTiming ? {} : { nextFireAt: next }),
-              updatedAt: now,
-            })
-            .where(eq(agentSchedules.id, schedule.id));
-        } else {
-          await tx.insert(agentSchedules).values({
-            agentId: input.agentId,
-            projectId: input.projectId,
-            ...schedule.values,
-            requestAtLaunch,
-            projectSourceReview,
-          });
-        }
-      }
-      const removedIds = [...existingIds].filter((id) => !receivedIds.has(id));
-
-      for (const id of removedIds) {
-        await tx.delete(agentSchedules).where(eq(agentSchedules.id, id));
-      }
-    }
-
-    // T6.2 (ADR-106): toggling the agent gates its triggers. Disabling forces
-    // every schedule off so the CRON dispatcher — which filters only
-    // agent_schedules.enabled, never joining the link — skips it instead of
-    // firing-then-refusing and burning the catch-up window (the event
-    // dispatcher already joins agent_project_links.enabled). A same-patch
-    // schedules replacement keeps its own per-schedule `enabled` (the explicit
-    // edit wins), EXCEPT under a disable which still forces all off; re-enabling
-    // without a schedules edit restores them.
-    if (input.patch.enabled === false) {
-      await tx
-        .update(agentSchedules)
-        .set({ enabled: false })
-        .where(
-          and(
-            eq(agentSchedules.agentId, input.agentId),
-            eq(agentSchedules.projectId, input.projectId),
-          ),
-        );
-    } else if (
-      input.patch.enabled === true &&
-      normalizedSchedules === undefined
-    ) {
-      await tx
-        .update(agentSchedules)
-        .set({ enabled: true })
-        .where(
-          and(
-            eq(agentSchedules.agentId, input.agentId),
-            eq(agentSchedules.projectId, input.projectId),
-          ),
-        );
-    }
-  });
-
-  log.info(
-    {
-      agentId: input.agentId,
-      projectId: input.projectId,
-      schedules: normalizedSchedules?.length,
-      profileRevision: profileWrite
-        ? linkRows[0].schedulesRevision + 1
-        : undefined,
-      addedRefCount: input.patch.additionalMcpRefs?.length,
-      promptOverridden:
-        input.patch.promptOverride === undefined
-          ? undefined
-          : input.patch.promptOverride !== null,
-      nativeReviewRecorded: reviewsNativeSources,
-      reviewedSourceRevision: reviewsNativeSources
-        ? (linkRows[0].schedulesRevision as number) + 1
-        : null,
+      return { attached, available: view.available, reviews };
     },
-    "agent link updated",
-  );
-}
-
-// Detach (ADR-089 rotation guarantee): link + bindings removed and every
-// live token for the (agent, project) pair revoked, in ONE transaction.
-export async function detachAgent(
-  input: { projectId: string; agentId: string; review?: BindingReview },
-  db?: Db,
-): Promise<void> {
-  const _db = db ?? getDb();
-
-  const removed = await (_db as any).transaction(async (tx: any) => {
-    await lockBindingImpact(tx, input, input.review);
-    await tx
-      .delete(agentSchedules)
-      .where(
-        and(
-          eq(agentSchedules.agentId, input.agentId),
-          eq(agentSchedules.projectId, input.projectId),
-        ),
-      );
-
-    const deleted = await tx
-      .delete(agentProjectLinks)
-      .where(
-        and(
-          eq(agentProjectLinks.agentId, input.agentId),
-          eq(agentProjectLinks.projectId, input.projectId),
-        ),
-      )
-      .returning({ id: agentProjectLinks.id });
-
-    if (deleted.length === 0) return false;
-
-    await revokeAgentProjectTokens({
-      agentId: input.agentId,
-      projectId: input.projectId,
-      db: tx,
-    });
-
-    return true;
-  });
-
-  if (!removed) {
-    throw new MaisterError(
-      "PRECONDITION",
-      `agent ${input.agentId} is not attached`,
-    );
-  }
-
-  log.info(
-    { agentId: input.agentId, projectId: input.projectId },
-    "agent detached from project",
+    // Native knowledge disclosure acquires shared locks on the reader's grants.
+    { isolationLevel: "repeatable read" },
   );
 }

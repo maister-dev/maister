@@ -2,7 +2,7 @@ import "server-only";
 
 import type { Db } from "@/lib/execution-host/db";
 
-import { and, eq, exists, ne } from "drizzle-orm";
+import { and, eq, exists, isNull, ne } from "drizzle-orm";
 
 import { runs, webhookEvents } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
@@ -29,7 +29,13 @@ export async function startAllocatedRun(
         ),
       })
       .from(runs)
-      .where(and(eq(runs.id, runId), ne(runs.status, "Pending")));
+      .where(
+        and(
+          eq(runs.id, runId),
+          isNull(runs.agentConversationId),
+          ne(runs.status, "Pending"),
+        ),
+      );
 
     return row?.started === true;
   }

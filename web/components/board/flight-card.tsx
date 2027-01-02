@@ -55,6 +55,7 @@ export interface FlightCardLabels {
   // Compact card: flowless chip fallback, the needs-attention badge, and the
   // accessible name for the whole-card stretched link to the run.
   unconfigured: string;
+  agentTarget: string;
   needsAttention: string;
   awaitingClarification: string;
   // M37 (ADR-098): badge for a parked orchestrator (WaitingOnChildren) — it sits
@@ -85,7 +86,7 @@ const STRIPE: Record<FlightCardData["status"], string> = {
   running: "bg-accent-4",
   needs: "bg-amber",
   queued: "bg-mute-2",
-  crashed: "bg-red-500",
+  crashed: "bg-danger",
   done: "bg-accent-4 opacity-50",
   // M11b: a claimed run reuses the `dev`/accent-4 stripe but the card body
   // makes it unmistakably a manual-takeover surface, not a normal running task.
@@ -205,9 +206,16 @@ export function FlightCard({
   const isHumanWorking = card.status === "humanworking";
   const isWaiting = card.status === "waiting";
   const hasLifecycleActions = card.lifecycleActions.length > 0;
+  const targetLabel = card.flowRef
+    ? card.flowRef
+    : card.assignedAgentName
+      ? `${labels.agentTarget} · ${card.assignedAgentName}`
+      : labels.unconfigured;
   const flowChip = card.flowRef
     ? (FLOW_CHIP[card.flowRef] ?? "text-mute bg-ivory border-line")
-    : "text-danger bg-ivory border-line";
+    : card.assignedAgentName
+      ? "text-accent-2 bg-accent-2-soft border-[color-mix(in_oklab,var(--accent-2)_30%,var(--line))]"
+      : "text-danger bg-ivory border-line";
 
   const cardClass = clsx(
     "group/fc relative flex flex-col gap-2 overflow-hidden rounded-[10px] border px-3.5 pb-2.5 pt-2.5 transition-[transform,box-shadow,border-color]",
@@ -284,8 +292,11 @@ export function FlightCard({
             "flex-none rounded border px-[7px] py-[3px] font-mono text-[9.5px] font-bold uppercase tracking-[0.08em]",
             flowChip,
           )}
+          data-testid={
+            card.assignedAgentName ? "flight-card-agent-target" : undefined
+          }
         >
-          {card.flowRef ?? labels.unconfigured}
+          {targetLabel}
         </span>
         <span
           className={clsx(
@@ -470,7 +481,9 @@ export function FlightCard({
         </div>
       ) : null}
 
-      {!isDone && !isHumanWorking ? (
+      {!isDone &&
+      !isHumanWorking &&
+      !(card.latestRunKind === "agent" && card.spine.length === 0) ? (
         <FlightProgressSpine
           spine={card.spine}
           stepLabel={card.stepLabel}
@@ -487,7 +500,7 @@ export function FlightCard({
         >
           {launchDisabledReason ? (
             <span
-              className="min-w-0 break-words font-mono text-[9px] leading-[1.35] text-amber"
+              className="min-w-0 break-words font-mono text-[9px] leading-[1.35] text-attention"
               data-testid="flight-card-launch-unavailable-reason"
             >
               {launchDisabledReason}
@@ -496,6 +509,7 @@ export function FlightCard({
           <LaunchPopover
             disabledLabel={labels.launchUnavailable}
             disabledReason={launchDisabledReason}
+            trackingOnly={Boolean(launchDisabledReason && card.hasPrimaryReservation)}
             label={labels.launch}
             taskId={card.taskId}
           />
@@ -510,7 +524,7 @@ export function FlightCard({
               hasDeliveredPr ? DELIVERED_PR_GIT_ACTIONS : undefined
             }
             runId={card.runId}
-            runKind="flow"
+            runKind={card.latestRunKind === "agent" ? "agent" : "flow"}
           />
         </div>
       ) : null}

@@ -1,6 +1,7 @@
 import "server-only";
 
 import type { Client, Notification } from "pg";
+import type { SQL } from "drizzle-orm";
 import type { Db } from "@/lib/execution-host/db";
 
 import { sql } from "drizzle-orm";
@@ -80,24 +81,89 @@ type ChangeHint =
   | { kind: "peek"; hint: PeekHint }
   | { kind: "flow-question-prompt"; hint: PromptHint };
 
+const sharedSignalFunctionPresent = new WeakMap<object, boolean>();
+
+function signalClientCacheKey(tx: unknown): object | undefined {
+  if (!tx || typeof tx !== "object") return undefined;
+  const candidate = tx as { $client?: object; session?: { client?: object } };
+  return candidate.$client ?? candidate.session?.client;
+}
+
+async function hasSharedSignalRunFunction(
+  tx: Pick<Db, "execute">,
+): Promise<boolean> {
+  const cacheKey = signalClientCacheKey(tx);
+  if (cacheKey && sharedSignalFunctionPresent.get(cacheKey)) return true;
+
+  const result = await tx.execute(sql`
+    SELECT to_regprocedure('public.maister_shared_signal_run(text)') IS NOT NULL AS present
+  `);
+  const rows = Array.isArray((result as { rows?: unknown[] } | null)?.rows)
+    ? (result as { rows: Array<{ present?: unknown }> }).rows
+    : null;
+  if (!rows) return true;
+
+  const present = rows[0]?.present === true;
+  if (present && cacheKey) sharedSignalFunctionPresent.set(cacheKey, true);
+  return present;
+}
+
+async function notifySharedRun(
+  tx: Pick<Db, "execute">,
+  channel: "maister_run_peek" | "maister_run_inspector",
+  runId: string,
+  payload: SQL,
+): Promise<void> {
+  if (typeof tx.execute !== "function") return;
+  if (await hasSharedSignalRunFunction(tx)) {
+    await tx.execute(sql`SELECT pg_notify(${channel}::text, (${payload})::text)
+      WHERE public.maister_shared_signal_run(${runId}::text)`);
+    return;
+  }
+  await tx.execute(sql`SELECT pg_notify(${channel}::text, (${payload})::text)
+    WHERE EXISTS (SELECT 1 FROM runs WHERE id = ${runId}::text)`);
+}
+
+function peekSummaryPayload(
+  source:
+    | "agent_continuation_episodes"
+    | "hitl_requests"
+    | "run_waits"
+    | "run_autonomous_decisions"
+    | "node_attempts",
+  runId: string,
+): SQL {
+  return sql`jsonb_build_object(
+    'source', ${source}::text, 'topic', 'summary', 'runId', ${runId}::text,
+    'parentRunId', NULL, 'previousParentRunId', NULL, 'rootRunId', NULL
+  )`;
+}
+
 /** Publish only an authorized read-model invalidation after the owning transaction commits. */
 export async function notifyContinuationAttentionChanged(
   tx: Pick<Db, "execute">,
   runId: string,
 ): Promise<void> {
-  await tx.execute(sql`SELECT pg_notify('maister_run_peek', jsonb_build_object(
-    'source', 'agent_continuation_episodes', 'topic', 'summary', 'runId', ${runId}::text,
-    'parentRunId', NULL, 'previousParentRunId', NULL, 'rootRunId', NULL
-  )::text)`);
+  await notifySharedRun(
+    tx,
+    "maister_run_peek",
+    runId,
+    peekSummaryPayload("agent_continuation_episodes", runId),
+  );
 }
 
 export async function notifyRunIsolationChanged(
   tx: Pick<Db, "execute">,
   runId: string,
 ): Promise<void> {
-  await tx.execute(sql`SELECT pg_notify('maister_run_inspector', jsonb_build_object(
-    'kind', 'isolation', 'runId', ${runId}::text, 'sharedRoot', NULL
-  )::text)`);
+  await notifySharedRun(
+    tx,
+    "maister_run_inspector",
+    runId,
+    sql`jsonb_build_object(
+      'kind', 'isolation', 'runId', ${runId}::text, 'sharedRoot', NULL
+    )`,
+  );
 }
 
 /** A human wait can open or change while another node keeps the same Run status and pointer. */
@@ -105,30 +171,36 @@ export async function notifyNodeQuestionChanged(
   tx: Pick<Db, "execute">,
   runId: string,
 ): Promise<void> {
-  await tx.execute(sql`SELECT pg_notify('maister_run_peek', jsonb_build_object(
-    'source', 'hitl_requests', 'topic', 'summary', 'runId', ${runId}::text,
-    'parentRunId', NULL, 'previousParentRunId', NULL, 'rootRunId', NULL
-  )::text)`);
+  await notifySharedRun(
+    tx,
+    "maister_run_peek",
+    runId,
+    peekSummaryPayload("hitl_requests", runId),
+  );
 }
 
 export async function notifyWaitChanged(
   tx: Pick<Db, "execute">,
   runId: string,
 ): Promise<void> {
-  await tx.execute(sql`SELECT pg_notify('maister_run_peek', jsonb_build_object(
-    'source', 'run_waits', 'topic', 'summary', 'runId', ${runId}::text,
-    'parentRunId', NULL, 'previousParentRunId', NULL, 'rootRunId', NULL
-  )::text)`);
+  await notifySharedRun(
+    tx,
+    "maister_run_peek",
+    runId,
+    peekSummaryPayload("run_waits", runId),
+  );
 }
 
 export async function notifyAutonomousDecisionChanged(
   tx: Pick<Db, "execute">,
   runId: string,
 ): Promise<void> {
-  await tx.execute(sql`SELECT pg_notify('maister_run_peek', jsonb_build_object(
-    'source', 'run_autonomous_decisions', 'topic', 'summary', 'runId', ${runId}::text,
-    'parentRunId', NULL, 'previousParentRunId', NULL, 'rootRunId', NULL
-  )::text)`);
+  await notifySharedRun(
+    tx,
+    "maister_run_peek",
+    runId,
+    peekSummaryPayload("run_autonomous_decisions", runId),
+  );
 }
 
 /** ADR-252 (RWS-07): wake Run summary viewers when same-attempt output repair state changes. */
@@ -136,11 +208,12 @@ export async function notifyOutputRepairChanged(
   tx: Pick<Db, "execute">,
   runId: string,
 ): Promise<void> {
-  if (typeof tx.execute !== "function") return;
-  await tx.execute(sql`SELECT pg_notify('maister_run_peek', jsonb_build_object(
-    'source', 'node_attempts', 'topic', 'summary', 'runId', ${runId}::text,
-    'parentRunId', NULL, 'previousParentRunId', NULL, 'rootRunId', NULL
-  )::text)`);
+  await notifySharedRun(
+    tx,
+    "maister_run_peek",
+    runId,
+    peekSummaryPayload("node_attempts", runId),
+  );
 }
 type Subscriber = { notify: (change: ChangeHint) => void; lost: () => void };
 type Hub = {

@@ -77,6 +77,9 @@ export type AdapterSupport = {
   // tools/mcps enforcement launch until this adapter's capabilityEnforcement smoke
   // is cached ok. Kept in lockstep with adapter-registry.ts (supervisor).
   readonly capabilityEnforcementSmoke: ReadOnlySessionSmokeRequirement;
+  // ADR-255 (P6/EDGE-DAD-01): native runner subagent prohibition requires fresh
+  // host/adapter/mode/policy-digest smoke evidence before launch or resume.
+  readonly nativeSubagentProhibitionSmoke: ReadOnlySessionSmokeRequirement;
   readonly providerKinds: readonly ProviderKind[];
   readonly permissionPolicies: readonly PermissionPolicy[];
   readonly binaryId: string;
@@ -98,6 +101,7 @@ export const ADAPTER_SUPPORT = [
     readOnlyCapable: true,
     readOnlySessionSmoke: "not_required",
     capabilityEnforcementSmoke: "required",
+    nativeSubagentProhibitionSmoke: "required",
     providerKinds: ["anthropic", "anthropic_compatible"],
     permissionPolicies: ["default", "dangerously_skip_permissions"],
     binaryId: "claude-agent-acp",
@@ -120,6 +124,7 @@ export const ADAPTER_SUPPORT = [
     readOnlyCapable: true,
     readOnlySessionSmoke: "not_required",
     capabilityEnforcementSmoke: "required",
+    nativeSubagentProhibitionSmoke: "required",
     providerKinds: ["openai", "openai_compatible"],
     permissionPolicies: ["default"],
     binaryId: "codex-acp",
@@ -147,6 +152,7 @@ export const ADAPTER_SUPPORT = [
     readOnlyCapable: true,
     readOnlySessionSmoke: "required",
     capabilityEnforcementSmoke: "required",
+    nativeSubagentProhibitionSmoke: "required",
     providerKinds: ["google_gemini", "google_vertex", "google_gateway"],
     permissionPolicies: ["default"],
     binaryId: "gemini",
@@ -167,6 +173,7 @@ export const ADAPTER_SUPPORT = [
     readOnlyCapable: true,
     readOnlySessionSmoke: "required",
     capabilityEnforcementSmoke: "required",
+    nativeSubagentProhibitionSmoke: "required",
     providerKinds: ["agent_native"],
     permissionPolicies: ["default"],
     binaryId: "opencode",
@@ -191,6 +198,7 @@ export const ADAPTER_SUPPORT = [
     readOnlyCapable: true,
     readOnlySessionSmoke: "required",
     capabilityEnforcementSmoke: "required",
+    nativeSubagentProhibitionSmoke: "required",
     providerKinds: ["agent_native"],
     permissionPolicies: ["default"],
     binaryId: "mimo",
@@ -215,6 +223,7 @@ export const ADAPTER_SUPPORT = [
     readOnlyCapable: true,
     readOnlySessionSmoke: "required",
     capabilityEnforcementSmoke: "required",
+    nativeSubagentProhibitionSmoke: "required",
     providerKinds: ["agent_native"],
     permissionPolicies: ["default", "dangerously_skip_permissions"],
     binaryId: "agy",
@@ -239,6 +248,11 @@ export function getAdapterSupportById(
   adapterId: string,
 ): AdapterSupport | undefined {
   return ADAPTER_SUPPORT.find((adapter) => adapter.id === adapterId);
+}
+
+/** Assigned sessions can continue in place only with verified adapter support. */
+export function supportsAssignedSessionResume(adapter: string | null | undefined): boolean {
+  return !!adapter && getAdapterSupportById(adapter)?.resumeStrategy === "session_resume";
 }
 
 // ADR-179: the accessor that makes `mcpTransports` load-bearing. It was dead

@@ -122,14 +122,50 @@ const GL_REMOTE = "https://gitlab.com/org/repo.git";
 const GITEA_REMOTE = "https://gitea.example.com/org/repo.git";
 const GITVERSE_REMOTE = "https://gitverse.ru/org/repo.git";
 
+describe.each([
+  { provider: "github", remoteUrl: GH_REMOTE, numberKey: "number", urlKey: "url", url: "https://github.com/org/repo/pull/7" },
+  { provider: "gitlab", remoteUrl: GL_REMOTE, numberKey: "iid", urlKey: "web_url", url: "https://gitlab.com/org/repo/-/merge_requests/7" },
+  { provider: "gitea", remoteUrl: GITEA_REMOTE, numberKey: "number", urlKey: "html_url", url: "https://gitea.example.com/org/repo/pulls/7" },
+] as const)("getPrState — $provider response identity", ({ provider, remoteUrl, numberKey, urlKey, url }) => {
+  it.each([
+    ["redirected repository", 7, url.replace("/org/", "/different/")],
+    ["different number", 8, url],
+    ["different number in URL", 7, url.replace(/7$/, "8")],
+    ["missing URL", 7, undefined],
+    ["missing number", undefined, url],
+  ] as const)("skips a merged response with %s", async (_, number, observedUrl) => {
+    const identity = { [numberKey]: number, [urlKey]: observedUrl };
+
+    if (provider === "gitea") {
+      process.env.GITEA_TOKEN = "tkn-gitea";
+      fetchHandler = () => ({ status: 200, json: { ...identity, state: "closed", merged: true } });
+    } else {
+      const cli = provider === "github" ? "gh" : "glab";
+
+      execImpls[cli] = async () => ({
+        stdout: JSON.stringify({ ...identity, state: provider === "github" ? "MERGED" : "merged" }),
+        stderr: "",
+      });
+    }
+    const { getPrState } = await loadAdapter();
+
+    expect(await getPrState({ provider, remoteUrl, prNumber: 7 })).toMatchObject({
+      kind: "skip",
+      transient: false,
+    });
+  });
+});
+
 // =============================================================================
-// github — gh pr view --json state,mergedAt,mergeCommit,mergeable,mergeStateStatus
+// github — gh pr view --json
 // =============================================================================
 
 describe("getPrState — github (gh CLI)", () => {
   it("open PR with unknown mergeability → state open, hasConflicts null", async () => {
     execImpls["gh"] = async () => ({
       stdout: JSON.stringify({
+        number: 7,
+        url: "https://github.com/org/repo/pull/7",
         state: "OPEN",
         mergedAt: null,
         mergeCommit: null,
@@ -152,6 +188,8 @@ describe("getPrState — github (gh CLI)", () => {
       mergedAt: null,
       mergeCommitSha: null,
       baseRef: null,
+      headRef: null,
+      isCrossRepository: null,
       headSha: null,
       hasConflicts: null,
     });
@@ -160,10 +198,14 @@ describe("getPrState — github (gh CLI)", () => {
   it("merged PR → state merged with mergeCommitSha + mergedAt", async () => {
     execImpls["gh"] = async () => ({
       stdout: JSON.stringify({
+        number: 42,
+        url: "https://github.com/org/repo/pull/42",
         state: "MERGED",
         mergedAt: "2026-07-14T10:00:00Z",
         mergeCommit: { oid: "abc123def456" },
         baseRefName: "develop",
+        headRefName: "feature/work",
+        isCrossRepository: false,
         headRefOid: "0123456789abcdef0123456789abcdef01234567",
         mergeable: "MERGEABLE",
         mergeStateStatus: "CLEAN",
@@ -184,6 +226,8 @@ describe("getPrState — github (gh CLI)", () => {
       mergedAt: "2026-07-14T10:00:00Z",
       mergeCommitSha: "abc123def456",
       baseRef: "refs/heads/develop",
+      headRef: "refs/heads/feature/work",
+      isCrossRepository: false,
       headSha: "0123456789abcdef0123456789abcdef01234567",
       hasConflicts: false,
     });
@@ -192,6 +236,8 @@ describe("getPrState — github (gh CLI)", () => {
   it("closed (unmerged) PR → state closed", async () => {
     execImpls["gh"] = async () => ({
       stdout: JSON.stringify({
+        number: 8,
+        url: "https://github.com/org/repo/pull/8",
         state: "CLOSED",
         mergedAt: null,
         mergeCommit: null,
@@ -214,6 +260,8 @@ describe("getPrState — github (gh CLI)", () => {
       mergedAt: null,
       mergeCommitSha: null,
       baseRef: null,
+      headRef: null,
+      isCrossRepository: null,
       headSha: null,
       hasConflicts: null,
     });
@@ -222,6 +270,8 @@ describe("getPrState — github (gh CLI)", () => {
   it("conflicting PR (mergeable CONFLICTING / status DIRTY) → hasConflicts true", async () => {
     execImpls["gh"] = async () => ({
       stdout: JSON.stringify({
+        number: 9,
+        url: "https://github.com/org/repo/pull/9",
         state: "OPEN",
         mergedAt: null,
         mergeCommit: null,
@@ -244,8 +294,48 @@ describe("getPrState — github (gh CLI)", () => {
       mergedAt: null,
       mergeCommitSha: null,
       baseRef: null,
+      headRef: null,
+      isCrossRepository: null,
       headSha: null,
       hasConflicts: true,
+    });
+  });
+
+  it("reports cross-repository fork PRs and head branch name explicitly", async () => {
+    execImpls["gh"] = async () => ({
+      stdout: JSON.stringify({
+        number: 11,
+        url: "https://github.com/org/repo/pull/11",
+        state: "OPEN",
+        mergedAt: null,
+        mergeCommit: null,
+        baseRefName: "main",
+        headRefName: "feature/fork-pr",
+        isCrossRepository: true,
+        headRefOid: "a".repeat(40),
+        mergeable: "MERGEABLE",
+        mergeStateStatus: "CLEAN",
+      }),
+      stderr: "",
+    });
+
+    const { getPrState } = await loadAdapter();
+    const res = await getPrState({
+      provider: "github",
+      remoteUrl: GH_REMOTE,
+      prNumber: 11,
+    });
+
+    expect(res).toEqual({
+      kind: "state",
+      state: "open",
+      mergedAt: null,
+      mergeCommitSha: null,
+      baseRef: "refs/heads/main",
+      headRef: "refs/heads/feature/fork-pr",
+      isCrossRepository: true,
+      headSha: "a".repeat(40),
+      hasConflicts: false,
     });
   });
 
@@ -253,6 +343,8 @@ describe("getPrState — github (gh CLI)", () => {
     process.env.GH_TOKEN = "gh-secret-token";
     execImpls["gh"] = async () => ({
       stdout: JSON.stringify({
+        number: 7,
+        url: "https://github.com/org/repo/pull/7",
         state: "OPEN",
         mergedAt: null,
         mergeCommit: null,
@@ -281,7 +373,7 @@ describe("getPrState — github (gh CLI)", () => {
     // silently disabled PR-conflict detection with every test still green.
     expect(argv).toContain("--json");
     expect(argv[argv.indexOf("--json") + 1]).toBe(
-      "state,mergedAt,mergeCommit,mergeable,mergeStateStatus,headRefOid,baseRefName",
+      "state,mergedAt,mergeCommit,mergeable,mergeStateStatus,headRefOid,baseRefName,headRefName,isCrossRepository,url,number",
     );
 
     const env = (call?.opts as { env?: Record<string, string> }).env;
@@ -387,6 +479,8 @@ describe("getPrState — gitlab (glab CLI)", () => {
   it("opened MR (has_conflicts false) → state open, hasConflicts false", async () => {
     execImpls["glab"] = async () => ({
       stdout: JSON.stringify({
+        iid: 3,
+        web_url: "https://gitlab.com/org/repo/-/merge_requests/3",
         state: "opened",
         merged_at: null,
         merge_commit_sha: null,
@@ -408,6 +502,8 @@ describe("getPrState — gitlab (glab CLI)", () => {
       mergedAt: null,
       mergeCommitSha: null,
       baseRef: null,
+      headRef: null,
+      isCrossRepository: null,
       headSha: null,
       hasConflicts: false,
     });
@@ -416,10 +512,15 @@ describe("getPrState — gitlab (glab CLI)", () => {
   it("merged MR → state merged with mergeCommitSha + mergedAt", async () => {
     execImpls["glab"] = async () => ({
       stdout: JSON.stringify({
+        iid: 4,
+        web_url: "https://gitlab.com/org/repo/-/merge_requests/4",
         state: "merged",
         merged_at: "2026-07-14T09:00:00Z",
         merge_commit_sha: "cafebabe00",
         target_branch: "develop",
+        source_branch: "feature/mr",
+        source_project_id: 10,
+        target_project_id: 10,
         sha: "1111111111111111111111111111111111111111",
         has_conflicts: false,
       }),
@@ -439,7 +540,45 @@ describe("getPrState — gitlab (glab CLI)", () => {
       mergedAt: "2026-07-14T09:00:00Z",
       mergeCommitSha: "cafebabe00",
       baseRef: "refs/heads/develop",
+      headRef: "refs/heads/feature/mr",
+      isCrossRepository: false,
       headSha: "1111111111111111111111111111111111111111",
+      hasConflicts: false,
+    });
+  });
+
+  it("marks GitLab MRs from a fork project as isCrossRepository true", async () => {
+    execImpls["glab"] = async () => ({
+      stdout: JSON.stringify({
+        iid: 14,
+        web_url: "https://gitlab.com/org/repo/-/merge_requests/14",
+        state: "opened",
+        target_branch: "main",
+        source_branch: "feature/fork",
+        source_project_id: 99,
+        target_project_id: 10,
+        sha: "3".repeat(40),
+        has_conflicts: false,
+      }),
+      stderr: "",
+    });
+
+    const { getPrState } = await loadAdapter();
+    const res = await getPrState({
+      provider: "gitlab",
+      remoteUrl: GL_REMOTE,
+      prNumber: 14,
+    });
+
+    expect(res).toEqual({
+      kind: "state",
+      state: "open",
+      mergedAt: null,
+      mergeCommitSha: null,
+      baseRef: "refs/heads/main",
+      headRef: "refs/heads/feature/fork",
+      isCrossRepository: true,
+      headSha: "3".repeat(40),
       hasConflicts: false,
     });
   });
@@ -447,6 +586,8 @@ describe("getPrState — gitlab (glab CLI)", () => {
   it("closed MR → state closed, hasConflicts null when no conflict fields", async () => {
     execImpls["glab"] = async () => ({
       stdout: JSON.stringify({
+        iid: 5,
+        web_url: "https://gitlab.com/org/repo/-/merge_requests/5",
         state: "closed",
         merged_at: null,
         merge_commit_sha: null,
@@ -467,6 +608,8 @@ describe("getPrState — gitlab (glab CLI)", () => {
       mergedAt: null,
       mergeCommitSha: null,
       baseRef: null,
+      headRef: null,
+      isCrossRepository: null,
       headSha: null,
       hasConflicts: null,
     });
@@ -475,6 +618,8 @@ describe("getPrState — gitlab (glab CLI)", () => {
   it("conflicting MR (detailed_merge_status conflict) → hasConflicts true", async () => {
     execImpls["glab"] = async () => ({
       stdout: JSON.stringify({
+        iid: 6,
+        web_url: "https://gitlab.com/org/repo/-/merge_requests/6",
         state: "opened",
         merged_at: null,
         merge_commit_sha: null,
@@ -496,8 +641,48 @@ describe("getPrState — gitlab (glab CLI)", () => {
       mergedAt: null,
       mergeCommitSha: null,
       baseRef: null,
+      headRef: null,
+      isCrossRepository: null,
       headSha: null,
       hasConflicts: true,
+    });
+  });
+
+  it("reports cross-repository fork PRs and head branch name explicitly", async () => {
+    execImpls["gh"] = async () => ({
+      stdout: JSON.stringify({
+        number: 11,
+        url: "https://github.com/org/repo/pull/11",
+        state: "OPEN",
+        mergedAt: null,
+        mergeCommit: null,
+        baseRefName: "main",
+        headRefName: "feature/fork-pr",
+        isCrossRepository: true,
+        headRefOid: "a".repeat(40),
+        mergeable: "MERGEABLE",
+        mergeStateStatus: "CLEAN",
+      }),
+      stderr: "",
+    });
+
+    const { getPrState } = await loadAdapter();
+    const res = await getPrState({
+      provider: "github",
+      remoteUrl: GH_REMOTE,
+      prNumber: 11,
+    });
+
+    expect(res).toEqual({
+      kind: "state",
+      state: "open",
+      mergedAt: null,
+      mergeCommitSha: null,
+      baseRef: "refs/heads/main",
+      headRef: "refs/heads/feature/fork-pr",
+      isCrossRepository: true,
+      headSha: "a".repeat(40),
+      hasConflicts: false,
     });
   });
 
@@ -505,6 +690,8 @@ describe("getPrState — gitlab (glab CLI)", () => {
     process.env.GITLAB_TOKEN = "gl-secret-token";
     execImpls["glab"] = async () => ({
       stdout: JSON.stringify({
+        iid: 3,
+        web_url: "https://gitlab.com/group/org/repo/-/merge_requests/3",
         state: "opened",
         merged_at: null,
         merge_commit_sha: null,
@@ -515,7 +702,8 @@ describe("getPrState — gitlab (glab CLI)", () => {
 
     const { getPrState } = await loadAdapter();
 
-    await getPrState({ provider: "gitlab", remoteUrl: GL_REMOTE, prNumber: 3 });
+    expect(await getPrState({ provider: "gitlab", remoteUrl: "https://gitlab.com/group/org/repo.git", prNumber: 3 }))
+      .toMatchObject({ kind: "state", state: "open" });
 
     const call = execCalls.find((c) => c.file === "glab");
 
@@ -531,7 +719,7 @@ describe("getPrState — gitlab (glab CLI)", () => {
       "view",
       "3",
       "-R",
-      "https://gitlab.com/org/repo",
+      "https://gitlab.com/group/org/repo",
       "-F",
       "json",
     ]);
@@ -594,11 +782,13 @@ describe("getPrState — gitea / gitverse (REST)", () => {
   it("open PR (mergeable true) → state open, hasConflicts false; token in header not URL", async () => {
     process.env.GITEA_TOKEN = "tkn-gitea";
     fetchHandler = (url) => {
-      expect(url).toContain("/api/v1/repos/org/repo/pulls/5");
+      expect(url).toBe("https://gitea.example.com:3000/api/v1/repos/org/repo/pulls/5");
 
       return {
         status: 200,
         json: {
+          number: 5,
+          html_url: "https://gitea.example.com:3000/org/repo/pulls/5",
           state: "open",
           merged: false,
           merged_at: null,
@@ -611,7 +801,7 @@ describe("getPrState — gitea / gitverse (REST)", () => {
     const { getPrState } = await loadAdapter();
     const res = await getPrState({
       provider: "gitea",
-      remoteUrl: GITEA_REMOTE,
+      remoteUrl: "https://gitea.example.com:3000/org/repo.git",
       prNumber: 5,
     });
 
@@ -621,6 +811,8 @@ describe("getPrState — gitea / gitverse (REST)", () => {
       mergedAt: null,
       mergeCommitSha: null,
       baseRef: null,
+      headRef: null,
+      isCrossRepository: null,
       headSha: null,
       hasConflicts: false,
     });
@@ -639,12 +831,18 @@ describe("getPrState — gitea / gitverse (REST)", () => {
     fetchHandler = () => ({
       status: 200,
       json: {
+        number: 6,
+        html_url: "https://gitea.example.com/org/repo/pulls/6",
         state: "closed",
         merged: true,
         merged_at: "2026-07-14T08:00:00Z",
         merge_commit_sha: "feed1234ab",
-        base: { ref: "develop" },
-        head: { sha: "2222222222222222222222222222222222222222" },
+        base: { ref: "develop", repo: { id: 42, full_name: "org/repo" } },
+        head: {
+          ref: "feature/gitea",
+          sha: "2222222222222222222222222222222222222222",
+          repo: { id: 42, full_name: "org/repo" },
+        },
       },
     });
 
@@ -661,8 +859,72 @@ describe("getPrState — gitea / gitverse (REST)", () => {
       mergedAt: "2026-07-14T08:00:00Z",
       mergeCommitSha: "feed1234ab",
       baseRef: "refs/heads/develop",
+      headRef: "refs/heads/feature/gitea",
+      isCrossRepository: false,
       headSha: "2222222222222222222222222222222222222222",
       hasConflicts: null,
+    });
+  });
+
+  it("marks Gitea fork PRs and deleted-fork PRs as isCrossRepository true", async () => {
+    process.env.GITEA_TOKEN = "tkn-gitea";
+    fetchHandler = () => ({
+      status: 200,
+      json: {
+        number: 16,
+        html_url: "https://gitea.example.com/org/repo/pulls/16",
+        state: "open",
+        merged: false,
+        base: { ref: "main", repo: { id: 42, full_name: "org/repo" } },
+        head: {
+          ref: "feature/fork",
+          sha: "4".repeat(40),
+          repo: { id: 99, full_name: "forker/repo" },
+        },
+      },
+    });
+
+    const { getPrState } = await loadAdapter();
+
+    expect(
+      await getPrState({
+        provider: "gitea",
+        remoteUrl: GITEA_REMOTE,
+        prNumber: 16,
+      }),
+    ).toEqual({
+      kind: "state",
+      state: "open",
+      mergedAt: null,
+      mergeCommitSha: null,
+      baseRef: "refs/heads/main",
+      headRef: "refs/heads/feature/fork",
+      isCrossRepository: true,
+      headSha: "4".repeat(40),
+      hasConflicts: null,
+    });
+
+    fetchHandler = () => ({
+      status: 200,
+      json: {
+        number: 17,
+        html_url: "https://gitea.example.com/org/repo/pulls/17",
+        state: "open",
+        merged: false,
+        base: { ref: "main", repo: { full_name: "org/repo" } },
+        head: { ref: "feature/deleted-fork", sha: "5".repeat(40), repo: null },
+      },
+    });
+    expect(
+      await getPrState({
+        provider: "gitea",
+        remoteUrl: GITEA_REMOTE,
+        prNumber: 17,
+      }),
+    ).toMatchObject({
+      kind: "state",
+      headRef: "refs/heads/feature/deleted-fork",
+      isCrossRepository: true,
     });
   });
 
@@ -671,6 +933,8 @@ describe("getPrState — gitea / gitverse (REST)", () => {
     fetchHandler = () => ({
       status: 200,
       json: {
+        number: 7,
+        html_url: "https://gitea.example.com/org/repo/pulls/7",
         state: "closed",
         merged: false,
         merged_at: null,
@@ -691,6 +955,8 @@ describe("getPrState — gitea / gitverse (REST)", () => {
       mergedAt: null,
       mergeCommitSha: null,
       baseRef: null,
+      headRef: null,
+      isCrossRepository: null,
       headSha: null,
       hasConflicts: null,
     });
@@ -701,6 +967,8 @@ describe("getPrState — gitea / gitverse (REST)", () => {
     fetchHandler = () => ({
       status: 200,
       json: {
+        number: 8,
+        html_url: "https://gitea.example.com/org/repo/pulls/8",
         state: "open",
         merged: false,
         mergeable: false,
@@ -720,14 +988,57 @@ describe("getPrState — gitea / gitverse (REST)", () => {
       mergedAt: null,
       mergeCommitSha: null,
       baseRef: null,
+      headRef: null,
+      isCrossRepository: null,
       headSha: null,
       hasConflicts: true,
     });
   });
 
+  it("reports cross-repository fork PRs and head branch name explicitly", async () => {
+    execImpls["gh"] = async () => ({
+      stdout: JSON.stringify({
+        number: 11,
+        url: "https://github.com/org/repo/pull/11",
+        state: "OPEN",
+        mergedAt: null,
+        mergeCommit: null,
+        baseRefName: "main",
+        headRefName: "feature/fork-pr",
+        isCrossRepository: true,
+        headRefOid: "a".repeat(40),
+        mergeable: "MERGEABLE",
+        mergeStateStatus: "CLEAN",
+      }),
+      stderr: "",
+    });
+
+    const { getPrState } = await loadAdapter();
+    const res = await getPrState({
+      provider: "github",
+      remoteUrl: GH_REMOTE,
+      prNumber: 11,
+    });
+
+    expect(res).toEqual({
+      kind: "state",
+      state: "open",
+      mergedAt: null,
+      mergeCommitSha: null,
+      baseRef: "refs/heads/main",
+      headRef: "refs/heads/feature/fork-pr",
+      isCrossRepository: true,
+      headSha: "a".repeat(40),
+      hasConflicts: false,
+    });
+  });
+
   it("malformed payload (no state / merged) → transient skip", async () => {
     process.env.GITEA_TOKEN = "tkn-gitea";
-    fetchHandler = () => ({ status: 200, json: { foo: "bar" } });
+    fetchHandler = () => ({
+      status: 200,
+      json: { number: 9, html_url: "https://gitea.example.com/org/repo/pulls/9" },
+    });
 
     const { getPrState } = await loadAdapter();
     const res = await getPrState({
@@ -814,7 +1125,13 @@ describe("getPrState — gitea / gitverse (REST)", () => {
 
       return {
         status: 200,
-        json: { state: "open", merged: false, mergeable: true },
+        json: {
+          number: 9,
+          html_url: "https://gitverse.ru/org/repo/pulls/9",
+          state: "open",
+          merged: false,
+          mergeable: true,
+        },
       };
     };
 

@@ -107,6 +107,14 @@ sources, cross-project capability promotion, codex enforced mapping
   capability-bearing classes `mcps, tools, restrictions,
   permissionMode, workspaceAccess`, each carrying an `enforcement` intent
   `strict | instruct | off`.
+- **Selected project-agent skill pins** (Implemented — ADR-255 P6, migration `0562`).
+  Sparse `agent_project_links.selected_skill_pins` resolve against trusted attached
+  package releases and catalog-enabled `project_ready_capability_imports` to exact
+  per-skill tree digests (`web/lib/capabilities/selected-skills.ts`). Omitted vs
+  explicit empty inheritance is preserved; upgrade drift is surfaced for explicit
+  remapping or restore; and both workspace projection and isolated supervisor
+  homes (`supervisor/src/package-skill-home.ts`) reject `hooks/`, `hooks.json`,
+  `agents/`, symlinks, and digest mismatches (`package_skill_view_integrity`).
 
 ## State machines
 
@@ -362,7 +370,11 @@ materialization target"; this section states only what this domain requires.
   worktree-local `.gitignore`. Adapter roots such as `.claude/skills/`,
   `.gemini/skills/`, and `.agents/skills/` are never ignored wholesale, so repo-owned neighboring
   entries remain visible and committable. Redirected homes remain under the
-  already-excluded `.maister/capabilities/` runtime tree.
+  already-excluded `.maister/capabilities/` runtime tree. In a guarded writable
+  worktree, the installer verifies the baseline file bytes and mode (or absence)
+  before writing. The dispatch check accepts only the exact resulting digest
+  and mode. Other edits still fail the check. The ignore file stays outside
+  cleanup ownership. A `repo_read` session never adds these entries.
 - **Skill files and prompts.** The session copy of a package skill uses the
   projection below. Web renders [prompt invocations](flow-settings.md)
   for the selected adapter. The supervisor forwards the assembled prompt

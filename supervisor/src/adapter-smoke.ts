@@ -59,6 +59,8 @@ import { workspaceAdapterEnvironment } from "./workspace-adapter-environment";
 import { buildChildEnv } from "./spawn";
 import { readSessionModels } from "./session-models";
 
+export { runConversationSmoke } from "./adapter-smoke-conversation";
+
 type SmokeStatus = "ok" | "skipped" | "error";
 
 export type SmokeResult = {

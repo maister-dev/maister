@@ -1,0 +1,46 @@
+{
+  "fixture": "project-team",
+  "files": [
+    {
+      "path": "README.md",
+      "bytes": 5838,
+      "sha256": "d093d065f67050d5c480b51774b68298e24d86b535ccd177a3605ddf638fe99e"
+    },
+    {
+      "path": "capability/skills/verified-corrections/SKILL.md",
+      "bytes": 2501,
+      "sha256": "8f4d357ff0ecdf3ddede36bff14b7fc3c57f5c647e104cb24a20c0448d76e585"
+    },
+    {
+      "path": "maister-agents/designer.md",
+      "bytes": 2001,
+      "sha256": "8e40e14355186f0bd623329723773f09b6bc64621a4e111c144af545c26ebca0"
+    },
+    {
+      "path": "maister-agents/developer-complex.md",
+      "bytes": 3247,
+      "sha256": "cbd20a7eb23107a8c8e7d13b910b472f0ad8a46ff8c9117090491b87de1fd00a"
+    },
+    {
+      "path": "maister-agents/developer.md",
+      "bytes": 4510,
+      "sha256": "6e91a35eaed0c6088165031096561fb0517be3020cc16a6cc316c2ff41727794"
+    },
+    {
+      "path": "maister-agents/github-feedback.md",
+      "bytes": 2574,
+      "sha256": "9a56ad3c0d837f5a69ee9b20c86c33e59c29ec2c3532a5b33c624a8af736b7a0"
+    },
+    {
+      "path": "maister-agents/ops.md",
+      "bytes": 1762,
+      "sha256": "ef190b5f902c69f9405148686266b0291c42006a9b98dfa776a731ea0cdc1833"
+    },
+    {
+      "path": "maister-package.yaml",
+      "bytes": 364,
+      "sha256": "0eae5a6c60dc2b7f19b7ab2e0ca3f052d61ee8fdfcf38f8262c3f3bcd2bb1a5a"
+    }
+  ],
+  "treeSha256": "1ca695d67012aebaae879a48d85a7a817c77df71e348b8b5be8a463b6397389f"
+}

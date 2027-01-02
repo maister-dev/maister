@@ -396,7 +396,10 @@ test("QL-CBX-03 the real pinned RAH package retrieves structured company knowled
 
   try {
     await readResponse(
-      await request.post("/api/admin/acp-runners", { data: runnerInput }),
+      await request.post("/api/admin/acp-runners", {
+        headers: { Origin: origin },
+        data: runnerInput,
+      }),
       z.object({ ok: z.literal(true), id: z.literal(runner.id) }),
     );
     expect(
@@ -504,6 +507,7 @@ test("QL-CBX-03 the real pinned RAH package retrieves structured company knowled
       if (!agent) throw new Error(`Missing available binding for ${agentId}`);
       const attached = await readResponse(
         await request.post(agentsUrl, {
+          headers: { Origin: origin },
           data: {
             agentId,
             enabled: true,
@@ -516,6 +520,7 @@ test("QL-CBX-03 the real pinned RAH package retrieves structured company knowled
 
       await readResponse(
         await request.patch(`${agentsUrl}/${encodeURIComponent(agentId)}`, {
+          headers: { Origin: origin },
           data: {
             review: attached.review,
             canReadBrain: true,
@@ -682,6 +687,7 @@ test("QL-CBX-03 the real pinned RAH package retrieves structured company knowled
     for (const flowId of rootRefs) {
       const task = await readResponse(
         await request.post(`/api/projects/${project.projectSlug}/tasks`, {
+          headers: { Origin: origin },
           data: { title: `Live native ${flowId}`, prompt, flowId },
         }),
         z.object({ taskId: z.string() }),
@@ -941,6 +947,7 @@ test("QL-CBX-03 the real pinned RAH package retrieves structured company knowled
     ).toBe(0);
     const unavailableTask = await readResponse(
       await request.post(`/api/projects/${project.projectSlug}/tasks`, {
+        headers: { Origin: origin },
         data: {
           title: "Live unavailable knowledge references",
           flowId: controlRef,

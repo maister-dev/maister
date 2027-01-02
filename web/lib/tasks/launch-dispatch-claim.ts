@@ -16,10 +16,12 @@ import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
 
 import { and, eq, isNull, sql } from "drizzle-orm";
+import pino from "pino";
 
 import { assertTaskAgentSharedRootCurrent } from "./launch-agent-resolution";
 import { lockTaskLaunchExecutionParent } from "./launch-parent-admission";
 import { isAutomaticTaskLaunchDrain } from "./launch-capacity";
+import { automaticAgentTargetEligibilityPredicate } from "./qualification-predicates";
 import { assertTaskLaunchDispatchAuthority } from "./launch-dispatch-authority";
 import {
   lockTaskLaunchReservation,
@@ -29,7 +31,7 @@ import { emitTaskLaunchChanged } from "./launch-events";
 import { launchRefusal } from "@/lib/tasks/launch-refusal";
 import { isManualTriageHold } from "./manual-launch-hold";
 
-import { isMaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { assertLaunchIsolationBeforePreparation } from "@/lib/execution-isolation/preflight";
 import { taskIsolationCapture } from "@/lib/execution-host/operation-demand";
 import { admitDelegatedChild } from "@/lib/orchestrator/admission";
@@ -50,6 +52,10 @@ import {
 import { findSharedTreeWorkspace } from "@/lib/runs/shared-tree";
 import { runtimeRoot } from "@/lib/runtime-root";
 import { worktreesRoot } from "@/lib/instance-config";
+import {
+  ATTACHMENT_CAPACITY_WAIT_REASON,
+  checkAttachmentCapacityForIntent,
+} from "@/lib/scheduler/attachment-capacity";
 import { countLiveRuns, effectivePoolCap } from "@/lib/scheduler/capacity";
 import { takeSchedulerLock } from "@/lib/scheduler/lock";
 import {
@@ -58,16 +64,25 @@ import {
 } from "@/lib/scheduler/c2-eligibility";
 import {
   resolveAutoReserve,
+  resolveEdgeDrain,
   resolveMaxInFlightAuto,
 } from "@/lib/tasks/queue-settings";
 import { upgradeMaintenanceEngaged } from "@/lib/maintenance/upgrade-fence";
 import { workspaceEvidenceDigest } from "../../../runtime/workspace-prepare";
-import { effectiveTaskLaunchHostId, reserveTaskLaunchHost, selectTaskLaunchHost } from "@/lib/execution-host/project-placement";
+import {
+  assertValidBranchContinuationWitness,
+  branchContinuationReferenceDigests,
+} from "@/lib/workbench-git/branch-continuation";
+import { effectiveTaskLaunchHostId, releaseUnboundTaskLaunchReservation, reserveTaskLaunchHost, selectTaskLaunchHost } from "@/lib/execution-host/project-placement";
 import { declareStageDPlacementWriter } from "@/lib/db/stage-d-writer-capability";
 import { localHostPressuredSince } from "@/lib/execution-host/host-pressure";
 
 const claimAuthority = Symbol("claimed task launch");
 const LEASE_SECONDS = 60;
+const log = pino({
+  name: "task-launch-claim",
+  level: process.env.LOG_LEVEL ?? "info",
+});
 
 export type TaskLaunchClaim = Readonly<{
   [claimAuthority]: true;
@@ -159,19 +174,22 @@ export async function claimTaskLaunchIntent(
 
   if (!initial || !["queued", "preparing"].includes(initial.state)) return null;
   await assertTaskLaunchDispatchAuthority(db, initial);
-  const [project] = await db
-    .select()
-    .from(projects)
-    .where(eq(projects.id, initial.projectId));
-
-  if (!project) throw launchRefusal("launch_task_missing", "PRECONDITION");
-  const localParent = () =>
-    path.resolve(
-      requireLocalProjectPath(project.repoPath, "tasks/launch-dispatch-claim"),
-    );
-
   return db.transaction(async (tx) => {
     await takeSchedulerLock(tx);
+    // Project and link opt-outs disarm tasks under a project write lock.
+    // Take the matching share before any Run, request or task row.
+    const [project] = await tx
+      .select()
+      .from(projects)
+      .where(eq(projects.id, initial.projectId))
+      .for("share");
+
+    if (!project) throw launchRefusal("launch_task_missing", "PRECONDITION");
+    const localParent = () =>
+      path.resolve(
+        requireLocalProjectPath(project.repoPath, "tasks/launch-dispatch-claim"),
+      );
+
     await lockTaskLaunchExecutionParent(tx, initial);
     await lockTaskLaunchReservation(tx, initial.taskId);
     await lockTaskLaunchBoundRun(tx, initial.id);
@@ -218,6 +236,25 @@ export async function claimTaskLaunchIntent(
     if (task.queuePaused) throw launchRefusal("queue_paused", "PRECONDITION");
     if (isManualTriageHold(task))
       throw launchRefusal("launch_task_held", "PRECONDITION");
+    if (
+      intent.executionWitness?.role === "primary" &&
+      intent.executionWitness.targetKind === "agent"
+    ) {
+      if (intent.reservationLane !== "ordinary") {
+        throw launchRefusal("concurrent_primary_agent_forbidden", "CONFLICT");
+      }
+      if (
+        task.assignedAgentLinkId !== intent.executionWitness.attachmentId ||
+        task.targetRevision !== intent.executionWitness.targetRevision
+      ) {
+        throw launchRefusal("assignment_changed", "CONFLICT");
+      }
+      if (isAutomaticTaskLaunchDrain(intent)) {
+        const [armed] = await tx.select({ id: tasks.id }).from(tasks)
+          .where(and(eq(tasks.id, task.id), automaticAgentTargetEligibilityPredicate()));
+        if (!armed) throw launchRefusal("launch_automation_not_armed", "PRECONDITION");
+      }
+    }
     const settings = intent.settingsSnapshot;
     await assertTaskLaunchIsolationBeforePreparation(tx, intent);
     const [placementRequest] = await tx.select().from(taskLaunchRequests).where(and(
@@ -244,6 +281,7 @@ export async function claimTaskLaunchIntent(
           error.details?.reason !== "delegation_fanout_exhausted"
         )
           throw error;
+        if (!await reacquireTaskLaunchLeaseForDeferral(tx, intent)) return null;
         const [waiting] = await tx
           .update(taskLaunchIntents)
           .set({
@@ -262,6 +300,7 @@ export async function claimTaskLaunchIntent(
           .where(eq(taskLaunchIntents.id, intent.id))
           .returning();
 
+        await releaseDeferredReservation(tx, waiting);
         if (waiting.stateVersion !== intent.stateVersion)
           await emitTaskLaunchChanged(tx, waiting, {
             type: "system",
@@ -275,30 +314,43 @@ export async function claimTaskLaunchIntent(
     const effective = await effectivePoolCap(tx, pool);
     const live =
       (await countLiveRuns(tx, pool)) +
-      (pool === "flow" ? await countOutstandingC2Claims(tx) : 0);
+      (await countOutstandingC2Claims(tx, pool));
     const existingReservation =
       intent.state === "preparing" && intent.preparationIdentity !== null
         ? 1
         : 0;
     const automatic = isAutomaticTaskLaunchDrain(intent);
     const cap = upgradeMaintenanceEngaged() ? 0 : effective.cap;
-    const available =
+    const poolAvailable =
       live - existingReservation < cap &&
       (!automatic ||
-        (live - existingReservation < cap - resolveAutoReserve() &&
+        (resolveEdgeDrain(project) &&
+          (pool !== "flow" ||
+            live - existingReservation < cap - resolveAutoReserve()) &&
           (await countLiveAutoFlowRuns(tx, intent.projectId)) -
             existingReservation <
             resolveMaxInFlightAuto(project)));
+    const attachmentCap =
+      pool === "agent"
+        ? await checkAttachmentCapacityForIntent(tx, intent)
+        : null;
+    const attachmentAvailable = attachmentCap?.available ?? true;
+    const available = poolAvailable && attachmentAvailable;
 
     if (!available) {
+      const waitReason = !attachmentAvailable
+        ? ATTACHMENT_CAPACITY_WAIT_REASON
+        : "launch_capacity_wait";
+
       if (existingReservation) {
-        if (!await reacquireTaskLaunchLeaseForDeferral(tx, intent)) return null;
+        if (!(await reacquireTaskLaunchLeaseForDeferral(tx, intent)))
+          return null;
         const [queued] = await tx
           .update(taskLaunchIntents)
           .set({
             state: "queued",
             stateVersion: intent.stateVersion + 1,
-            reason: "launch_capacity_wait",
+            reason: waitReason,
             dueAt: sql`clock_timestamp()`,
             leaseToken: null,
             leaseExpiresAt: null,
@@ -307,7 +359,38 @@ export async function claimTaskLaunchIntent(
           .where(eq(taskLaunchIntents.id, intent.id))
           .returning();
 
+        log.info(
+          {
+            intentId: intent.id,
+            taskId: intent.taskId,
+            projectId: intent.projectId,
+            pool,
+            linkId: attachmentCap?.linkId ?? null,
+            used: attachmentCap?.used ?? null,
+            limit: attachmentCap?.limit ?? null,
+            ownDebit: attachmentCap?.ownDebit ?? existingReservation,
+            reason: waitReason,
+          },
+          "released task launch preparation slot on capacity wait",
+        );
+        await releaseDeferredReservation(tx, queued);
         await emitTaskLaunchChanged(tx, queued, { type: "system", id: null });
+      } else if (
+        !attachmentAvailable &&
+        intent.state === "queued" &&
+        intent.reason !== ATTACHMENT_CAPACITY_WAIT_REASON
+      ) {
+        const [waiting] = await tx
+          .update(taskLaunchIntents)
+          .set({
+            reason: ATTACHMENT_CAPACITY_WAIT_REASON,
+            stateVersion: intent.stateVersion + 1,
+            updatedAt: sql`clock_timestamp()`,
+          })
+          .where(eq(taskLaunchIntents.id, intent.id))
+          .returning();
+
+        await emitTaskLaunchChanged(tx, waiting, { type: "system", id: null });
       }
 
       return null;
@@ -322,6 +405,7 @@ export async function claimTaskLaunchIntent(
         reason: selection.reason, dueAt: sql`clock_timestamp()+interval '2 seconds'`,
         leaseToken: null, leaseExpiresAt: null, updatedAt: sql`clock_timestamp()`,
       }).where(eq(taskLaunchIntents.id, intent.id)).returning();
+      await releaseDeferredReservation(tx, waiting);
       if (waiting.stateVersion !== intent.stateVersion)
         await emitTaskLaunchChanged(tx, waiting, { type: "system", id: null });
       return null;
@@ -417,6 +501,35 @@ export async function claimTaskLaunchIntent(
               runId,
             }))
           : null;
+        const continuationWitness = settings.returnContext?.branchContinuation
+          ? assertValidBranchContinuationWitness(
+              settings.returnContext.branchContinuation,
+            )
+          : null;
+
+        if (continuationWitness) {
+          if (
+            branch !== null &&
+            (branch === continuationWitness.published.branch ||
+              branch === continuationWitness.target.branch)
+          ) {
+            throw new MaisterError(
+              "PRECONDITION",
+              "Allocated local branch collides with continuation destination or integration target",
+              { details: { reason: "ref_separation_violated" } },
+            );
+          }
+          log.debug(
+            {
+              intentId: intent.id,
+              runId,
+              localBranch: executionHostId ? null : branch,
+              localDetached: Boolean(executionHostId),
+              ...branchContinuationReferenceDigests(continuationWitness),
+            },
+            "verified continuation witness four-ref separation at dispatch claim",
+          );
+        }
 
         if (executionHostId) {
           if ((!placementRequest && fixed) || (sharedRootRunId &&
@@ -573,6 +686,15 @@ export async function assertTaskLaunchIsolationBeforePreparation(
     runnerIds: settings.sessions.map(({ runnerId }) => runnerId),
     capture: taskIsolationCapture(intent.isolationCaptureVersion, settings),
   });
+}
+
+export async function releaseDeferredReservation(
+  tx: Db, intent: typeof taskLaunchIntents.$inferSelect,
+): Promise<void> {
+  const version = intent.preparationIdentity?.version;
+
+  if (!intent.runId && (version === 3 || version === 4))
+    await releaseUnboundTaskLaunchReservation(tx, intent.id);
 }
 
 /** Fence the expired writer before publishing a deferral without executing any work. */

@@ -1,27 +1,41 @@
 import type { Logger } from "pino";
 import type { AdapterRuntime } from "../adapter-registry";
-import type { AdapterSmokeCacheRead } from "../adapter-smoke-cache";
-import type { SupervisorDiagnosticsResponse } from "../types";
+import type {
+  AdapterSmokeCacheRead,
+  ConversationInstallation,
+} from "../adapter-smoke-cache";
+import type { RunnerLaunch, SupervisorDiagnosticsResponse } from "../types";
 
 import { spawn } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import { access, stat } from "node:fs/promises";
+import os from "node:os";
 import { delimiter, join } from "node:path";
 
+import { ConversationSessionSchema } from "../../../runtime/conversation-session";
+import {
+  type ConversationSmokeV1,
+  conversationPolicyDigest,
+  freshConversationSmoke,
+} from "../../../runtime/conversation-smoke";
 import { redactEvidenceText } from "../../../runtime/evidence-redaction";
+import { runnerSmokeProfileDigest } from "../../../runtime/runner-smoke-profile";
 import { listAdapterRuntimes, resolveAdapterBinary } from "../adapter-registry";
 import {
   adapterSmokeCachePath,
   isMissingFile,
   readAdapterSmokeCache,
+  readConversationSmokeCache,
   smokeDiagnosticForAdapter,
 } from "../adapter-smoke-cache";
 import { allowedMcpDigests, probeHostGhCliReadiness } from "../mcp-workload";
+import * as conversationScope from "../conversation-scope";
 import {
   bundledWindowsAdapter,
   nativeAdapterLaunch,
   windowsExecutableCandidates,
 } from "../native-adapter-launch";
+import { SupervisorError } from "../types";
 import { nativeEnvironment } from "../workspace-adapter-environment";
 
 const DIAGNOSTIC_ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -233,6 +247,90 @@ async function probeAdapterVersion(
       settle({ version, error: null });
     });
   });
+}
+
+// The private launcher loads the installed ACP package directly. Running a
+// different executable from PATH cannot attest to that version.
+export async function conversationAdapterVersion(): Promise<string | null> {
+  if (
+    os.platform() !== "linux" ||
+    resolveAdapterBinary({ adapter: "claude" }).source === "override"
+  )
+    return null;
+  try {
+    return conversationScope.conversationAdapterPackageVersion();
+  } catch {
+    // A missing or incompatible adapter must never qualify the private purpose.
+    return null;
+  }
+}
+
+type ConversationHost = ConversationInstallation &
+  Readonly<{ runtimeRoot: string }>;
+
+export async function currentConversationSmoke(
+  host: ConversationHost,
+): Promise<ConversationSmokeV1 | null> {
+  const cachePath = adapterSmokeCachePath(host.runtimeRoot);
+  const evidence = await readConversationSmokeCache(cachePath, host);
+
+  if (!evidence) return null;
+  if (evidence.adapterVersion !== (await conversationAdapterVersion()))
+    return null;
+  // A newer or in-flight probe supersedes the previous success even during
+  // the binary check. Re-read the atomically published receipt first.
+  const latest = await readConversationSmokeCache(cachePath, host);
+
+  if (!latest || latest.adapterVersion !== evidence.adapterVersion) return null;
+
+  if (latest.status === "ok") {
+    if (!freshConversationSmoke(latest, new Date())) {
+      return { ...latest, status: "stale" };
+    }
+    try {
+      conversationScope.conversationRuntime();
+    } catch {
+      return null;
+    }
+  }
+
+  return latest;
+}
+
+/** Do not mutate the shared diagnostics snapshot or cache a private receipt in it. */
+export async function withConversationDiagnostics(
+  snapshot: SupervisorDiagnosticsResponse,
+  host: ConversationHost,
+): Promise<SupervisorDiagnosticsResponse> {
+  const conversationV1 = await currentConversationSmoke(host);
+  if (!conversationV1) return snapshot;
+
+  return {
+    ...snapshot,
+    adapters: snapshot.adapters.map(adapter => adapter.id !== "claude" ? adapter : {
+      ...adapter,
+      ...(conversationV1.status === "ok" ? { available: true, error: null } : {}),
+      version: conversationV1.adapterVersion,
+      smoke: { ...adapter.smoke, conversationV1 },
+    }),
+  };
+}
+
+export async function assertConversationSmokeReady(
+  input: ConversationHost & Readonly<{ runner: RunnerLaunch; isolationPolicyDigest: string }>,
+): Promise<void> {
+  const runner = ConversationSessionSchema.shape.runner.safeParse(input.runner);
+  const evidence = runner.success && await currentConversationSmoke(input);
+
+  if (
+    !runner.success || !evidence || evidence.status !== "ok" ||
+    evidence.runnerProfileDigest !== runnerSmokeProfileDigest(runner.data) ||
+    evidence.policyDigest !== conversationPolicyDigest(input.isolationPolicyDigest)
+  ) {
+    throw new SupervisorError("EXECUTOR_UNAVAILABLE", "Conversation isolation evidence is unavailable", {
+      details: { reason: "isolation_unavailable" },
+    });
+  }
 }
 
 async function diagnoseAdapterBinary(

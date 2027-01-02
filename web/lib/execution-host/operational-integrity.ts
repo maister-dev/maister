@@ -424,7 +424,16 @@ function integrityInconsistent(reason: string): ExecutionEventProjectionError {
 export async function projectWorkspaceIntegrityObservation(
   tx: Db,
   input: Readonly<{
-    run: Run;
+    run: Pick<
+      Run,
+      | "id"
+      | "executionAssignmentId"
+      | "status"
+      | "runKind"
+      | "agentKind"
+      | "companyId"
+      | "operationalIntegrityBaseline"
+    >;
     command: ExecutionCommand;
     event: ExecutionEvent;
     receipt: TerminalWorkspaceIntegrityReceipt;

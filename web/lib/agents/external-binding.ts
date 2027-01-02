@@ -7,6 +7,11 @@ import { eq } from "drizzle-orm";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
+import {
+  agentSelectedSkillPinsSchema,
+  agentToolAuthorityOverrideSchema,
+  nativeSubagentPolicySchema,
+} from "./capability-controls-schema";
 import { bindingChanged, lockBindingImpact } from "./binding-review";
 import {
   publicAgentConfiguration,
@@ -14,19 +19,34 @@ import {
 } from "./external-catalog";
 import { agentError } from "./external-http";
 import { resolveEffectiveAgentDefinition } from "./effective";
+import { assertQualifierSkillSelection } from "./qualification-policy";
 import {
   attachAgent,
   detachAgent,
   updateAgentLink,
+  resolveAttachmentDeliveryOverride,
+  validateAgentMcpGrants,
   validateRunnerOverride,
 } from "./project-links";
 
 import { agentProjectLinks } from "@/lib/db/schema";
+import { resolveAgentSelectedSkills } from "@/lib/capabilities/selected-skills";
 import { getDb } from "@/lib/db/client";
-import { MaisterError } from "@/lib/errors";
+import { isMaisterError, MaisterError } from "@/lib/errors";
 import { readBoundedJson } from "@/lib/http/bounded-json";
 import { contentDigest } from "@/lib/evaluations/digest";
+import { deliveryPolicyOverrideSchema } from "@/lib/runs/delivery-policy";
+import { loadTaskAgentAttachmentAdditionalMcpRefs } from "@/lib/tasks/agent-attachment-digest";
+import {
+  agentMaxConcurrentRunsSchema,
+  agentTaskParticipationSchema,
+  classifyAgentDefinitionForTaskAssignment,
+  evaluateAttachmentTaskEligibility,
+  previewNewAttachmentTaskEligibility,
+  proposedAssignmentSettings,
+} from "@/lib/tasks/execution-target";
 import { projectWrite } from "@/lib/tokens/project-write";
+import { wakeTaskLaunchQueue } from "@/lib/tasks/launch-wake";
 import { handleExt } from "@/lib/tokens/ext-handler";
 
 const id = z.string().min(1).max(256);
@@ -36,6 +56,14 @@ const impactDigest = z.string().regex(/^[0-9a-f]{64}$/);
 const settings = {
   enabled: z.boolean().optional(),
   runnerOverrideId: id.nullable().optional(),
+  taskParticipation: agentTaskParticipationSchema.optional(),
+  maxConcurrentRuns: agentMaxConcurrentRunsSchema.optional(),
+  selectedSkillPins: agentSelectedSkillPinsSchema.nullable().optional(),
+  toolAuthorityOverride: agentToolAuthorityOverrideSchema
+    .nullable()
+    .optional(),
+  nativeSubagentPolicy: nativeSubagentPolicySchema.optional(),
+  deliveryPolicyOverride: deliveryPolicyOverrideSchema.nullable().optional(),
   configuration: z
     .array(z.strictObject({ name: id, value: z.string().min(1).max(65536) }))
     .max(100)
@@ -53,6 +81,12 @@ const change = z
     (v) =>
       v.enabled !== undefined ||
       v.runnerOverrideId !== undefined ||
+      v.taskParticipation !== undefined ||
+      v.maxConcurrentRuns !== undefined ||
+      v.selectedSkillPins !== undefined ||
+      v.toolAuthorityOverride !== undefined ||
+      v.nativeSubagentPolicy !== undefined ||
+      v.deliveryPolicyOverride !== undefined ||
       v.configuration !== undefined,
   );
 const attach = z.strictObject({
@@ -61,7 +95,10 @@ const attach = z.strictObject({
   runnerOverrideId: id.optional(),
   installRevision,
 });
-const detach = z.strictObject(expected);
+const detach = z.strictObject({
+  ...expected,
+  clearAssignedTasks: z.boolean().optional(),
+});
 const preview = z.discriminatedUnion("action", [
   attach.extend({ action: z.literal("attach") }),
   change.safeExtend({ action: z.literal("update") }),
@@ -79,13 +116,59 @@ const commands = {
 type Command = keyof typeof commands;
 type Preview = z.infer<typeof preview>;
 
-async function inspectBinding(
+export function evaluateDetachPreviewBlockers(
+  impact: Readonly<{
+    activeAssignedTaskIds: readonly string[];
+    assignedTaskIds: readonly string[];
+  }>,
+  clearAssignedTasks?: boolean,
+): string[] {
+  if (impact.activeAssignedTaskIds.length > 0) {
+    return ["agent_detach_active_owner"];
+  }
+  if (impact.assignedTaskIds.length > 0 && !clearAssignedTasks) {
+    return ["agent_detach_assigned_tasks_exist"];
+  }
+
+  return [];
+}
+
+export function evaluateFlowAgentCapabilityOverrideBlocker(
+  definition: Readonly<{ flow: string | null }>,
+  input: Readonly<{
+    toolAuthorityOverride?: unknown;
+    nativeSubagentPolicy?: string;
+  }>,
+): string | null {
+  if (
+    definition.flow !== null &&
+    ((input.toolAuthorityOverride !== undefined &&
+      input.toolAuthorityOverride !== null) ||
+      input.nativeSubagentPolicy === "forbidden")
+  ) {
+    return "flow_agent_capability_override_unsupported";
+  }
+
+  return null;
+}
+
+export async function inspectBinding(
   tx: Db,
   target: BindingTarget,
   tokenId: string,
   input: Preview,
 ) {
-  const { guard, impacts } = await lockBindingImpact(tx, target);
+  const lockMode =
+    input.action === "detach"
+      ? "detach"
+      : input.action === "update" &&
+          (input.enabled !== true || input.taskParticipation !== "automatic")
+        ? "disarm"
+        : "update";
+  const impact = await lockBindingImpact(tx, target, undefined, {
+    lockMode,
+  });
+  const { guard, impacts } = impact;
 
   if (
     guard.installRevision !== input.installRevision ||
@@ -100,8 +183,13 @@ async function inspectBinding(
 
   if (effective.packageInstallId !== guard.installRevision) bindingChanged();
   let config: Record<string, unknown> | undefined;
+  const blockers: string[] = [];
 
-  if (input.action !== "detach") {
+  if (input.action === "detach") {
+    blockers.push(
+      ...evaluateDetachPreviewBlockers(impact, input.clearAssignedTasks),
+    );
+  } else {
     if (input.runnerOverrideId)
       await validateRunnerOverride(tx, input.runnerOverrideId);
     if (input.configuration) {
@@ -130,11 +218,145 @@ async function inspectBinding(
         existingPrivateFields,
       );
     }
+
+    // R17 / F19: Validate P6/P7 controls during preview so invalid mutations
+    // report structured blockers instead of returning an empty blocker list.
+    const flowOverrideBlocker = evaluateFlowAgentCapabilityOverrideBlocker(
+      effective.parsed,
+      input,
+    );
+
+    if (flowOverrideBlocker) {
+      blockers.push(flowOverrideBlocker);
+    }
+
+    if (
+      input.selectedSkillPins !== undefined &&
+      input.selectedSkillPins !== null
+    ) {
+      try {
+        assertQualifierSkillSelection(effective, input.selectedSkillPins);
+        await resolveAgentSelectedSkills(tx, {
+          projectId: target.projectId,
+          agentId: target.agentId,
+          providerPackageName: effective.packageName,
+          providerPackageInstallId: effective.packageInstallId,
+          declaredSkills: effective.parsed.capabilityProfile?.skills,
+          selectedSkillPins: input.selectedSkillPins,
+          mode: "enforce",
+        });
+      } catch (err) {
+        blockers.push(
+          isMaisterError(err) && typeof err.details?.reason === "string"
+            ? err.details.reason
+            : "selected_skill_invalid",
+        );
+      }
+    }
+
+    if (
+      input.toolAuthorityOverride !== undefined &&
+      input.toolAuthorityOverride !== null
+    ) {
+      try {
+        await validateAgentMcpGrants(
+          tx,
+          target.projectId,
+          effective,
+          input.toolAuthorityOverride,
+          input.action === "update"
+            ? await loadTaskAgentAttachmentAdditionalMcpRefs(tx, input.linkId)
+            : [],
+        );
+      } catch (err) {
+        blockers.push(
+          isMaisterError(err) && typeof err.details?.reason === "string"
+            ? err.details.reason
+            : "tool_authority_invalid",
+        );
+      }
+    }
+
+    if (
+      input.deliveryPolicyOverride !== undefined &&
+      input.deliveryPolicyOverride !== null
+    ) {
+      try {
+        const [link] = input.action === "update"
+          ? await tx.select({ branchBase: agentProjectLinks.branchBase })
+              .from(agentProjectLinks)
+              .where(eq(agentProjectLinks.id, input.linkId))
+          : [];
+        await resolveAttachmentDeliveryOverride(
+          tx, target.projectId, effective, input.deliveryPolicyOverride, link?.branchBase ?? null,
+        );
+      } catch (err) {
+        blockers.push(
+          isMaisterError(err) && typeof err.details?.reason === "string"
+            ? err.details.reason
+            : "delivery_policy_restricted",
+        );
+      }
+    }
+
+    if (
+      input.action === "attach" &&
+      input.enabled &&
+      input.taskParticipation !== undefined &&
+      input.taskParticipation !== "off"
+    ) {
+      const structural = classifyAgentDefinitionForTaskAssignment(
+        effective.parsed,
+      );
+
+      if (structural.length > 0) blockers.push(...structural);
+      else {
+        const eligibility = await previewNewAttachmentTaskEligibility(tx, {
+          ...target,
+          taskParticipation: input.taskParticipation,
+          config: config ?? null,
+          runnerOverrideId: input.runnerOverrideId ?? null,
+          selectedSkillPins: input.selectedSkillPins ?? null,
+          toolAuthorityOverride: input.toolAuthorityOverride ?? null,
+          nativeSubagentPolicy: input.nativeSubagentPolicy ?? "inherited",
+          deliveryPolicyOverride: input.deliveryPolicyOverride ?? null,
+        });
+
+        blockers.push(...eligibility.blockers);
+      }
+    }
+
+    if (input.action === "update") {
+      const [currentLink] = await tx
+        .select({
+          enabled: agentProjectLinks.enabled,
+          taskParticipation: agentProjectLinks.taskParticipation,
+        })
+        .from(agentProjectLinks)
+        .where(eq(agentProjectLinks.id, input.linkId));
+
+      if (!currentLink) bindingChanged();
+      const proposed = proposedAssignmentSettings(currentLink, { ...input, config });
+
+      if (proposed) {
+        const eligibility = await evaluateAttachmentTaskEligibility(tx, {
+          projectId: target.projectId,
+          linkId: input.linkId,
+          requireOptIn: false,
+          ...proposed,
+        });
+
+        if (!eligibility.canParticipate) {
+          blockers.push(...eligibility.blockers);
+        }
+      }
+    }
   }
 
   return {
     guard,
     impacts,
+    blockers: [...new Set(blockers)],
     config,
     digest: contentDigest({
       tokenId,
@@ -196,19 +418,19 @@ export async function bindingResponse(
 
         if (operation === "preview") {
           const parsed = preview.parse(raw);
-          const { digest, impacts } = await db.transaction((tx) =>
+          const { digest, impacts, blockers } = await db.transaction((tx) =>
             inspectBinding(tx, target, tokenId, parsed),
           );
 
-          return NextResponse.json({ digest, impacts, blockers: [] });
+          return NextResponse.json({ digest, impacts, blockers });
         }
         if (!request.headers.has("idempotency-key"))
           throw new MaisterError("CONFIG", "Idempotency-Key required");
         const body = commands[operation].parse(raw);
         const destination = `/api/v1/ext/projects/${encodeURIComponent(slug)}/agents/${encodeURIComponent(agentId)}/binding${suffix}`;
 
-        return await projectWrite({
-          db,
+        const write = (connection: Db) => projectWrite({
+          db: connection,
           request,
           context,
           endpoint,
@@ -251,6 +473,12 @@ export async function bindingResponse(
                   config,
                   enabled: input.enabled,
                   runnerOverrideId: input.runnerOverrideId,
+                  taskParticipation: input.taskParticipation,
+                  maxConcurrentRuns: input.maxConcurrentRuns,
+                  selectedSkillPins: input.selectedSkillPins,
+                  toolAuthorityOverride: input.toolAuthorityOverride,
+                  nativeSubagentPolicy: input.nativeSubagentPolicy,
+                  deliveryPolicyOverride: input.deliveryPolicyOverride,
                 },
                 tx,
               );
@@ -265,6 +493,12 @@ export async function bindingResponse(
                   patch: {
                     enabled: input.enabled,
                     runnerOverrideId: input.runnerOverrideId,
+                    taskParticipation: input.taskParticipation,
+                    maxConcurrentRuns: input.maxConcurrentRuns,
+                    selectedSkillPins: input.selectedSkillPins,
+                    toolAuthorityOverride: input.toolAuthorityOverride,
+                    nativeSubagentPolicy: input.nativeSubagentPolicy,
+                    deliveryPolicyOverride: input.deliveryPolicyOverride,
                     config,
                     schedulesRevision: input.schedulesRevision,
                     expectedInstallId: input.installRevision,
@@ -273,7 +507,16 @@ export async function bindingResponse(
                 tx,
               );
               revision++;
-            } else await detachAgent({ ...target, review: guard }, tx);
+            } else
+              await detachAgent(
+                {
+                  ...target,
+                  review: guard,
+                  clearAssignedTasks: input.clearAssignedTasks,
+                  actorUserId: context.actor.ownerUserId,
+                },
+                tx,
+              );
             if (!linkId) bindingChanged();
             const effect = {
               nativeId: linkId,
@@ -291,6 +534,12 @@ export async function bindingResponse(
             };
           },
         });
+        const response = await write(db);
+
+        if (response.ok && operation === "externalAgentUpdate" && "maxConcurrentRuns" in body)
+          wakeTaskLaunchQueue(db);
+
+        return response;
       } catch (error) {
         if (error instanceof z.ZodError)
           return NextResponse.json(

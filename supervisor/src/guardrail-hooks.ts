@@ -8,6 +8,8 @@ import type {
 
 import path from "node:path";
 
+import { SupervisorError } from "./types";
+
 // ADR-108 (M40): the canonical write-class ACP toolCall kind set — the single
 // source of truth for "is this tool call mutating?". Consumed here by path_guard
 // / no_progress AND by the ADR-078 L2 read-only-turn auto-reject in acp-client.ts
@@ -20,6 +22,24 @@ export const WRITE_KINDS: ReadonlySet<string> = new Set([
   "delete",
   "move",
 ]);
+
+/**
+ * No conversation tool may run, even if an adapter skips the initial pending
+ * notification. A pending announcement alone precedes permission arbitration.
+ */
+export function conversationToolExecuted(update: {
+  status?: string | null;
+  rawOutput?: unknown;
+  content?: readonly unknown[] | null;
+}): boolean {
+  return (
+    update.status === "in_progress" ||
+    update.status === "completed" ||
+    update.status === "failed" ||
+    update.rawOutput != null ||
+    Boolean(update.content?.length)
+  );
+}
 
 // The standardized ACP toolCall fields the guardrail reads. `kind` classifies
 // the call; `locations[0].path` is the standardized write-path field (verified
@@ -101,12 +121,59 @@ export type CapabilityGuardDecision =
     }
   | { readonly decision: "pass_through" };
 
+// ADR-255 (P6/EDGE-DAD-01): recognized native runner subagent spawning tools
+// denied before child execution whenever `profile.forbidNativeSubagents` is set.
+export const NATIVE_SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
+  "agent",
+  "task",
+  "subagent",
+  "spawn_agent",
+  "delegate_subagent",
+  "subagent_spawn",
+]);
+
+/** Even a malformed adapter call or a policy mismatch must latch the halt first. */
+export function denyConversationPermission(
+  toolCall: GuardrailToolCall,
+  profile: SessionEnforcementProfile,
+  halt: () => void,
+): { outcome: { outcome: "cancelled" } } {
+  halt();
+  if (resolveCapabilityGuardDecision(profile, toolCall).decision !== "deny")
+    throw new SupervisorError(
+      "PRECONDITION",
+      "Invalid conversation capability policy",
+      {
+        details: { reason: "isolation_unavailable" },
+      },
+    );
+
+  return { outcome: { outcome: "cancelled" } };
+}
+
 export function resolveCapabilityGuardDecision(
   profile: SessionEnforcementProfile,
   toolCall: GuardrailToolCall,
 ): CapabilityGuardDecision {
   const identity = extractToolIdentity(toolCall);
   const isMcpCall = identity.mcpServer !== null;
+
+  // ADR-255 (EDGE-DAD-01): explicit native subagent prohibition denies native
+  // runner spawn tools before child execution even when no general tools
+  // allowlist is set.
+  if (
+    profile.forbidNativeSubagents === true &&
+    (!identity.name?.trim() ||
+      NATIVE_SUBAGENT_TOOL_NAMES.has(identity.name.trim().toLowerCase()))
+  ) {
+    return {
+      decision: "deny",
+      reason: identity.name?.trim()
+        ? `capability_guard: native subagent tool "${identity.name}" is forbidden by policy`
+        : "capability_guard: tool identity unresolved (fail-closed)",
+      governedClass: "tools",
+    };
+  }
 
   // `tools` governs EVERY call reaching the seam (matched by name). `mcps` governs
   // only MCP calls (matched by server namespace).

@@ -6,6 +6,16 @@ DECLARE
   owner_id text;
   target_id text := CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END;
 BEGIN
+  IF TG_TABLE_NAME = 'runs' THEN
+    IF OLD.agent_conversation_id IS NOT NULL OR NEW.agent_conversation_id IS NOT NULL THEN
+      RETURN NULL;
+    END IF;
+  ELSIF TG_TABLE_NAME = 'hitl_requests' THEN
+    IF (OLD.run_id IS NOT NULL AND NOT public.maister_shared_signal_run(OLD.run_id))
+       OR (NEW.run_id IS NOT NULL AND NOT public.maister_shared_signal_run(NEW.run_id)) THEN
+      RETURN NULL;
+    END IF;
+  END IF;
   -- The partial GIN index contains only pending cards. Unrelated task/run
   -- writes never send a notification, even to listeners in other processes.
   FOR owner_id IN

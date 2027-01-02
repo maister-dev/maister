@@ -13,7 +13,7 @@ import type { RunSessionResolution } from "@/lib/acp-runners/resolve";
 import type { AgentExecutionPolicyRecommendation } from "@/lib/db/schema";
 import type { WebhookIssuer } from "@/lib/agents/event-claims";
 import type { TerminalCause } from "@/lib/domain-events/taxonomy";
-import type { StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
+import type { DeliveryPolicyOverride, StoredDeliveryPolicy } from "@/lib/runs/delivery-policy";
 import type { ExecutionPolicy } from "@/lib/runs/execution-policy";
 
 import { MaisterError } from "@/lib/errors";
@@ -46,6 +46,7 @@ export type LaunchRunInput = {
   // override) so inherited axes such as budget limits survive. null/absent for a
   // normal board flow run.
   agentPolicyOverlay?: AgentExecutionPolicyRecommendation | null;
+  agentDeliveryPolicyOverride?: DeliveryPolicyOverride | null;
   // Project events are scoped by the server-admitted claim.
   agentEventClaimId?: string | null;
   eventIssuer?: WebhookIssuer;
@@ -150,6 +151,30 @@ export type RunSyncAttemptDTO = {
   errorCode: string | null;
 };
 
+export type RunReturnLineageDTO = {
+  predecessorRunId: string;
+  handoffKind: "return_for_corrections" | "question_new_attempt" | null;
+  feedbackCount: number;
+  reopenedCompletedTask: boolean;
+};
+
+export type RunBranchContinuationDTO = {
+  predecessorRunId: string;
+  remote: string;
+  remoteBranch: string;
+  expectedPriorHead: string;
+  targetBranch: string;
+  originalPrUrl: string | null;
+  originalPrNumber: number | null;
+  receiptState:
+    | "claiming"
+    | "pushed_unverified_pr"
+    | "verified"
+    | "conflict"
+    | "indeterminate"
+    | null;
+};
+
 export type RunDTO = {
   id: string;
   taskId: string | null;
@@ -167,6 +192,10 @@ export type RunDTO = {
   syncAttempt: RunSyncAttemptDTO | null;
   // B6: why a Failed | Crashed | Abandoned run ended; null otherwise.
   terminalCause: TerminalCause | null;
+  // ADR-255 (P8 / DAC-10): predecessor lineage for linked successor attempts.
+  returnLineage?: RunReturnLineageDTO | null;
+  // ADR-257 (P9 / XRB-05): cross-run existing-branch continuation summary.
+  branchContinuation?: RunBranchContinuationDTO | null;
 };
 
 export function budgetRestartSourceRunId(

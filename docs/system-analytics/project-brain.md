@@ -392,9 +392,18 @@ match (UX-04A–C).
 | Ordinary rule, skill or flow | `writeBrain` and `manageCatalog` | `applied` with one unpublished catalog draft ID |
 | Ordinary ADR, roadmap or state | `writeBrain` and `createTask` | `applied` with one task ID |
 | State proposed from an agent vault | Existing `writeBrain` and `createTask` review admission. The retained promotion row identifies the origin. | `accepted` with proposal ID and zero projected tasks or drafts |
+| Project `knowledge_add` proposed from an approved note | Native Knowledge review permission and access to the retained witness | The [Knowledge review](shared-knowledge-workspace.md#evidence-and-review) returns the published record ID and revision. |
 | Any ordinary or vault-originated project proposal being rejected | `writeBrain` | `rejected` with retained decision and zero new effects |
 
 The table describes project-member actions. Resolve administrator privileges through the current domain owner. Use the shared transaction and the exact `updated_at::text` version (K04, K05, K07). Link the actual retained domain outcome after authorizing its destination. The overview uses an authorized pending count and links to paged review/history and sources (K02). Sources blocked by current policy must contribute neither rows nor counts. See [conclusion](../../web/lib/brain/proposals.ts) and the [shared queue query](../../web/lib/queries/knowledge-memory-reviews.ts).
+
+For a [conversation promotion](../../web/lib/agent-conversations/promotion-change.ts),
+the editor chooses one destination in the same project. The exact approved
+note supplies the wording and a revision witness. A vault-origin state
+decision creates no searchable record. The
+[review guard](../../web/lib/brain/promotion-source-authority.ts) rechecks
+the originating note and promotion dependencies at inspection and decision,
+including through Inbox. A reviewer receives no access to the conversation.
 
 The shared review transaction retains the observed version in the Brain resolution JSON. Historic resolutions without a version report it as unknown. A rule or skill outcome opens the original linked revision under current proposal and catalog read authority. A Flow outcome opens its existing editor. Flow saves and publishes require a stored Flow kind before changing the draft.
 

@@ -373,6 +373,7 @@ export interface ExecutionHostTransport {
   diagnostics(opts?: {
     timeoutMs?: number;
     refresh?: boolean;
+    conversationV1?: true;
   }): Promise<SupervisorDiagnosticsStatus>;
   // ADR-179: host env-var PRESENCE by name, for MCP readiness. Accepts ANY
   // number of names — the transport dedupes, chunks by the route cap and merges

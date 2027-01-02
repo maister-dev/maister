@@ -13,6 +13,9 @@ const { router } = vi.hoisted(() => ({
 }));
 
 vi.mock("next/navigation", () => ({ useRouter: () => router }));
+vi.mock("next-intl", () => ({
+  useTranslations: (ns: string) => (key: string) => `${ns}.${key}`,
+}));
 
 let root: Root;
 let container: HTMLDivElement;
@@ -66,12 +69,12 @@ describe("TaskCompleteAction", () => {
     expect(router.refresh).toHaveBeenCalledOnce();
   });
 
-  it("shows the API error without refreshing", async () => {
+  it("shows localized API error code without refreshing", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async () =>
         Response.json(
-          { message: "latest flow run has not been delivered" },
+          { code: "CONFLICT", message: "latest flow run has not been delivered" },
           { status: 409 },
         ),
       ),
@@ -80,7 +83,7 @@ describe("TaskCompleteAction", () => {
     await act(async () => container.querySelector("button")?.click());
 
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
-      "Could not complete",
+      "apiErrors.CONFLICT",
     );
     expect(router.refresh).not.toHaveBeenCalled();
   });

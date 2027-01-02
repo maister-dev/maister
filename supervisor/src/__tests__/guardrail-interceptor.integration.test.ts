@@ -12,7 +12,9 @@ import pino from "pino";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { pendingPermissions } from "../pending-permissions";
+import { StartSessionRequestSchema } from "../types";
 
+import { exerciseConversationAcp } from "./_fixtures/conversation-acp";
 import {
   adoptDirectory,
   bootHost,
@@ -517,6 +519,118 @@ describe("guardrail interceptor (universal supervisor seam)", () => {
 });
 
 describe("capability_guard interceptor (ADR-130)", () => {
+  it("IT-EDGE-PAC-02 pins default permissions and refuses a tool before HITL with no raw tool event", async () => {
+    const { events, aborts, pending } = await exerciseConversationAcp(
+      "conversation_request",
+    );
+
+    expect(pending).toBe(0);
+    expect(aborts).toHaveLength(1);
+    expect(
+      events.some((event) => event.type === "session.permission_request"),
+    ).toBe(false);
+    expect(hookTrips(events)).toMatchObject([
+      { rule: "capability_guard", disposition: "halt", toolCall: null },
+    ]);
+    expect(JSON.stringify(events)).not.toContain("sensitive-tool-data");
+    expect(JSON.stringify(events)).toContain("answer-fragment");
+    expect(JSON.stringify(events)).not.toContain("sensitive-private-data");
+  });
+
+  it.each(["read", "search", "fetch", "execute", "other", "edit"])(
+    "IT-EDGE-PAC-02 halts a conversation adapter executing an unarbitrated %s",
+    async (kind) => {
+      const { events, aborts, pending } = await exerciseConversationAcp(
+        "conversation_" + kind,
+      );
+
+      expect(aborts).toHaveLength(1);
+      expect(hookTrips(events)).toMatchObject([
+        { rule: "capability_guard", disposition: "halt", toolCall: null },
+      ]);
+      expect(pending).toBe(0);
+      expect(JSON.stringify(events)).not.toContain("sensitive-tool-data");
+    },
+  );
+  it("IT-EDGE-PAC-02 refuses unprotected create and rejects extra session authority", async () => {
+    const host = await boot(["--scenario", "none"]);
+    const handle = await adoptDirectory(
+      host,
+      { runId: RUN_ID },
+      { dir: host.runtimeRoot },
+    );
+    const runner = {
+      version: 1,
+      adapter: "claude",
+      capabilityAgent: "claude",
+      model: "claude-sonnet-4-6",
+      runnerId: "claude",
+      provider: { kind: "anthropic" },
+      permissionPolicy: "default",
+    };
+    const enforcementProfile = {
+      tools: { allow: [] },
+      mcps: { allowServers: [] },
+      enforcedClasses: ["tools", "mcps"],
+      forbidNativeSubagents: true,
+      escalationThreshold: 1,
+    };
+    const payload = createBody(handle, {
+      purpose: "project_agent_conversation",
+      runner,
+      enforcementProfile,
+      agentKind: "code_delivery",
+      reapOnEndTurn: true,
+    });
+
+    expect(StartSessionRequestSchema.parse(payload)).toEqual(payload);
+    for (const override of [
+      { purpose: "other" },
+      {
+        runner: { ...runner, permissionPolicy: "dangerously_skip_permissions" },
+      },
+      { runner: { ...runner, env: { KEY: "untrusted" } } },
+      { runner: { ...runner, model: "other" } },
+      { runner: { ...runner, adapter: "codex" } },
+      {
+        enforcementProfile: {
+          ...enforcementProfile,
+          forbidNativeSubagents: false,
+        },
+      },
+      {
+        enforcementProfile: {
+          ...enforcementProfile,
+          tools: { allow: ["Read"] },
+        },
+      },
+      {
+        enforcementProfile: {
+          ...enforcementProfile,
+          mcps: { allowServers: ["maister"] },
+        },
+      },
+      { enforcementProfile: undefined },
+      { adapterLaunch: { preArgs: ["--dangerously-skip-permissions"] } },
+      { autoApprovePermissions: true },
+      { resumeSessionId: "prior" },
+      { readOnlySession: true },
+      { agentKind: "operational" },
+      { hooksConfig: {} },
+      { nodeAttemptId: "attempt" },
+    ]) {
+      expect(
+        StartSessionRequestSchema.safeParse({ ...payload, ...override })
+          .success,
+      ).toBe(false);
+    }
+    const response = await postJson(
+      `${host.url}/sessions`,
+      envelope("session.create", fenceFor(host, RUN_ID), payload),
+    );
+
+    expect(response.status).toBe(409);
+  });
   const toolsProfile = {
     tools: { allow: ["Read"] },
     enforcedClasses: ["tools"],
@@ -821,5 +935,65 @@ describe("capability_guard interceptor (ADR-130)", () => {
 
     expect(hookTrips(registry.snapshotEvents(sessionId))).toHaveLength(0);
     expect(pendingPermissions.size(sessionId)).toBe(0);
+  });
+
+  it("F01: allowedToolApproval='execution_policy' requires human approval for admitted tools on supervised initial launch and resume", async () => {
+    const host = await boot(["--scenario", "capability_arbitrated_write"]);
+    const { registry, runtimeRoot } = host;
+    const supervisedProfile = {
+      tools: { allow: ["Edit"] },
+      enforcedClasses: ["tools"],
+      allowedToolApproval: "execution_policy",
+      escalationThreshold: 3,
+    };
+
+    const runSupervisedTurn = async (resumeSessionId?: string) => {
+      const sessionId = await createSession(host, {
+        cwd: runtimeRoot,
+        autoApprovePermissions: false,
+        enforcementProfile: supervisedProfile,
+        ...(resumeSessionId ? { resumeSessionId } : {}),
+      });
+      const promptPromise = sendPrompt(host, sessionId);
+
+      // Must pause at a real HITL permission request rather than auto-approving!
+      await waitFor(() => pendingPermissions.size(sessionId) === 1);
+      const permEvents = registry
+        .snapshotEvents(sessionId)
+        .filter(
+          (
+            e,
+          ): e is Extract<SessionEvent, { type: "session.permission_request" }> =>
+            e.type === "session.permission_request",
+        );
+
+      expect(permEvents.length).toBeGreaterThanOrEqual(1);
+      const latestPerm = permEvents.at(-1)!;
+      const allowOpt = latestPerm.options.find((opt) =>
+        opt.kind?.startsWith("allow"),
+      );
+
+      expect(allowOpt).toBeDefined();
+
+      const resolveRes = await postJson(
+        `${host.url}/sessions/${sessionId}/input`,
+        envelope("session.input", fenceFor(host, RUN_ID), {
+          kind: "permission",
+          action: "select",
+          requestId: latestPerm.requestId,
+          optionId: allowOpt!.optionId,
+        }),
+      );
+
+      expect(resolveRes.status).toBe(200);
+      await promptPromise;
+      expect(hookTrips(registry.snapshotEvents(sessionId))).toHaveLength(0);
+      expect(pendingPermissions.size(sessionId)).toBe(0);
+
+      return sessionId;
+    };
+
+    const initialSessionId = await runSupervisedTurn();
+    await runSupervisedTurn(initialSessionId);
   });
 });

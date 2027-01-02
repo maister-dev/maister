@@ -18,10 +18,14 @@ import {
   deriveWorkbenchGitActions,
   type WorkbenchGitAction,
 } from "@/lib/workbench-git/policy";
-import { resolvePublishName } from "@/lib/workbench-git/publication";
+import { correctionPublicationReview, resolveWorkspacePublishName } from "@/lib/workbench-git/publication";
 import { pullRequestDefaults } from "@/lib/workbench-git/pull-request";
+import { isTaskResolutionFrozen } from "@/lib/runs/promote/workspace-lock";
 import { snapshotResolvesTask } from "@/lib/runs/delivery-policy";
+import { readAddressedReviewSource } from "@/lib/runs/review-source";
+import { localContinuationReviewSource } from "@/lib/workbench-git/branch-continuation";
 import { closingReferenceForRun } from "@/lib/tasks/external-source/service";
+import { isPrimaryExecutionRun } from "@/lib/tasks/primary-execution";
 import { unavailableScratchRun } from "@/lib/scratch-runs/visibility";
 import { resolveSyncRef, type SyncOnto } from "@/lib/runs/sync-ref";
 import {
@@ -83,6 +87,8 @@ export type GitStateResponse = {
   handoffRemote?: string | null;
   handoffAt?: string | null;
   suggestedPublicBranch: string | null;
+  publicationReviews?: { remote: string; token: string }[];
+  pendingCreation?: { attemptId: string; remote: string; branch: string; head: string };
   upstream: BranchUpstream | null;
   remotes: string[];
   worktreePresent: boolean;
@@ -119,10 +125,46 @@ export type GitStateResponse = {
   };
   rescueRefs: RescueRef[];
   actions: WorkbenchGitAction[];
-  prDefaults: { title: string; body: string; targetBranch: string } | null;
+  prDefaults: {
+    title: string;
+    body: string;
+    closingReference?: string | null;
+    targetBranch: string;
+  } | null;
   // ADR-207: null for a task-less Run; frozen once delivery started.
   taskResolution: { resolvesTask: boolean; frozen: boolean } | null;
   commands: { checkout: string[]; restoreRescue: string | null };
+  branchContinuation?: {
+    predecessorRunId: string;
+    preparationRef: string;
+    preparationCommitSha: string;
+    remote: string;
+    remoteBranch: string;
+    expectedPriorHead: string;
+    targetBranch: string;
+    expectedTargetCommit: string | null;
+    originalPr: {
+      url: string;
+      number: number;
+      baseBranch: string;
+      headBranch: string;
+    } | null;
+    receipt: {
+      state:
+        | "claiming"
+        | "pushed_unverified_pr"
+        | "verified"
+        | "conflict"
+        | "indeterminate";
+      observedHead: string | null;
+      confirmedPrUrl: string | null;
+      confirmedPrNumber: number | null;
+      error: string | null;
+    } | null;
+    liveRemoteHead: string | null;
+    hasConflict: boolean;
+    reviewedSource?: { head: string; fingerprint: string } | null;
+  } | null;
   warnings: GitStateWarning[];
 };
 
@@ -375,6 +417,28 @@ export async function loadGitState(args: {
     }
   }
 
+  let unpushedCommits: number | null = null;
+
+  if (
+    addressed &&
+    status?.workspace.mode === "ownWorktree" &&
+    git.remoteReachable &&
+    status.workspace.observedCommit
+  ) {
+    const comparedHead =
+      publicBranch && publishedRemote === "origin"
+        ? git.publishedRemoteHead
+        : publicBranch === null
+          ? git.targetHead
+          : null;
+    if (
+      comparedHead &&
+      comparedHead.toLowerCase() === status.workspace.observedCommit.toLowerCase()
+    ) {
+      unpushedCommits = 0;
+    }
+  }
+
   if (legacyWorkspace) {
     const repo: string = legacyWorkspace.parentRepoPath;
     const wt: string = legacyWorkspace.worktreePath;
@@ -431,16 +495,32 @@ export async function loadGitState(args: {
       git.published = published;
     }
 
-    // D3: the ONE network read — best effort, the tracking ref answers the
-    // local questions whatever it says.
+    // Keep the tracking comparison for Sync. Pinned pushes use a temporary
+    // remote and may leave that tracking ref absent or stale. Cleanup needs
+    // the actual publication, and unknown must stay distinct from zero.
     if (publicBranch && publishedRemote) {
+      const source = legacyWorkspace.branchDelivery?.publishedSource;
+
       try {
-        git.publishedRemoteHead = await remoteBranchHead({
+        const remoteHead = await remoteBranchHead({
           projectRepoPath: repo,
           remote: publishedRemote,
           branch: publicBranch,
+          repositoryDigest: source?.repositoryDigest,
         });
+
+        git.publishedRemoteHead = remoteHead;
+        const localHead = git.head;
+
+        if (localHead && remoteHead) {
+          unpushedCommits = remoteHead === localHead
+            ? 0
+            : (await read("unpushedCommits", () => aheadBehindCounts(wt, remoteHead, localHead)))?.ahead ?? null;
+        }
       } catch (err) {
+        // Legacy publications still expose their local tracking comparison
+        // while offline. Consumers must respect remoteReachable as well.
+        if (!source) unpushedCommits = git.published?.ahead ?? null;
         git.remoteReachable = false;
         warnings.push("publishedRemoteHead");
         log.warn(
@@ -456,24 +536,23 @@ export async function loadGitState(args: {
   }
 
   let suggestedPublicBranch: string | null = null;
+  const pending = legacyWorkspace?.branchDelivery?.pendingCreation;
 
   if (legacyWorkspace) {
     const remote =
+      pending?.remote ??
       publishedRemote ??
       (remotes.includes("origin") ? "origin" : (remotes[0] ?? "origin"));
 
     try {
-      suggestedPublicBranch = resolvePublishName({
+      suggestedPublicBranch = resolveWorkspacePublishName({
+        executionWitness: run.executionWitness,
         runId: run.id,
-        internalBranch: workspace.branch,
+        workspace: legacyWorkspace,
         remote,
         requested: null,
-        template: project?.publicBranchTemplate,
-        taskKey,
-        taskTitle: task?.title ?? null,
-        recordedBranch: publicBranch,
-        recordedRemote: publishedRemote,
-        legacyPrHead: workspace.prUrl != null && publicBranch === null,
+        project,
+        task,
         upstream: git.upstream,
       }).name;
     } catch (err) {
@@ -488,6 +567,196 @@ export async function loadGitState(args: {
   }
 
   const newestRescue = git.rescueRefs[0] ?? null;
+  const publicationReviews: { remote: string; token: string }[] = [];
+
+  if (legacyWorkspace && git.head && run.executionWitness?.predecessorHandoff &&
+      !legacyWorkspace.branchDelivery?.continuationWitness && !pending) {
+    for (const remote of remotes) {
+      const token = await read("remotes", () => correctionPublicationReview({
+        runId: run.id, remote, workspace: legacyWorkspace, project, task, head: git.head!,
+      }));
+
+      if (token) publicationReviews.push({ remote, token });
+    }
+  }
+
+  const continuationWitness =
+    workspace?.branchDelivery?.continuationWitness ?? null;
+  const continuationReceipt =
+    workspace?.branchDelivery?.continuationReceipt ?? null;
+  let branchContinuation: GitStateResponse["branchContinuation"] = null;
+
+  if (continuationWitness) {
+    let liveContinuationHead: string | null = null;
+
+    if (legacyWorkspace) {
+      const repo = legacyWorkspace.parentRepoPath;
+      const [publishedHead, integrationHead] = await Promise.all([
+        read("publishedRemoteHead", () => remoteBranchHead({
+          projectRepoPath: repo,
+          remote: continuationWitness.published.remote,
+          branch: continuationWitness.published.branch,
+        })),
+        read("targetHead", () => remoteBranchHead({
+          projectRepoPath: repo,
+          remote: continuationWitness.target.remote,
+          branch: continuationWitness.target.branch,
+        })),
+      ]);
+
+      liveContinuationHead = publishedHead;
+      git.targetHead = integrationHead;
+    } else if (addressed && workspace) {
+      const obs = await readAddressedWorkspacePublicationTarget(db, workspace, {
+        remoteId: run.projectId,
+        targetRef: continuationWitness.published.ref,
+      }).catch((err: unknown) => {
+        log.warn(
+          {
+            runId: args.runId,
+            workspaceId: workspace.id,
+            targetRef: continuationWitness.published.ref,
+            err: err instanceof Error ? err.message : String(err),
+          },
+          "git-state addressed continuation target probe failed; degrading",
+        );
+
+        return null;
+      });
+
+      liveContinuationHead = obs?.priorTarget ?? null;
+    }
+
+    const headDrifted =
+      (continuationReceipt?.state !== "verified" || run.status === "Review") &&
+      liveContinuationHead !== null &&
+      liveContinuationHead.toLowerCase() !==
+        continuationWitness.published.expectedPriorHead.toLowerCase();
+    // A confirmed push with an outstanding PR read can be retried safely only
+    // while the exact checkout and remote are still at this attempt's SHA.
+    const observedCheckoutHead = addressed
+      ? (status?.workspace.observedCommit ?? null)
+      : git.head;
+    const matchingLocalAttempt =
+      !!legacyWorkspace &&
+      continuationReceipt?.commandId === null &&
+      continuationReceipt.promotionAttemptId === workspace.promotionAttemptId &&
+      (continuationReceipt.state === "claiming" ||
+        continuationReceipt.state === "verified" ||
+        continuationReceipt.state === "pushed_unverified_pr" ||
+        continuationReceipt.state === "indeterminate") &&
+      observedCheckoutHead === continuationReceipt.expectedNewHead;
+    const matchingAddressedClaimingAttempt =
+      addressed &&
+      !!workspace &&
+      workspace.promotionState === "claiming" &&
+      !!continuationReceipt?.commandId &&
+      continuationReceipt.promotionAttemptId === workspace.promotionAttemptId &&
+      (continuationReceipt.state === "claiming" ||
+        // Older writers could stop after verification, before finalization.
+        continuationReceipt.state === "verified" ||
+        continuationReceipt.state === "pushed_unverified_pr" ||
+        continuationReceipt.state === "indeterminate") &&
+      observedCheckoutHead === continuationReceipt.expectedNewHead;
+    const matchingAddressedIndeterminateFailure =
+      addressed &&
+      !!workspace &&
+      workspace.promotionState === "failed" &&
+      !!continuationReceipt?.commandId &&
+      continuationReceipt.promotionAttemptId === workspace.promotionAttemptId &&
+      continuationReceipt.state === "indeterminate" &&
+      observedCheckoutHead === continuationReceipt.expectedNewHead;
+    const matchingAttempt =
+      matchingLocalAttempt || matchingAddressedClaimingAttempt;
+    const retryVerification =
+      matchingAttempt &&
+      liveContinuationHead === continuationReceipt.expectedNewHead;
+    const retryUpdate =
+      ((matchingLocalAttempt &&
+        continuationReceipt.state === "indeterminate") ||
+        (matchingAddressedClaimingAttempt &&
+          (continuationReceipt.state === "claiming" ||
+            continuationReceipt.state === "indeterminate")) ||
+        matchingAddressedIndeterminateFailure) &&
+      liveContinuationHead === continuationReceipt.expectedPriorHead;
+    // An addressed command records conflict only after a definitive refusal.
+    // Allow a fresh target review while the destination lease still holds.
+    const canReviewRefusedUpdate =
+      addressed && run.status === "Review" &&
+      workspace.promotionState === "failed" &&
+      continuationReceipt?.state === "conflict" &&
+      !!continuationReceipt.commandId &&
+      continuationReceipt.promotionAttemptId === workspace.promotionAttemptId &&
+      continuationReceipt.expectedPriorHead === continuationWitness.published.expectedPriorHead &&
+      liveContinuationHead === continuationWitness.published.expectedPriorHead &&
+      git.targetHead !== null && targetBranch === continuationWitness.target.branch;
+    const hasConflict =
+      !retryVerification && !retryUpdate &&
+      (headDrifted ||
+        (continuationReceipt?.state === "conflict" && !canReviewRefusedUpdate) ||
+        (continuationReceipt?.state === "verified" && run.status === "Review") ||
+        continuationReceipt?.state === "pushed_unverified_pr" ||
+        continuationReceipt?.state === "indeterminate");
+
+    let reviewedSource = legacyWorkspace && git.head
+      ? localContinuationReviewSource(git.head, continuationWitness, continuationReceipt)
+      : null;
+
+    if (
+      addressed &&
+      workspace &&
+      status?.workspace.observedCommit &&
+      status.workingTree === "clean"
+    ) {
+      const reviewSource = await readAddressedReviewSource({
+        db,
+        workspace,
+        signal: AbortSignal.timeout(8_000),
+      }).catch((err: unknown) => {
+        log.warn(
+          {
+            runId: args.runId,
+            workspaceId: workspace.id,
+            err: err instanceof Error ? err.message : String(err),
+          },
+          "git-state addressed continuation review-source read failed; degrading",
+        );
+
+        return null;
+      });
+
+      if (reviewSource) {
+        reviewedSource = {
+          head: status.workspace.observedCommit,
+          fingerprint: reviewSource.fingerprint,
+        };
+      }
+    }
+
+    branchContinuation = {
+      predecessorRunId: continuationWitness.predecessor.runId,
+      preparationRef: continuationWitness.preparation.ref,
+      preparationCommitSha: continuationWitness.preparation.commitSha,
+      remote: continuationWitness.published.remote,
+      remoteBranch: continuationWitness.published.branch,
+      expectedPriorHead: continuationWitness.published.expectedPriorHead,
+      targetBranch: continuationWitness.target.branch,
+      expectedTargetCommit: continuationWitness.target.expectedTargetCommit,
+      originalPr: continuationWitness.predecessor.pr,
+      receipt: continuationReceipt
+        ? {
+            state: continuationReceipt.state,
+            observedHead: continuationReceipt.observedHead,
+            confirmedPrUrl: continuationReceipt.confirmedPrUrl,
+            confirmedPrNumber: continuationReceipt.confirmedPrNumber,
+            error: continuationReceipt.error,
+          }
+        : null,
+      liveRemoteHead: liveContinuationHead,
+      hasConflict,
+      ...(reviewedSource ? { reviewedSource } : {}),
+    };
+  }
 
   const state: GitStateResponse = {
     runId: run.id,
@@ -505,6 +774,10 @@ export async function loadGitState(args: {
       ? new Date(workspace.handoffAt).toISOString()
       : facts.handoffAt,
     suggestedPublicBranch,
+    ...(run.executionWitness?.predecessorHandoff && legacyWorkspace && !pending ? { publicationReviews } : {}),
+    ...(pending ? { pendingCreation: {
+      attemptId: pending.attemptId, remote: pending.remote, branch: pending.branch, head: pending.head,
+    } } : {}),
     upstream: git.upstream,
     remotes,
     worktreePresent: addressed
@@ -521,8 +794,7 @@ export async function loadGitState(args: {
             : null,
         }
       : {}),
-    // Commits HEAD carries that the published tracking ref does not.
-    unpushedCommits: git.published?.ahead ?? null,
+    unpushedCommits,
     aheadBehind: {
       base: git.base,
       target: git.target,
@@ -552,7 +824,7 @@ export async function loadGitState(args: {
     reattachSources: facts.reattachSources,
     rescueRefs: git.rescueRefs,
     actions,
-    // C35: the same defaults `openPullRequest` applies when the body omits them.
+    // Keep generated issue closure separate from operator-authored text.
     prDefaults: legacyWorkspace
       ? {
           ...pullRequestDefaults({
@@ -564,22 +836,21 @@ export async function loadGitState(args: {
             taskKey,
             taskTitle: task?.title ?? null,
             origin: args.origin,
-            closingReference: project
-              ? await closingReferenceForRun(db, run, project)
-              : null,
+            closingReference: null,
           }),
+          closingReference: project
+            ? await closingReferenceForRun(db, run, project)
+            : null,
           targetBranch,
         }
       : null,
-    taskResolution: run.taskId
-      ? {
-          resolvesTask: snapshotResolvesTask(run.deliveryPolicySnapshot),
-          frozen:
-            workspace?.promotionState === "claiming" ||
-            workspace?.promotionState === "done" ||
-            (workspace?.prNumber ?? null) !== null,
-        }
-      : null,
+    taskResolution:
+      run.taskId && isPrimaryExecutionRun(run)
+        ? {
+            resolvesTask: snapshotResolvesTask(run.deliveryPolicySnapshot),
+            frozen: isTaskResolutionFrozen(workspace),
+          }
+        : null,
     commands: {
       checkout:
         legacyWorkspace && publicBranch && publishedRemote
@@ -593,6 +864,7 @@ export async function loadGitState(args: {
           ? rescueRestoreCommand(legacyWorkspace.worktreePath, newestRescue.ref)
           : null,
     },
+    ...(branchContinuation ? { branchContinuation } : {}),
     warnings,
   };
 

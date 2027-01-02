@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { Pool } from "pg";
 import {
   afterAll,
@@ -18,13 +18,26 @@ import {
   vi,
 } from "vitest";
 
+import * as authz from "@/lib/authz";
 import * as fullSchema from "@/lib/db/schema";
 import { testPlatformRunnerRow } from "@/lib/__tests__/runner-fixtures";
 import { BUILT_IN_LANES } from "@/lib/auto-promotion/config";
+import { interactiveTaskLaunchPrincipal } from "@/lib/tasks/admission-types";
+import { acceptInteractiveTaskLaunch, taskLaunchSettingsToken } from "@/lib/tasks/launch-intent";
+import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
+import { bindPendingTaskLaunchFixture, seedTaskLaunchFixture } from "@/test-support/task-launch-admission";
+import { assertNoReopenedPrimaryReviewRun } from "@/lib/tasks/primary-execution";
+import {
+  bindTaskIntent,
+  seedPreparingTaskIntent,
+  seedQueuedTaskIntent,
+  withTaskLaunchTransaction,
+} from "@/test-support/primary-task-launch";
 import {
   startMainPostgresTestDb,
   type StartedPostgresTestDb,
 } from "@/test-support/pg-container";
+import { insertAssignedTask } from "@/test-support/assigned-task";
 
 const execFileAsync = promisify(execFile);
 
@@ -46,6 +59,19 @@ vi.mock("@/lib/worktree", async (orig) => {
   };
 });
 
+// Only this fixture's Git transport represents the provider repository.
+let providerTransport: string | undefined;
+
+vi.mock("../../../../runtime/workspace-publication", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../../../../runtime/workspace-publication")>();
+
+  return {
+    ...actual,
+    normalizePublicationOrigin: (url: string) =>
+      url === providerTransport ? "github.com/org/repo" : actual.normalizePublicationOrigin(url),
+  };
+});
+
 // The PR provider seam. `createOrUpdatePr` models the real adapter: it lists open
 // PRs and REUSES an existing (source→target) PR, only minting a new number when
 // none exists — so `prCreateCount` staying 0 proves reuse-not-create on re-promote.
@@ -56,7 +82,7 @@ const createOrUpdatePr = vi.fn(
     const key = `${args.sourceBranch}=>${args.targetBranch}`;
     const found = prBook.get(key);
 
-    if (found) return found;
+    if (found) return { ...found, reused: true };
     prCreateCount += 1;
     const pr = {
       url: `https://github.com/org/repo/pull/${900 + prCreateCount}`,
@@ -65,13 +91,17 @@ const createOrUpdatePr = vi.fn(
 
     prBook.set(key, pr);
 
-    return pr;
+    return { ...pr, reused: false };
   },
 );
 const preflight = vi.fn(async () => undefined);
 
 vi.mock("@/lib/runs/pr-adapter", () => ({
   selectPrAdapter: vi.fn(() => ({ preflight, createOrUpdatePr })),
+  getPrState: async () => ({
+    kind: "state", state: "open", baseRef: "refs/heads/main",
+    headSha: "previous-head", hasConflicts: false, mergedAt: null, mergeCommitSha: null,
+  }),
 }));
 
 vi.mock("@/lib/flows/graph/evidence-readiness", () => ({
@@ -92,6 +122,8 @@ const { runAutoPromoteJob } =
   await import("@/lib/scheduler/handlers/auto-promote");
 const { deriveStage } = await import("@/lib/board");
 const { getOpenRelationBlockers } = await import("@/lib/social/relations");
+const { updateTask } = await import("@/lib/services/tasks");
+const { completeTask } = await import("@/lib/services/task-completion");
 
 const schema = fullSchema as unknown as Record<string, any>;
 const { runs, workspaces, tasks, taskRelations, webhookEvents } = schema;
@@ -120,7 +152,11 @@ beforeEach(async () => {
     "workspaces",
     "execution_commands",
     "runs",
+    "task_launch_intents",
+    "task_launch_requests",
     "tasks",
+    "agent_project_links",
+    "agents",
     "flows",
     "platform_acp_runners",
     "projects",
@@ -454,10 +490,26 @@ describe("deriveStage — reopened run", () => {
 // ===========================================================================
 
 describe("reopenRun — round-trip", () => {
+  it("refuses an unstamped Flow after target reassignment", async () => {
+    const { projectId, flowId } = await seedGraph("/repos/demo");
+    const { runId, taskId } = await seedRun({
+      projectId, flowId, branch: "maister/obsolete",
+      worktreePath: "/wt/obsolete", parentRepoPath: "/repos/demo", prState: "open",
+    });
+    await db.update(tasks).set({ targetRevision: 1, targetSource: "explicit" }).where(eq(tasks.id, taskId));
+
+    await expect(reopenRun({ runId, actor: actor() })).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "target_revision_changed" },
+    });
+    expect((await readRun(runId)).status).toBe("Done");
+  });
+
   it("flips Done→Review, sets promotion_state=reopened, clears removal, stamps review_entered_at, emits run.review; re-promote REUSES the same PR", async () => {
     const { parent, remote } = await initRepoWithRemote();
     const { projectId, flowId } = await seedGraph(parent);
     const branch = "maister/task-1/attempt-1";
+
+    providerTransport = remote;
     const worktreePath = await addRunWorktree(parent, branch);
     await git(worktreePath, ["push", "-u", "origin", branch]);
     const targetCommit = (
@@ -484,7 +536,30 @@ describe("reopenRun — round-trip", () => {
       number: 42,
     });
 
-    const out = await reopenRun({ runId, actor: actor() });
+    // Simulate a stale policy editor holding the workspace. Once PostgreSQL
+    // confirms that reopen is waiting, the editor must still be able to lock
+    // the Run without waiting for reopen.
+    const editor = await pool.connect();
+    const pending = (async () => {
+      await editor.query("BEGIN");
+      await editor.query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE", [workspaceId]);
+      const reopening = reopenRun({ runId, actor: actor() });
+      try {
+        await vi.waitFor(async () => {
+          await editor.query("SELECT pg_stat_clear_snapshot()");
+          const blocked = await editor.query(
+            "SELECT pid FROM pg_stat_activity WHERE pg_backend_pid() = ANY(pg_blocking_pids(pid))",
+          );
+          expect(blocked.rowCount).toBe(1);
+        }, { timeout: 5_000 });
+        await editor.query("SELECT id FROM runs WHERE id=$1 FOR UPDATE NOWAIT", [runId]);
+      } finally {
+        await editor.query("ROLLBACK");
+        await reopening;
+      }
+      return reopening;
+    })();
+    const out = await pending.finally(() => editor.release());
 
     expect(out).toEqual({ status: "Review", worktreeRevived: false });
 
@@ -505,6 +580,9 @@ describe("reopenRun — round-trip", () => {
     const ws = await readWorkspace(runId);
 
     expect(ws.promotionState).toBe("reopened");
+    await expect(assertNoReopenedPrimaryReviewRun(db, taskId)).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "launch_already_reserved" },
+    });
     expect(ws.scheduledRemovalAt).toBeNull();
 
     expect((await readTask(taskId)).status).toBe("InFlight");
@@ -741,7 +819,7 @@ describe("reopenRun — refusals", () => {
     const racingDb = new Proxy(db, {
       get(target, prop, receiver) {
         if (prop === "transaction") {
-          return async (fn: unknown) => {
+          return async (...args: Parameters<typeof target.transaction>) => {
             await pool.query(
               `update workspaces
                   set pr_state = 'merged', pr_has_conflicts = false
@@ -749,7 +827,7 @@ describe("reopenRun — refusals", () => {
               [workspaceId],
             );
 
-            return (target as any).transaction(fn);
+            return target.transaction(...args);
           };
         }
 
@@ -870,4 +948,847 @@ describe("reopenRun — relations re-gate", () => {
 
     expect(after.get(dependentTaskId) ?? []).toHaveLength(1);
   });
+});
+
+// ===========================================================================
+// T09 — primary selector, Flow-only graph recovery & reopen reservation races
+// ===========================================================================
+
+describe("T09 — primary execution selection, recovery guards and reopen races", () => {
+  async function seedAssignedAgentForProject(projectId: string): Promise<{
+    agentId: string;
+    linkId: string;
+  }> {
+    const agentId = `team-${randomUUID().slice(0, 8)}:developer`;
+    const linkId = randomUUID();
+
+    await pool.query(
+      `INSERT INTO "agents" ("id", "package_name", "version_label", "origin", "name", "description", "workspace", "kind", "mode", "triggers", "risk_tier", "source_path", "enabled")
+       VALUES ($1, $2, 'v1.0.0', 'git', 'Developer', 'Task dev', 'worktree', 'code_delivery', 'session', '["manual"]'::jsonb, 'workspace_write', '/tmp/dev.md', true)`,
+      [agentId, agentId.split(":")[0]],
+    );
+    await pool.query(
+      `INSERT INTO "agent_project_links" ("id", "project_id", "agent_id", "enabled", "task_participation", "link_revision")
+       VALUES ($1, $2, $3, true, 'manual', 1)`,
+      [linkId, projectId, agentId],
+    );
+
+    return { agentId, linkId };
+  }
+
+  async function seedSettledPrimaryRun(args: {
+    projectId: string;
+    taskId: string;
+    taskNumber: number;
+    kind: "flow" | "agent";
+    flowId?: string;
+    agentId?: string;
+    linkId?: string;
+    attemptNumber: number;
+    runStatus?: "Done" | "Review" | "Crashed" | "Failed";
+    branch: string;
+    worktreePath: string;
+    parentRepoPath: string;
+    removedAt?: Date | null;
+    prState?: "open" | "merged" | "closed" | null;
+    prHasConflicts?: boolean | null;
+  }): Promise<{ runId: string; intentId: string; workspaceId: string }> {
+    const { createHash } = await import("node:crypto");
+    const { AGENT_TASK_CONTRACT_SHA256, buildAgentTaskContract } =
+      await import("@/lib/run-results/agent-task-schema");
+    const runId = randomUUID();
+    const intentId = randomUUID();
+    const workspaceId = randomUUID();
+    const userId = randomUUID();
+    const [runner] = await db
+      .select({ id: schema.platformAcpRunners.id })
+      .from(schema.platformAcpRunners)
+      .limit(1);
+    const runnerId = runner.id;
+    const baseCommit = "a".repeat(40);
+    const defSha = "b".repeat(64);
+    const digest = createHash("sha256").update(runId).digest("hex");
+    const [taskRow] = await db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.id, args.taskId));
+    let flowRevId: string | null = null;
+
+    if (args.kind === "flow") {
+      flowRevId = randomUUID();
+      await pool.query(
+        `INSERT INTO "flow_revisions" ("id", "flow_id", "version", "source", "resolved_revision", "installed_path", "manifest", "schema_version", "package_status")
+         VALUES ($1, $2, 'v1.0.0', 'github.com/x/y', $3, '/tmp/flows/g', '{}'::jsonb, 1, 'Installed')`,
+        [flowRevId, args.flowId, baseCommit],
+      );
+    }
+
+    await pool.query(
+      `INSERT INTO "users" ("id", "email", "name", "role") VALUES ($1, $2, 'Reopen User', 'user')`,
+      [userId, `u-${userId.slice(0, 8)}@example.test`],
+    );
+
+    const witness =
+      args.kind === "agent"
+        ? {
+            version: 1,
+            role: "primary",
+            targetKind: "agent",
+            flowId: null,
+            attachmentId: args.linkId!,
+            targetRevision: taskRow.targetRevision,
+            inputRevision: taskRow.qualificationInputRevision,
+            attachmentDigest: digest,
+            resultContractSha256: AGENT_TASK_CONTRACT_SHA256,
+            predecessorRunId: null,
+          }
+        : {
+            version: 1,
+            role: "primary",
+            targetKind: "flow",
+            flowId: args.flowId!,
+            attachmentId: null,
+            targetRevision: taskRow.targetRevision,
+            inputRevision: taskRow.qualificationInputRevision,
+            attachmentDigest: null,
+            resultContractSha256: null,
+            predecessorRunId: null,
+          };
+
+    const settingsSnapshot =
+      args.kind === "agent"
+        ? {
+            version: 2,
+            kind: "agent",
+            flowId: null,
+            flowRefId: null,
+            flowRevisionId: null,
+            packageInstallId: "pkg-1",
+            agentId: args.agentId!,
+            definitionSha256: defSha,
+            workspace: "worktree",
+            baseBranch: "main",
+            baseCommit,
+            targetBranch: "main",
+            promotionMode: "pull_request",
+            capabilityResolutionDigest: digest,
+            resolvedCapabilitySet: null,
+            taskSettingsDigest: digest,
+            resolutionToken: digest,
+            sessions: [
+              {
+                sessionName: "default",
+                runnerId,
+                runnerSnapshot: {
+                  id: runnerId,
+                  adapter: "claude",
+                  capabilityAgent: "claude",
+                  model: "sonnet",
+                },
+                runnerConfigDigest: digest,
+              },
+            ],
+            autoPromote: false,
+            executionPolicy: { preset: "supervised" },
+            deliveryPolicy: {
+              strategy: "pull_request",
+              push: "never",
+              trigger: "manual",
+            },
+          }
+        : {
+            version: 2,
+            kind: "flow",
+            flowId: args.flowId!,
+            flowRefId: "g",
+            flowRevisionId: flowRevId!,
+            packageInstallId: null,
+            agentId: null,
+            definitionSha256: null,
+            workspace: "worktree",
+            baseBranch: "main",
+            baseCommit,
+            targetBranch: "main",
+            promotionMode: "pull_request",
+            capabilityResolutionDigest: digest,
+            resolvedCapabilitySet: {
+              flowRevisionId: flowRevId!,
+              capabilities: [],
+              mcps: [],
+            },
+            taskSettingsDigest: digest,
+            resolutionToken: digest,
+            sessions: [
+              {
+                sessionName: "default",
+                runnerId,
+                runnerSnapshot: {
+                  id: runnerId,
+                  adapter: "claude",
+                  capabilityAgent: "claude",
+                  model: "sonnet",
+                },
+                runnerConfigDigest: digest,
+              },
+            ],
+            autoPromote: false,
+            executionPolicy: { preset: "supervised" },
+            deliveryPolicy: {
+              strategy: "pull_request",
+              push: "never",
+              trigger: "manual",
+            },
+          };
+
+    const inputSnapshot = {
+      version: 2,
+      projectId: args.projectId,
+      taskId: args.taskId,
+      number: args.taskNumber,
+      title: taskRow.title,
+      prompt: taskRow.prompt,
+      statementRevision: null,
+      sourceVersion: null,
+      target: "main",
+      deliveryTarget: "main",
+      clarifications: [],
+    };
+    const preparationIdentity =
+      args.kind === "agent"
+        ? {
+            version: 2,
+            kind: "agent",
+            runId,
+            taskAttemptNumber: args.attemptNumber,
+            workspace: "worktree",
+            branch: args.branch,
+            parentRepoPath: args.parentRepoPath,
+            worktreePath: args.worktreePath,
+            runtimePath: `/tmp/rt-${runId}`,
+            resourceId: digest,
+            incarnationId: randomUUID(),
+            baseCommit,
+            inputDigest: digest,
+            settingsDigest: digest,
+          }
+        : {
+            version: 1,
+            runId,
+            taskAttemptNumber: args.attemptNumber,
+            branch: args.branch,
+            parentRepoPath: args.parentRepoPath,
+            worktreePath: args.worktreePath,
+            resourceId: digest,
+            incarnationId: randomUUID(),
+            baseCommit,
+            inputDigest: digest,
+            settingsDigest: digest,
+          };
+    const taskAdmissionSnapshot = {
+      version: 2,
+      policyVersion: 2,
+      mode: "manual",
+      basis: "manual",
+      intentId,
+      inputRevision: taskRow.qualificationInputRevision,
+      qualificationId: null,
+      qualificationRevision: null,
+      evidenceTarget: "main",
+      evidenceSha: baseCommit,
+      parent: null,
+    };
+
+    const targetStatus = args.runStatus ?? "Done";
+    const contract = args.kind === "agent" ? buildAgentTaskContract() : null;
+
+    await withTaskLaunchTransaction(pool, async (client) => {
+      await seedPreparingTaskIntent(client, {
+        intentId, userId, requestKey: `rk-${runId}`, taskRevision: taskRow.revision, digest,
+        inputSnapshot, settingsSnapshot, witness, preparationIdentity,
+      });
+      if (args.kind === "flow") {
+        for (const phase of ["checkout_ready", "materializing", "materialized"]) {
+          await client.query(
+            `UPDATE "task_launch_intents" SET "preparation_phase" = $2 WHERE "id" = $1`,
+            [intentId, phase],
+          );
+        }
+      }
+      await client.query(
+        `INSERT INTO "runs" (
+           "id", "run_kind", "agent_kind", "project_id", "task_id", "flow_id", "flow_revision_id",
+           "agent_id", "source_agent_id", "status", "flow_version", "flow_revision",
+           "agent_workspace", "resolved_capability_set",
+           "task_launch_intent_id", "task_admission_snapshot",
+           "execution_role", "primary_attempt_number", "execution_witness",
+           "execution_policy", "result_contract",
+           "launched_at", "activity_sort_at", "activity_timestamp_provenance",
+           "agent_activity_snapshot", agent_link_id
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6, $7,
+           $8, $8, 'Pending', $9, 'manual',
+           $10, $11::jsonb,
+           $12, $13::jsonb,
+           'primary', $14, $15::jsonb,
+           '{"preset":"supervised"}'::jsonb, $16::jsonb,
+           now(), now(), $17,
+           $18::jsonb, $15::jsonb->>'attachmentId'
+         )`,
+        [
+          runId,
+          args.kind,
+          args.kind === "agent" ? "code_delivery" : null,
+          args.projectId,
+          args.taskId,
+          args.kind === "flow" ? args.flowId! : null,
+          flowRevId,
+          args.kind === "agent" ? args.agentId! : null,
+          args.kind === "agent" ? "agent" : "v1.0.0",
+          args.kind === "agent" ? "worktree" : null,
+          args.kind === "flow"
+            ? JSON.stringify(settingsSnapshot.resolvedCapabilitySet)
+            : null,
+          intentId,
+          JSON.stringify(taskAdmissionSnapshot),
+          args.attemptNumber,
+          JSON.stringify(witness),
+          contract ? JSON.stringify(contract) : null,
+          args.kind === "agent" ? "launch" : null,
+          args.kind === "agent"
+            ? JSON.stringify({
+                version: 1,
+                agentId: args.agentId!,
+                definitionSha256: defSha,
+                packageInstallId: "pkg-1",
+                packageName: args.agentId!.split(":")[0],
+                versionLabel: "v1.0.0",
+              })
+            : null,
+        ],
+      );
+      await bindTaskIntent(client, intentId, runId);
+      await client.query(
+        `UPDATE "runs" SET "status" = $2, "ended_at" = CASE WHEN $2 IN ('Done','Failed','Crashed') THEN now() ELSE NULL END WHERE "id" = $1`,
+        [runId, targetStatus],
+      );
+      await client.query(
+        `INSERT INTO "workspaces" (
+           "id", "run_id", "project_id", "branch", "worktree_path", "parent_repo_path",
+           "base_branch", "base_commit", "target_branch", "promotion_mode",
+           "pr_state", "pr_has_conflicts", "promotion_state", "removed_at", "removal_kind"
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6,
+           'main', $7, 'main', 'pull_request',
+           $8, $9, 'done', $10, $11
+         )`,
+        [
+          workspaceId,
+          runId,
+          args.projectId,
+          args.branch,
+          args.worktreePath,
+          args.parentRepoPath,
+          baseCommit,
+          args.prState ?? "open",
+          args.prHasConflicts ?? false,
+          args.removedAt ?? null,
+          args.removedAt ? "retention_gc" : null,
+        ],
+      );
+    });
+
+    return { runId, intentId, workspaceId };
+  }
+
+  it("IT-DTA-07 selects highest stamped primary attempt ignoring newer helpers, keeps graph recovery Flow-only, and guards reopen/retry authority", async () => {
+    const {
+      getLatestPrimaryRun,
+      isPrimaryExecutionRun,
+    } = await import("@/lib/tasks/primary-execution");
+    const { resumeCrashedRun } = await import("@/lib/runs/recover");
+    const { projectId, flowId } = await seedGraph("/repos/demo");
+    const { agentId, linkId } = await seedAssignedAgentForProject(projectId);
+    const taskId = randomUUID();
+    const taskNumber = 7001;
+
+    await insertAssignedTask(db, {
+      id: taskId,
+      projectId,
+      number: taskNumber,
+      title: "Primary selector task",
+      prompt: "Do work",
+      status: "InFlight",
+      revision: 1,
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
+
+    // Primary attempt #1 (Failed) and #2 (Done, open PR).
+    const attempt1 = await seedSettledPrimaryRun({
+      projectId,
+      taskId,
+      taskNumber,
+      kind: "agent",
+      agentId,
+      linkId,
+      attemptNumber: 1,
+      runStatus: "Failed",
+      branch: "maister/attempt-1",
+      worktreePath: "/wt/attempt-1",
+      parentRepoPath: "/repos/demo",
+      prState: "open",
+    });
+    const attempt2 = await seedSettledPrimaryRun({
+      projectId,
+      taskId,
+      taskNumber,
+      kind: "agent",
+      agentId,
+      linkId,
+      attemptNumber: 2,
+      runStatus: "Done",
+      branch: "maister/attempt-2",
+      worktreePath: "/wt/attempt-2",
+      parentRepoPath: "/repos/demo",
+      prState: "open",
+    });
+
+    // Newer auxiliary helper agent run (with newer started_at and Done status + open PR).
+    const helperRunId = randomUUID();
+
+    await db.insert(runs).values({
+      id: helperRunId,
+      projectId,
+      taskId,
+      runKind: "agent",
+      agentKind: "code_delivery",
+      agentId,
+      sourceAgentId: agentId,
+      executionRole: "auxiliary",
+      status: "Done",
+      flowVersion: "agent",
+      flowRevision: "manual",
+      agentWorkspace: "worktree",
+      startedAt: new Date(Date.now() + 60_000),
+      launchedAt: new Date(Date.now() + 60_000),
+      activitySortAt: new Date(Date.now() + 60_000),
+      activityTimestampProvenance: "launch",
+      endedAt: new Date(Date.now() + 65_000),
+    });
+    await db.insert(workspaces).values({
+      id: randomUUID(),
+      runId: helperRunId,
+      projectId,
+      branch: "maister/helper",
+      worktreePath: "/wt/helper",
+      parentRepoPath: "/repos/demo",
+      baseBranch: "main",
+      baseCommit: "a".repeat(40),
+      targetBranch: "main",
+      promotionMode: "pull_request",
+      prState: "open",
+      promotionState: "done",
+    });
+
+    // 1. Shared primary selector picks attempt #2, NEVER the newer auxiliary helper.
+    const latestPrimary = await getLatestPrimaryRun(taskId, db);
+
+    expect(latestPrimary?.id).toBe(attempt2.runId);
+    expect(latestPrimary?.primaryAttemptNumber).toBe(2);
+    expect(isPrimaryExecutionRun(latestPrimary!)).toBe(true);
+
+    // 2. Auxiliary helper run CANNOT reopen the task.
+    await expect(
+      reopenRun({ runId: helperRunId, actor: actor(), db }),
+    ).rejects.toMatchObject({ code: "PRECONDITION" });
+
+    // 3. Superseded earlier primary attempt (#1) CANNOT reopen when attempt #2 is latest.
+    await pool.query(`UPDATE runs SET status = 'Done' WHERE id = $1`, [
+      attempt1.runId,
+    ]);
+    await expect(
+      reopenRun({ runId: attempt1.runId, actor: actor(), db }),
+    ).rejects.toMatchObject({ code: "CONFLICT" });
+
+    // 4. Flow graph crash recovery stays Flow-only and refuses Crashed primary agent runs.
+    const crashedTaskId = randomUUID();
+
+    await insertAssignedTask(db, {
+      id: crashedTaskId,
+      projectId,
+      number: 7002,
+      title: "Crashed primary agent",
+      prompt: "Do work",
+      status: "InFlight",
+      revision: 1,
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
+    const crashedAgent = await seedSettledPrimaryRun({
+      projectId,
+      taskId: crashedTaskId,
+      taskNumber: 7002,
+      kind: "agent",
+      agentId,
+      linkId,
+      attemptNumber: 1,
+      runStatus: "Crashed",
+      branch: "maister/crashed-agent",
+      worktreePath: "/wt/crashed-agent",
+      parentRepoPath: "/repos/demo",
+      prState: null,
+    });
+    const recoverOutcome = await resumeCrashedRun(crashedAgent.runId, { db });
+
+    expect(recoverOutcome).toEqual({ state: "unresumable" });
+    expect((await readRun(crashedAgent.runId)).status).toBe("Crashed");
+
+    // 5. Legacy unstamped Flow fallback works when no stamped primary attempt exists.
+    const legacy = await seedRun({
+      projectId,
+      flowId,
+      branch: "maister/legacy-flow",
+      worktreePath: "/wt/legacy-flow",
+      parentRepoPath: "/repos/demo",
+      status: "Review",
+      prState: "open",
+    });
+    const latestLegacy = await getLatestPrimaryRun(legacy.taskId, db);
+
+    expect(latestLegacy?.id).toBe(legacy.runId);
+  }, 60_000);
+
+  it("IT-EDGE-DTA-04 enforces bidirectional reopen vs competing reservation exclusion and rolls back worktree revival on lost race", async () => {
+    const { parent } = await initRepoWithRemote();
+    const { projectId, flowId } = await seedGraph(parent);
+    const { agentId, linkId } = await seedAssignedAgentForProject(projectId);
+
+    const fixture = await seedTaskLaunchFixture(testDatabase, root);
+
+    // Part A: Reopen loses to an intervening ordinary reservation inserted after
+    // eligibility check & worktree revival -> CONFLICT, revival rolled back, task untouched.
+    const racedTaskId = randomUUID();
+
+    await insertAssignedTask(db, {
+      id: racedTaskId,
+      projectId,
+      number: 7101,
+      title: "Raced reopen task",
+      prompt: "Do work",
+      status: "Done",
+      revision: 3,
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
+    const racedBranch = "maister/raced-reopen";
+    const racedWt = await addRunWorktree(parent, racedBranch);
+
+    await removeWorktree({
+      projectRepoPath: parent,
+      worktreePath: racedWt,
+      force: true,
+    });
+
+    const racedRun = await seedSettledPrimaryRun({
+      projectId,
+      taskId: racedTaskId,
+      taskNumber: 7101,
+      kind: "agent",
+      agentId,
+      linkId,
+      attemptNumber: 1,
+      runStatus: "Done",
+      branch: racedBranch,
+      worktreePath: racedWt,
+      parentRepoPath: parent,
+      removedAt: new Date(),
+      prState: "open",
+      prHasConflicts: true,
+    });
+
+    // Inject a competing ordinary queued intent right before reopenRun's commit tx!
+    const racingDb = new Proxy(db, {
+      get(target, prop, receiver) {
+        if (prop === "transaction") {
+          return async (...args: Parameters<typeof target.transaction>) => {
+            const { createHash } = await import("node:crypto");
+            const { AGENT_TASK_CONTRACT_SHA256 } = await import(
+              "@/lib/run-results/agent-task-schema"
+            );
+            const competingId = randomUUID();
+            const userId = randomUUID();
+            const [runner] = await db
+              .select({ id: schema.platformAcpRunners.id })
+              .from(schema.platformAcpRunners)
+              .limit(1);
+            const d = createHash("sha256").update(competingId).digest("hex");
+
+            await pool.query(
+              `INSERT INTO "users" ("id", "email", "name", "role") VALUES ($1, $2, 'Compete', 'user')`,
+              [userId, `c-${userId.slice(0, 8)}@example.test`],
+            );
+            await withTaskLaunchTransaction(pool, async (client) => {
+              const inputSnapshot = {
+                version: 2,
+                projectId,
+                taskId: racedTaskId,
+                number: 7101,
+                title: "Raced reopen task",
+                prompt: "Do work",
+                statementRevision: 1,
+                sourceVersion: 1,
+                target: "main",
+                deliveryTarget: "main",
+                clarifications: [],
+              };
+              const settingsSnapshot = {
+                version: 2,
+                kind: "agent",
+                flowId: null,
+                flowRefId: null,
+                flowRevisionId: null,
+                packageInstallId: "pkg-1",
+                agentId,
+                definitionSha256: "b".repeat(64),
+                workspace: "worktree",
+                baseBranch: "main",
+                baseCommit: "a".repeat(40),
+                targetBranch: "main",
+                promotionMode: "pull_request",
+                capabilityResolutionDigest: d,
+                resolvedCapabilitySet: null,
+                taskSettingsDigest: d,
+                resolutionToken: d,
+                sessions: [
+                  {
+                    sessionName: "default",
+                    runnerId: runner.id,
+                    runnerSnapshot: {
+                      id: runner.id,
+                      adapter: "claude",
+                      capabilityAgent: "claude",
+                      model: "sonnet",
+                    },
+                    runnerConfigDigest: d,
+                  },
+                ],
+                autoPromote: false,
+                executionPolicy: { preset: "supervised" },
+                deliveryPolicy: {
+                  strategy: "pull_request",
+                  push: "never",
+                  trigger: "manual",
+                },
+              };
+              const witness = {
+                version: 1,
+                role: "primary",
+                targetKind: "agent",
+                flowId: null,
+                attachmentId: linkId,
+                targetRevision: 1,
+                inputRevision: 1,
+                attachmentDigest: d,
+                resultContractSha256: AGENT_TASK_CONTRACT_SHA256,
+                predecessorRunId: null,
+              };
+
+              await seedQueuedTaskIntent(client, {
+                intentId: competingId, userId, requestKey: `rk-compete-${competingId}`, taskRevision: 3,
+                digest: d, inputSnapshot, settingsSnapshot, witness,
+              });
+            });
+
+            return target.transaction(...args);
+          };
+        }
+
+        return Reflect.get(target, prop, receiver);
+      },
+    });
+
+    await expect(
+      reopenRun({ runId: racedRun.runId, actor: actor(), db: racingDb }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "launch_already_reserved" },
+    });
+
+    // Run remains Done, task stays Done at revision 3, and revived worktree was cleaned up.
+    expect((await readRun(racedRun.runId)).status).toBe("Done");
+    expect((await readTask(racedTaskId)).revision).toBe(3);
+    expect((await readTask(racedTaskId)).status).toBe("Done");
+
+    expect((await readWorkspace(racedRun.runId)).removedAt).not.toBeNull();
+    expect((await git(parent, ["worktree", "list", "--porcelain"])).stdout).not.toContain(racedWt);
+    expect(await localBranchHead({ projectRepoPath: parent, branch: racedBranch })).toBeTruthy();
+
+    // Part B: A reopened current primary in Review keeps its settled intent immutable,
+    // bumps task revision, and blocks competing ordinary launch reservations in BOTH
+    // the service helper and the interactive admission path.
+    const reopenedTaskId = randomUUID();
+
+    await insertAssignedTask(db, {
+      id: reopenedTaskId,
+      projectId,
+      number: 7102,
+      title: "Reopened blocks ordinary",
+      prompt: "Do work",
+      status: "Done",
+      revision: 4,
+      assignedAgentLinkId: linkId,
+      targetRevision: 1,
+      targetSource: "explicit",
+      qualificationInputRevision: 1,
+    });
+    const reopenedRun = await seedSettledPrimaryRun({
+      projectId,
+      taskId: reopenedTaskId,
+      taskNumber: 7102,
+      kind: "agent",
+      agentId,
+      linkId,
+      attemptNumber: 1,
+      runStatus: "Done",
+      branch: "maister/reopened-primary",
+      worktreePath: "/wt/reopened-primary",
+      parentRepoPath: parent,
+      prState: "open",
+      prHasConflicts: true,
+    });
+
+    const reopenResult = await reopenRun({
+      runId: reopenedRun.runId,
+      actor: actor(),
+      db,
+    });
+
+    expect(reopenResult).toEqual({ status: "Review", worktreeRevived: false });
+    expect((await readRun(reopenedRun.runId)).status).toBe("Review");
+    expect((await readTask(reopenedTaskId)).status).toBe("InFlight");
+    expect((await readTask(reopenedTaskId)).revision).toBe(5);
+
+    // Settled launch intent remained immutable.
+    const settledCheck = await pool.query(
+      `SELECT state, terminal_outcome FROM task_launch_intents WHERE id = $1`,
+      [reopenedRun.intentId],
+    );
+
+    expect(settledCheck.rows[0]).toEqual({
+      state: "settled",
+      terminal_outcome: "Done",
+    });
+
+    // Launch service guard refuses competing ordinary reservations against the reopened Review Run.
+    await expect(
+      assertNoReopenedPrimaryReviewRun(db, reopenedTaskId),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      details: { reason: "launch_already_reserved" },
+    });
+
+    await expect(updateTask(reopenedTaskId, projectId, {
+      flowId, expectedRevision: 5, expectedTargetRevision: 1,
+    }, db)).rejects.toMatchObject({
+      code: "CONFLICT", details: { reason: "primary_owner_active" },
+    });
+    await expect(completeTask(reopenedTaskId, projectId, {
+      actor: { type: "user", id: fixture.userId }, expectedRevision: 5,
+    }, db)).rejects.toMatchObject({
+      code: "PRECONDITION", details: { reason: "run_not_done" },
+    });
+    expect(await readTask(reopenedTaskId)).toMatchObject({
+      status: "InFlight", revision: 5, assignedAgentLinkId: linkId, targetRevision: 1,
+    });
+
+    // Queue two real writers behind the same reservation. Reopen enters first,
+    // while Launch has already captured the original revision and settings.
+    const [task] = await db.insert(fullSchema.tasks).values({
+      id: randomUUID(),
+      projectId: fixture.projectId,
+      number: 7103,
+      title: "Competing launch",
+      prompt: "Reopen or launch",
+      status: "Done",
+      flowId: fixture.flowId,
+      runnerId: fixture.runnerId,
+    }).returning();
+    const session = vi.spyOn(authz, "requireActiveSession").mockResolvedValue({
+      id: fixture.userId, role: "admin", accountStatus: "active", mustChangePassword: false,
+    });
+
+    try {
+      const principal = await interactiveTaskLaunchPrincipal();
+      const request = {
+        taskId: task.id,
+        expectedTaskRevision: task.revision,
+        expectedSettingsToken: await taskLaunchSettingsToken(db, task.id),
+      };
+      const first = await acceptInteractiveTaskLaunch(db, principal, request, randomUUID());
+      const settled = await bindPendingTaskLaunchFixture(testDatabase, first.intentId);
+      const branch = "maister/reopen-race";
+
+      await db.update(fullSchema.runs)
+        .set({ status: "Done", endedAt: new Date() })
+        .where(eq(fullSchema.runs.id, settled.runId));
+      await db.insert(fullSchema.workspaces).values({
+        id: randomUUID(),
+        projectId: fixture.projectId,
+        runId: settled.runId,
+        branch,
+        worktreePath: await addRunWorktree(fixture.repo, branch),
+        parentRepoPath: fixture.repo,
+        promotionMode: "pull_request",
+        promotionState: "done",
+        prState: "open",
+      });
+      const race = await db.transaction(async (gate) => {
+        await lockTaskLaunchReservation(gate, task.id);
+        const waitForWriters = (count: number) => vi.waitFor(async () => {
+          const blocked = await gate.execute<{ count: number }>(sql`
+            SELECT count(*)::int AS count
+            FROM pg_locks holder JOIN pg_locks waiter
+              USING (locktype, database, classid, objid, objsubid)
+            WHERE holder.pid = pg_backend_pid() AND holder.locktype = 'advisory'
+              AND holder.granted AND NOT waiter.granted
+          `);
+
+          expect(blocked.rows[0].count).toBe(count);
+        }, { timeout: 5_000 });
+        const opening = Promise.allSettled([
+          reopenRun({ runId: settled.runId, actor: { type: "user", id: fixture.userId }, db }),
+        ]);
+
+        await waitForWriters(1);
+        const accepting = Promise.allSettled([
+          acceptInteractiveTaskLaunch(db, principal, request, randomUUID()),
+        ]);
+
+        await waitForWriters(2);
+
+        return { opening, accepting };
+      });
+
+      expect(await race.opening).toMatchObject([{ status: "fulfilled", value: { status: "Review" } }]);
+      expect(await race.accepting).toMatchObject([{
+        status: "rejected",
+        reason: { code: "CONFLICT", details: { reason: "launch_already_reserved" } },
+      }]);
+      expect(await readTask(task.id)).toMatchObject({ status: "InFlight", revision: task.revision + 1 });
+      const reservations = await pool.query(
+        "SELECT id, state FROM task_launch_intents WHERE task_id=$1",
+        [task.id],
+      );
+
+      expect(reservations.rows).toEqual([{ id: first.intentId, state: "settled" }]);
+    } finally {
+      session.mockRestore();
+    }
+  }, 60_000);
 });

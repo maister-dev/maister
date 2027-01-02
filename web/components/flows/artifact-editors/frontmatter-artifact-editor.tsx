@@ -56,6 +56,8 @@ export interface FrontmatterArtifactEditorLabels {
   agentRiskTier: string;
   agentMemory: string;
   agentRunner: string;
+  agentRouteWhen?: string;
+  agentRouteWhenPlaceholder?: string;
   agentRecommendedHeading: string;
   agentRecommendedRunner: string;
   agentRecommendedCronExpr: string;
@@ -814,6 +816,20 @@ function SkillAgentFields({
             readOnly={readOnly}
             value={asText(fm.runner)}
             onValue={editTextKey("runner")}
+          />
+          <TextareaField
+            className={fieldClass}
+            label={labels.agentRouteWhen ?? "Routing guidance (route_when)"}
+            placeholder={
+              labels.agentRouteWhenPlaceholder ??
+              "Suitable tasks, complexity, constraints, exclusions, and expected output (1–2,000 chars)"
+            }
+            readOnly={readOnly}
+            size="sm"
+            spellCheck={false}
+            testId="agent-route-when"
+            value={asText(fm.route_when)}
+            onChange={editTextKey("route_when")}
           />
           <p className="m-0 font-mono text-[10.5px] leading-snug text-mute">
             {labels.agentRecommendedHeading}

@@ -15,7 +15,10 @@ import { logExecPolicyAction } from "./exec-policy-audit";
 import { taskActivity, tasks, runs } from "@/lib/db/schema";
 import { isMaisterError } from "@/lib/errors";
 import { addTaskComment } from "@/lib/social/comments";
-import { lockTaskLaunchReservation } from "@/lib/tasks/launch-locks";
+import {
+  lockTaskLaunchProject,
+  lockTaskLaunchReservation,
+} from "@/lib/tasks/launch-locks";
 import { findServerTaskLaunch } from "@/lib/tasks/launch-server-source";
 import {
   acceptServerTaskLaunch,
@@ -33,6 +36,7 @@ async function recordQualificationRefusal(
   reason: string,
 ): Promise<void> {
   await db.transaction(async (tx) => {
+    await lockTaskLaunchProject(tx, facts.scope.projectId);
     await lockTaskLaunchReservation(tx, facts.task.id);
     await tx
       .select({ id: tasks.id })

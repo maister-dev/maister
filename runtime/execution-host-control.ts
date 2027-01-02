@@ -96,6 +96,7 @@ import {
   WORKSPACE_GIT_RECOVERY,
   WORKSPACE_PREPARE_BRANCH,
   WORKSPACE_PREPARE_COMPANY,
+  WORKSPACE_RETAINED_BRANCH_UPDATE,
   WORKSPACE_RETAINED_DIAGNOSTIC,
   workloadTokens,
   workloadVariants,
@@ -316,6 +317,8 @@ function parseSessionCreate(
   )
     throw new Error("Invalid execution-host session workspace");
   // The workload validates the full payload and resolves the owned workspace.
+  // ADR-258 qualifies local-direct sessions only. Relays cannot inherit that proof.
+  if ("purpose" in payload) throw new Error("Unsupported relayed session purpose");
   if ("isolationBinding" in payload) throw new Error("Unexpected isolation binding on create");
   if ("isolationIntent" in payload) {
     const isolationIntent = assignedIntent(payload.isolationIntent, "acp_session", envelope.command.id,
@@ -1077,6 +1080,12 @@ export function permitsExecutionHostControl(
       command.payload.disposition === "diagnostic_archive"
     )
       return effective.includes(WORKSPACE_RETAINED_DIAGNOSTIC);
+    if (
+      command.command.kind === "workspace.publish" &&
+      "updateExisting" in command.payload &&
+      command.payload.updateExisting !== undefined
+    )
+      return effective.includes(WORKSPACE_RETAINED_BRANCH_UPDATE);
     return true;
   }
   if (

@@ -134,6 +134,13 @@ flowchart LR
 
 ### Knowledge and agent vault authority (Implemented — ADR-213)
 
+[Project agent conversations](project-agent-improvement.md) reuse the
+destination review services. A project agent receives no Librarian
+credential, personal memory access or confirmation-card authority.
+The initiating human reviews the proposed export in a separate session
+operation. A reviewer can decide the authorized proposal without reading
+the private discussion.
+
 | Turn or operation | Admission | Effect |
 | --- | --- | --- |
 | Owner message | Current owner/turn credential and named operation scope | Read authorized knowledge search, get, evidence, witness and conflicts, Project Brain and selected agent vaults. May prepare a confirmation card. |

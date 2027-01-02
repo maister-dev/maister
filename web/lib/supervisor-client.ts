@@ -69,7 +69,9 @@ import {
 } from "../../runtime/command-evidence";
 import {
   CAPABILITY_PROFILE_HEADER,
+  CONVERSATION_WORKSPACE_HEADER,
   EXECUTION_ISOLATION_HEADER,
+  WORKSPACE_BRANCH_UPDATE_HEADER,
   WORKSPACE_GIT_RECOVERY_HEADER,
   OPERATIONAL_WORKSPACE_HEADER,
   WORKSPACE_OUTPUT_VERIFICATION_HEADER,
@@ -78,6 +80,10 @@ import {
   WORKLOAD_WEB_ORIGIN_HEADER,
 } from "../../runtime/execution-host-address";
 import { GIT_OBJECT_ID } from "../../runtime/wait-head";
+import {
+  CONVERSATION_DIAGNOSTICS_HEADER,
+  ConversationSmokeV1Schema,
+} from "../../runtime/conversation-smoke";
 import type {
   WorkspaceOutputVerificationRequest,
   WorkspaceOutputVerificationResponse,
@@ -119,6 +125,7 @@ import {
   WorkspacePublicationTargetSchema,
   WorkspacePullRequestStatusSchema,
   WorkspaceChangeSummarySchema,
+  matchesWorkspaceSummaryRange,
   WorkspaceReviewFingerprintSchema,
   WorkspaceRevisionObservationSchema,
   WorkspaceSourceRefPageSchema,
@@ -211,6 +218,7 @@ export type SupervisorRunnerInput = {
 // run dir, context mounts) derives from the adopted handle; only the
 // `workspace.adopt` payload built in `execution-host/adoption.ts` carries one.
 export type CreateSessionInput = {
+  purpose?: "project_agent_conversation";
   packageSkillView?: PackageSkillView;
   addressedPackageSkills?: readonly AddressedPackageSkill[];
   validateWorkspaceFiles?: readonly WorkspaceFileValidation[];
@@ -594,6 +602,7 @@ export const SupervisorDiagnosticsSchema = z
               checkedAt: z.string().datetime().nullable(),
               protocolVersion: z.number().int().positive().nullable(),
               readOnlySession: ReadOnlySmokeEvidenceSchema,
+              conversationV1: ConversationSmokeV1Schema.optional(),
               // capabilityEnforcement is a simple dimension (no probe version /
               // staleness) — distinct from the richer read-only-session evidence.
               capabilityEnforcement: z
@@ -610,6 +619,35 @@ export const SupervisorDiagnosticsSchema = z
                   protocolVersion: z.number().int().positive().nullable(),
                 })
                 .strict(),
+              // ADR-255 (P6/EDGE-DAD-01): optional native subagent prohibition
+              // evidence bound to host, adapter version, mode, policy digest, and resume.
+              nativeSubagentProhibition: z
+                .object({
+                  status: z.enum([
+                    "not_required",
+                    "pending",
+                    "ok",
+                    "skipped",
+                    "error",
+                    "stale",
+                  ]),
+                  reason: z.string().nullable(),
+                  checkedAt: z.string().datetime().nullable(),
+                  probeVersion: z.number().int().positive().nullable(),
+                  hostId: z.string().min(1).nullable(),
+                  adapterVersion: z.string().min(1).nullable(),
+                  mode: z.enum(["native", "isolated"]).nullable(),
+                  policyDigest: z
+                    .string()
+                    .regex(/^[a-f0-9]{64}$/)
+                    .nullable(),
+                  resumeVerified: z.boolean().nullable(),
+                  staleReason: z
+                    .enum(["probe_contract", "freshness"])
+                    .nullable(),
+                })
+                .strict()
+                .optional(),
               attestedRunnerProfiles: z.array(z.strictObject({
                 profileDigest: z.string().regex(/^[a-f0-9]{64}$/u), checkedAt: z.iso.datetime(),
               })).max(20).optional(),
@@ -1089,7 +1127,7 @@ function diagnosticsUrl(refresh?: boolean): string {
 }
 
 export async function checkSupervisorDiagnostics(
-  opts: { timeoutMs?: number; refresh?: boolean } = {},
+  opts: { timeoutMs?: number; refresh?: boolean; conversationV1?: true } = {},
 ): Promise<SupervisorDiagnosticsStatus> {
   const refresh = Boolean(opts.refresh);
   const url = diagnosticsUrl(refresh);
@@ -1105,6 +1143,7 @@ export async function checkSupervisorDiagnostics(
   try {
     res = await fetchSupervisor(url, {
       method: "GET",
+      ...(opts.conversationV1 ? { headers: { [CONVERSATION_DIAGNOSTICS_HEADER]: "1" } } : {}),
       cache: "no-store",
       signal: controller.signal,
     });
@@ -1143,7 +1182,7 @@ export async function checkSupervisorDiagnostics(
     return {
       kind: "unavailable",
       reason: "malformed",
-      message: parsed.error.message,
+      message: opts.conversationV1 ? "Invalid supervisor diagnostics" : parsed.error.message,
     };
   }
 
@@ -1686,7 +1725,7 @@ async function request<T>(spec: WireRequest): Promise<WireResponse<T>> {
   let res: Response;
 
   try {
-    logger.debug({ url, method: spec.method, ctx: spec.ctx }, "wire-request");
+    logger.debug({ method: spec.method, ctx: spec.ctx }, "wire-request");
 
     try {
       res = spec.longLived
@@ -2271,7 +2310,8 @@ export async function getWorkspaceChangeSummary(
     path: `/v1/workspaces/${encodeURIComponent(handle)}/change-summary?${query}`,
     ctx: "getWorkspaceChangeSummary",
     fallbackCode: "ACP_PROTOCOL",
-    timeoutMs: ADMIN_READ_TIMEOUT_MS,
+    // The writable caller budgets two complete digest passes plus transport.
+    timeoutMs: input.fingerprint === "writable" ? null : ADMIN_READ_TIMEOUT_MS,
     signal,
   });
   const parsed = WorkspaceChangeSummarySchema.safeParse(res.body);
@@ -2279,12 +2319,7 @@ export async function getWorkspaceChangeSummary(
     res.status !== 200 ||
     !parsed.success ||
     parsed.data.handle !== handle ||
-    parsed.data.generation !== input.generation ||
-    parsed.data.checkpointId !== input.checkpointId ||
-    (input.base !== undefined && parsed.data.baseCommit !== input.base) ||
-    (parsed.data.restart !== undefined) !==
-      (input.fingerprint === "restart" || input.fingerprint === "current") ||
-    (parsed.data.sha256 !== undefined) !== (input.fingerprint === "review")
+    !matchesWorkspaceSummaryRange(parsed.data, input)
   )
     throw new MaisterError(
       "ACP_PROTOCOL",
@@ -3089,8 +3124,11 @@ export async function getExecutionHostCapabilities(): Promise<ExecutionHostDataP
       path: "/capabilities",
       headers: {
         [CAPABILITY_PROFILE_HEADER]: "2",
-        ...(supervisorEndpoint() ? { [EXECUTION_ISOLATION_HEADER]: "1" } : {}),
+        ...(supervisorEndpoint()
+          ? { [EXECUTION_ISOLATION_HEADER]: "1", [CONVERSATION_WORKSPACE_HEADER]: "1" }
+          : {}),
         [WORKSPACE_GIT_RECOVERY_HEADER]: "1",
+        [WORKSPACE_BRANCH_UPDATE_HEADER]: "1",
         [OPERATIONAL_WORKSPACE_HEADER]: "1",
         [WORKSPACE_OUTPUT_VERIFICATION_HEADER]: "1",
       },

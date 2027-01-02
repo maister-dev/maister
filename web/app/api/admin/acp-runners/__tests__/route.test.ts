@@ -18,12 +18,16 @@ type FakeQuery = {
 const state: {
   runners: Record<string, unknown>[];
   settings: Record<string, unknown>[];
+  runs: Record<string, unknown>[];
+  sessions: Record<string, unknown>[];
   inserts: Array<{ tableName: string; values: unknown }>;
   updates: Array<{ tableName: string; values: unknown }>;
   deletes: Array<{ tableName: string }>;
 } = {
   runners: [],
   settings: [],
+  runs: [],
+  sessions: [],
   inserts: [],
   updates: [],
   deletes: [],
@@ -34,6 +38,8 @@ function rowsForTable(table: unknown): Record<string, unknown>[] {
 
   if (tableName === "platform_acp_runners") return state.runners;
   if (tableName === "platform_runtime_settings") return state.settings;
+  if (tableName === "runs") return state.runs;
+  if (tableName === "run_sessions") return state.sessions;
 
   return [];
 }
@@ -138,6 +144,8 @@ describe("admin ACP runner API", () => {
       },
     ];
     state.settings = [{ id: "singleton", defaultRunnerId: "claude-code" }];
+    state.runs = [];
+    state.sessions = [];
     state.inserts = [];
     state.updates = [];
     state.deletes = [];
@@ -486,9 +494,48 @@ describe("admin ACP runner API", () => {
   });
 
   describe("DELETE platform ACP runner", () => {
-    function deleteRequest(): NextRequest {
-      return new Request("http://x") as NextRequest;
+    function deleteRequest(
+      source: string | null = new URL(process.env.AUTH_URL || "http://x").origin,
+    ): NextRequest {
+      const origin = new URL(process.env.AUTH_URL || "http://x").origin;
+
+      return new Request(`${origin}/api/admin/acp-runners/claude-code`, {
+        method: "DELETE",
+        headers: source === null ? {} : { origin: source },
+      }) as NextRequest;
     }
+
+    it("rejects missing or cross-origin DELETE and non-isolation PATCH with 403", async () => {
+      const { DELETE, PATCH } = await import("../[runnerId]/route");
+
+      for (const badOrigin of [null, "https://foreign.example"]) {
+        const delRes = await DELETE(deleteRequest(badOrigin), {
+          params: Promise.resolve({ runnerId: "claude-code" }),
+        });
+
+        expect(delRes.status).toBe(403);
+        expect(state.deletes).toEqual([]);
+
+        const patchOrigin = new URL(process.env.AUTH_URL || "http://x").origin;
+        const patchReq = new Request(
+          `${patchOrigin}/api/admin/acp-runners/claude-code`,
+          {
+            method: "PATCH",
+            headers: {
+              "content-type": "application/json",
+              ...(badOrigin === null ? {} : { origin: badOrigin }),
+            },
+            body: JSON.stringify({ model: "claude-opus-4-1" }),
+          },
+        ) as NextRequest;
+        const patchRes = await PATCH(patchReq, {
+          params: Promise.resolve({ runnerId: "claude-code" }),
+        });
+
+        expect(patchRes.status).toBe(403);
+        expect(state.updates).toEqual([]);
+      }
+    });
 
     it("rejects non-admin callers", async () => {
       mocks.requireGlobalRole.mockRejectedValue(
@@ -526,6 +573,29 @@ describe("admin ACP runner API", () => {
 
       expect(res.status).toBe(409);
       expect(body.code).toBe("CONFLICT");
+      expect(state.deletes).toEqual([]);
+    });
+
+    it("summarizes only visible named session references on a blocked delete", async () => {
+      state.settings = [];
+      state.runs = [
+        { id: "shared", projectId: "demo", status: "Running", agentConversationId: null },
+        { id: "private", projectId: "demo", status: "Running", agentConversationId: "thread" },
+      ];
+      state.sessions = state.runs.map(({ id }) => ({
+        runId: id,
+        sessionName: "judge",
+        runnerId: "claude-code",
+      }));
+      const { DELETE } = await import("../[runnerId]/route");
+      const res = await DELETE(deleteRequest(), {
+        params: Promise.resolve({ runnerId: "claude-code" }),
+      });
+      const text = await res.text();
+
+      expect(res.status).toBe(409);
+      expect(text).toContain("activeRunSession:shared:judge");
+      expect(text).not.toContain("private");
       expect(state.deletes).toEqual([]);
     });
 

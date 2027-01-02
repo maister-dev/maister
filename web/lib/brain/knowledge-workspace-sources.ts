@@ -175,13 +175,31 @@ export async function authorizeWorkspaceRun(
   );
 
   if (owner.kind === "project") {
+    const isAgentTaskContract =
+      (run.result_contract as { kind?: unknown } | null)?.kind === "agent_task";
+
     if (identity.kind === "user") {
+      const hasGrant = isAgentTaskContract
+        ? await lockProjectRepositoryReadGrant(
+            tx,
+            owner.projectId,
+            identity.user.id,
+          )
+        : await lockProjectReadGrant(tx, owner.projectId, identity.user.id);
+
       if (
         (identity.boundProjectId !== null &&
           identity.boundProjectId !== owner.projectId) ||
-        !(await lockProjectReadGrant(tx, owner.projectId, identity.user.id))
-      )
+        !hasGrant
+      ) {
+        if (isAgentTaskContract && !hasGrant) {
+          log.warn(
+            { runId, projectId: owner.projectId, reason: "viewer_lacks_repo_read" },
+            "refused workspace run reference for agent_task without readRepoFiles",
+          );
+        }
         throw unavailableKnowledgeReference();
+      }
     } else {
       const { rows } = await tx.execute(
         sql`SELECT 1 WHERE ${projectVisibilityReadPolicy(identity, sql`${owner.projectId}::text`)}`,

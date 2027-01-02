@@ -23,6 +23,7 @@ import {
   pruneExpiredOidcLogoutRows,
   type PruneExpiredOidcLogoutResult,
 } from "@/lib/auth/revocation";
+import { recoverScheduledConversations } from "@/lib/agent-conversations/recovery";
 import { runAgentRetryAdmissionSweep } from "@/lib/agents/retry";
 import { reconcileAgentTriggerAttempts } from "@/lib/agents/trigger-attempts";
 import { runEventStreamHealthSweep } from "@/lib/execution-host/events/stream-health";
@@ -648,6 +649,15 @@ export async function runSystemSweep(
   }
 
   try {
+    await recoverScheduledConversations(getDb());
+  } catch {
+    const message = "Private agent turn sweep failed";
+    errors.push(message);
+    bundleErrors.push(message);
+    log.error({ code: "private_turn_sweep_failed" }, message);
+  }
+
+  try {
     const { reconcileSpaceDiscussionTurns } =
       await import("@/lib/spaces/scoped-turns");
     const spaceTurns = await reconcileSpaceDiscussionTurns(getDb());
@@ -1154,15 +1164,24 @@ async function drainQueuedWork(
   ] as const satisfies SchedulerPool[]) {
     try {
       const { cap } = await effectivePoolCap(getDb(), pool);
+      const maxNonRunSteps = 25;
+      let admitted = 0;
+      let nonRunSteps = 0;
 
-      for (let admitted = 0; admitted < cap; admitted += 1) {
-        const { promotedRunId } = await promoteNextPending({
+      while (admitted < cap && nonRunSteps < maxNonRunSteps) {
+        const outcome = await promoteNextPending({
           ...dispatch,
           pool,
         });
 
-        if (!promotedRunId) break;
-        promoted += 1;
+        if (outcome.promotedRunId !== null) {
+          admitted += 1;
+          promoted += 1;
+        } else if (outcome.taskLaunchProgress === true) {
+          nonRunSteps += 1;
+        } else {
+          break;
+        }
       }
     } catch (err) {
       errors.push(`${pool} queue drain failed: ${errorMessage(err)}`);

@@ -2,6 +2,7 @@ import type { Logger } from "pino";
 import type { AcpConnection } from "./acp-connection";
 import type { SessionProcess } from "./session-process";
 
+import { conversationSafeLogFields } from "./private-log-fields";
 import { EventEmitter } from "node:events";
 
 import { pendingPermissions } from "./pending-permissions";
@@ -150,7 +151,7 @@ export class SessionRegistry {
       }
     });
     this.logger.debug(
-      { sessionId: record.sessionId, runId: record.runId, pid: record.pid },
+      conversationSafeLogFields(record.purpose, { sessionId: record.sessionId, runId: record.runId, pid: record.pid }),
       "register",
     );
   }
@@ -212,22 +213,24 @@ export class SessionRegistry {
   }
 
   remove(sessionId: string, reason: string): boolean {
+    const record = this.entries.get(sessionId)?.record;
     const removed = this.entries.delete(sessionId);
 
-    if (removed) {
-      this.logger.debug({ sessionId, reason }, "remove");
+    if (removed && record) {
+      this.logger.debug(conversationSafeLogFields(record.purpose, { sessionId, reason }), "remove");
     }
 
     return removed;
   }
 
   clear(reason: string): void {
-    const sessionIds = Array.from(this.entries.keys());
+    const records = this.list();
 
     this.entries.clear();
-    for (const sessionId of sessionIds) {
+    for (const record of records) {
+      const { sessionId } = record;
       pendingPermissions.purgeSession(sessionId);
-      this.logger.debug({ sessionId, reason }, "remove");
+      this.logger.debug(conversationSafeLogFields(record.purpose, { sessionId, reason }), "remove");
     }
   }
 

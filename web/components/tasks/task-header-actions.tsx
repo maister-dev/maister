@@ -12,6 +12,11 @@ type TaskDetail = NonNullable<Awaited<ReturnType<typeof getTaskDetail>>>;
 import Link from "next/link";
 
 import { TaskBacklogAdmission } from "@/components/agents/task-backlog-admission";
+import { TaskHelperTrackingControl } from "@/components/agents/task-helper-tracking-control";
+import {
+  TaskDiscussionChoices,
+  TaskActionDisclosure,
+} from "./task-discussion-choices";
 import { LaunchPopover } from "@/components/board/launch-popover";
 import { TaskCardEditModal } from "@/components/board/task-card-editing";
 import { TaskQueueControls } from "@/components/board/task-queue-controls";
@@ -35,6 +40,8 @@ export type TaskHeaderActionsLabels = {
   completeTask: string;
   completingTask: string;
   completeTaskFailed: string;
+  acceptResult: string;
+  acceptingResult: string;
   runAgain: string;
   startNewAttempt: string;
   startNewAttemptHint: string;
@@ -50,6 +57,8 @@ export type TaskHeaderActionsLabels = {
   editErrorGeneric: string;
   runAgent: string;
   sendToTriage: string;
+  allowTriageReassignment?: string;
+  allowTriageReassignmentHint?: string;
   agentActionBusy: string;
   agentPickerLabel: string;
   agentActionFailed: string;
@@ -64,11 +73,15 @@ export function TaskHeaderActions({
   slug,
   detail,
   canAct,
+  discussableAgentIds = [],
+  participantAgentIds = [],
   editableTask,
   nextAction,
   latestRun,
   latestPr,
   launchDisabledReason,
+  hasPrimaryReservation,
+  trackHelper,
   forceLaunchDisabledReason,
   manualAgents,
   qualification,
@@ -77,6 +90,8 @@ export function TaskHeaderActions({
   slug: string;
   detail: TaskDetail;
   canAct: boolean;
+  discussableAgentIds?: readonly string[];
+  participantAgentIds?: readonly string[];
   editableTask: TaskEditableTarget;
   nextAction: {
     primary: TaskPrimaryAction;
@@ -85,6 +100,8 @@ export function TaskHeaderActions({
   latestRun: { id: string } | null;
   latestPr: { url: string; number?: number | null } | null;
   launchDisabledReason?: string;
+  hasPrimaryReservation?: boolean;
+  trackHelper?: boolean;
   forceLaunchDisabledReason?: string;
   manualAgents: TaskManualAgentOption[];
   qualification?: {
@@ -94,14 +111,20 @@ export function TaskHeaderActions({
   };
   labels: TaskHeaderActionsLabels;
 }): ReactElement {
+  const hasRuns = detail.runs.length > 0;
+  const launchLabel = hasRuns ? labels.runAgain : labels.launchFirst;
   const relaunch = (label: string, title?: string): ReactNode =>
     canAct ? (
       <span title={title}>
         <LaunchPopover
-          forceRelaunch
+          forceRelaunch={!detail.task.assignedAgentLinkId}
           hasRuns
           disabledLabel={labels.runAgainUnavailable}
-          disabledReason={forceLaunchDisabledReason}
+          disabledReason={
+            detail.task.assignedAgentLinkId
+              ? launchDisabledReason
+              : forceLaunchDisabledReason
+          }
           label={label}
           taskId={detail.task.id}
         />
@@ -120,18 +143,16 @@ export function TaskHeaderActions({
           <LaunchPopover
             disabledLabel={labels.runAgainUnavailable}
             disabledReason={launchDisabledReason}
-            hasRuns={false}
-            label={labels.launchFirst}
+            hasRuns={hasRuns}
+            label={launchLabel}
             taskId={detail.task.id}
           />
         ) : (
-          <span className="font-mono text-[11px] text-mute">
-            {labels.launchFirst}
-          </span>
+          <span className="font-mono text-[11px] text-mute">{launchLabel}</span>
         );
       case "blocked":
         return (
-          <span className="font-mono text-[11px] text-amber" role="status">
+          <span className="font-mono text-[11px] text-attention" role="status">
             {launchDisabledReason ?? labels.launchBlocked}
           </span>
         );
@@ -164,7 +185,15 @@ export function TaskHeaderActions({
             {labels.openPr}
           </a>
         ) : null;
-      case "complete":
+      case "complete": {
+        if (detail.latestAgentReport?.canAcceptNonCode) {
+          return canAct ? (
+            <a className={linkClass} href="#task-non-code-report">
+              {labels.viewResult}
+            </a>
+          ) : null;
+        }
+
         return canAct ? (
           <TaskCompleteAction
             expectedRevision={detail.task.revision}
@@ -177,6 +206,7 @@ export function TaskHeaderActions({
             taskNumber={detail.task.number}
           />
         ) : null;
+      }
       case "run_again":
         return relaunch(labels.runAgain);
       case "new_attempt":
@@ -220,12 +250,20 @@ export function TaskHeaderActions({
         // One control renders both entries when both are offered.
         if (action === "send_to_triage" && both) return null;
 
+        const hasProtectedTarget = Boolean(
+          detail.task.assignedAgentLinkId ||
+          detail.task.flowId ||
+          detail.task.targetSource === "explicit",
+        );
+
         return canAct ? (
           <TaskAgentActions
             agents={action === "run_agent" ? manualAgents : []}
             labels={{
               runAgent: labels.runAgent,
               sendToTriage: labels.sendToTriage,
+              allowReassignment: labels.allowTriageReassignment,
+              allowReassignmentHint: labels.allowTriageReassignmentHint,
               busy: labels.agentActionBusy,
               agentPickerLabel: labels.agentPickerLabel,
               errorGeneric: labels.agentActionFailed,
@@ -234,6 +272,18 @@ export function TaskHeaderActions({
             slug={slug}
             taskId={detail.task.id}
             taskNumber={detail.task.number}
+            triageReassignment={
+              hasProtectedTarget
+                ? {
+                    hasProtectedTarget: true,
+                    expectedInputRevision:
+                      qualification?.inputRevision ??
+                      detail.task.qualificationInputRevision ??
+                      1,
+                    expectedTargetRevision: detail.task.targetRevision ?? 0,
+                  }
+                : undefined
+            }
           />
         ) : null;
       }
@@ -242,6 +292,20 @@ export function TaskHeaderActions({
 
   return (
     <div className="flex flex-wrap items-center gap-2 sm:justify-end">
+      {canAct ? (
+        <TaskDiscussionChoices
+          assignedAgent={detail.task.assignedAgent}
+          discussableAgentIds={discussableAgentIds}
+          participants={participantAgentIds}
+          runs={detail.runs.map(({ runKind, sourceAgentId, agentName }) => ({
+            runKind,
+            sourceAgentId,
+            agentName,
+          }))}
+          slug={slug}
+          taskId={detail.task.id}
+        />
+      ) : null}
       {/* D10: one primary next action; the rest live under "More". */}
       <div
         className="flex flex-wrap items-center gap-2"
@@ -250,7 +314,7 @@ export function TaskHeaderActions({
       >
         {qualification?.backlogAdmission === "available" && canAct ? (
           <TaskBacklogAdmission
-            endpoint={`/api/projects/${slug}/tasks/${detail.task.id}/backlog-admission`}
+            endpoint={`/api/projects/${encodeURIComponent(slug)}/tasks/${detail.task.id}/backlog-admission`}
             inputRevision={qualification.inputRevision}
             qualificationRevision={qualification.qualificationRevision}
           />
@@ -262,18 +326,27 @@ export function TaskHeaderActions({
           </span>
         ) : null}
         {renderAction(nextAction.primary, true)}
+        {trackHelper && canAct ? <TaskHelperTrackingControl taskId={detail.task.id} /> : null}
+        {hasPrimaryReservation && canAct && nextAction.primary !== "launch" ? (
+          <LaunchPopover
+            trackingOnly
+            disabledLabel={labels.runAgainUnavailable}
+            disabledReason={launchDisabledReason}
+            hasRuns={hasRuns}
+            label={launchLabel}
+            taskId={detail.task.id}
+          />
+        ) : null}
       </div>
       {nextAction.secondary.length > 0 ? (
-        <details className="relative" data-testid="task-more-actions">
-          <summary className="inline-flex h-8 cursor-pointer list-none items-center rounded-md border border-line bg-paper px-2.5 font-mono text-[11px] font-semibold text-ink-2 hover:border-amber hover:text-amber">
-            {labels.moreActions}
-          </summary>
-          <div className="absolute right-0 z-20 mt-1 flex min-w-[220px] flex-col gap-2 rounded-lg border border-line bg-paper p-2 shadow-lg">
-            {nextAction.secondary.map((action) => (
-              <div key={action}>{renderAction(action, false)}</div>
-            ))}
-          </div>
-        </details>
+        <TaskActionDisclosure
+          label={labels.moreActions}
+          testId="task-more-actions"
+        >
+          {nextAction.secondary.map((action) => (
+            <div key={action}>{renderAction(action, false)}</div>
+          ))}
+        </TaskActionDisclosure>
       ) : null}
       <FollowButton
         isFollowing={detail.isFollowing}

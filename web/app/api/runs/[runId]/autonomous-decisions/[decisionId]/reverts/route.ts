@@ -1,7 +1,7 @@
-import { eq } from "drizzle-orm";
 
 import { runUnavailableTo404 } from "../../../workbench-lifecycle/route-utils";
 
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { privateErrorResponse, privateJson } from "@/lib/api/private-json";
 import {
   recordAutonomousReversal,
@@ -36,7 +36,7 @@ export async function POST(
     const [run] = await db
       .select({ projectId: runs.projectId, runKind: runs.runKind })
       .from(runs)
-      .where(eq(runs.id, runId));
+      .where(sharedRunById(runId));
 
     if (!run?.projectId) throw unavailableScratchRun();
     if (run.runKind === "scratch") {

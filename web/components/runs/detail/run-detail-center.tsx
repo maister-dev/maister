@@ -19,12 +19,13 @@ import { ExecutionPolicyBadge } from "@/components/runs/execution-policy-badge";
 import { FlowChecksLink } from "@/components/runs/flow-checks-link";
 import { FlowRunCenter } from "@/components/runs/flow-run-center";
 import { NodeInterruptTrigger } from "@/components/runs/node-interrupt-trigger";
-import { OperationalRunResult } from "@/components/runs/operational-run-result";
+import { OperationalRunResult, PrimaryContinuationNotice } from "@/components/runs/operational-run-result";
 import { RunRecoverActions } from "@/components/runs/run-recover-actions";
 import { RunSyncAttempt } from "@/components/runs/run-sync-attempt";
 import { RunTranscriptHistory } from "@/components/runs/run-transcript-history";
 import { TerminalCauseNotice } from "@/components/runs/terminal-cause-notice";
 import { WorkspaceIntegrityNotice } from "@/components/runs/workspace-integrity-notice";
+import { TaskReturnAction } from "@/components/tasks/task-return-action";
 import { WorkbenchLifecycleActions } from "@/components/workbench/lifecycle-actions";
 import { hasActiveGlobalRole, projectRolesForActions } from "@/lib/authz";
 import { isLiveRunStatus } from "@/lib/runs/live-inspector";
@@ -512,6 +513,9 @@ export function RunDetailTopBanners({
 
   return (
     <>
+      {translations.returnActionLabels && detail.status === "Done" ? (
+        <TaskReturnAction labels={translations.returnActionLabels} runId={detail.runId} />
+      ) : null}
       {productText ? (
         <section
           className="min-w-0 rounded-lg border border-line bg-paper p-3"
@@ -552,7 +556,7 @@ export function RunDetailTopBanners({
 
       {detail.runnerResolutionWarnings.length > 0 ? (
         <section
-          className="flex gap-2 rounded-[10px] border border-amber-line bg-amber-soft px-3 py-2 text-[12px] text-amber"
+          className="flex gap-2 rounded-[10px] border border-attention/40 bg-attention-soft px-3 py-2 text-[12px] text-attention"
           data-testid="run-runner-resolution-warnings"
         >
           <ExclamationTriangleIcon
@@ -593,7 +597,9 @@ export function RunDetailTopBanners({
         />
       ) : null}
 
-      {detailActions.length > 0 || (canAct && syncAttempt) ? (
+      {/* A live refresh during Snapshot temporarily disables every Git
+          action. Keep the dialog owner mounted across that claim. */}
+      {detailActions.length > 0 || detail.lifecycleFacts.busy || (canAct && syncAttempt) ? (
         <WorkbenchLifecycleActions
           actions={detailActions}
           runId={detail.runId}
@@ -619,11 +625,11 @@ export function RunDetailTopBanners({
 
       {policy?.trigger === "auto_on_ready" && detail.status === "Review" ? (
         <section
-          className="rounded-[10px] border border-amber-line bg-amber-soft p-4"
+          className="rounded-[10px] border border-attention/40 bg-attention-soft p-4"
           data-testid="run-delivery-policy-auto"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <p className="m-0 font-mono text-[11px] text-amber">
+            <p className="m-0 font-mono text-[11px] text-attention">
               {t("policyAutoBanner")}
             </p>
             <DeliveryPolicyCancelButton
@@ -659,10 +665,11 @@ export function RunDetailTerminalAndCrash({
   translations: RunDetailTranslations;
   user: SessionUser;
 }): ReactElement {
-  const { detail, canAct, isOperational, admissionLimit } = loaded;
+  const { detail, canAct, isOperational, admissionLimit, primaryContinuationAttention } = loaded;
   const { t, terminalCauseLabels } = translations;
   const runIntegrityLimit =
     admissionLimit ??
+    primaryContinuationAttention?.integrityLimit ??
     (!isOperational ? detail.terminalCause?.integrityLimit : undefined);
 
   return (
@@ -671,6 +678,14 @@ export function RunDetailTerminalAndCrash({
         <WorkspaceIntegrityNotice
           isGlobalAdmin={hasActiveGlobalRole(user, "admin")}
           limit={runIntegrityLimit}
+          runId={detail.runId}
+        />
+      ) : null}
+
+      {primaryContinuationAttention ? (
+        <PrimaryContinuationNotice
+          attention={primaryContinuationAttention}
+          canAct={canAct}
           runId={detail.runId}
         />
       ) : null}
@@ -685,12 +700,12 @@ export function RunDetailTerminalAndCrash({
 
       {detail.status === "Crashed" ? (
         <section
-          className="mb-6 rounded-[14px] border border-red-300 bg-red-50/60 p-5 dark:border-red-900/60 dark:bg-red-950/30"
+          className="mb-6 rounded-[14px] border border-danger/40 bg-danger-soft p-5"
           data-testid="run-crashed-section"
           id="run-recovery"
           tabIndex={-1}
         >
-          <h2 className="mb-1 inline-flex items-center gap-2 font-sans text-[14px] font-bold tracking-[-0.01em] text-ink before:h-[7px] before:w-[7px] before:rounded-full before:bg-red-500 before:content-['']">
+          <h2 className="mb-1 inline-flex items-center gap-2 font-sans text-[14px] font-bold tracking-[-0.01em] text-ink before:h-[7px] before:w-[7px] before:rounded-full before:bg-danger before:content-['']">
             {t("crashTitle")}
           </h2>
           <TerminalCauseNotice

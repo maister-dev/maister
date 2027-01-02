@@ -116,9 +116,11 @@ vi.mock("@/lib/runs/launchability", async (importOriginal) => {
   return {
     ...actual,
     getLatestFlowRun: mocks.getLatestFlowRun,
+    getLatestPrimaryRun: mocks.getLatestFlowRun,
   };
 });
-vi.mock("@/lib/social/relations", () => ({
+vi.mock(import("@/lib/social/relations"), async (importOriginal) => ({
+  ...await importOriginal(),
   getOpenRelationBlockers: mocks.getOpenRelationBlockers,
 }));
 vi.mock("@/lib/scratch-runs/project-git-visibility", () => ({
@@ -146,6 +148,9 @@ vi.mock("@/lib/tasks/launch-preview", () => ({
     activeLaunch: null,
   }),
 }));
+vi.mock("@/lib/queries/task-launch-status", () => ({
+  activeTaskLaunches: async () => new Map(),
+}));
 vi.mock("@/lib/tasks/launch-authority", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/tasks/launch-authority")>()),
   assertTaskLaunchUserAuthority: async () => undefined,
@@ -153,6 +158,24 @@ vi.mock("@/lib/tasks/launch-authority", async (importOriginal) => ({
 vi.mock("@/lib/tasks/launch-v2", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/tasks/launch-v2")>()),
   activeVersionedTaskLaunch: async () => null,
+}));
+vi.mock("@/lib/tasks/execution-target", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/tasks/execution-target")>()),
+  evaluateProjectAttachmentsTaskEligibility: async () => new Map(),
+  evaluateAttachmentTaskEligibility: async () => ({
+    linkId: "",
+    agentId: "",
+    name: "",
+    packageName: "",
+    linkRevision: 1,
+    taskParticipation: "off",
+    runnerId: null,
+    runnerOverrideId: null,
+    packageInstallId: null,
+    canParticipate: false,
+    eligible: false,
+    blockers: ["link_not_found"],
+  }),
 }));
 vi.mock("@/lib/tasks/launch-package-selection", () => ({
   selectedTaskLaunchRevision: async (
@@ -977,6 +1000,16 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
     }));
   });
 
+  it("a hidden relation blocks launch without disclosing the private task", async () => {
+    mocks.getOpenRelationBlockers.mockResolvedValue(new Map([[TASK_ID, []]]));
+    const response = await invoke();
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      launchability: { launchable: false, reason: "blocked", blockers: [] },
+    });
+  });
+
   it("a flowless task gets options with launchability=unconfigured and no selected flow", async () => {
     state.tasks = [{ id: TASK_ID, projectId: PROJECT_ID, flowId: null }];
 
@@ -1129,6 +1162,12 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
       { flowId: "not-a-uuid" },
       { executionHostId: "host-1" },
       { relaunchOfRunId: "run-1" },
+      { editorTarget: "agent:" },
+      { editorTarget: "flow:\u0000" },
+      { editorTarget: "flow:a b" },
+      { editorTarget: "agent:" + "a".repeat(129) },
+      { editorTarget: "unassigned", flowId: FLOW_1_ID },
+      { editorTarget: "flow:" + FLOW_1_ID, runnerId: "codex-ready" },
     ];
 
     for (const badQuery of badQueries) {
@@ -1136,6 +1175,13 @@ describe("GET /api/runs/launch-options — launchability (ADR-089)", () => {
 
       expect(badRes.status).toBe(400);
       expect(badRes.headers.get("cache-control")).toBe("private, no-store");
+    }
+
+    for (const editorTarget of ["agent:unavailable", "flow:" + FLOW_2_ID]) {
+      const hidden = await invoke({ editorTarget });
+
+      expect(hidden.status).toBe(404);
+      expect(await hidden.json()).toMatchObject({ details: { reason: "launch_not_found" } });
     }
 
     state.tasks = [];

@@ -1,0 +1,10 @@
+schemaVersion: 1
+name: project-team
+compat:
+  engine_min: "3.18.0"
+metadata:
+  title: Project team
+  summary: "A project developer with private memory and a GitHub review reader for manual handoffs."
+flows: []
+capabilities: []
+mcps: []

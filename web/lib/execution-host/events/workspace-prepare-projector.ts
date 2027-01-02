@@ -30,9 +30,11 @@ import {
 } from "../commands";
 import { retainedClaimPredicate } from "../command-authority";
 import { defaultTransport } from "../default-transport";
+import { redactPrivateLogger } from "../private-logger";
 import {
   assertWorkspaceIsolationReceiptPeer,
   assertWorkspaceReceipt,
+  matchesWorkspacePublication,
   matchingCommandKind,
   resolveWorkspaceReceiptPeer,
   retainedWorkspacePrepareRequest,
@@ -51,6 +53,7 @@ import {
   holdWorkspaceIsolationBindingInTx,
 } from "../workspace-isolation-retirement";
 import { WorkspaceCommandReceiptSchema } from "../workspace-prepare-schema";
+import { hasRunsAgentConversationIdColumn } from "@/lib/agent-conversations/shared-run";
 import { isOperationalHostBaselineV3 } from "@/lib/agents/operational-baseline";
 import {
   isOperationalOrCompanyFlowRun,
@@ -260,14 +263,7 @@ async function applyRetainedWorkspaceReceipt(
   }
   const { result } = receipt;
   if (receipt.operationId === "stageCPublish") {
-    if (!("publication" in request.payload)) throw inconsistent();
-    const { expected, publication, integration } = request.payload;
-    const observed = receipt.result;
-    if (observed.publication !== publication || observed.git.generation !== target.generation ||
-      observed.git.head !== expected.head || observed.git.priorTarget !== expected.priorTarget ||
-      ((publication === "openPullRequest") !== !!observed.pullRequest) ||
-      (!integration && observed.git.observedTarget !== expected.head))
-      throw inconsistent();
+    if (!matchesWorkspacePublication(request, receipt)) throw inconsistent();
   } else if (receipt.operationId === "stageCSync") {
     if (!("strategy" in request.payload) || !request.payload.expected.priorTarget ||
       receipt.result.generation !== target.generation ||
@@ -372,8 +368,28 @@ export async function applyWorkspaceEvidence(
     receipt.operationId === "stageCIntegrityCapture" ||
     receipt.operationId === "stageCIntegrityAdvance" ||
     receipt.operationId === "stageCIntegrityVerify";
+  // Workspace receipts also settle while upgrading older isolation bindings.
+  // Read only the Run fields these receipts need, preserving the row lock.
+  const hasConversationColumn = await hasRunsAgentConversationIdColumn(tx);
   const [run] = await tx
-    .select()
+    .select({
+      id: runs.id,
+      executionAssignmentId: runs.executionAssignmentId,
+      status: runs.status,
+      runKind: runs.runKind,
+      agentKind: runs.agentKind,
+      agentWorkspace: runs.agentWorkspace,
+      agentConversationId: hasConversationColumn
+        ? runs.agentConversationId
+        : sql<string | null>`NULL`,
+      projectId: runs.projectId,
+      companyId: runs.companyId,
+      taskId: runs.taskId,
+      parentRunId: runs.parentRunId,
+      flowId: runs.flowId,
+      operationalIntegrityBaseline: runs.operationalIntegrityBaseline,
+      operationalCleanup: runs.operationalCleanup,
+    })
     .from(runs)
     .where(eq(runs.id, event.runId))
     .for("update");
@@ -385,6 +401,8 @@ export async function applyWorkspaceEvidence(
       run.executionAssignmentId !== receipt.owner.assignmentId)
   )
     return;
+  const log =
+    run.agentConversationId !== null ? redactPrivateLogger(gitLog) : gitLog;
   const [command] = await tx
     .select()
     .from(executionCommands)
@@ -699,7 +717,7 @@ export async function applyWorkspaceEvidence(
         reason: refusalReason,
         occurredAt: new Date(event.occurredAt),
       });
-      gitLog.info(
+      log.info(
         {
           runId: run.id,
           fromStage: receipt.operationId,
@@ -764,7 +782,7 @@ export async function applyWorkspaceEvidence(
     }
     const transition = await markSucceeded(tx, command.id, null, { ...result, eventId: event.id, outcomeSha256: receipt.outcomeSha256 });
     if (!transition.changed) throw inconsistent();
-    gitLog.debug({
+    log.debug({
       runId: run.id, commandId: command.id, operation: receipt.operationId, generation: target.generation,
       checkpointId: result.checkpointId, treeVerified: true,
     }, "verified Git receipt against the workspace owner");
@@ -920,7 +938,7 @@ export async function applyWorkspaceEvidence(
       await markSucceeded(tx, command.id, null, {
         ...result, cleanupOnly: true, eventId: event.id, outcomeSha256: receipt.outcomeSha256,
       });
-      gitLog.info({ runId: run.id, assignmentId: assignment.id, commandId: command.id, generation: result.generation },
+      log.info({ runId: run.id, assignmentId: assignment.id, commandId: command.id, generation: result.generation },
         "stopped-materialization-settled");
       return;
     }
@@ -1060,7 +1078,7 @@ export async function applyWorkspaceEvidence(
           ...(contextMounts.length > 0 ? { contextMounts } : {}),
           limits,
         });
-        gitLog.info(
+        log.info(
           {
             runId: run.id,
             commandId: advanceCommandId,
@@ -1111,7 +1129,7 @@ export async function applyWorkspaceEvidence(
     throw inconsistent();
   const originalOwner = run.executionAssignmentId === assignment.id && assignment.state !== "superseded";
   if (cleanupOnly)
-    gitLog.info({
+    log.info({
       runId: run.id, assignmentId: assignment.id, commandId: command.id, generation: result.workspace.generation,
       originalOwner, shared: candidate.rootWorkspaceId !== null,
     }, "late-workspace-preparation-retained-for-cleanup");
@@ -1159,7 +1177,7 @@ export async function applyWorkspaceEvidence(
           },
         })
         .where(and(eq(runs.id, run.id), isNull(runs.operationalCleanup)));
-      gitLog.info(
+      log.info(
         {
           runId: run.id,
           assignmentId: assignment.id,
@@ -1228,7 +1246,7 @@ export async function applyWorkspaceEvidence(
         ownedBranchRef: primaryResource.ownedBranchRef,
         limits,
       });
-      gitLog.info(
+      log.info(
         {
           runId: run.id,
           commandId: captureCommandId,

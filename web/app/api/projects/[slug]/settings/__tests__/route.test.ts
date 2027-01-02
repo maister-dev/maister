@@ -6,21 +6,24 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { MaisterError } from "@/lib/errors";
 
 type Row = Record<string, unknown>;
+type OrderedRows = Promise<Row[]> & { for: (mode: "update") => Promise<Row[]> };
 type FakeDb = {
   transaction: <T>(fn: (tx: FakeDb) => Promise<T>) => Promise<T>;
   select: () => {
     from: (table: unknown) => {
-      where: () => Promise<Row[]>;
+      where: () => OrderedRows & { orderBy: () => OrderedRows };
     };
   };
   update: (table: unknown) => {
     set: (values: Row) => {
-      where: () => Promise<void>;
+      where: () => Promise<void> & { returning: () => Promise<Row[]> };
     };
   };
 };
 
 const mocks = vi.hoisted(() => ({
+  lockProjectSettingsGrant: vi.fn(),
+  lockTaskLaunchReservation: vi.fn(),
   requireActiveSession: vi.fn(),
   requireProjectAction: vi.fn(),
 }));
@@ -28,10 +31,12 @@ const mocks = vi.hoisted(() => ({
 const state: {
   projects: Row[];
   runners: Row[];
+  armedTasks: Array<{ id: string }>;
   updates: Array<{ tableName: string; values: Row }>;
 } = {
   projects: [],
   runners: [],
+  armedTasks: [],
   updates: [],
 };
 
@@ -40,6 +45,7 @@ function rowsForTable(table: unknown): Row[] {
 
   if (tableName === "projects") return state.projects;
   if (tableName === "platform_acp_runners") return state.runners;
+  if (tableName === "tasks") return state.armedTasks;
 
   return [];
 }
@@ -48,7 +54,12 @@ const fakeDb: FakeDb = {
   transaction: async <T>(fn: (tx: typeof fakeDb) => Promise<T>) => fn(fakeDb),
   select: () => ({
     from: (table: unknown) => ({
-      where: async () => rowsForTable(table),
+      where: () => {
+        const rows = Promise.resolve(rowsForTable(table));
+        const ordered = Object.assign(rows, { for: () => rows });
+
+        return Object.assign(ordered, { orderBy: () => ordered });
+      },
     }),
   }),
   update: (table: unknown) => ({
@@ -58,16 +69,35 @@ const fakeDb: FakeDb = {
       state.updates.push({ tableName, values });
 
       return {
-        where: async () => {
-          if (tableName !== "projects") return;
+        where: () => {
+          const run = async () => {
+            if (tableName !== "projects") return;
 
-          Object.assign(state.projects[0], values);
+            Object.assign(state.projects[0], values);
+          };
+          const promise = run() as Promise<void> & {
+            returning: () => Promise<Row[]>;
+          };
+
+          promise.returning = async () => {
+            await promise;
+
+            return rowsForTable(table);
+          };
+
+          return promise;
         },
       };
     },
   }),
 };
 
+vi.mock("@/lib/project-action-authority", () => ({
+  lockProjectSettingsGrant: mocks.lockProjectSettingsGrant,
+}));
+vi.mock("@/lib/tasks/launch-locks", () => ({
+  lockTaskLaunchReservation: mocks.lockTaskLaunchReservation,
+}));
 vi.mock("@/lib/authz", () => ({
   requireActiveSession: mocks.requireActiveSession,
   requireProjectAction: mocks.requireProjectAction,
@@ -77,7 +107,10 @@ vi.mock("@/lib/db/client", () => ({ getDb: () => fakeDb }));
 function request(body: unknown): NextRequest {
   return new Request("http://x/api/projects/demo/settings", {
     method: "PATCH",
-    headers: { "content-type": "application/json", origin: new URL(process.env.AUTH_URL || "http://x").origin },
+    headers: {
+      "content-type": "application/json",
+      origin: new URL(process.env.AUTH_URL || "http://x").origin,
+    },
     body: JSON.stringify(body),
   }) as NextRequest;
 }
@@ -108,8 +141,24 @@ describe("PATCH /api/projects/[slug]/settings", () => {
       },
     ];
     state.updates = [];
+    state.armedTasks = [];
+    mocks.lockProjectSettingsGrant.mockResolvedValue(true);
     mocks.requireActiveSession.mockResolvedValue({ id: "user-1" });
     mocks.requireProjectAction.mockResolvedValue({ role: "owner" });
+  });
+
+  it("refuses a grant revoked after the initial project check before writing settings", async () => {
+    mocks.lockProjectSettingsGrant.mockResolvedValueOnce(false);
+
+    const response = await patch("demo", { runnerId: null });
+
+    expect(response.status).toBe(403);
+    expect(mocks.lockProjectSettingsGrant).toHaveBeenCalledWith(
+      fakeDb,
+      "project-1",
+      "user-1",
+    );
+    expect(state.updates).toEqual([]);
   });
 
   it("sets, clears, and re-sets the delivery-policy default through one aggregate PATCH", async () => {
@@ -126,8 +175,15 @@ describe("PATCH /api/projects/[slug]/settings", () => {
       targetBranch: "release",
     };
 
-    const setRes = await patch("demo", { deliveryPolicyDefault: firstPolicy });
-    const clearRes = await patch("demo", { deliveryPolicyDefault: null });
+    const restrictions = { allowedStrategies: ["merge"], allowAutoPush: false };
+    const setRes = await patch("demo", {
+      deliveryPolicyDefault: firstPolicy,
+      deliveryPolicyRestrictions: restrictions,
+    });
+    const clearRes = await patch("demo", {
+      deliveryPolicyDefault: null,
+      deliveryPolicyRestrictions: null,
+    });
     const resetRes = await patch("demo", {
       deliveryPolicyDefault: secondPolicy,
     });
@@ -137,11 +193,20 @@ describe("PATCH /api/projects/[slug]/settings", () => {
 
     expect(setRes.status).toBe(200);
     expect(clearRes.status).toBe(200);
+    expect(await setRes.json()).toMatchObject({
+      deliveryPolicyRestrictions: restrictions,
+    });
+    expect(await clearRes.json()).toMatchObject({
+      deliveryPolicyRestrictions: null,
+    });
     expect(resetRes.status).toBe(200);
     expect(resetBody.deliveryPolicyDefault).toEqual(secondPolicy);
     expect(state.updates.map((entry) => entry.values)).toEqual([
-      { deliveryPolicyDefault: firstPolicy },
-      { deliveryPolicyDefault: null },
+      {
+        deliveryPolicyDefault: firstPolicy,
+        deliveryPolicyRestrictions: restrictions,
+      },
+      { deliveryPolicyDefault: null, deliveryPolicyRestrictions: null },
       { deliveryPolicyDefault: secondPolicy },
     ]);
     expect(mocks.requireProjectAction).toHaveBeenCalledWith(
@@ -150,8 +215,12 @@ describe("PATCH /api/projects/[slug]/settings", () => {
     );
   });
 
-  it("persists taskQueueSettings { edgeDrain, maxInFlightAuto } and clears it (ADR-121)", async () => {
-    const settings = { edgeDrain: false, maxInFlightAuto: 3 };
+  it("persists taskQueueSettings { edgeDrain, maxInFlightAuto, allowAgentAutoLaunch } and disarms waiting agent tasks when disabled (DAR-06)", async () => {
+    const settings = {
+      edgeDrain: false,
+      maxInFlightAuto: 3,
+      allowAgentAutoLaunch: true,
+    };
 
     const setRes = await patch("demo", { taskQueueSettings: settings });
     const setBody = (await setRes.json()) as { taskQueueSettings: unknown };
@@ -159,12 +228,25 @@ describe("PATCH /api/projects/[slug]/settings", () => {
     expect(setRes.status).toBe(200);
     expect(setBody.taskQueueSettings).toEqual(settings);
 
+    state.armedTasks = [{ id: "armed-agent-task" }];
     const clearRes = await patch("demo", { taskQueueSettings: null });
 
     expect(clearRes.status).toBe(200);
-    expect(state.updates.map((entry) => entry.values)).toEqual([
-      { taskQueueSettings: settings },
-      { taskQueueSettings: null },
+    expect(mocks.lockTaskLaunchReservation).toHaveBeenCalledWith(
+      fakeDb,
+      "armed-agent-task",
+    );
+    expect(state.updates).toEqual([
+      { tableName: "projects", values: { taskQueueSettings: settings } },
+      { tableName: "projects", values: { taskQueueSettings: null } },
+      {
+        tableName: "tasks",
+        values: {
+          launchMode: null,
+          launchArmedAt: null,
+          queueClaimedAt: null,
+        },
+      },
     ]);
     expect(mocks.requireProjectAction).toHaveBeenCalledWith(
       "project-1",

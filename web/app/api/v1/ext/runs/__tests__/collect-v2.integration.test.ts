@@ -2,7 +2,7 @@ import type { OperationalOutcome } from "@/lib/run-results/operational-types";
 
 import { randomUUID } from "node:crypto";
 
-import { type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { drizzle, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { NextRequest } from "next/server";
 import { Pool } from "pg";
 import {
@@ -15,6 +15,7 @@ import {
   vi,
 } from "vitest";
 
+import * as schemaModule from "@/lib/db/schema";
 import {
   operationalContractFixture,
   operationalBlockedFixture,
@@ -34,7 +35,7 @@ import {
 
 let template: PostgresTestDbTemplate;
 let pool: Pool;
-let db: NodePgDatabase;
+let db: NodePgDatabase<typeof schemaModule>;
 let ctx: DelegationSeedCtx;
 
 vi.mock("@/lib/db/client", () => ({ getDb: () => db }));
@@ -132,7 +133,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   ctx = await startDelegationCase(template);
-  db = ctx.db;
+  db = drizzle(ctx.pool, { schema: schemaModule });
   pool = ctx.pool;
 });
 

@@ -16,7 +16,7 @@ import { parseAgentRetryRecipe } from "./retry-snapshot";
 import { assertProjectAgentRetryIntent } from "./retry-scope";
 import { assertProjectSpecialistReplacement } from "./project-specialist-retry";
 
-import { lockPublicProjectAuthority } from "@/lib/tokens/public-project-authority";
+import { assertExternalRetryAuthority } from "./external-dispatch-guard";
 import { assertScheduledRequestMatches } from "@/lib/agents/scheduled-request-store";
 import { parseScheduledRequestSnapshot } from "@/lib/agents/scheduled-request";
 import {
@@ -30,7 +30,8 @@ import {
   platformAcpRunners,
   projects,
 } from "@/lib/db/schema";
-import { assertRetryAuthority, retryStrategySafetyReason, deliveryRetryEvidence, qualificationTaskRetryReason, assertQualificationRetryAuthority, retryRefusal } from "@/lib/agents/retry-guards";
+import { assertRetryAuthority, retryStrategySafetyReason, deliveryRetryEvidence, qualificationTaskRetryReason, assertQualificationRetryAuthority, retryRefusal, retryGrantsCurrent } from "@/lib/agents/retry-guards";
+import { sharedRunById } from "@/lib/agent-conversations/shared-run";
 import { retryDigest } from "@/lib/agents/retry-digest";
 import { resolveAgentConfig } from "@/lib/agents/config";
 import { resolveAgentLaunchExecutionPolicy } from "@/lib/agents/execution-policy";
@@ -38,46 +39,9 @@ import { runnerCatalogEntry } from "@/lib/agents/runner-catalog";
 import { snapshotRunner } from "@/lib/acp-runners/resolve";
 import { retryRecipeStrategy } from "@/lib/agents/retry-types";
 
+export { assertExternalRetryAuthority };
+
 /** Final source→task→intent lock order, reused before allocation and the atomic successor insertion. */
-export async function assertExternalRetryAuthority(
-  db: Db,
-  intentId: string,
-): Promise<void> {
-  const {
-    rows: [owner],
-  } = await db.execute<{
-    token_id: string;
-    project_id: string;
-    actor_user_id: string;
-    binding: string | null;
-    task_id: string | null;
-  }>(sql`
-    SELECT substring(o.integration_scope_key from 7) AS token_id,o.project_id,o.actor_user_id,t.project_id AS binding,r.task_id
-    FROM external_operations o JOIN agent_retry_intents i ON i.id=o.native_receipt_id
-    JOIN runs r ON r.id=i.source_run_id
-    LEFT JOIN project_tokens t ON t.id=substring(o.integration_scope_key from 7)
-    WHERE o.native_receipt_id=${intentId} AND o.native_receipt_kind='agent_retry' AND o.operation_kind='externalAgentRetry'`);
-
-  if (!owner) return;
-  await lockPublicProjectAuthority(
-    db,
-    {
-      kind: owner.binding ? "U" : "P",
-      tokenId: owner.token_id,
-      ownerUserId: owner.actor_user_id,
-    },
-    owner.project_id,
-    [
-      "agents:read",
-      "agents:launch",
-      "runs:recover",
-      "runs:read",
-      ...(owner.task_id ? ["runs:launch"] : []),
-    ],
-    ["launchRun", "recoverRun"],
-  );
-}
-
 export async function assertAgentRetryClaim(
   db: Db,
   claim: AgentRetryClaim,
@@ -94,7 +58,7 @@ export async function assertAgentRetryClaim(
   const [source] = await db
     .select()
     .from(runs)
-    .where(eq(runs.id, candidate.sourceRunId))
+    .where(sharedRunById(candidate.sourceRunId))
     .for("no key update");
 
   if (!source) throw retryRefusal("retry_source_unavailable");
@@ -204,6 +168,26 @@ export async function assertAgentRetryClaim(
   return intent;
 }
 
+/** Fence the provider of every selected bundle through allocation, including separately attached packages. */
+async function lockRetrySkillProviders(db: Db, recipe: ProjectAgentRetryRecipe): Promise<void> {
+  const pins = recipe.version === 2 ? recipe.projectAgentProfile?.selectedSkillPins : undefined;
+
+  if (!pins?.length) return;
+  const { rows } = await db.execute(sql`
+    SELECT a.id FROM jsonb_to_recordset(${JSON.stringify(pins)}::jsonb)
+      AS pin("attachmentId" text, "packageName" text, "packageInstallId" text, "resolvedRevision" text, "bundleId" text)
+    JOIN project_package_attachments a ON a.id = pin."attachmentId" AND a.project_id = ${recipe.projectId}
+      AND a.package_name = pin."packageName" AND a.package_install_id = pin."packageInstallId"
+    JOIN package_installs i ON i.id = a.package_install_id AND i.resolved_revision = pin."resolvedRevision"
+    JOIN capability_imports b ON b.package_install_id = i.id AND b.capability_ref_id = pin."bundleId"
+    JOIN project_ready_capability_imports(${recipe.projectId}) ready ON ready.id = b.id AND ready.catalog_enabled
+    WHERE i.package_status = 'Installed' AND i.trust_status IN ('trusted','trusted_by_policy')
+    ORDER BY a.id, b.id FOR SHARE OF a, i, b
+  `);
+
+  if (rows.length !== pins.length) throw retryRefusal("retry_context_changed");
+}
+
 /** Only database state is read under lifecycle locks; package bytes were validated before this transaction. */
 export async function assertRetryRecipeCurrent(
   db: Db,
@@ -225,7 +209,7 @@ export async function assertRetryRecipeCurrent(
         eq(agentProjectLinks.projectId, recipe.projectId),
         eq(agentProjectLinks.agentId, recipe.agentId),
       ),
-    );
+    ).for("share");
   const [attachment] = await db
     .select({ install: packageInstalls })
     .from(projectPackageAttachments)
@@ -273,6 +257,9 @@ export async function assertRetryRecipeCurrent(
       ))
   )
     throw retryRefusal("retry_context_changed");
+  if (!(await retryGrantsCurrent(db, link, recipe.version === 2 ? recipe.projectAgentProfile : null)))
+    throw retryRefusal("retry_context_changed");
+  await lockRetrySkillProviders(db, recipe);
   if (
     retryRecipeStrategy(recipe) === "fresh_qualification" &&
     (project.taskQualificationOverride ?? project.taskQualificationBaseline) !==

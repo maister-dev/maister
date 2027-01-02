@@ -24,7 +24,12 @@ import {
   listHumanVaultOwners,
   parseHumanVaultSelection,
 } from "@/lib/agent-memory-vault/human-catalog";
-import { requireActiveSession } from "@/lib/authz";
+import { isProjectAgentDiscussable } from "@/lib/agents/discussion-eligibility";
+import {
+  getProjectRole,
+  projectRolesForActions,
+  requireActiveSession,
+} from "@/lib/authz";
 import { parseBrowserPageCursor } from "@/lib/browser-page-cursor";
 import {
   knowledgeContinuationHref,
@@ -124,6 +129,27 @@ export default async function AgentMemoryPage({
       : projectAgentHref
         ? `${projectAgentHref}?tab=settings`
         : null;
+  const canDiscuss =
+    location?.ownerKind === "project"
+      ? await (async () => {
+          const role =
+            user.role === "admin"
+              ? "owner"
+              : await getProjectRole(user.id, location.owner.id);
+
+          return (
+            role !== null &&
+            projectRolesForActions(["launchRun", "readRepoFiles"]).includes(
+              role,
+            ) &&
+            (await isProjectAgentDiscussable(
+              db,
+              location.owner.id,
+              location.agentId,
+            ))
+          );
+        })()
+      : false;
   const promotionTargets: MemoryPromotionTarget[] = [];
 
   if (location?.allowedActions.includes("edit")) {
@@ -239,6 +265,7 @@ export default async function AgentMemoryPage({
             {location.allowedActions.includes("view") ? (
               <AgentMemoryControl
                 agentId={location.agentId}
+                canDiscuss={canDiscuss}
                 canEdit={location.allowedActions.includes("edit")}
                 canRedact={user.role === "admin"}
                 location={browserLocation}

@@ -1,3 +1,4 @@
+import type { AssignedQuestionChosenDisposition } from "@/lib/hitl-assigned-question-view";
 import type { HitlDecisionControlsLabels } from "@/components/board/hitl-decision-controls";
 
 export type HitlRunTranslator = (
@@ -11,6 +12,7 @@ export function buildHitlDecisionLabels(
     kind: string;
     busy: boolean;
     nodeQuestionAgent: string | null;
+    assignedDisposition?: AssignedQuestionChosenDisposition | null;
   },
 ): HitlDecisionControlsLabels {
   const { kind, busy, nodeQuestionAgent } = opts;
@@ -41,11 +43,13 @@ export function buildHitlDecisionLabels(
           ? t("submitting")
           : t("submit"),
     reviewCommentsPlaceholder: t("reviewCommentsPlaceholder"),
-    formInstructions: nodeQuestionAgent
-      ? t("flowNodeQuestionInstructions", { agent: nodeQuestionAgent })
-      : kind === "agent_question"
-        ? t("agentQuestionInstructions")
-        : t("formInstructions"),
+    formInstructions: opts.assignedDisposition !== undefined
+      ? t(`assignedQuestion.instructions.${opts.assignedDisposition ?? "choose"}`)
+      : nodeQuestionAgent
+        ? t("flowNodeQuestionInstructions", { agent: nodeQuestionAgent })
+        : kind === "agent_question"
+          ? t("agentQuestionInstructions")
+          : t("formInstructions"),
     formCustomPlaceholder: t("formCustomPlaceholder"),
     jsonFieldParsed: t("jsonFieldParsed"),
     jsonFieldPlainText: t("jsonFieldPlainText"),
