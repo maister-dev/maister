@@ -854,6 +854,7 @@ const CONVERSATION_OPERATIONS = [
   // Method, path, operationId, request, success response, additional statuses.
   ["post", AGENT_PATH + "/work/search", "searchProjectAgentWork", "ProjectAgentWorkSearchRequest", "ProjectAgentWorkPage"],
   ["get", AGENT_PATH + "/work/{taskId}", "getProjectAgentWork", null, "ProjectAgentWorkDetail"],
+  ["post", AGENT_PATH + "/work/{taskId}/lesson-verification", "verifyProjectAgentLesson", "ProjectAgentWorkLessonRequest", "ProjectAgentWorkLessonReview", [409]],
   ["post", AGENT_PATH + "/conversations/preview", "previewProjectAgentConversation", CONVERSATION_SCHEMA + "PreviewRequest", CONVERSATION_SCHEMA + "Preview", [409, 503]],
   ["post", AGENT_PATH + "/conversations", "createProjectAgentConversation", CONVERSATION_SCHEMA + "CreateRequest", CONVERSATION_SCHEMA + "TurnReceipt", [202, 409, 503]],
   ["get", CONVERSATION_PATH, "getProjectAgentConversation", null, CONVERSATION_SCHEMA + "Detail"],

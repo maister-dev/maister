@@ -1462,6 +1462,23 @@ export const sharedRouteInventory: readonly PrivacyGroup[] = [
     ],
   },
   {
+    kind: "mutator",
+    rationale:
+      "Lesson verification requires a human reviewer and the exact accepted primary Run. Private turns are never candidates.",
+    handlers: [
+      "POST projects/[slug]/agents/[agentId]/work/[taskId]/lesson-verification",
+    ],
+    owners: [
+      "lib/agent-conversations/access",
+      "lib/agent-conversations/http-errors",
+      "lib/agent-conversations/http-input",
+      "lib/agent-conversations/lesson-contract",
+      "lib/agent-conversations/lesson-verification",
+      "lib/api/private-json",
+      "lib/db/client",
+    ],
+  },
+  {
     kind: "indirect",
     rationale:
       "Project agent activity, work history, binding, retry and memory routes filter private conversation Runs from shared projections.",

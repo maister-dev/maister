@@ -50,8 +50,9 @@ corrections** separate. Returning restores the selected history row.
    unknown"), merged PR link `#N` with its PR state chip, diff stat, "Open
    changes". Rendered above the statement.
 3. **Statement** — bounded preview (always for Done; when over the line limit
-   otherwise) with "Show full statement"; acceptance criteria reachable; editing
-   unchanged.
+   otherwise) with "Show full statement". Title and statement editors keep
+   the revision captured when editing began. On a stale save, retain the
+   draft and refresh the task. Cancelling reveals the current value.
 4. **Relations** — list; create form behind "Add relation".
 5. **Qualification** — compact summary; open for unassessed or held incoming work. Manual backlog admission collapses the assessment and retains access to its evidence.
 6. **Next launch settings** — collapsed, labeled as defaults for the next
@@ -113,6 +114,14 @@ a complete report under review and **Report · Accepted** for the exact
 revision accepted on the current task target. A different revision or
 superseded attempt retains the **Report** label without an acceptance claim.
 
+An accepted primary report that identifies a lesson offers **Review lesson use**
+to task editors with access to its evidence. Compare the report with the
+[approved revision](../../system-analytics/agent-memory.md#verified-lesson-use)
+before choosing **Confirm I verified the result**. **Withdraw my verification**
+permanently retires your check for this result and revision. The task and
+accepted report stay unchanged. Hide the note when the tab is hidden or a recheck fails.
+Reopening the review requires a fresh access check.
+
 **Return for corrections** opens a preview on an eligible primary result
 or in [Run Review](../runs/workbench.md). It identifies the responsible agent,
 the preserved starting point, delivery settings and eligible feedback.
@@ -121,6 +130,10 @@ open and the task remains in flight. A superseded attempt cannot offer it.
 Editing instructions alone keeps the preview valid. After changing the
 selected comments, choose **Refresh preview**. Changing the branch option
 requests a new preview automatically. Review the evidence before submitting.
+Reopening the panel loads the current choices before validating saved
+instructions or selected comments. Keep editable text even when it exceeds
+the limit. Remove unavailable selections, tell the user and require a fresh
+preview before submitting the remaining feedback.
 Confirm reopening a completed task and any proposed use of an existing
 branch separately. The accepted handoff queues a successor attempt. It
 preserves prior delivery records. Stale evidence or an active competing

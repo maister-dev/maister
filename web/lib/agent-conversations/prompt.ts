@@ -20,6 +20,7 @@ const instructions = [
   "Cite provided handles only. A span may instead be {start,end}, a half-open Unicode code point range in the exact excerpt.",
   "Facts must quote exact source text. Rationale must quote a recorded reason, only when recordedRationale is true and inside the reason segment starting at rationaleStart.",
   "Use interpretations for your analysis. Distinguish configured, injected, consulted and explicitly demonstrated use. Event order is not causality.",
+  "A snippet_only source proves a search hit only, even if a legacy record says consulted. An excerpt_only view confirms just the returned fragment. Neither proves the full note was read or applied.",
   "Acknowledge gaps in missingEvidence as short strings. A gap alone is valid. In general scope only, generalAdvice or clarification can be a string without project claims.",
   "No links, paths, Markdown, secrets, internal reasoning, or raw tool content. Use nonempty claims <=2000 characters and gaps <=512. Keep JSON below 16 KiB.",
 ].join("\n");

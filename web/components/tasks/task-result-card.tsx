@@ -8,6 +8,9 @@ import type {
 import Link from "next/link";
 import { CheckCircleIcon, DocumentTextIcon } from "@heroicons/react/24/outline";
 
+import { TaskLessonReview } from "./task-lesson-review";
+
+import { lessonStatements } from "@/lib/agent-conversations/lesson-contract";
 import { TaskCompleteAction } from "@/components/social/task-complete-action";
 import { ConversationEntry } from "@/components/agents/conversation-entry";
 import { runChangesHref } from "@/lib/runs/run-query-state";
@@ -205,6 +208,15 @@ export function TaskResultCard({
     retainedReport !== undefined &&
     retainedReport.obligation === "non_code_report" &&
     (!resolvingRun || retainedReport.runId === resolvingRun.id);
+  const lessonEndpoint =
+    task &&
+    resolvingRun?.sourceAgentId &&
+    canAct &&
+    resolvingRun.executionRole === "primary" &&
+    resolvingRun.delivery.artifact.kind === "report" &&
+    resolvingRun.delivery.artifact.state === "accepted"
+      ? `/api${conversationBase(task.slug, resolvingRun.sourceAgentId)}/work/${encodeURIComponent(task.id)}/lesson-verification`
+      : null;
   const canReturn =
     Boolean(canAct) &&
     Boolean(returnActionLabels) &&
@@ -225,7 +237,9 @@ export function TaskResultCard({
         {isNonCode ? (
           <span className="rounded border border-good/40 bg-paper px-1.5 py-0.5 font-mono text-[10px] font-semibold text-good">
             {resolvingRun?.delivery.artifact.kind === "report" &&
-            resolvingRun.delivery.artifact.state === "accepted" ? `${labels.reportAcceptedBadge} · ` : null}
+            resolvingRun.delivery.artifact.state === "accepted"
+              ? `${labels.reportAcceptedBadge} · `
+              : null}
             {labels.reportRevision} {retainedReport.revision}
           </span>
         ) : null}
@@ -281,6 +295,19 @@ export function TaskResultCard({
       {isNonCode ? (
         <RetainedReportBody labels={labels} report={retainedReport} />
       ) : null}
+      {isNonCode && retainedReport.evidenceAuthorized && lessonEndpoint
+        ? [...lessonStatements(retainedReport.workSummary ?? "").keys()].map(
+            (revisionId) => (
+              <TaskLessonReview
+                key={retainedReport.resultSha256 + revisionId}
+                endpoint={lessonEndpoint}
+                resultSha256={retainedReport.resultSha256}
+                revisionId={revisionId}
+                runId={retainedReport.runId}
+              />
+            ),
+          )
+        : null}
       {canReturn && resolvingRun && returnActionLabels ? (
         <div className="pt-1">
           <TaskReturnAction

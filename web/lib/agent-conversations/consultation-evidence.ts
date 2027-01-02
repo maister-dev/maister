@@ -9,6 +9,7 @@ import type { EvidenceAnchor, EvidenceItem } from "./source";
 import { sql } from "drizzle-orm";
 import pino from "pino";
 
+import { lessonStatements } from "./lesson-contract";
 import { matchesEvidenceBinding } from "./packet";
 
 import { utcTimestamp } from "@/lib/agents/activity-queries";
@@ -74,7 +75,7 @@ export type AcceptedLessonResult = Readonly<{
 }>;
 
 /** Only a valid primary agent report explicitly accepted at this closure may attribute use. */
-async function acceptedApplication(
+export async function acceptedApplication(
   db: Db,
   anchor: EvidenceAnchor,
   closure?: AcceptedLessonResult,
@@ -99,10 +100,27 @@ async function acceptedApplication(
   if (report?.outcome !== "complete") return null;
 
   return {
-    statements: new Set(report.work.summary.split(/\r?\n/u)),
+    statements: lessonStatements(report.work.summary),
     revision,
     resultSha256,
   };
+}
+
+export function lessonCheck(
+  source: Pick<VaultRevisionRestriction, "revisionId" | "contentSha256">,
+  report: Awaited<ReturnType<typeof acceptedApplication>>,
+): string | null {
+  const { revisionId, contentSha256 } = source;
+
+  if (!report || report.statements.get(revisionId) !== contentSha256)
+    return null;
+
+  return JSON.stringify({
+    status: "passed",
+    revisionId,
+    contentSha256,
+    resultSha256: report.resultSha256,
+  });
 }
 
 /** Correlate a complete read with the prior approval and a trusted, independent report on this exact output. */
@@ -112,20 +130,9 @@ async function verifiedApplication(
   source: VaultRevisionRestriction,
   report: Awaited<ReturnType<typeof acceptedApplication>>,
 ): Promise<string | null> {
-  const { revisionId, contentSha256 } = source;
-
-  if (
-    !report?.statements.has(
-      `Applied vault revision ${revisionId} sha256:${contentSha256}.`,
-    )
-  )
-    return null;
-  const expected = JSON.stringify({
-    status: "passed",
-    revisionId,
-    contentSha256,
-    resultSha256: report.resultSha256,
-  });
+  const expected = lessonCheck(source, report);
+  if (!expected || !report) return null;
+  const { revisionId } = source;
   const {
     rows: [check],
   } = await db.execute<{ id: string }>(sql`
@@ -232,6 +239,27 @@ export async function consultationEvidence(
           : "snippet_only",
       restrictions: [source],
     };
+    if (row.scope === "snippet") {
+      // Preserve the exact historical binding for previously committed manifests.
+      const legacy = selected?.some(
+        (witness) =>
+          witness.revision === revision.id &&
+          matchesEvidenceBinding(witness, consulted),
+      );
+
+      sources.push(
+        legacy
+          ? consulted
+          : {
+              ...consulted,
+              label: "memory_search_hit",
+              memoryEvidence: injected
+                ? ["available", "injected"]
+                : ["available"],
+            },
+      );
+      continue;
+    }
     // A late check may strengthen a new discussion, never a retained one.
     // Revalidate every stronger binding against independent evidence.
     const originallyConsulted = selected?.some(

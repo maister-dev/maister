@@ -319,31 +319,54 @@ export async function exerciseReviewedLesson(page: Page, session: Session) {
       returned_sha256: revision.content_sha256,
     },
   ]);
+  const evidence = async () => {
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        "--import",
+        "tsx",
+        "e2e/_seed/lesson-verification.ts",
+        applied.id,
+        revision.id,
+        session.userId,
+      ],
+      {
+        env: { ...process.env, DB_URL: pool.options.connectionString },
+      },
+    );
+    const line = stdout
+      .split("\n")
+      .find((value) => value.startsWith("ladder="));
+
+    return JSON.parse(line!.slice("ladder=".length)) as string[];
+  };
+
+  expect(applied.work).toContain(
+    "Release checklist: verify release signature, then deploy.",
+  );
+  expect(await evidence()).toEqual(["available", "consulted"]);
+  const review = page.getByTestId("lesson-review");
+  await review
+    .getByRole("button", { name: "Review lesson use" })
+    .click({ timeout: 10_000 });
+  await expect(review).toContainText(lesson);
+  await review
+    .getByRole("button", { name: "Confirm I verified the result" })
+    .click();
+  await expect(review).toContainText("You verified this result");
+  expect(await evidence()).toEqual(["available", "consulted", "applied"]);
+  await page.reload();
+  await review.getByRole("button", { name: "Review lesson use" }).click();
+  await review
+    .getByRole("button", { name: "Withdraw my verification" })
+    .click();
+  await expect(review).toContainText("Verification withdrawn");
+  expect(await evidence()).toEqual(["available", "consulted"]);
+
   expect(
     await run("Unrelated copy edit", fixture.link_id, "unrelated"),
   ).toMatchObject(noLesson);
   expect(await run("Other reviewer", fixture.other, "release")).toMatchObject(
     noLesson,
   );
-  const { stdout } = await promisify(execFile)(
-    process.execPath,
-    [
-      "--import",
-      "tsx",
-      "e2e/_seed/lesson-verification.ts",
-      applied.id,
-      revision.id,
-      session.userId,
-    ],
-    {
-      env: { ...process.env, DB_URL: pool.options.connectionString },
-    },
-  );
-  const line = stdout.split("\n").find((value) => value.startsWith("ladder="));
-
-  expect(JSON.parse(line!.slice("ladder=".length))).toEqual([
-    ["available", "consulted"],
-    ["available", "consulted", "applied"],
-    ["available", "consulted"],
-  ]);
 }

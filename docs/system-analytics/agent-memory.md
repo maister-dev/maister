@@ -450,7 +450,8 @@ The [consultation recorder](../../web/lib/agent-memory-vault/consultation.ts)
 binds a delivered tool result to its Run, session, operation and returned
 scope. The [retrospective reader](../../web/lib/agent-conversations/consultation-evidence.ts)
 checks the exact note revision and hash under current source permissions.
-An excerpt proves only that excerpt was returned. A complete `view` of an
+A search snippet establishes a search hit only. A partial view establishes
+consultation of the returned excerpt only. A complete `view` of an
 approved revision in a later primary Run can reach the
 [Applied level](project-agent-improvement.md#evidence-of-later-use) when
 both of the following records match.
@@ -466,6 +467,17 @@ both of the following records match.
    `{"status":"passed","revisionId":"…","contentSha256":"…","resultSha256":"…"}`.
    Use the exact revision ID, note body hash and
    [accepted result digest](../../web/lib/run-results/retained-result-digest.ts).
+
+The [task result card](../screens/projects/task-detail.md) uses
+`POST /api/projects/{slug}/agents/{agentId}/work/{taskId}/lesson-verification`.
+A same-origin human with current project membership, `readRepoFiles`,
+`editTask` and access to both sources can review the exact approved text.
+Each action rechecks the agent link, task closure, accepted primary Run,
+result digest, delivered full view and revision under lock. Review creates
+no artifact. Confirm writes one human check per reviewer, Run, revision
+and result digest. Concurrent retries converge. Withdraw makes only that
+reviewer's check stale. A later confirm for the withdrawn binding fails
+with `409`. A missing or inaccessible binding returns `404`.
 
 An agent's own check cannot establish independent verification.
 Superseding the report or invalidating the check removes the Applied

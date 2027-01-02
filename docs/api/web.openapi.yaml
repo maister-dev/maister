@@ -1940,6 +1940,49 @@ paths:
         "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
         "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
         "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
+  /api/projects/{slug}/agents/{agentId}/work/{taskId}/lesson-verification:
+    post:
+      operationId: verifyProjectAgentLesson
+      x-implementation-status: Implemented
+      summary: Review, independently confirm or withdraw evidence of lesson use on an accepted report
+      description: >-
+        Same-origin human session with editTask, readRepoFiles, current project membership
+        and access to the Run and vault revision. Confirm binds the authenticated reviewer,
+        exact accepted primary report and approved revision to one retained human test_report.
+        Replay returns the existing state. Withdrawal permanently retires that reviewer's check.
+        No conversation, task, Run status or memory revision is changed.
+      security: [{ sessionCookie: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/ProjectAgentConversationSlug" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationAgentId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationTaskId" }
+        - { $ref: "#/components/parameters/ProjectAgentConversationOrigin" }
+      requestBody:
+        required: true
+        description: "Strict UTF-8 JSON, maximum 65,536 bytes."
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ProjectAgentWorkLessonRequest" }
+            example:
+              action: review
+              runId: run91
+              revisionId: "faacbf10-d807-4cdf-8c06-b3c0966346dd"
+              resultSha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      responses:
+        "200":
+          description: "Exact approved note and current reviewer's verification state."
+          headers:
+            Cache-Control: { schema: { type: string, enum: ["private, no-store"] } }
+            Vary: { schema: { type: string, enum: ["Cookie, Authorization"] } }
+          content: { application/json: { schema: { $ref: "#/components/schemas/ProjectAgentWorkLessonReview" } } }
+        "400": { $ref: "#/components/responses/ProjectAgentConversationError400" }
+        "401": { $ref: "#/components/responses/ProjectAgentConversationError401" }
+        "403": { $ref: "#/components/responses/ProjectAgentConversationError403" }
+        "404": { $ref: "#/components/responses/ProjectAgentConversationNotFound" }
+        "409": { $ref: "#/components/responses/ProjectAgentConversationError409" }
+        "413": { $ref: "#/components/responses/ProjectAgentConversationError413" }
+        "422": { $ref: "#/components/responses/ProjectAgentConversationError422" }
+        "500": { $ref: "#/components/responses/ProjectAgentConversationError500" }
   /api/projects/{slug}/agents/{agentId}/conversations/preview:
     post:
       operationId: previewProjectAgentConversation
@@ -39040,6 +39083,23 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/SpaceErrorBody" }
   schemas:
+    ProjectAgentWorkLessonRequest:
+      type: object
+      additionalProperties: false
+      required: [action, runId, revisionId, resultSha256]
+      properties:
+        action: { type: string, enum: [review, confirm, withdraw] }
+        runId: { type: string, minLength: 1, maxLength: 256 }
+        revisionId: { type: string, format: uuid }
+        resultSha256: { type: string, pattern: "^[a-f0-9]{64}$" }
+    ProjectAgentWorkLessonReview:
+      type: object
+      additionalProperties: false
+      required: [state, path, text]
+      properties:
+        state: { type: string, enum: [eligible, verified, withdrawn] }
+        path: { type: string, maxLength: 512 }
+        text: { type: string, maxLength: 16384 }
     ProjectAgentWorkRole:
       type: string
       enum: [assigned, previously_assigned, primary, helper, qualifier, flow_initiator, specialist, carrier, node_participant]
@@ -39633,7 +39693,7 @@ components:
     ProjectAgentConversationSourceSummary:
       type: object
       additionalProperties: false
-      required: [handle, kind, label, taskId, runId, revision, recordedAt, truncated]
+      required: [handle, kind, label, taskId, runId, revision, recordedAt, truncated, transferable]
       properties:
         handle: { type: string, pattern: "^E(?:[1-9]|1[0-9]|2[0-4])$" }
         kind:
@@ -39663,6 +39723,12 @@ components:
         revision: { type: string, minLength: 1, maxLength: 256, nullable: true }
         recordedAt: { type: string, format: date-time, nullable: true }
         truncated: { type: boolean }
+        transferable:
+          type: boolean
+          description: >-
+            Eligible as a reference on a reviewed change. Requires a readable excerpt
+            and excludes human answers, transcripts and tool activity. Destination
+            permissions, source restrictions and proposed text are checked separately.
     ProjectAgentConversationProfileComparison:
       description: >-
         Compare a retained Run with the selected agent's current profile after authorizing

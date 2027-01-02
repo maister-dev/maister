@@ -351,7 +351,11 @@ export async function recordMemoryConsultation(
 
     if (inserted.length === values.length) {
       logger.debug(
-        { evidence: "consulted", scope: delivery.scope, items: values.length },
+        {
+          evidence: delivery.scope === "snippet" ? "search_hit" : "consulted",
+          scope: delivery.scope,
+          items: values.length,
+        },
         "memory-consultation-recorded",
       );
 

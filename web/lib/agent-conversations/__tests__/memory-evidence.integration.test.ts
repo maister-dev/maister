@@ -36,8 +36,14 @@ import { seedLocalHost } from "@/test-support/execution-host-seed";
 import { seedActiveUser } from "@/test-support/librarian-seed";
 import { withSelectedHostCase } from "@/test-support/selected-host-case";
 
+import {
+  assembleCompletedEvidence,
+  rehydrateCompletedEvidence,
+} from "../evidence";
+import { sourceSummary } from "../receipts";
+import { reviewLessonUse } from "../lesson-verification";
 import { memoryEvidence } from "../memory-evidence";
-import { packEvidence } from "../packet";
+import { modelEvidence, packEvidence } from "../packet";
 
 it("retains the exact dispatched index and path only while both principals can read them", async () => {
   await withSelectedHostCase("memory_evidence", async ({ database }) => {
@@ -235,7 +241,8 @@ it("retains the exact dispatched index and path only while both principals can r
         expect.objectContaining({
           sourceId: index.noteId,
           revision: index.revisionId,
-          memoryEvidence: ["available", "injected", "consulted"],
+          memoryEvidence: ["available", "injected"],
+          label: "memory_search_hit",
           limitation: "snippet_only",
         }),
         expect.objectContaining({
@@ -247,6 +254,32 @@ it("retains the exact dispatched index and path only while both principals can r
         }),
       ]),
     );
+    const snippet = consulted.find(
+      (item) => item.limitation === "snippet_only",
+    );
+    if (!snippet) throw new Error("Missing recorded search hit");
+    const legacy = packEvidence(
+      anchor,
+      [
+        {
+          ...snippet,
+          label: "memory_consulted",
+          memoryEvidence: ["available", "injected", "consulted"],
+        },
+      ],
+      [],
+    );
+    const replay = packEvidence(
+      anchor,
+      await read(legacy.manifest.sources),
+      [],
+    );
+    expect(replay.manifest).toEqual(legacy.manifest);
+    expect(sourceSummary(replay.sources[0]).label).toBe("memory_search_hit");
+    expect(modelEvidence(replay.sources[0]).memoryEvidence).toEqual([
+      "available",
+      "injected",
+    ]);
     expect(await read([{ ...witness, revision: edited.revisionId }])).toEqual(
       [],
     );
@@ -372,6 +405,42 @@ it("requires an independent current check of the same approved revision and acce
     const event = await session.event(1, "read", sign!("note", reply), reply);
 
     expect(await recordMemoryConsultation(db, event)).toBe(1);
+    const request = { runId, revisionId, resultSha256 };
+    const verify = (action: "review" | "confirm" | "withdraw") =>
+      reviewLessonUse(db, fresh, { ...request, action });
+    const hidden = { details: { reason: "conversation_resource_not_found" } };
+
+    await expect(verify("review")).resolves.toEqual({
+      state: "eligible",
+      path: approved.path,
+      text: "Check release signature.",
+    });
+    await expect(
+      reviewLessonUse(
+        db,
+        { ...fresh, taskId: anchor.taskId },
+        {
+          ...request,
+          action: "confirm",
+        },
+      ),
+    ).rejects.toMatchObject(hidden);
+    await expect(
+      reviewLessonUse(db, fresh, {
+        ...request,
+        action: "confirm",
+        resultSha256: anchor.resultSha256,
+      }),
+    ).rejects.toMatchObject({ details: { reason: "version_conflict" } });
+    await database.pool.query(
+      "UPDATE project_members SET role='viewer' WHERE user_id=$1 AND project_id=$2",
+      [userId, projectId],
+    );
+    await expect(verify("confirm")).rejects.toMatchObject(hidden);
+    await database.pool.query(
+      "UPDATE project_members SET role='member' WHERE user_id=$1 AND project_id=$2",
+      [userId, projectId],
+    );
     const check = { status: "passed", revisionId, contentSha256, resultSha256 };
     const retain = (
       producer: "runner" | "gate" | "human",
@@ -412,7 +481,16 @@ it("requires an independent current check of the same approved revision and acce
         [],
       );
     const consulted = await snapshot();
-    await retain("human", check);
+    await expect(
+      Promise.all([verify("confirm"), verify("confirm")]),
+    ).resolves.toMatchObject([{ state: "verified" }, { state: "verified" }]);
+    const checks = await database.pool.query(
+      "SELECT locator FROM artifact_instances WHERE run_id=$1 AND producer='human'",
+      [runId],
+    );
+
+    expect(checks.rowCount).toBe(1);
+    expect(JSON.parse(checks.rows[0].locator.text)).toEqual(check);
     expect(await snapshot(consulted.manifest.sources)).toEqual(consulted);
     expect(await read(null)).toEqual(["available", "consulted"]);
     expect(await read(anchor.resultSha256)).toEqual(["available", "consulted"]);
@@ -421,19 +499,25 @@ it("requires an independent current check of the same approved revision and acce
       "consulted",
       "applied",
     ]);
-    const applied = await snapshot();
-    expect(await snapshot(applied.manifest.sources)).toEqual(applied);
-    await database.pool.query(
-      "DELETE FROM artifact_instances WHERE run_id=$1 AND producer='human'",
-      [runId],
-    );
-    const revoked = await snapshot(applied.manifest.sources);
-    expect(revoked.manifest.sources[0].bindingSha256).not.toBe(
-      applied.manifest.sources[0].bindingSha256,
-    );
-    expect(revoked.sources[0].memoryEvidence).toEqual([
-      "available",
-      "consulted",
-    ]);
+    const retained = await assembleCompletedEvidence(db, fresh);
+    expect(
+      retained.sources.find((s) => s.revision === revisionId)?.memoryEvidence,
+    ).toContain("applied");
+    await expect(
+      rehydrateCompletedEvidence(db, fresh, retained.manifest),
+    ).resolves.toEqual(retained);
+    await expect(verify("withdraw")).resolves.toMatchObject({
+      state: "withdrawn",
+    });
+    await expect(verify("withdraw")).resolves.toMatchObject({
+      state: "withdrawn",
+    });
+    await expect(verify("confirm")).rejects.toMatchObject({
+      details: { reason: "version_conflict" },
+    });
+    await expect(
+      rehydrateCompletedEvidence(db, fresh, retained.manifest),
+    ).rejects.toMatchObject(hidden);
+    expect(await read(resultSha256)).toEqual(["available", "consulted"]);
   });
 }, 120_000);
