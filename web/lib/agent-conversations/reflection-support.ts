@@ -54,6 +54,8 @@ export function sourceLimitations(
   const limitations = new Set(
     sources.flatMap((s) => (s.limitation ? [s.limitation] : [])),
   );
+  if (sources.some((source) => source.evidenceSubset))
+    limitations.add("evidence_subset");
   if (scope.kind === "comparison" && !hasIndependentFindings(scope, sources))
     limitations.add("no_demonstrated_recurrence");
   return [...limitations];
@@ -67,7 +69,10 @@ export function supportsComparison(
 ): boolean {
   const claims = [...answer.interpretations, ...answer.suggestions];
 
-  if (!claims.length) return true;
+  // A gap by itself makes no claim. Even a facts-only comparison must include
+  // the contrary review, though individual quotes can refer to one task.
+  if (!claims.length && !answer.facts.length && !answer.rationale.length)
+    return true;
   const findings = selectedSources(scope, sources);
 
   for (const claim of claims) {

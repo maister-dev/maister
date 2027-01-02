@@ -19,6 +19,7 @@ import { selectedWorkPacket } from "./selected-work";
 import { conversationRefusal } from "./http-errors";
 import { contextPacket, modelEvidence } from "./packet";
 import { hasIndependentFindings } from "./reflection-support";
+import { selectWorkSources } from "./work-packet";
 
 const log = pino({
   name: "private-agent-comparison",
@@ -221,18 +222,17 @@ export async function reflectionContext(
     },
     "Authorized selected work",
   );
-  const sufficient = hasIndependentFindings(
-    scope,
-    parts.flatMap((part) => part.sources),
-  );
+  const groups = parts.map((part) => distinctFeedback(part.sources));
+  const selected = retained ? groups : selectWorkSources(groups);
+  const sufficient = hasIndependentFindings(scope, selected.flat());
 
   if (!sufficient)
     log.warn(
       { reason: "no_demonstrated_recurrence" },
       "Comparison has insufficient independent evidence",
     );
-  const packets = parts.map((part) => {
-    const sources = distinctFeedback(part.sources).map((source, i) => ({
+  const packets = parts.map((part, index) => {
+    const sources = selected[index].map((source, i) => ({
       ...source,
       handle: "E" + (i + 1),
     }));

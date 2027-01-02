@@ -100,6 +100,8 @@ export const evidenceHandle = z.string().regex(/^E(?:[1-9]|1[0-9]|2[0-4])$/u);
 export const evidenceWitness = z.strictObject({
   handle: evidenceHandle,
   kind: evidenceKind,
+  // Only set on a Run witness when its optional evidence was narrowed.
+  evidenceSubset: z.literal(true).optional(),
   taskId: id.nullable(),
   runId: id.nullable(),
   sourceId: id,

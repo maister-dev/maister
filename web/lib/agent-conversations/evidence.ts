@@ -12,7 +12,7 @@ import { decisionEvidence } from "./decision-evidence";
 import { executionEvidence } from "./execution-evidence";
 import { conversationRefusal } from "./http-errors";
 import { memoryEvidence } from "./memory-evidence";
-import { packEvidence } from "./packet";
+import { packWorkEvidence } from "./work-packet";
 import { resultEvidence } from "./result-evidence";
 import { retrospectiveEvidence } from "./retrospective-evidence";
 
@@ -73,7 +73,7 @@ export async function completedPacket(
     )),
   ];
 
-  const packet = packEvidence(anchor, items, restrictions);
+  const packet = packWorkEvidence(anchor, items, restrictions, selected);
   await authorizeSourceRestrictions(
     tx,
     { kind: "user", userId: anchor.userId },

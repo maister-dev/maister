@@ -300,7 +300,12 @@ it("IT-PAR-01 freezes ten tasks with twenty distinct settled Runs across paging,
   );
 }, 120_000);
 
-async function startComparison(database: StartedPostgresTestDb, root: string) {
+const missingCheck = "The release check was missing.";
+async function startComparison(
+  database: StartedPostgresTestDb,
+  root: string,
+  reviews: readonly string[],
+) {
   const db: Db = database.db;
   const { pool } = database;
   const project = await historicalProject(database, root);
@@ -327,20 +332,18 @@ async function startComparison(database: StartedPostgresTestDb, root: string) {
       i + 2,
     );
 
-    for (let seq = 1; seq <= (i === 0 ? 2 : 1); seq++)
+    for (let seq = 1; i < reviews.length && seq <= (i === 0 ? 2 : 1); seq++)
       await pool.query(
         `INSERT INTO run_messages(id,run_id,sequence,role,sender_user_id,content,delivery)
           VALUES($1,$2,$3,'user',$4,$5,'prompted')`,
-        [
-          randomUUID(),
-          runId,
-          seq,
-          userId,
-          i === 2
-            ? "The release check was present."
-            : "The release check was missing.",
-        ],
+        [randomUUID(), runId, seq, userId, reviews[i]],
       );
+    await pool.query(
+      `INSERT INTO run_messages(id,run_id,sequence,role,content)
+       SELECT gen_random_uuid(),$1,n,'assistant','Recorded progress ' || n
+       FROM generate_series(3,6) n`,
+      [runId],
+    );
     pairs.push({ taskId, runId });
   }
   const { actor, fake, host } = await activateConversationAdmission(
@@ -390,12 +393,36 @@ it("IT-PAR-02 requires independent findings and the contrary case, collapses rep
   await withSelectedHostCase(
     "reflection_findings",
     async ({ database, root }) => {
-      const { db, pool, scope, pairs, actor, receipt, fake } =
-        await startComparison(database, root);
+      const { db, pool, scope, pairs, actor, receipt, fake, preview } =
+        await startComparison(database, root, [
+          missingCheck,
+          missingCheck,
+          "The release check was present.",
+        ]);
       const load = () =>
         db.transaction((tx) => buildAuthorizedPrompt(tx, receipt.turnId));
       const { packet, prompt } = await load();
 
+      expect(preview.limitations).toContain("evidence_subset");
+      expect(packet.sources).toHaveLength(24);
+      for (const { runId } of pairs) {
+        const selected = packet.sources.filter((s) => s.runId === runId);
+
+        expect(selected.map((s) => s.kind)).toEqual(
+          expect.arrayContaining([
+            "execution_witness",
+            "delivery",
+            "result",
+            "review",
+          ]),
+        );
+      }
+      // A later transcript row cannot displace an already bound citation.
+      await pool.query(
+        "INSERT INTO run_messages(id,run_id,sequence,role,content) VALUES($1,$2,7,'assistant','Late transcript')",
+        [randomUUID(), pairs[0].runId],
+      );
+      expect((await load()).packet.manifest).toEqual(packet.manifest);
       expect(prompt).toContain("selectedTask");
       for (const p of pairs) expect(prompt).not.toContain(p.runId);
       const comments = packet.sources.filter((s) => s.kind === "review");
@@ -418,6 +445,22 @@ it("IT-PAR-02 requires independent findings and the contrary case, collapses rep
           .disposition;
 
       expect(validate(answer)).toBe("invalid_answer");
+      const factsOnly = {
+        ...answer,
+        interpretations: [],
+        facts: [
+          { text: "The release check was missing.", citations: repeated },
+        ],
+      };
+
+      expect(validate(factsOnly)).toBe("invalid_answer");
+      expect(
+        validate({
+          ...factsOnly,
+          facts: [],
+          missingEvidence: ["Insufficient evidence to compare outcomes."],
+        }),
+      ).toBe("answered");
       const complete = {
         ...answer,
         facts: [
@@ -429,6 +472,12 @@ it("IT-PAR-02 requires independent findings and the contrary case, collapses rep
       };
 
       expect(validate(complete)).toBe("answered");
+      expect(
+        validate({
+          ...factsOnly,
+          facts: [...factsOnly.facts, ...complete.facts],
+        }),
+      ).toBe("answered");
       expect(
         validate({
           ...complete,
@@ -500,7 +549,7 @@ it("IT-EDGE-PAR-01 closes streams and suppresses an entire settled comparison an
         retirement.mockRestore();
       });
       const { db, pool, pairs, actor, receipt, host, fake, preview, intent } =
-        await startComparison(database, root);
+        await startComparison(database, root, [missingCheck, missingCheck]);
       const { turnId, conversationId } = receipt;
       const owner = { ...actor, conversationId, turnId };
       const handle = preview.sources.find(
@@ -515,7 +564,9 @@ it("IT-EDGE-PAR-01 closes streams and suppresses an entire settled comparison an
           facts: [
             {
               text: "The release check was missing.",
-              citations: [{ handle, span: null }],
+              citations: preview.sources
+                .filter((source) => source.kind === "review")
+                .map((source) => ({ handle: source.handle, span: null })),
             },
           ],
         }),

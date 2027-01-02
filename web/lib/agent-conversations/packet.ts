@@ -7,6 +7,7 @@ import type { AnswerV1 } from "./answer";
 import { createHash } from "node:crypto";
 
 import { conversationRefusal } from "./http-errors";
+import { disclosedSource } from "./source";
 import { contextManifest } from "./inputs";
 
 import { retryDigest } from "@/lib/agents/retry-digest";
@@ -18,8 +19,11 @@ export type EvidencePacket = {
   exchanges?: { question: string; answer: AnswerV1 }[];
 };
 
+export const MAX_EVIDENCE_ITEMS = 24;
+export const MAX_CONTEXT_BYTES = 48 * 1024;
+
 export function requireContextBudget(payload: unknown): void {
-  if (Buffer.byteLength(JSON.stringify(payload), "utf8") > 48 * 1024)
+  if (Buffer.byteLength(JSON.stringify(payload), "utf8") > MAX_CONTEXT_BYTES)
     throw conversationRefusal("context_budget_exceeded");
 }
 
@@ -35,10 +39,11 @@ export function modelEvidence(source: EvidenceSource) {
     memoryEvidence,
     recordedRationale,
     rationaleStart,
-  } = source;
+  } = disclosedSource(source);
   return {
     handle,
     kind,
+    ...(source.evidenceSubset ? { evidenceSubset: true } : {}),
     recordedAt,
     truncated,
     excerpt,
@@ -64,11 +69,12 @@ function sourceWitness(source: EvidenceSource): EvidenceWitness {
     sourceId,
     revision,
     sha256,
+    ...(source.evidenceSubset ? { evidenceSubset: true } : {}),
     bindingSha256: retryDigest(source),
   };
 }
 
-function projectSource(
+export function projectSource(
   { taskId, runId }: Pick<EvidenceWitness, "taskId" | "runId">,
   item: EvidenceItem,
   handle: string,
@@ -127,7 +133,8 @@ export function packEvidence(
   items: readonly EvidenceItem[],
   restrictions: readonly ContextManifest["restrictions"][number][],
 ): EvidencePacket {
-  if (items.length > 24) throw conversationRefusal("selection_limit_exceeded");
+  if (items.length > MAX_EVIDENCE_ITEMS)
+    throw conversationRefusal("selection_limit_exceeded");
   const sources = items.map((item, index) =>
     projectSource(anchor, item, `E${index + 1}`),
   );
@@ -141,7 +148,7 @@ export function contextPacket(
   sources: EvidenceSource[],
   restrictions: readonly ContextManifest["restrictions"][number][],
 ): EvidencePacket {
-  if (sources.length > 24)
+  if (sources.length > MAX_EVIDENCE_ITEMS)
     throw conversationRefusal("selection_limit_exceeded");
   const dependencies = new Map(restrictions.map((r) => [retryDigest(r), r]));
   if (dependencies.size > 128)

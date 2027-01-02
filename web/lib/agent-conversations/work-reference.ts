@@ -12,6 +12,7 @@ import { decisionEvidence } from "./decision-evidence";
 import { executionEvidence } from "./execution-evidence";
 import { conversationRefusal } from "./http-errors";
 import { packEvidence } from "./packet";
+import { packWorkEvidence } from "./work-packet";
 import { resultEvidence } from "./result-evidence";
 import { memoryEvidence } from "./memory-evidence";
 import { retrospectiveEvidence } from "./retrospective-evidence";
@@ -137,5 +138,5 @@ export async function readWorkReference(
       witnesses?.filter((item) => item.kind === "memory"),
     )),
   );
-  return packEvidence(anchor, items, restrictions);
+  return packWorkEvidence(anchor, items, restrictions, witnesses);
 }
