@@ -119,12 +119,11 @@ export async function openConversationStream(
     running = true;
     try {
       while ((initialPending || changed || beat) && demanded && !closed) {
-        const useInitial = initialPending && !changed;
         initialPending = false;
         changed = false;
-        const current = useInitial
-          ? { version: initialVersion, state: attachment }
-          : await snapshot(db, owner);
+        // The first pull may be delayed well beyond the handshake. A source
+        // can disappear without a notification or a thread-version change.
+        const current = await snapshot(db, owner);
         if (closed) break;
         if (changed) continue;
         authority ||= attachment !== current.state;
@@ -173,7 +172,7 @@ export async function openConversationStream(
   };
   // Authorize the full conversation dependency closure BEFORE cursor parsing or
   // allocating a PostgreSQL LISTEN handle (EDGE-PAC-04 / PAC-10).
-  await snapshot(db, owner);
+  attachment = (await snapshot(db, owner)).state;
   cursor = parseCursor(request);
   dispose = await subscribeConversationWake({
     owner,
@@ -183,12 +182,7 @@ export async function openConversationStream(
     },
     lost: () => stop.abort(),
   });
-  let initialVersion: bigint;
   try {
-    // Re-read after subscribing so commits racing the handshake are not missed.
-    const initial = await snapshot(db, owner);
-    initialVersion = initial.version;
-    attachment = initial.state;
     if (signal.aborted)
       throw conversationRefusal("conversation_resource_not_found");
     const body = new ReadableStream<Uint8Array>(

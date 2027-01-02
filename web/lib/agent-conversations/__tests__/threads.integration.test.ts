@@ -4,6 +4,7 @@ import type { StartedPostgresTestDb } from "@/test-support/pg-container";
 import { randomUUID } from "node:crypto";
 
 import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import { expect, it, vi } from "vitest";
 
 import { buildAuthorizedPrompt } from "../prompt-authority";
@@ -25,7 +26,11 @@ import {
   conversationDiagnostics,
   seedConversationAdmission,
 } from "@/test-support/conversation-admission";
-import { raceBehindLock } from "@/test-support/fault-barriers";
+import {
+  raceBehindLock,
+  readAcrossWriters,
+} from "@/test-support/fault-barriers";
+import * as schema from "@/lib/db/schema";
 import { startMainAndBrainPostgresTestDb } from "@/test-support/pg-container";
 import { resolveConversationProfile } from "../profile";
 import { applyVaultMutation } from "@/lib/agent-memory-vault/store";
@@ -45,7 +50,86 @@ import {
   confirmProjectAgentChange,
 } from "../changes";
 import { assertChangeOriginAvailable } from "../change-origin";
-import { getConversation } from "../thread-store";
+import { getConversation, searchConversations } from "../thread-store";
+import { openConversationStream } from "../stream";
+import { assembleTurnContext } from "../context";
+import { readAuthorizedThread } from "../citations";
+
+it("IT-EDGE-PAC-04 rechecks a source-free reader revoked during the thread lock wait", async () => {
+  await withSelectedHostCase(
+    "private_reader_wait",
+    async ({ database, root }) => {
+      const { actor } = await seedConversationAdmission(database, root);
+      const db: Db = database.db;
+      const { pool } = database;
+      const intent = {
+        kind: "new" as const,
+        scope: { kind: "general" as const },
+        references: [],
+        question: "Where should we start?",
+      };
+      const { proof, sources } = await previewConversation(db, actor, intent);
+      expect(sources).toEqual([]);
+      const { receipt } = await sendConversation(db, actor, randomUUID(), {
+        intent,
+        proof,
+      });
+      const owner = { ...actor, conversationId: receipt.conversationId };
+      const detail = () => getConversation(db, owner, () => ({ limit: 1 }));
+      const search = () =>
+        searchConversations(db, actor, { limit: 1, archive: "all" });
+      expect((await detail()).turns.items[0].question).toBe(intent.question);
+      expect((await search()).items).toHaveLength(1);
+      // The opposite order must protect every grant until the read transaction ends.
+      await db.transaction(async (tx) => {
+        await readAuthorizedThread(tx, owner);
+        for (const [query, id] of [
+          ["SELECT id FROM users WHERE id=$1 FOR UPDATE NOWAIT", actor.userId],
+          [
+            "SELECT id FROM projects WHERE id=$1 FOR UPDATE NOWAIT",
+            actor.projectId,
+          ],
+          [
+            "SELECT id FROM project_members WHERE user_id=$1 FOR UPDATE NOWAIT",
+            actor.userId,
+          ],
+        ]) {
+          await expect(pool.query(query, [id])).rejects.toMatchObject({
+            code: "55P03",
+          });
+        }
+      });
+      const stream = () =>
+        openConversationStream(
+          db,
+          owner,
+          new Request("https://example.test/stream"),
+        );
+      for (const [name, read] of Object.entries({ detail, search, stream })) {
+        await expect(
+          readAcrossWriters<unknown>(
+            db,
+            "private_reader_" + name,
+            [
+              sql`WITH held AS (
+                SELECT project_id FROM project_agent_conversations
+                WHERE id=${owner.conversationId} FOR UPDATE
+              ) UPDATE project_members m SET role='viewer' FROM held
+                WHERE m.project_id=held.project_id AND m.user_id=${actor.userId}`,
+            ],
+            read,
+          ),
+        ).rejects.toMatchObject({
+          details: { reason: "conversation_resource_not_found" },
+        });
+        await pool.query(
+          "UPDATE project_members SET role='member' WHERE project_id=$1 AND user_id=$2",
+          [actor.projectId, actor.userId],
+        );
+      }
+    },
+  );
+}, 120_000);
 
 async function taskDialogue(
   database: StartedPostgresTestDb,
@@ -352,13 +436,27 @@ it("IT-PAC-08 bounds prior exchanges across a full thread and refuses the 65th s
   await withSelectedHostCase(
     "private_thread_limit",
     async ({ database, root }) => {
-      const { actor, profile } = await seedConversationAdmission(
+      const { actor, profile, taskId } = await seedConversationAdmission(
         database,
         root,
       );
       const db: Db = database.db;
-      const fields = { scope: { kind: "general" as const }, references: [] };
+      const fields = {
+        scope: { kind: "general" as const },
+        references: [{ kind: "task" as const, taskId }],
+      };
       const conversationId = await db.transaction(async (tx) => {
+        const { manifest } = await assembleTurnContext(
+          tx,
+          actor,
+          {
+            version: 1,
+            kind: "new",
+            ...fields,
+            question: "Question number 1.",
+          },
+          { history: [], packets: new Map() },
+        );
         const input = {
           ownerUserId: actor.userId,
           sourceAgentId: actor.agentId,
@@ -368,7 +466,7 @@ it("IT-PAC-08 bounds prior exchanges across a full thread and refuses the 65th s
           activity: profile.activity,
           profile: profile.profile,
           resolution: profile.resolution,
-          manifest: { version: 1 as const, sources: [], restrictions: [] },
+          manifest,
         };
         const turn = (n: number) => ({
           ...input,
@@ -430,6 +528,41 @@ it("IT-PAC-08 bounds prior exchanges across a full thread and refuses the 65th s
           expectedVersion: done.version,
         }),
       ).rejects.toMatchObject({ details: { reason: "thread_limit_exceeded" } });
+      let statements = 0;
+      const counted = drizzle(database.pool, {
+        schema,
+        logger: {
+          logQuery() {
+            statements++;
+          },
+        },
+      });
+      const owner = { ...actor, conversationId };
+      const page = await getConversation(counted, owner, () => ({ limit: 64 }));
+      const detailQueries = statements;
+      const listed = await searchConversations(counted, actor, {
+        archive: "open",
+        limit: 1,
+      });
+      const searchQueries = statements - detailQueries;
+      expect(page.turns.items).toHaveLength(64);
+      expect(page.turns.items.at(-1)?.receipt).toEqual(done);
+      expect(listed.items.map((item) => item.conversationId)).toEqual([
+        conversationId,
+      ]);
+      // Keep headroom for constant-cost authorization changes. A per-turn
+      // source or receipt query would add at least 64 statements to this read.
+      expect(detailQueries).toBeLessThanOrEqual(15);
+      expect(searchQueries).toBeLessThanOrEqual(12);
+      await database.pool.query(
+        "UPDATE tasks SET prompt='Changed',revision=revision+1 WHERE id=$1",
+        [taskId],
+      );
+      await expect(
+        getConversation(db, owner, () => ({ limit: 1 })),
+      ).rejects.toMatchObject({
+        details: { reason: "conversation_resource_not_found" },
+      });
     },
   );
 }, 120_000);

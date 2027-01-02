@@ -8,9 +8,10 @@ import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 import { and, asc, eq } from "drizzle-orm";
 import pino from "pino";
 
-import { requireConversationReader } from "./access";
-import { assembleTurnContext } from "./context";
+import { lockConversationReader, requireConversationReader } from "./access";
+import { retainedContextReader } from "./context";
 import { conversationRefusal } from "./http-errors";
+import { disclosedSource } from "./source";
 import { retrySourceContention } from "./retry-contention";
 import {
   contextManifest,
@@ -58,6 +59,7 @@ export async function readAuthorizedThread(
     .where(and(ownedThreads(owner), eq(threads.id, owner.conversationId)))
     .for("share");
   if (!thread) return hidden();
+  await lockConversationReader(tx, owner);
   const history = await tx
     .select()
     .from(turns)
@@ -66,7 +68,7 @@ export async function readAuthorizedThread(
   return authorize(thread, history);
 }
 
-/** Check reader authority once per transaction and every source of each owned history. */
+/** Preflight reader access. The caller must also lock the grant after thread waits. */
 export async function threadReader(
   tx: ExecutionDbTransaction,
   actor: ConversationActor,
@@ -85,21 +87,26 @@ export async function threadReader(
     )
       return hidden();
     if (!history.length || history.length > 64) return hidden();
+    const started = performance.now();
     const packets = new Map<string, EvidencePacket>();
+    const replay = retainedContextReader(tx, {
+      userId,
+      projectId,
+      agentId,
+      agentLinkId: thread.agentLinkId,
+    });
     for (const turn of history) {
       const envelope = conversationEnvelope.safeParse(turn.requestEnvelope);
       const manifest = contextManifest.safeParse(turn.contextManifest);
       if (!envelope.success || !manifest.success) return hidden();
       const prior = { history: history.slice(0, packets.size), packets };
-      const packet = await assembleTurnContext(
-        tx,
-        { userId, projectId, agentId, agentLinkId: thread.agentLinkId },
-        envelope.data,
-        prior,
-        manifest.data,
-      );
+      const packet = await replay(envelope.data, prior, manifest.data);
       packets.set(turn.runId, packet);
     }
+    log.debug(
+      { durationMs: Math.round(performance.now() - started) },
+      "[FIX:R24] Rebuilt retained thread context",
+    );
     return { thread, history, packets };
   };
 }
@@ -122,7 +129,7 @@ function sourceDto(source: EvidenceSource) {
     memoryEvidence,
     limitation,
     href,
-  } = source;
+  } = disclosedSource(source);
   return {
     handle,
     kind,

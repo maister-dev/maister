@@ -1212,7 +1212,16 @@ it("IT-EDGE-PAC-04 withholds answered history, search, source and replay after a
     ).toMatchObject({
       conversation: { readOnly: true, attachmentState: "disabled" },
     });
-    await pool.query("DELETE FROM hitl_requests WHERE id=$1", [hitlId]);
+    // A client may defer its very first pull past an uncited source withdrawal.
+    // No thread-version change or wake has announced the withdrawal yet.
+    const delayed = (await open()).body!.getReader();
+
+    try {
+      await pool.query("DELETE FROM hitl_requests WHERE id=$1", [hitlId]);
+      expect((await delayed.read()).done).toBe(true);
+    } finally {
+      await delayed.cancel();
+    }
     await pool.query(
       "UPDATE project_agent_conversations SET version=version+1 WHERE id=$1",
       [conversationId],

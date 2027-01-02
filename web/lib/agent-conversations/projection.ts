@@ -10,13 +10,15 @@ import { readAuthorizedThread } from "./citations";
 import { conversationRefusal } from "./http-errors";
 import { conversationEnvelope, taskExceptionId } from "./inputs";
 import { conversationProfileSummary } from "./profile";
-import { sourceSummary, turnReceipt } from "./receipts";
+import { sourceSummary, turnReceiptFields } from "./receipts";
 import { sourceLimitations } from "./reflection-support";
 
 import { getProjectRole, projectRolesForActions } from "@/lib/authz";
 import {
   agents,
   agentProjectLinks as links,
+  projectAgentConversations as threads,
+  projectAgentConversationTurns as turns,
   projects,
   runs,
   runSessions as sessions,
@@ -195,8 +197,11 @@ export async function projectConversation(
       runner: sessions.runnerSnapshot,
       profile: runs.projectAgentProfile,
       activity: runs.agentActivitySnapshot,
+      receipt: turnReceiptFields,
     })
     .from(runs)
+    .innerJoin(turns, eq(turns.runId, runs.id))
+    .innerJoin(threads, eq(threads.id, turns.conversationId))
     .innerJoin(
       sessions,
       and(eq(sessions.runId, runs.id), eq(sessions.sessionName, "default")),
@@ -254,7 +259,7 @@ export async function projectConversation(
       row.activity.packageInstallId !== row.profile.packageInstallId
     )
       throw conversationRefusal("conversation_resource_not_found");
-    const receipt = await turnReceipt(tx, turn.runId);
+    const { receipt } = row;
     const permitted: TurnAction[] = [];
     if (
       !receipt.stopRequested &&

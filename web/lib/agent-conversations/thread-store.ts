@@ -9,6 +9,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import pino from "pino";
 import { z } from "zod";
 
+import { lockConversationReader } from "./access";
 import { ownedThreads, readAuthorizedThread, threadReader } from "./citations";
 import { conversationRefusal } from "./http-errors";
 import {
@@ -41,6 +42,9 @@ import {
 } from "@/lib/keyset-cursor";
 
 const log = pino({ name: "private-thread" });
+// A single candidate can carry 64 full turns, including answer and source payloads.
+const HISTORY_BATCH_SIZE = 16;
+const THREAD_SCAN_LIMIT = WORK_BATCH_SIZE * WORK_BATCH_LIMIT;
 const cursor = z.string().min(1).max(2048).optional();
 export const conversationPage = z.strictObject({
   limit: z
@@ -144,6 +148,10 @@ export async function searchConversations(
   return retrySourceContention(() =>
     db.transaction(async (tx) => {
       const authorize = await threadReader(tx, actor);
+      const disclose = async (result: ProjectAgentConversationPage) => {
+        await lockConversationReader(tx, actor);
+        return result;
+      };
       const stateFor = await attachmentReader(
         tx,
         actor.projectId,
@@ -161,7 +169,13 @@ export async function searchConversations(
             : sql`archived_at IS NULL`;
       const items: ProjectAgentConversationSummary[] = [];
       let last: Position | undefined;
-      for (let batch = 0; batch < WORK_BATCH_LIMIT; batch++) {
+      let scanned = 0;
+      while (scanned < THREAD_SCAN_LIMIT) {
+        const batchSize = Math.min(
+          scanned === 0 ? filter.limit + 1 : HISTORY_BATCH_SIZE,
+          HISTORY_BATCH_SIZE,
+          THREAD_SCAN_LIMIT - scanned,
+        );
         const boundary = before
           ? sql`(updated_at,id)<(${before.at}::timestamptz,${before.id})`
           : undefined;
@@ -183,9 +197,10 @@ export async function searchConversations(
             sql`${threads.updatedAt} DESC NULLS LAST`,
             sql`${threads.id} DESC NULLS LAST`,
           )
-          .limit(WORK_BATCH_SIZE + 1)
+          .limit(batchSize + 1)
           .for("share");
-        const page = rows.slice(0, WORK_BATCH_SIZE);
+        const page = rows.slice(0, batchSize);
+        scanned += page.length;
         const histories = Map.groupBy(
           await tx
             .select()
@@ -207,11 +222,11 @@ export async function searchConversations(
             const authorized = await authorize(thread, history);
             if (!matchesThread(authorized, filter.query)) continue;
             if (items.length === filter.limit && last)
-              return {
+              return disclose({
                 items,
                 nextCursor: signCursorPayload(scope, last),
                 limitation: null,
-              };
+              });
             items.push(threadSummary(authorized, stateFor(thread.agentLinkId)));
             last = before;
           } catch (error) {
@@ -222,10 +237,10 @@ export async function searchConversations(
               throw error;
           }
         }
-        if (rows.length <= WORK_BATCH_SIZE)
-          return { items, nextCursor: null, limitation: null };
+        if (rows.length <= batchSize)
+          return disclose({ items, nextCursor: null, limitation: null });
       }
-      return { items, nextCursor: null, limitation: "scan_budget" as const };
+      return disclose({ items, nextCursor: null, limitation: "scan_budget" });
     }),
   );
 }

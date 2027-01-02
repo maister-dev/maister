@@ -46,3 +46,29 @@ export type EvidenceSource = EvidenceWitness & {
   recordedRationale: boolean;
   rationaleStart?: number;
 };
+
+/** Normalize legacy search receipts only after checking their immutable binding. */
+export function disclosedSource(source: EvidenceSource): EvidenceSource {
+  if (source.limitation !== "snippet_only") return source;
+
+  return {
+    ...source,
+    label: "memory_search_hit",
+    memoryEvidence: source.memoryEvidence.filter(
+      (state) => state === "available" || state === "injected",
+    ),
+  };
+}
+
+function privateSource(kind: EvidenceSource["kind"]): boolean {
+  return kind === "human_answer" || kind === "transcript" || kind === "tool_activity";
+}
+
+/** Instruction provenance can be cited without granting permission to copy the text. */
+export function canReferenceChangeSource(source: EvidenceSource): boolean {
+  return Boolean(source.excerpt?.trim()) && !privateSource(source.kind);
+}
+
+export function isProtectedExcerpt(source: EvidenceSource): boolean {
+  return source.kind === "instructions" || privateSource(source.kind);
+}

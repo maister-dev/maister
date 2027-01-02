@@ -4,7 +4,7 @@ import type { ContextManifest } from "./inputs";
 import type { EvidenceAnchor } from "./source";
 import type { Db, ExecutionDbTransaction } from "@/lib/execution-host/db";
 
-import { sql } from "drizzle-orm";
+import { sql, type SQL } from "drizzle-orm";
 import pino from "pino";
 
 import { conversationRefusal } from "./http-errors";
@@ -14,10 +14,7 @@ import {
   workRunRoleSql,
 } from "@/lib/agents/work-history-sources";
 import { workReportAcceptanceSql } from "@/lib/agents/work-outcome-sources";
-import {
-  projectRolesForActions,
-  requireProjectActionForUser,
-} from "@/lib/authz";
+import { isPasswordChangeEnforced, projectRolesForActions } from "@/lib/authz";
 import { authorizeSourceRestrictions } from "@/lib/brain/knowledge-restrictions";
 import {
   authorizeRunKnowledgeDisclosure,
@@ -53,28 +50,47 @@ export function concealUnavailable(error: unknown): never {
   throw error;
 }
 
-export async function requireConversationReader(
+/** Private threads always require explicit membership, even for a platform admin. */
+async function checkReader(
+  db: Db,
+  actor: ConversationActor,
+  locks: SQL,
+): Promise<void> {
+  const {
+    rows: [reader],
+  } = await db.execute<{
+    mustChangePassword: boolean;
+    hasLocalPassword: boolean;
+  }>(sql`SELECT u.must_change_password AS "mustChangePassword",
+           u.password_hash IS NOT NULL AS "hasLocalPassword"
+    FROM projects p JOIN project_members m ON m.project_id=p.id
+    JOIN users u ON u.id=m.user_id
+    WHERE u.id=${actor.userId} AND u.account_status='active'
+      AND p.id=${actor.projectId} AND p.archived_at IS NULL
+      AND m.role IN ${projectRolesForActions(["readBoard", "readRepoFiles"])}
+    ${locks}`);
+  if (!reader || isPasswordChangeEnforced(reader)) {
+    log.warn(
+      { reason: "reader_unavailable" },
+      "[FIX:R02] Concealed private thread",
+    );
+    throw conversationRefusal("conversation_resource_not_found");
+  }
+}
+
+export function requireConversationReader(
   db: Db,
   actor: ConversationActor,
 ): Promise<void> {
-  const active =
-    await db.execute(sql`SELECT 1 FROM projects p JOIN project_members m ON m.project_id=p.id
-    WHERE m.user_id=${actor.userId} AND p.id=${actor.projectId} AND p.archived_at IS NULL
-      AND m.role IN ${projectRolesForActions(["readBoard", "readRepoFiles"])}`);
-  if (!active.rows.length)
-    throw conversationRefusal("conversation_resource_not_found");
-  await requireProjectActionForUser(
-    actor.userId,
-    actor.projectId,
-    "readBoard",
-    db,
-  ).catch(concealUnavailable);
-  await requireProjectActionForUser(
-    actor.userId,
-    actor.projectId,
-    "readRepoFiles",
-    db,
-  ).catch(concealUnavailable);
+  return checkReader(db, actor, sql.empty());
+}
+
+/** Recheck after thread waits without inverting admission's project → thread locks. */
+export function lockConversationReader(
+  tx: ExecutionDbTransaction,
+  actor: ConversationActor,
+): Promise<void> {
+  return checkReader(tx, actor, sql`FOR SHARE OF p,m,u NOWAIT`);
 }
 
 type Closure = {

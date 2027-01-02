@@ -56,9 +56,26 @@ Verify the pin and runner before retrying. Host qualification remains mandatory.
 | Stop or recover | An owner needs `recoverRun` and the exact active turn. System sweeps stop revoked work without the former owner's session. Reconcile under the original host, command ID, epoch and digest. Advance past failed or locked rows. |
 | Dispose | After assignment release, claim `retention_gc` separately in workspace → Run order. Verify `empty_verified` preservation and matching release on the original generation and claim. Record removal without changing Run status. Quarantine unexpected content without export. |
 
+### Read scope and replay cost
+
+Check current reader authority before inspecting a history. After waiting for
+the thread, recheck the active user, unarchived project and explicit membership
+under shared nonblocking locks retained through disclosure. Search applies
+the same check before returning a page, including empty pages. Contention
+restarts the read in a fresh transaction. A committed revocation conceals
+even general threads without sources.
+
+Search scans at most 500 candidates and loads full histories in groups of
+at most 16. Resolve receipts with the requested turns. Within one thread and
+one transaction, identical retained scopes, references and manifests may
+reuse their sources. Rebuild prior exchanges and recheck inherited source
+restrictions for each turn. Never reuse evidence across requests or SSE
+frames. The 64-turn integration case checks SQL cost and changes the source
+before a subsequent read to verify reauthorization.
+
 ### Live updates
 
-Subscribe before reading the committed version. A matching cursor waits. The next version emits `conversation.changed`. A missing, skipped or ahead cursor gets `conversation.reset`. Recheck the authoritative version after a lost wake. Reauthorize before each frame, including the 15-second id-less heartbeat. Close after five minutes without a data frame. Heartbeats do not extend the timer. Only pointers cross the stream. On denial clear drafts, prefetched content, counts and protected panes. Never poll or promise to recall bytes already delivered.
+Authorize before subscribing, then read the committed version again on the first pull. A matching cursor waits. The next version emits `conversation.changed`. A missing, skipped or ahead cursor gets `conversation.reset`. Recheck the authoritative version after a lost wake. Reauthorize before each frame, including a delayed first frame and the 15-second id-less heartbeat. Close after five minutes without a data frame. Heartbeats do not extend the timer. Only pointers cross the stream. On denial clear drafts, prefetched content, counts and protected panes. Never poll or promise to recall bytes already delivered.
 
 ### Browser qualification
 
@@ -83,6 +100,14 @@ Linux installation with no earlier sessions or stream events, available
 empty-directory preparation and fresh [probe evidence](../supervisor.md).
 The browser creates one private question in its own disposable project.
 Record the live result separately. Discard the test host after the exercise.
+
+Direct supervisors negotiate `conversationWorkspace: 1` independently of
+repository preparation via [capability discovery](../api/supervisor.openapi.yaml).
+It permits only private empty-directory preparation and disposal. It never
+qualifies a host for task workspaces. General workspace hosts can also
+prepare empty directories. Each launch requires current isolation evidence.
+Withdrawal prevents new launches while the original host can still settle
+receipts and dispose of its private workspace.
 
 ## Expectations
 

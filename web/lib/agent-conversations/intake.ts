@@ -160,11 +160,29 @@ async function preflight(
 ) {
   const actor = await activeActor(db, viewer);
   const profile = await resolveConversationProfile(db, actor);
-  const draft = await db.transaction((tx) =>
-    resolveDraft(tx, actor, intent, profile.knowledge.ambientMemoryEnabled),
-  );
+  const draft = await db.transaction(async (tx) => {
+    // Wait for a project writer before entering the thread's NOWAIT grant checks.
+    if (intent.kind !== "new") await lockActiveProject(tx, actor.projectId);
+    return resolveDraft(
+      tx,
+      actor,
+      intent,
+      profile.knowledge.ambientMemoryEnabled,
+    );
+  });
   const ready = await requireConversationReadiness(db, profile, options);
   return { actor, profile, ready, manifest: draft.packet.manifest };
+}
+
+async function lockActiveProject(
+  tx: ExecutionDbTransaction,
+  projectId: string,
+): Promise<void> {
+  const project = await tx.execute(
+    sql`SELECT id FROM projects WHERE id=${projectId} AND archived_at IS NULL FOR SHARE`,
+  );
+  if (!project.rows.length)
+    throw conversationRefusal("conversation_resource_not_found");
 }
 
 /** Host diagnostics may outlive a grant, attachment or profile. Never hold locks across that call. */
@@ -173,11 +191,7 @@ async function lockProfile(
   actor: ConversationProfileActor,
 ): Promise<ConversationProfile> {
   // Reacquire sources non-blockingly before a detach can invert the link / Run lock order.
-  const project = await tx.execute(
-    sql`SELECT id FROM projects WHERE id=${actor.projectId} AND archived_at IS NULL FOR SHARE`,
-  );
-  if (!project.rows.length)
-    throw conversationRefusal("conversation_resource_not_found");
+  await lockActiveProject(tx, actor.projectId);
   const member = await tx.execute(
     sql`SELECT 1 FROM project_members WHERE project_id=${actor.projectId} AND user_id=${actor.userId} FOR SHARE`,
   );

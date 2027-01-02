@@ -162,6 +162,42 @@ export async function assembleTurnContext(
     retained,
     ambientDefault,
   );
+  return validateContext(tx, actor, envelope, prior, parts, retained);
+}
+
+/**
+ * Each caller owns one thread in one transaction. Retained selection is independent
+ * of question text. Only reuse the identical witnesses, never the prior exchanges
+ * or the authorization decision for an inherited restriction.
+ */
+export function retainedContextReader(
+  tx: ExecutionDbTransaction,
+  actor: ConversationProfileActor,
+) {
+  const selections = new Map<string, EvidencePacket[]>();
+  return async (
+    envelope: ConversationEnvelope,
+    prior: PriorContext,
+    retained: ContextManifest,
+  ): Promise<EvidencePacket> => {
+    const key = retryDigest([envelope.scope, envelope.references, retained]);
+    let parts = selections.get(key);
+    if (!parts) {
+      parts = await readTurnContextSources(tx, actor, envelope, retained);
+      selections.set(key, parts);
+    }
+    return validateContext(tx, actor, envelope, prior, parts, retained);
+  };
+}
+
+async function validateContext(
+  tx: ExecutionDbTransaction,
+  actor: ConversationProfileActor,
+  envelope: ConversationEnvelope,
+  prior: PriorContext,
+  parts: readonly EvidencePacket[],
+  retained?: ContextManifest,
+): Promise<EvidencePacket> {
   const packet = combineContext(parts, prior, envelope);
 
   if (retained && retryDigest(retained) !== retryDigest(packet.manifest))
