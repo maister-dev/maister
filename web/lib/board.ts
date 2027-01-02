@@ -11,10 +11,8 @@
  *
  * Two explicit approximations:
  *
- * 1. "InDelivery" has no real deploy/canary backend in the POC. We use
- *    `runStatus="Done" AND workspaceRemoved=false` as a proxy for "shipped
- *    but still in the recent shipping window." The worktree GC (7-day cron)
- *    clears it into "Done" automatically when `removedAt` is set.
+ * 1. After a successful run, explicit task completion takes precedence.
+ *    For unresolved tasks, a retained workspace marks the delivery window.
  *
  * 2. "Prepare" has two sources: `task.stage="Prepare"` (the pre-launch spec
  *    phase) and `runStatus="Pending"` (queued, not yet running). These feel
@@ -117,9 +115,7 @@ export function deriveStage(input: DeriveStageInput): BoardColumn {
     }
 
     if (runStatus === "Done") {
-      // Worktree still present → shipping window (InDelivery approximation).
-      // Worktree removed → fully delivered.
-      return workspaceRemoved ? "Done" : "InDelivery";
+      return taskStatus === "Done" || workspaceRemoved ? "Done" : "InDelivery";
     }
   }
 

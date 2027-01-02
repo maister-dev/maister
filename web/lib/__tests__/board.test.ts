@@ -137,7 +137,11 @@ describe("Review run → OnReview", () => {
 // ---------------------------------------------------------------------------
 
 describe("Done run — InDelivery vs Done", () => {
-  it("Done run + workspace present → InDelivery", () => {
+  it("keeps a completed task in Done while its workspace is retained", () => {
+    expect(deriveStage(s("Done", { taskStatus: "Done" }))).toBe("Done");
+  });
+
+  it("InFlight task + Done run + workspace present → InDelivery", () => {
     expect(deriveStage(s("Done", { workspaceRemoved: false }))).toBe(
       "InDelivery",
     );

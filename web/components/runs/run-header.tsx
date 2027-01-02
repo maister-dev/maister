@@ -166,14 +166,15 @@ export function RunHeader({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         {projectHref && projectLabel ? (
-          <Link
+          // Request a fresh board snapshot even after completion in another tab.
+          <a
             className={clsx(headerLinkClass, "shrink-0")}
             data-testid="run-header-project-link"
             href={projectHref}
           >
             <ArrowLeftIcon aria-hidden="true" className="size-3.5" />
             {projectLabel}
-          </Link>
+          </a>
         ) : null}
         <div className="ml-auto flex flex-wrap items-center gap-2">
           {!hideChangeSummary ? (

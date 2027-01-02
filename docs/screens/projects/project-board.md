@@ -1,5 +1,10 @@
 # Project board
 
+Returning from a run through **Back to board** loads a fresh project page.
+After a successful run, completing the task moves its card to **Done** even
+when the workspace is retained. An unresolved task with the same run and
+workspace remains in **In delivery**.
+
 ## List controls
 
 The Board layout switch changes how the same authorized tasks are grouped.
